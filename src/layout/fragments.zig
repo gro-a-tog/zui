@@ -18,6 +18,7 @@ const css_gaps = @import("gaps.zig");
 const css_grid = @import("grid.zig");
 const css_grid_lanes = @import("grid_lanes.zig");
 const geometry = @import("../geometry.zig");
+const grid_area = @import("grid_area.zig");
 const inline_layout = @import("inline.zig");
 const layout = @import("../layout.zig");
 const logical = @import("../css/logical.zig");
@@ -363,7 +364,9 @@ pub const Breaks = struct {
         const fragments = breaks.columns.cut.fragmentsOf(n);
         const rect = if (fragments.len != 0) breaks.mode.flowRect(fragments[0].rect, .{}) else breaks.rects[n];
         if (!place.isSet() or place.flow != breaks.flow) return rect;
-        return .{ .x = rect.x - breaks.all()[place.first].by.x, .y = place.top, .w = rect.w, .h = place.bottom - place.top };
+        const by = breaks.all()[place.first].by.x;
+        const exact = exactAcross(rect, &breaks.columns.all()[breaks.flow], by, breaks.scale);
+        return .{ .x = exact.x - by, .y = place.top, .w = exact.w, .h = place.bottom - place.top };
     }
 
     /// Whether a column ends between what ends at `end` and what starts at
@@ -1118,11 +1121,26 @@ const Walk = struct {
     /// Whether the height of element `n` does not follow its content.
     fn hasOwnHeight(walk: *const Walk, n: u32) bool {
         return switch (walk.layouts[n].height) {
-            .fixed => true,
+            .fixed => !walk.isByContent(n),
             // A percent of a height that is not definite is `auto`.
             .percent => walk.isDefiniteAround(n),
             else => false,
         };
+    }
+
+    /// Whether `n` is an item of a flex container that is a column as high as
+    /// its items, with a basis that puts its content before the height it
+    /// declares (css-flexbox-1 §9.2).
+    fn isByContent(walk: *const Walk, n: u32) bool {
+        const record = walk.recordOf(n) orelse return false;
+        switch (record.flex.basis) {
+            .content, .min_content, .max_content, .fit_content => {},
+            .auto, .fixed, .percent => return false,
+        }
+        if (n == 0 or walk.isOut(n)) return false;
+        const parent = walk.parents[n];
+        const display = walk.displayOf(parent);
+        return (display == .flex or display == .inline_flex) and walk.layouts[parent].direction == .column and walk.layouts[parent].height == .fit;
     }
 
     /// Whether the containing block of `n`, whose height is a percent, has a
@@ -1459,11 +1477,11 @@ const Walk = struct {
         }
         if (declared.orphans) |count| walk.state.orphans = @intCast(@max(count, 1));
         if (declared.widows) |count| walk.state.widows = @intCast(@max(count, 1));
-        const shown = if (walk.isClip(n)) walk.shownCount() else 0;
+        const shown = if (walk.isClip(n)) shownIn(walk.container()) else 0;
         walk.state.at = n;
         const end = try walk.inside(n, declared, top, k, is_pinned);
         walk.state.at = was.at;
-        if (shown != 0) if (end) |found| walk.hideFrom(@max(shown, found.column + 1));
+        if (shown != 0) if (end) |found| hideFrom(walk.container(), @max(shown, found.column + 1));
         walk.state.is_avoiding = was.is_avoiding;
         walk.state.orphans = was.orphans;
         walk.state.widows = was.widows;
@@ -1475,20 +1493,6 @@ const Walk = struct {
     /// a break goes through.
     fn isClip(walk: *const Walk, n: u32) bool {
         return !walk.state.is_whole and walk.state.flow != none and walk.tape.clips.items.len != 0 and clipsDown(walk.tape, n);
-    }
-
-    /// How many columns there are up to the last one that shows something.
-    fn shownCount(walk: *const Walk) u32 {
-        const all = walk.container().columns.items;
-        var count = all.len;
-        while (count > 1 and all[count - 1].is_hidden) count -= 1;
-        return @intCast(count);
-    }
-
-    /// Hides the columns from `k` on, which hold what a clip cuts off.
-    fn hideFrom(walk: *Walk, k: u32) void {
-        const all = walk.container().columns.items;
-        for (all[@min(k, all.len)..]) |*column| column.is_hidden = true;
     }
 
     fn inside(walk: *Walk, n: u32, declared: *const style.columns.Columns, top: f32, k: u32, is_pinned: bool) Error!?End {
@@ -1525,6 +1529,12 @@ const Walk = struct {
         const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return false;
         const grid = &walk.tape.grids.items[found];
         return grid.template != null or grid.subgrid.isAny();
+    }
+
+    /// The first area of a box out of flow in the grid container `n`, or none.
+    fn outsOf(walk: *const Walk, n: u32) u32 {
+        const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return grid_area.Area.none;
+        return walk.tape.grids.items[found].outs;
     }
 
     /// Whether `n` stacks its boxes down lanes, where it has no rows.
@@ -1564,7 +1574,11 @@ const Walk = struct {
         const rect = walk.rects[n];
         const lift = walk.liftOf(n, content, top, k);
         const padding = walk.paddingOf(n, content, lift);
-        if (!is_pinned and walk.cutsBorder(n, top, k)) return null;
+        // As browsers have it, a column may end in the top padding of a grid that
+        // has no border.
+        const is_grid = content == .bands and walk.isGrid(n);
+        const is_past = walk.cutsEdge(if (is_grid and walk.tape.nodes.items(.paint)[n].border_widths.top == 0) 0 else padding.top, top, k);
+        if (is_past and !is_pinned) return null;
         const is_clone = declared.box_decoration_break == .clone and !walk.state.is_whole;
         const outer = .{ walk.state.over, walk.state.under, walk.state.until, walk.state.bound };
         const kept = walk.state.kept;
@@ -1577,8 +1591,15 @@ const Walk = struct {
         const is_root = walk.isContextRoot(n);
         const base = walk.cutOf().floats.items.len;
         const row_before = walk.rowUnderSpan();
-        // The top padding can be cut anywhere.
-        const inner = if (is_clone) End{ .bottom = top + padding.top, .column = k } else try walk.slide(.{ .bottom = top + padding.top, .column = k });
+        var inner: End = .{ .bottom = top + padding.top, .column = k };
+        if (is_grid and !is_clone) inner = try walk.slide(inner) else if (is_past and !is_grid) {
+            walk.stretch(k, inner.bottom);
+            if (walk.ends[n] != n + 1) {
+                inner.column = try walk.next(k, inner.bottom);
+                inner.bottom = walk.startOf(inner.column);
+                walk.state.best = null;
+            }
+        }
         const shift = inner.bottom - rect.y - padding.top;
         // What goes past a box whose own height has room does not move it.
         const is_held = !is_pinned and !walk.state.is_whole and walk.hasOwnHeight(n) and top + rect.h <= walk.endOf(k) + tolerance;
@@ -1746,11 +1767,12 @@ const Walk = struct {
         return content;
     }
 
-    /// Whether the end of column `k` is in the top border of box `n`, which
-    /// starts at `top` and no break goes through (css-break-3 §4.1).
-    fn cutsBorder(walk: *Walk, n: u32, top: f32, k: u32) bool {
-        if (walk.state.is_whole or walk.tape.nodes.items(.paint)[n].border_widths.top == 0) return false;
-        const over = top + walk.layouts[n].padding.top - walk.endOf(k);
+    /// Whether the end of column `k` is in the top edge of a box, `height` of
+    /// border and padding from `top` on. No break goes through it, so it goes
+    /// past the end of a column that it starts (css-break-3 §4.1).
+    fn cutsEdge(walk: *Walk, height: f32, top: f32, k: u32) bool {
+        if (walk.state.is_whole or height == 0) return false;
+        const over = top + height - walk.endOf(k);
         if (over <= tolerance) return false;
         walk.noteShortage(over);
         return true;
@@ -2303,7 +2325,7 @@ const Walk = struct {
                     const rect = walk.rects[c];
                     const y = cursor.natural + cursor.shift;
                     const joint = walk.before(c, siblings.after(walk));
-                    const started = try walk.span(c, y, cursor.column, joint.is_forced);
+                    const started = try walk.span(c, y, cursor.column, joint.is_forced, siblings.is_under_span);
                     cursor.* = .{ .shift = started.bottom - (rect.y + rect.h), .column = started.column, .natural = rect.y + rect.h, .has_content = true };
                     siblings.previous = .{ .box = c };
                     siblings.is_under_span = true;
@@ -2831,6 +2853,7 @@ const Walk = struct {
             walk.state.over = around[0];
             walk.state.under = around[1];
         }
+        const outs = walk.outsOf(n);
         for (range[0]..range[1]) |b| {
             const band = walk.cutOf().bands.items[b];
             if (heads[0] != 0 or heads[1] != 0) {
@@ -2890,6 +2913,11 @@ const Walk = struct {
                 held = walk.gapOver(b, range[0], top, cursor, column);
                 break :moved (try walk.bandAt(b, range[0], .{ top, held }, column, true, true)).?;
             };
+            if (outs != grid_area.Area.none) {
+                const start = walk.contentTop(n);
+                const start_moved = start + shift;
+                grid_area.moveRow(walk.tape.layout_scratch.?.grid_areas.areas.items, outs, .{ band.top - start, band.bottom - start }, .{ top - start_moved, end.bottom - start_moved });
+            }
             if (walk.gapsOf(n)) |gaps| {
                 const start = walk.contentTop(n);
                 const lengths = walk.recordOf(n).?.lengths;
@@ -3089,10 +3117,12 @@ const Walk = struct {
 
     /// Where box `n` of a band starts, moved by `shift` from column `k` on. The
     /// end of a column cuts off the top margin of a caption, a block-level box,
-    /// and none of an item's (css-break-3 §5.2).
+    /// and none of an item's (css-break-3 §5.2), which a column of no height
+    /// has no room for.
     fn itemTop(walk: *Walk, n: u32, shift: f32, k: u32) Error!End {
         const top = walk.rects[n].y + shift;
-        const margin = if (walk.displayOf(n) == .table_caption) @max(walk.marginOf(n, .top), 0) else 0;
+        const is_cut = walk.displayOf(n) == .table_caption or (!walk.state.is_whole and walk.container().columns.items[k].room <= least_height);
+        const margin = if (is_cut) @max(walk.marginOf(n, .top), 0) else 0;
         const at = try walk.slide(.{ .bottom = top - margin, .column = k });
         const limit = walk.cutOffOf(at.column);
         if (at.bottom + margin <= limit + tolerance) return .{ .bottom = at.bottom + margin, .column = at.column };
@@ -3466,8 +3496,10 @@ const Walk = struct {
 
     /// Places element `c`, which spans the columns, under the row of columns
     /// that ends at `y` in column `k`, and starts the row after it. Returns
-    /// where that row starts in the flow.
-    fn span(walk: *Walk, c: u32, y: f32, k: u32, is_forced: bool) Error!End {
+    /// where that row starts in the flow. `is_after_span` says whether the
+    /// sibling before it spans them too: where the edge of a box is between
+    /// two, the row that it stands in parts their margins (css-multicol-1 §3).
+    fn span(walk: *Walk, c: u32, y: f32, k: u32, is_forced: bool, is_after_span: bool) Error!End {
         const m = walk.container();
         const r = m.rows.items.len - 1;
         const is_empty = y - m.columns.items[m.rows.items[r].first].start <= tolerance and walk.state.lowest <= y + tolerance;
@@ -3492,10 +3524,11 @@ const Walk = struct {
         }
         const row = m.rows.items[m.rows.items.len - 1];
         const top_margin = walk.topMargin(c);
-        const above = if (is_empty) walk.state.margin else 0;
+        const is_adjoining = is_empty and is_after_span;
+        const above = if (is_adjoining) walk.state.margin else 0;
         const margin = @max(top_margin, above, 0) + @min(top_margin, above, 0);
         const outer = walk.state.outer.?;
-        var at = if (is_empty and walk.state.spent != 0) walk.state.edge + margin else bottom + margin;
+        var at = if (is_adjoining and walk.state.spent != 0) walk.state.edge + margin else bottom + margin;
         var column = row.outer;
         if (walk.state.tier.end < inf) {
             const tier = walk.state.tier;
@@ -3564,7 +3597,10 @@ const Walk = struct {
         // How far down `align-content` moves the rows as one, once they have
         // their heights (css-align-3 §5.1.2).
         var lead: ?f32 = null;
-        if (!is_pinned and walk.cutsBorder(n, top, k)) return null;
+        if (walk.cutsEdge(walk.layouts[n].padding.top, top, k)) {
+            if (!is_pinned) return null;
+            walk.stretch(k, top + padding.top);
+        }
         const around = walk.state;
         var height = walk.rects[n].h - padding.top - padding.bottom;
         if (c.declared.box_decoration_break == .clone and !around.is_whole) {
@@ -4572,13 +4608,15 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
         const moved = movedBy(tape, out.around.?);
         for (tape.nodes.items(.rect)[n..end]) |*rect| rect.y -= moved;
         walk.state.flow = flow;
-        const shown = walk.shownCount();
-        try cutAcross(&walk, n, out.around.?, flow);
-        // The columns past the box around it that clips it show none of it.
-        if (clipAround(tape, out.around.?, flow)) |last| {
-            walk.state = .{ .flow = flow, .is_whole = false };
-            walk.hideFrom(@max(shown, last + 1));
+        var shown: [max_nesting]u32 = undefined;
+        var outer = flow;
+        for (&shown) |*count| {
+            if (outer == none) break;
+            count.* = shownIn(&scratch.all()[outer]);
+            outer = scratch.all()[outer].outer;
         }
+        try cutAcross(&walk, n, out.around.?, flow);
+        if (clipAround(tape, out.around.?, flow)) |last| hidePast(scratch.all(), flow, last, &shown);
         putDown(tape, n, end, moved);
         if (turned) |flows| try cutTurned(flows, tape, scale, n, true);
     }
@@ -4616,6 +4654,37 @@ fn clipAround(tape: *const Tape, n: u32, flow: u32) ?u32 {
         if (at == 0) return null;
     }
     return null;
+}
+
+/// How many columns of `container` there are up to the last one that shows
+/// something.
+fn shownIn(container: *const Container) u32 {
+    const all = container.columns.items;
+    var count = all.len;
+    while (count > 1 and all[count - 1].is_hidden) count -= 1;
+    return @intCast(count);
+}
+
+/// Hides the columns of `container` from `k` on, which hold what a clip cuts
+/// off.
+fn hideFrom(container: *Container, k: u32) void {
+    const all = container.columns.items;
+    for (all[@min(k, all.len)..]) |*column| column.is_hidden = true;
+}
+
+/// Hides what an element opened past column `last` of container `flow`, where a
+/// box around it clips it, and the columns around that hold no other. `shown`
+/// counts the columns of each container that showed something, from `flow` outward.
+fn hidePast(all: []Container, flow: u32, last: u32, shown: *const [max_nesting]u32) void {
+    var at = flow;
+    var k = last;
+    for (shown) |count| {
+        const container = &all[at];
+        hideFrom(container, @max(count, k + 1));
+        if (container.outer == none) return;
+        k = container.rows.items[container.columns.items[shownIn(container) - 1].row].outer;
+        at = container.outer;
+    }
 }
 
 /// The most containers around each other whose columns an element out of flow
@@ -5076,31 +5145,33 @@ noinline fn repeatHeads(tape: *Tape) Allocator.Error!void {
 
 /// How the borders of a table lie, which takes what it does not declare from
 /// the elements around it (css-tables-3 §3.4).
-const TableValues = struct {
+pub const TableValues = struct {
     collapse: style.BorderCollapse = .separate,
     spacing: style.BorderSpacing = .{},
 
     /// Those of table `n`.
-    fn of(tape: *const Tape, n: u32) TableValues {
+    pub fn of(tape: *const Tape, n: u32) TableValues {
         const parents = tape.nodes.items(.parent);
-        const records = tape.layout_scratch.?.columns.?.records.items;
         var collapse: ?style.BorderCollapse = null;
         var spacing: ?style.BorderSpacing = null;
         var at = n;
         while (true) : (at = parents[at]) {
-            if (records[at] != none) {
-                const record = &tape.rare_layouts.items[records[at]];
-                if (collapse == null and record.table.has_border_collapse) collapse = record.table.border_collapse;
-                if (spacing == null and record.table.has_border_spacing) spacing = record.border_spacing;
-            }
+            const record = position.rareLayoutOf(tape, at);
+            if (collapse == null and record.table.has_border_collapse) collapse = record.table.border_collapse;
+            if (spacing == null and record.table.has_border_spacing) spacing = record.border_spacing;
             if (at == 0) break;
         }
         return .{ .collapse = collapse orelse .separate, .spacing = spacing orelse .{} };
     }
 
     /// The space between two rows.
-    fn rowSpacing(values: TableValues) f32 {
+    pub fn rowSpacing(values: TableValues) f32 {
         return if (values.collapse == .collapse) 0 else @max(values.spacing.vertical, 0);
+    }
+
+    /// The space between two columns.
+    pub fn columnSpacing(values: TableValues) f32 {
+        return if (values.collapse == .collapse) 0 else @max(values.spacing.horizontal, 0);
     }
 };
 
@@ -5299,6 +5370,11 @@ const Tree = struct {
         return .block(.{ .height = .{ .fixed = height } }, &.{ .columns = .{ .break_inside = .avoid } }, &.{});
     }
 
+    /// A block `height` high that scrolls, which nothing breaks.
+    fn whole(height: f32) Tree {
+        return .{ .box = .{ .display = .block, .scroll = .vertical, .height = .{ .fixed = height } } };
+    }
+
     fn append(tree: Tree, tape: *Tape, parent: ?u32) Allocator.Error!void {
         const gpa = testing.allocator;
         const n: u32 = @intCast(tape.nodes.len);
@@ -5329,6 +5405,10 @@ const Tree = struct {
         if (tree.box.hasRareLayout()) try tape.appendRareLayout(gpa, .init(n, tree.box), tree.box.lengths);
         if (tree.box.isGrid()) try tape.grids.append(gpa, .init(n, tree.box));
         if (tree.box.isPositioned()) try tape.appendPosition(gpa, .init(n, tree.box));
+        if (tree.box.isClip()) {
+            try tape.clips.ensureUnusedCapacity(gpa, 1);
+            tape.appendClipAssumeCapacity(n, @fromBackingInt(n), Tape.Clip.none, tree.box.scroll);
+        }
         for (tree.of) |child| try child.append(tape, n);
         tape.nodes.items(.end)[n] = @intCast(tape.nodes.len);
     }
@@ -5504,6 +5584,22 @@ test "a break in an item makes a row of its content higher, and none that a leng
     }, &.{ .{ .track = .auto }, .{ .track = .auto } }, &items);
 }
 
+test "the area of a box out of flow goes with a row that a break moves, css-grid-2 §9" {
+    const zero: style.Length = .{ .fixed = 0 };
+    const out: Tree = .{ .box = .{ .position = .absolute, .inset = &.{ .top = zero, .right = zero, .bottom = zero, .left = zero }, .grid_row = &second_track } };
+    const template: css_grid.Template = .{ .rows = &.{ .{ .track = .auto }, .{ .track = .fixed(30) } }, .columns = two_lanes.columns };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 100 } },
+        &.{ .{ 0, 0, 50, 100 }, .{ 100, 0, 50, 70 } },
+        &.{.{ 0, 0, 50, 70 }},
+        &.{.{ 100, 0, 50, 70 }},
+        &.{.{ 100, 70, 100, 30 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.{ .box = .{ .display = .block, .position = .relative, .grid = &template }, .of = &.{
+        inCell(&first_track, &first_track, .block(.{}, &.{}, &.{ .kept(70), .kept(70) })),
+        out,
+    } }}));
+}
+
 test "an item that ended above a break before its last row does not go on under it, css-break-3 §3.1" {
     const forced: Tree = .block(.{ .height = .{ .fixed = 40 } }, &.{ .columns = .{ .break_before = .column } }, &.{});
     for ([_]f32{ 40, 70 }, [_][]const [4]f32{ &.{.{ 50, 0, 50, 80 }}, &.{ .{ 50, 0, 50, 100 }, .{ 150, 0, 50, 40 } } }) |first, expected| {
@@ -5534,6 +5630,27 @@ test "what goes past a column does not move the end of the box beside it, css-br
         &.{ .{ 50, 0, 50, 60 }, .{ 150, 0, 50, 60 } },
         &.{ .{ 50, 0, 50, 60 }, .{ 150, 0, 50, 60 } },
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .row, .align_cross = .start }, .of = &.{ past, beside } }}));
+}
+
+test "no break goes through the top padding of a box, css-break-3 §4.1" {
+    // One that fits in no column goes past the end of the one it starts.
+    const padded: Tree = .block(.{ .padding = .{ .top = 60 } }, &.{}, &.{.high(20)});
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 60 }},
+        &.{.{ 100, 0, 100, 80 }},
+        &.{.{ 100, 60, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{ .high(60), padded }));
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 60 }, .{ 100, 0, 100, 20 } },
+        &.{.{ 100, 0, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{padded}));
+    // Browsers cut that of a grid, whose row goes on from there.
+    const template: css_grid.Template = .{};
+    const grid: Tree = .{ .box = .{ .grid = &template, .padding = .{ .top = 60 } }, .of = &.{.high(20)} };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 40 }, .{ 100, 0, 100, 40 } },
+        &.{.{ 100, 20, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{grid}));
 }
 
 test "no break parts the last child from the bottom padding that it touches, css-break-3 §4.1" {
@@ -5635,6 +5752,14 @@ const TrimmedSpan = struct {
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 } }));
     }
 };
+
+test "the margins of two boxes that span the columns collapse where they are siblings, css-multicol-1 §3" {
+    const over: Tree = .block(.{ .height = .{ .fixed = 10 }, .margin = .{ .top = .{ .fixed = 10 }, .bottom = .{ .fixed = 10 } } }, &spanning, &.{});
+    const held: Tree = .block(.{}, &.{}, &.{over});
+    for ([_][2]Tree{ .{ over, over }, .{ over, held }, .{ held, over }, .{ held, held } }, [_]f32{ 50, 60, 60, 60 }) |of, height| {
+        try expectBalanced(height, 2, .block(.{}, &.{}, &of));
+    }
+}
 
 test "margin-trim cuts the margins of a box that spans the columns at the edges of their container, css-box-4 §margin-trim" {
     for ([_][]const u8{ "", ".trims { margin-trim: block-start }", ".trims { margin-trim: block-end }", ".trims { margin-trim: block }" }, [_][2]f32{ .{ 10, 50 }, .{ 0, 40 }, .{ 10, 40 }, .{ 0, 30 } }) |sheet, tops| {
@@ -6063,6 +6188,24 @@ test "balanced columns hold the edges of a box with what touches them, css-break
     try expectBalanced(50, 2, .{ .box = .{ .display = .flex }, .of = &.{ Of.whole(40), item } });
 }
 
+test "what a clip cuts off shows in no column, nor in the columns around its own, css-multicol-1 §4" {
+    const past: Tree = .{ .box = .{ .display = .block, .position = .absolute, .width = .{ .fixed = 20 } }, .of = &.{.high(600)} };
+    const clipping: Tree = .{ .box = .{ .display = .block, .position = .relative, .clip = true, .height = .{ .fixed = 200 } }, .of = &.{past} };
+    var tape: Tape = .{};
+    defer tape.deinit(testing.allocator);
+    // The clip ends in the second of the inner columns, which are two to an
+    // outer one, and what is in it goes on through four more.
+    try Tree.block(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 } }, &two_filled, &.{.block(.{}, &two_filled, &.{clipping})}).append(&tape, null);
+    // `overflow: clip` starts no formatting context.
+    tape.rare_layouts.items[2].context = .around;
+    try layOut(&tape);
+    const all = tape.layout_scratch.?.columns.?.all();
+    for (all, [_]u32{ 3, 6 }, [_]u32{ 1, 2 }) |*container, count, shown| {
+        try testing.expectEqual(count, container.columns.items.len);
+        try testing.expectEqual(shown, shownIn(container));
+    }
+}
+
 test "balanced columns grow until what is out of flow ends in one of them" {
     const out: Tree = .{ .box = .{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 } }, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
     const around: Tree = .{ .box = .{ .display = .block, .position = .relative }, .of = &.{out} };
@@ -6213,6 +6356,26 @@ test "the first item of a flex container can go to the next column without it, c
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), .{ .box = .{ .display = .flex, .direction = .column, .align_main = .end, .align_cross = .start, .height = .{ .fixed = 50 } }, .of = &.{item} } }));
 }
 
+test "an item of a column flexbox whose basis is its content goes on over a break past the height it declares, css-flexbox-1 §9.2" {
+    const item: Tree = .{ .box = .{ .display = .block, .width = .{ .fixed = 100 }, .height = .{ .fixed = 10 }, .flex = .{ .shrink = 1, .basis = .content } }, .of = &.{ .high(50), .high(100) } };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{.{ 0, 0, 100, 50 }},
+        &.{ .{ 0, 50, 100, 50 }, .{ 100, 0, 100, 50 } },
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .column }, .of = &.{item} }}));
+    // In a flexbox with a height the item keeps its share of that, though its
+    // second child goes on to the second column whole.
+    const whole: Tree = .{ .box = .{ .display = .block, .height = .{ .fixed = 100 }, .scroll = .vertical } };
+    const held: Tree = .{ .box = item.box, .of = &.{ .high(50), whole } };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 100 } },
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{.{ 0, 0, 100, 50 }},
+        &.{.{ 100, 0, 100, 100 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .column, .height = .{ .fixed = 200 } }, .of = &.{held} }}));
+}
+
 test "a break before an item of a flexbox cuts the margin above it off, css-break-3 §5.2" {
     const item: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .margin = .{ .top = .{ .fixed = 10 } } }, &.{}, &.{});
     const with_it: Tree = .block(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 } }, &.{ .columns = .{ .break_before = .avoid } }, &.{});
@@ -6254,6 +6417,18 @@ test "an item goes to the next column without its row where its border starts un
         &.{.{ 0, 10, 20, 20 }},
         &.{.{ 120, 0, 20, 30 }},
     }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{ .high(10), .{ .box = .{ .display = .flex, .direction = .row, .align_cross = .start }, .of = &.{ high, low } } }));
+}
+
+test "columns of no height take no margin of a flex item, css-break-3 §5.2" {
+    var low: Tree = .whole(10);
+    low.box.margin = .{ .top = .{ .fixed = 5 } };
+    const row: Tree = .{ .box = .{ .display = .flex, .direction = .row, .align_cross = .start }, .of = &.{ low, .whole(20) } };
+    var tape: Tape = .{};
+    defer tape.deinit(testing.allocator);
+    try Tree.block(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 0 } }, &two_filled, &.{row}).append(&tape, null);
+    try layOut(&tape);
+    try testing.expectEqual(.{ 100, 0, 0, 10 }, partsOf(tape.nodes.items(.rect)[2]));
+    try testing.expectEqual(.{ 0, 0, 0, 20 }, partsOf(tape.nodes.items(.rect)[3]));
 }
 
 test "a box out of flow that its flexbox aligns past the end of a column stands in the column that it reaches, css-flexbox-1 §4.1" {
@@ -7101,6 +7276,16 @@ test "a relative offset inside the containing block of a box out of flow moves t
     // The offset of the box that contains it moves both parts.
     try testing.expectEqual(Rect{ .x = 10, .y = 45, .w = 50, .h = 10 }, fragments[0].rect);
     try testing.expectEqual(Rect{ .x = 110, .y = 5, .w = 50, .h = 50 }, fragments[1].rect);
+}
+
+test "a box with a filter contains a fixed box over the columns that it goes on in, filter-effects-1 §5" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(WillContain, .{}, .{
+        .size = .{ .w = 400, .h = 200 },
+        .sheet = ".columns { display: block; width: 200px; height: 50px; columns: 2; column-gap: 0; column-fill: auto } .will { display: block; margin-left: 10px; height: 80px; filter: blur(0) } .out { display: block; position: fixed; left: 0; bottom: 0; width: 10px; height: 10px }",
+    });
+    try testing.expectEqual(Rect{ .x = 110, .y = 20, .w = 10, .h = 10 }, (try driver.find(.{ .id = .named("out") })).rect);
 }
 
 const LetterColumns = struct {

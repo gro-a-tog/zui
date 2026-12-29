@@ -129,6 +129,10 @@ pub const Complex = struct {
     /// files it, and matching reads it without its last part against the
     /// element the box belongs to (css-pseudo-4 §generated-content).
     generates: ?Tape.Generated = null,
+    /// The box whose marker it names, where it ends with `::before::marker` or
+    /// `::after::marker`, or null (css-pseudo-4 §4.2). Matching then leaves out
+    /// both parts.
+    around: ?Tape.Generated = null,
     /// The pseudo-element its subject compound names when it ends with one that
     /// `Typographic` files, or null. Such a selector matches no element, and the
     /// cascade reads it without its last part against the element the
@@ -136,6 +140,12 @@ pub const Complex = struct {
     typographic: ?Typographic.Which = null,
 
     pub const empty: Complex = .{ .compounds = .empty, .lead = .none, .is_never = true };
+
+    /// How many parts of its subject compound, the last ones, name what the
+    /// element it matches generates.
+    pub fn pseudoLen(complex: *const Complex) u32 {
+        return if (complex.around != null) 2 else @intFromBool(complex.generates != null or complex.typographic != null);
+    }
 };
 
 /// What the first compound of a complex selector relates to through its
@@ -739,6 +749,11 @@ const Builder = struct {
         const generates = generatesOf(parts[end - 1]);
         const typographic = typographicOf(parts[end - 1]);
         const is_pseudo = generates != null or typographic != null;
+        const around = if (generates == .marker and end - at > 2) switch (generatesOf(parts[end - 2]) orelse .marker) {
+            .before => Tape.Generated.before,
+            .after => Tape.Generated.after,
+            .marker => null,
+        } else null;
         var lead_combinator: ?selector.Combinator = null;
         var is_never = false;
         var start = at + 1;
@@ -748,7 +763,7 @@ const Builder = struct {
             // A pseudo-element that names a generated box at the end is
             // left to `Generated`, and a first line or a first letter to
             // `Typographic`.
-            if (!is_pseudo or i != end - 1) is_never = is_never or b.prepared[i].isNever();
+            if (!is_pseudo or (i != end - 1 and (around == null or i != end - 2))) is_never = is_never or b.prepared[i].isNever();
             switch (parts[i]) {
                 .combinator => |found| {
                     if (i == start and b.compounds.items.len == first) {
@@ -779,6 +794,7 @@ const Builder = struct {
             .lead = lead,
             .is_never = is_never,
             .generates = generates,
+            .around = around,
             .typographic = typographic,
         };
         // The lists in the arguments of its pseudo-classes, whose compounds

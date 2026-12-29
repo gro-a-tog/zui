@@ -1047,6 +1047,40 @@ test "a generated box that is a list item has a marker of its own, which counts 
     try testing.expectEqual(0, nodes.items(.rect)[boxOf(core, Core.root, box, .marker).?].w);
 }
 
+test "the marker of a generated box takes the rules that name both pseudo-elements, matched against the element that has the box (css-pseudo-4 §4.2)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("one"), .classes = examples.classes(&.{"li"}), .attributes = &.{.{ .name = .named("data-mark"), .value = "=> " }}, .clickable = true } },
+        .{ .box = .{ .id = .named("two"), .classes = examples.classes(&.{ "li", "plain" }) } },
+    } };
+    var window = try examples.open(&root,
+        \\.li { display: block; color: #000000 }
+        \\.li::before, .li::after { display: list-item; list-style-type: decimal; content: "y" }
+        \\.li::before::marker { content: attr(data-mark, "none "); color: #0000ff }
+        \\.li:hover::before::marker { color: #ff0000 }
+        \\.plain::after::marker { content: "a marker with more text than a counter takes " }
+        \\.li::marker, ::marker::before, .li::before::before { content: "never"; color: #00ff00 }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    const Marker = struct {
+        fn of(target: *TestWindow, id: Tape.Id, which: Tape.Generated) struct { []const u8, Color } {
+            const tape = target.core.tapeOf(Core.root);
+            const box = boxOf(&target.core, Core.root, examples.find(target, id), which).?;
+            const marker = boxOf(&target.core, Core.root, box, .marker).?;
+            return .{ textAt(&target.core, Core.root, marker), tape.texts.items[tape.nodes.items(.payload)[marker + 1]].color };
+        }
+    };
+    const black: Color = .rgb(0x000000);
+    try testing.expectEqualDeep(.{ "=> ", Color.rgb(0x0000ff) }, Marker.of(&window, .named("one"), .before));
+    try testing.expectEqualDeep(.{ "2. ", black }, Marker.of(&window, .named("one"), .after));
+    try testing.expectEqualDeep(.{ "none ", Color.rgb(0x0000ff) }, Marker.of(&window, .named("two"), .before));
+    try testing.expectEqualDeep(.{ "a marker with more text than a counter takes ", black }, Marker.of(&window, .named("two"), .after));
+    const rect = core.tapeOf(Core.root).nodes.items(.rect)[examples.find(&window, .named("one"))];
+    try window.dispatch(.{ .pointer_move = .{ .x = rect.x + 1, .y = rect.y + 1 } });
+    try window.frame();
+    try testing.expectEqualDeep(.{ "=> ", Color.rgb(0xff0000) }, Marker.of(&window, .named("one"), .before));
+}
+
 test "a counter property that is `inherit` takes the counters of the element around (css-cascade-4 §inherit)" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{ "outer", "count" }) }, .children = &.{

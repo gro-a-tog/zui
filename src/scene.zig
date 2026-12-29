@@ -2817,6 +2817,24 @@ fn SubstituteCursor(comptime is_active: bool) type {
     };
 }
 
+/// `paintStacked` for a tape whose plan opens a group apart from its element's
+/// own step, by the copy that takes such a group. The plan is made again,
+/// since the outlines that the caller held go back first. Out of line, as few
+/// tapes have one.
+noinline fn paintGrouped(
+    comptime planes: bool,
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    late_outlines.release(tape.positionScratch().?, tape);
+    return paintStacked(planes, true, true, scene, gpa, system, frame, tape, index, segments);
+}
+
 /// `paint` for a tape with an empty list of transforms: walks the steps
 /// that `position.plan` writes, which paint each element in the order of
 /// CSS 2.2 Appendix E, and opens and closes the runs they name. With nothing
@@ -2841,7 +2859,8 @@ fn SubstituteCursor(comptime is_active: bool) type {
 /// and the plane's run reads. With `curves`, a clip whose padding edge
 /// curves starts each of its runs with its curve record, as
 /// `openCurvedClip` says, for a tape that `paintMarked` marked. With
-/// `broken`, a box that columns broke paints as its fragments. A copy of
+/// `broken`, a box that columns broke paints as its fragments, and the walk
+/// takes a `group_open`, whose tape `paintGrouped` hands to it. A copy of
 /// the walk for each, so that a tape with none of them pays nothing for
 /// them.
 fn paintStacked(
@@ -2863,10 +2882,13 @@ fn paintStacked(
     if (tape.hasOutline()) try late_outlines.hold(scratch, tape);
     defer if (scratch.outlines.items.len != 0) late_outlines.release(scratch, tape);
     try position.plan(scratch, tape);
+    if (!broken and scratch.met.has_group) return paintGrouped(planes, scene, gpa, system, frame, tape, index, segments);
     if (curves and tape.layout_scratch.?.gaps != null) try gap_rules.addSteps(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);
-    if (broken) tape.columnScratch().?.cut.copies.clearRetainingCapacity();
-    if (planes and broken) try scene_fragments.repeatPlanes(gpa, tape, scratch, &scene.spatial.items[index]);
+    if (broken) if (tape.columnScratch()) |columns| {
+        columns.cut.copies.clearRetainingCapacity();
+        if (planes) try scene_fragments.repeatPlanes(gpa, tape, scratch, &scene.spatial.items[index]);
+    };
     const view = &scene.segments.items[index];
     if (view.stacking.stickies == null) {
         const made = try gpa.create(std.ArrayList(Stacking.StickyRun));
@@ -2945,7 +2967,7 @@ fn paintStacked(
         var step = steps[at];
         at += 1;
         const first_run = if (curves) out.clips.items.len else {};
-        while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
+        while (open_groups != 0 and groups[open_groups - 1].endsAt(broken, tape, scratch, step)) {
             open_groups -= 1;
             if (planes) if (groups[open_groups].is_held) {
                 _ = try groups[open_groups].close(scene, gpa, system, tape, held, spatial.segment);
@@ -2966,7 +2988,7 @@ fn paintStacked(
         }
         // The decor of an element that paints of its own, looked for once.
         const found = if (step.kind == .own) tape.decorOf(step.index) orelse Tape.Decor.none else Tape.Decor.none;
-        if (found != Tape.Decor.none and open_groups < groups.len and opensGroup(tape, found)) {
+        if (found != Tape.Decor.none and open_groups < groups.len and opensGroup(tape, found) and !(broken and isOpenApart(groups[0..open_groups], tape, step.index))) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
@@ -2976,7 +2998,7 @@ fn paintStacked(
             open_groups += 1;
             step.alpha = 1;
         }
-        if (curves and isolating.len != 0 and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+        if (curves and isolating.len != 0 and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null and !(broken and isOpenApart(groups[0..open_groups], tape, step.index))) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             const open = try openIsolated(scene, gpa, into, into_index, nodes.items(.rect)[step.index]);
@@ -2988,6 +3010,7 @@ fn paintStacked(
             try paintHeldStep(broken, scene, gpa, system, frame, tape, view, held, spatial, segments, step, found);
             if (broken) try reserve.readyMore(gpa, view);
             if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
+            if (broken and step.kind == .group_open) open_groups = try openApart(scene, gpa, tape, held, spatial.segment, &groups, open_groups, isolating, step, steps[at - 1].alpha, true);
             continue;
         }
         const drawn: ?Rect = switch (step.kind) {
@@ -3115,6 +3138,13 @@ fn paintStacked(
             .plane_close => unreachable,
             .cell, .borders => if (curves) try paintTableStep(gpa, tape, out, &scratch.pending, step) else unreachable,
             .rules => if (curves) try gap_rules.paint(gpa, tape, out, step.index, step.alpha, scene.scale) else unreachable,
+            .group_open => drawn: {
+                if (!broken) unreachable;
+                open_groups = try openApart(scene, gpa, tape, out, out_index, &groups, open_groups, isolating, step, steps[at - 1].alpha, false);
+                break :drawn null;
+            },
+            // `endsAt` closed the group.
+            .group_close => if (broken) null else unreachable,
             .outline => try late_outlines.paint(scene, gpa, tape, out, if (curves) out_index else null, scratch.outlines.items[step.index], step.alpha),
         };
         if (drawn) |rect| {
@@ -3421,13 +3451,62 @@ inline fn opensGroup(tape: *Tape, found: u32) bool {
 /// deeper paints its records with no effect of its own.
 const max_stacked_groups = 16;
 
+/// Whether a `group_open` opened one of `groups` for element `node`, whose own
+/// step then opens none. Gives its decor back the record of the group, which
+/// `opensGroup` forgets. Out of line, as few elements have a group.
+noinline fn isOpenApart(groups: []const StackedGroup, tape: *Tape, node: u32) bool {
+    var is_open = false;
+    for (groups) |group| {
+        if (!group.is_apart or group.node != node) continue;
+        if (group.decor != Tape.Decor.none) tape.decors.items[group.decor].opened = group.open;
+        is_open = true;
+    }
+    return is_open;
+}
+
+/// Opens in segment `index` the groups of the element of `step`, a `group_open`
+/// with the plan's `alpha`, past the first `count` of `groups`, and returns how
+/// many are then open. `isolating` is as `paintStacked` has it.
+noinline fn openApart(
+    scene: *Scene,
+    gpa: Allocator,
+    tape: *Tape,
+    segment: *Segment,
+    index: u32,
+    groups: *[max_stacked_groups]StackedGroup,
+    count: usize,
+    isolating: []const u32,
+    step: position.Step,
+    alpha: f32,
+    is_held: bool,
+) Allocator.Error!usize {
+    const node = step.index;
+    const depth: u32 = @intCast(tape.positionScratch().?.pending.items.len);
+    var open_groups = count;
+    if (tape.decorOf(node)) |found| if (open_groups < groups.len and opensGroup(tape, found)) {
+        try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[found], step.alpha);
+        try reserveAll(gpa, tape, segment);
+        groups[open_groups] = .{ .node = node, .decor = found, .open = tape.decors.items[found].opened, .depth = depth, .is_held = is_held, .is_apart = true, .alpha = alpha };
+        if (!is_held) groups[open_groups].run = try openFilterRun(scene, gpa, tape, segment, index, found);
+        open_groups += 1;
+    };
+    if (open_groups < groups.len and std.mem.findScalar(u32, isolating, node) != null) {
+        const open = try openIsolated(scene, gpa, segment, index, tape.nodes.items(.rect)[node]);
+        try reserveAll(gpa, tape, segment);
+        groups[open_groups] = .{ .node = node, .open = open, .depth = depth, .is_held = is_held, .is_apart = true, .alpha = if (open_groups != 0) groups[open_groups - 1].alpha else 1 };
+        open_groups += 1;
+    }
+    return open_groups;
+}
+
 /// An effect group that `paintStacked` has opened.
 const StackedGroup = struct {
     node: u32,
     /// Its element's decor, as an index into the tape's `decors`, or
-    /// `Tape.Decor.none` for a group that isolates alone, which record `open`
-    /// of its segment opens.
+    /// `Tape.Decor.none` for a group that isolates alone.
     decor: u32 = Tape.Decor.none,
+    /// The record of its segment that opens it, for one that isolates alone or
+    /// `is_apart`.
     open: u32 = undefined,
     /// The product of its alpha and that of each group around it.
     alpha: f32,
@@ -3437,6 +3516,9 @@ const StackedGroup = struct {
     /// Whether a plane holds it, so that its records are in the view's plane
     /// segment.
     is_held: bool = false,
+    /// Whether a `group_open` opened it, so that a `group_close` ends it, and
+    /// clips from outside of its element open inside it.
+    is_apart: bool = false,
     /// The run of what a filter of its element spreads, or `Tape.Clip.none`.
     run: u32 = Tape.Clip.none,
 
@@ -3444,7 +3526,8 @@ const StackedGroup = struct {
     /// that paints an element outside the group's element, opens a run for
     /// one, closes a run that was open before the group, starts the top
     /// layer, or starts or ends what the view hands on.
-    fn endsAt(group: StackedGroup, tape: *const Tape, scratch: *const position.Scratch, step: position.Step) bool {
+    /// `may_be_apart` says that a `group_open` may have opened it.
+    fn endsAt(group: StackedGroup, comptime may_be_apart: bool, tape: *const Tape, scratch: *const position.Scratch, step: position.Step) bool {
         const node = group.node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
@@ -3461,7 +3544,11 @@ const StackedGroup = struct {
             .plane_open => tape.declaredTransforms()[step.index].node,
             // A plane that closes ends the groups that opened in it.
             .plane_close => return group.is_held and node >= tape.declaredTransforms()[step.index].node,
+            .group_open => if (may_be_apart) step.index else unreachable,
+            .group_close => return if (may_be_apart) step.index <= node else unreachable,
         };
+        // The clips from outside of its element open inside a group apart.
+        if (may_be_apart and group.is_apart) return false;
         return element < node or element >= end;
     }
 
@@ -3689,6 +3776,7 @@ fn paintHeldStep(
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
         .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
         .plane_close => if (broken) scene_fragments.closePlane(tape, held, spatial, step.index) else closePlane(tape, held, spatial, step.index),
+        .group_open, .group_close => {},
         .top, .lift_open, .lift_close, .forward => unreachable,
     }
 }

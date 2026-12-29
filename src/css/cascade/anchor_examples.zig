@@ -396,6 +396,25 @@ test "a state that changes only the fallbacks of a box lays it out anew with no 
     try testing.expectEqual(1, renders);
 }
 
+test "a state that changes only the order of the fallbacks chooses anew (css-anchor-position-1 §6.5.1)" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Hovered, .{ .renders = &renders }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = page ++
+        \\.box { position-area: top; height: 50px; position-try: flip-block }
+        \\.page:hover .box { position-try-order: most-height }
+    });
+    for (0..2) |_| {
+        try driver.moveTo(.{ .x = 500, .y = 500 });
+        try harness.advance(.zero);
+        try expectRect(&driver.window, "tip", .{ 120, 30, 20, 50 });
+        try driver.moveTo(.{ .x = 300, .y = 200 });
+        try harness.advance(.zero);
+        try expectRect(&driver.window, "tip", .{ 120, 120, 20, 50 });
+    }
+    try testing.expectEqual(1, renders);
+}
+
 /// Whether paint passes over the element named `name` of `window`.
 fn isHidden(window: anytype, comptime name: []const u8) bool {
     const tape = &window.core.views.items(.tape)[Core.root];

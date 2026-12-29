@@ -332,6 +332,7 @@ pub noinline fn splitUnits(
         unit.ascent = metrics.ascent;
         unit.descent = metrics.descent;
         unit.line_height = metrics.line_height;
+        unit.is_normal = metrics.is_normal;
     }
     if (typographic.letter_unit == Typographic.none) return;
     const letter = letterIn(element.writingOf(tape, anchor).mode, firsts.letter.?);
@@ -374,6 +375,7 @@ pub noinline fn sizeBoxes(
         box.ascent = metrics.ascent;
         box.descent = metrics.descent;
         box.line_height = metrics.line_height;
+        box.is_normal = metrics.is_normal;
         box.x_height = metrics.x_height;
         box.size = metrics.size;
     }

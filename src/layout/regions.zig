@@ -413,14 +413,14 @@ pub const Level = struct {
             .scratch = scratch,
             .frame = flows.frame,
             .room = flows.room,
-            .padding_basis = scratch.padding_basis,
+            .containing = scratch.containing,
             .given_floats = scratch.given_floats,
             .root_width = scratch.root_width,
             .root_height = scratch.root_height,
         };
         flows.frame = region.mode;
         flows.room = region.room;
-        scratch.padding_basis = null;
+        scratch.containing = null;
         scratch.given_floats = &.{};
         level.part.layout_scratch = scratch;
         level.part.texts = tape.texts;
@@ -708,7 +708,7 @@ const Around = struct {
     scratch: *Tape.LayoutScratch,
     frame: WritingMode,
     room: Size,
-    padding_basis: ?f32,
+    containing: @FieldType(Tape.LayoutScratch, "containing"),
     given_floats: @FieldType(Tape.LayoutScratch, "given_floats"),
     root_width: f32,
     root_height: f32,
@@ -717,7 +717,7 @@ const Around = struct {
         const scratch = around.scratch;
         scratch.flows.?.frame = around.frame;
         scratch.flows.?.room = around.room;
-        scratch.padding_basis = around.padding_basis;
+        scratch.containing = around.containing;
         scratch.given_floats = around.given_floats;
         scratch.root_width = around.root_width;
         scratch.root_height = around.root_height;

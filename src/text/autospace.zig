@@ -445,7 +445,7 @@ pub fn hasSpaceAt(gaps: []const Gap, glyph: u32) bool {
 /// text right inside it, or its anchor for the paragraph's own element.
 fn runAround(tape: *const Tape, declared: Tape.Paragraph, firsts: ?inline_layout.Firsts, shaped: *const inline_layout.Shaped, a: u32, b: u32) Tape.Text {
     const units = shaped.units.items;
-    const box = shaped.commonBox(units[a].box, units[b].box);
+    const box = inline_layout.commonBox(shaped.boxes.items, units[a].box, units[b].box);
     for ([_]u32{ b, a }) |u| {
         const unit = units[u];
         if (unit.box != box or unit.is_atomic) continue;

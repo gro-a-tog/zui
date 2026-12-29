@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A hyphen has the size of the text that it ends and not of its paragraph
+   (css-text-3 5.4). A space that collapses stays after one that the text
+   keeps (css-text-3 4.1.1). A box out of flow alone in its paragraph stands
+   behind the indent of the line that it would start (CSS 2.2 10.3.7). */
+.page { padding: 10px; gap: 10px }
+.hyphens { width: 110px; font: 12px/40px Inter; hyphens: manual; background-color: #e2e8f0 }
+.large { font-size: 32px }
+.spaces { font: 20px/28px Inter; background-color: #e2e8f0 }
+.kept { white-space: pre; background-color: #fbbf24 }
+.indented { width: 200px; height: 30px; text-indent: 40px; background-color: #e2e8f0 }
+.mark { position: absolute; width: 20px; height: 20px; background-color: #0f766e }
+</style>
+<div class="page">
+<p class="hyphens">so <span class="large">win&shy;dow</span></p>
+<p class="spaces">a<span class="kept"> </span> b</p>
+<p class="indented"><span class="mark"></span></p>
+</div>

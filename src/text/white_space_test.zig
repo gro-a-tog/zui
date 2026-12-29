@@ -179,6 +179,18 @@ test "a space after a float goes where one stands before the float (css-text-3 �
     try expectLines(&window, &.{"a \u{fffc}b"});
 }
 
+test "a collapsible space after a preserved one stays (css-text-3 §4.1.1)" {
+    var window = try open(&.{ .{ .open = "kept" }, .{ .text = "a " }, .close, .{ .text = " b" } }, ".p { width: 200px; white-space: normal } .kept { white-space: pre }");
+    defer window.deinit();
+    try expectLines(&window, &.{"a  b"});
+}
+
+test "a box out of flow alone in its paragraph stands behind the indent of the line it would start (CSS 2.2 §10.3.7)" {
+    var window = try open(&.{.{ .atomic = "out" }}, ".p { width: 200px; text-indent: 30px } .out { position: absolute }");
+    defer window.deinit();
+    try testing.expectEqual(geometry.Rect{ .x = 30, .w = 10, .h = 10 }, rectOf(&window, 3));
+}
+
 test "a segment break after a zero width space goes, though a float stands between them (css-text-3 §4.1.3)" {
     var window = try open(&.{ .{ .text = "a\u{200b}" }, .{ .open = "f" }, .close, .{ .text = "\nb" } }, ".p { width: 200px; white-space: normal } .f { float: right; width: 8px; height: 4px }");
     defer window.deinit();
@@ -273,10 +285,12 @@ test "a paragraph whose lines hold nothing has no height, and the margins around
     try testing.expectEqual(16, rectOf(&edged, 1).h);
 }
 
-test "an inline box on a line that holds nothing stands at the top of the line, with none of its leading (css-inline-3 §2.1)" {
+test "an inline box on a line that holds nothing stands at the top of the line, with no height (css-inline-3 §2.3)" {
     var window = try open(&.{ .{ .open = "r" }, .{ .open = "o" }, .close, .close }, ".p { line-height: 40px; white-space: normal } .r { position: relative } .o { position: absolute; top: 0; width: 5px; height: 5px }");
     defer window.deinit();
     try testing.expectEqual(0, rectOf(&window, 1).h);
+    const box = rectOf(&window, 3);
+    try testing.expectEqual([2]f32{ 0, 0 }, .{ box.y, box.h });
     try testing.expectEqual(0, rectOf(&window, 4).y);
 }
 
@@ -697,6 +711,25 @@ test "each run spreads by its own text-justify" {
     defer window.deinit();
     try testing.expectEqual(32 + 8, penOf(&window, 4).x);
     try testing.expectEqual(48 + 8, penOf(&window, 6).x);
+}
+
+test "inter-character opens no gap between two letters of a cursive script (css-text-3 §6.4.4) and between two atomic inlines (§7.2)" {
+    const p = ".p { width: 56px; text-align-last: justify; text-justify: inter-character }";
+    // The line is 32 wide, and its two other places take 12 each.
+    var letters = try open(&.{.{ .text = "\u{645}\u{631}ab" }}, p);
+    defer letters.deinit();
+    for ([_]u32{ 0, 2, 4, 5 }, [_]f32{ 8, 0, 28, 48 }) |offset, x| try testing.expectEqual(x, penOf(&letters, offset).x);
+    // This one is 36 wide, which leaves 10 to each.
+    var blocks = try open(&.{ .{ .text = "a" }, .{ .atomic = "i" }, .{ .atomic = "i" }, .{ .text = "b" } }, p);
+    defer blocks.deinit();
+    for ([_]u32{ 0, 1, 4, 7 }, [_]f32{ 0, 18, 28, 48 }) |offset, x| try testing.expectEqual(x, penOf(&blocks, offset).x);
+}
+
+test "the innermost box around two letters says whether justify parts them (css-text-3 §6.4.1)" {
+    var window = try open(&.{ .{ .open = "b" }, .{ .text = "ab" }, .close, .{ .text = "cd" } }, ".p { width: 48px; text-align-last: justify; text-justify: inter-character } .b { text-justify: none }");
+    defer window.deinit();
+    // The line is 32 wide, and its other two places take 8 each.
+    for ([_]f32{ 0, 8, 24, 40 }, 0..) |x, offset| try testing.expectEqual(x, penOf(&window, @intCast(offset)).x);
 }
 
 test "justify adds room after a word separator of any script (css-text-3 §7.1)" {
@@ -1300,6 +1333,23 @@ test "a paragraph that a clamp leaves no line has a first line that changes its 
     defer window.deinit();
     try window.frame();
     try testing.expectEqual(16, rectOf(&window, 1).h);
+}
+
+test "a run shapes with the one before it where what differs moves no glyph (css-text-3 §7.3)" {
+    const items: []const Item = &.{ .{ .text = "a" }, .{ .open = "b" }, .{ .text = "b" }, .close, .{ .text = "c" } };
+    inline for (.{
+        .{ "text-transform: uppercase", "aBc" },
+        .{ "white-space: nowrap", "abc" },
+        .{ "letter-spacing: 1px", "a" },
+        .{ "font-variant-caps: small-caps", "a" },
+        .{ "vertical-align: 1px", "a" },
+    }) |case| {
+        var window = try open(items, ".p { white-space: normal } .b { " ++ case[0] ++ " }");
+        defer window.deinit();
+        for (window.text.lines.slots.items) |line| {
+            if (std.mem.eql(u8, line.text, case[1])) break;
+        } else return error.TestExpectedShapedText;
+    }
 }
 
 test "letters of a cursive script join across the edge of an inline box, and not across room between them (css-text-3 §7.3)" {
