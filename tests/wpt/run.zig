@@ -605,6 +605,28 @@ pub fn Renderer(comptime Backend: type) type {
                 try shown.window.runFrameTimers();
             }
 
+            /// Takes what the pointer set in motion to its end, a frame at each
+            /// quarter, which draws what moved alone. Returns the picture half
+            /// way, in `arena`, and what the same window shows there when it is
+            /// drawn whole, or null where nothing moves.
+            fn move(shown: *Shown, arena: Allocator) !?[2]Picture {
+                if (!shown.window.hasFrameTimers()) return null;
+                const core = &shown.window.core;
+                const start = @divTrunc(core.scene.animations.now.nanoseconds, std.time.ns_per_ms);
+                var pictures: [2]Picture = undefined;
+                for (1..5) |quarter| {
+                    try shown.wait(@intCast(start + @as(i96, @intCast(quarter * live.transition_ms / 4))));
+                    try shown.window.frame();
+                    if (quarter != 2) continue;
+                    pictures[0] = try copied(arena, shown.picture());
+                    core.scene.damageAll();
+                    core.is_stale = true;
+                    try shown.window.frame();
+                    pictures[1] = try copied(arena, shown.picture());
+                }
+                return pictures;
+            }
+
             /// Draws the whole window again where frames drew what changed
             /// alone, so that the picture of a new window owes nothing to an
             /// earlier one.
@@ -903,6 +925,8 @@ pub fn Renderer(comptime Backend: type) type {
                     const holds = found orelse continue;
                     if (held.* == null or !std.mem.eql(bool, holds, held.*.?)) continue;
                     try shown.settle();
+                    const underway = try shown.move(arena);
+                    try shown.settle();
                     const core = &shown.window.core;
                     // Of two presses in a row at one place the second selects a
                     // word.
@@ -926,21 +950,28 @@ pub fn Renderer(comptime Backend: type) type {
                     try other.top().settle();
                     for ([_]bool{ false, true }) |is_undone| {
                         const pair = if (is_undone) &first else &other;
-                        if (is_undone) try shown.leave();
+                        if (is_undone) {
+                            try shown.leave();
+                            try shown.settle();
+                        }
+                        const moved = if (is_undone) try shown.move(arena) else underway;
                         // The canvas takes its color from the page, which the
                         // loader reads.
                         shown.takeCanvas(pair.top());
                         try shown.settle();
                         if (shown.keepsPast()) return;
-                        const difference = fuzzy.measure(shown.picture(), pair.top().picture());
+                        const is_drawn = if (moved) |half| fuzzy.measure(half[0], half[1]).isRounding() else true;
+                        const pictures: [2]Picture = if (is_drawn) .{ shown.picture(), pair.top().picture() } else moved.?;
+                        const difference = fuzzy.measure(pictures[0], pictures[1]);
                         if (difference.isRounding()) continue;
                         try faults.append(arena, .{
                             .what = what.written(),
                             .is_cut = is_cut,
                             .is_undone = is_undone,
+                            .is_underway = !is_drawn,
                             .difference = difference,
-                            .shown = if (is_shown) try copied(arena, shown.picture()) else null,
-                            .renewed = if (is_shown) try copied(arena, pair.top().picture()) else null,
+                            .shown = if (is_shown) try copied(arena, pictures[0]) else null,
+                            .renewed = if (is_shown) try copied(arena, pictures[1]) else null,
                         });
                         living.?.deinit();
                         living = null;
