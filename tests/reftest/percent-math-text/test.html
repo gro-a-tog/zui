@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="160x460 520x360">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; font: 14px Inter; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; white-space: pre-wrap; }
+}
+</style>
+<style id="sheet">
+/* Lengths of texts that a function of a length and a percentage gives
+   (css-text-3 §8.1, css-text-4 §8.2, css-text-decor-4 §2.4 and §2.8,
+   css-values-4 §10.9). The narrow page takes one argument of each indent, and
+   the wide page the other, as do the small text and the large one of each
+   pair. */
+.page { display: block; width: 100%; padding: 10px; font-size: 14px; line-height: 20px; color: #1c1c1e; }
+.first { text-indent: min(20%, 40px); background-color: #e5e7eb; }
+.each { text-indent: max(10%, 25px) each-line; margin-top: 4px; }
+.hanging { text-indent: clamp(10px, 10%, 35px) hanging; margin-top: 4px; background-color: #e5e7eb; }
+.small { font-size: 10px; }
+.large { font-size: 20px; line-height: 32px; }
+.letters { letter-spacing: min(20%, 3px); }
+.words { word-spacing: max(50%, 8px); }
+.lined { text-decoration: underline; text-decoration-thickness: max(15%, 2px); text-underline-offset: clamp(3px, 20%, 6px); text-decoration-skip-ink: none; }
+</style>
+<div class="page">
+  <p class="first">The indent moves this line in.
+Another line comes after it.</p>
+  <p class="each">The indent moves this line in.
+Another line comes after it.</p>
+  <p class="hanging">The indent moves this line in.
+Another line comes after it.</p>
+  <p class="letters small">ab cd ef</p>
+  <p class="letters large">ab cd ef</p>
+  <p class="words small">ab cd ef</p>
+  <p class="words large">ab cd ef</p>
+  <p class="lined small">ab cd ef</p>
+  <p class="lined large">ab cd ef</p>
+</div>

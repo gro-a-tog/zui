@@ -334,6 +334,87 @@ test "a translation, and the point that a transform and a perspective turn about
     });
 }
 
+test "the indent of a paragraph" {
+    const root = comptime box(&.{ "page", "ground" }, &.{Element{ .box = .{ .classes = classes(&.{"text"}) }, .text = "ab cd ef gh ij kl mn op qr st uv\nab cd", .is_paragraph = true }});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.text { width: 80%; white-space: pre-line; * }
+    , &.{
+        .{ "text-indent: *", .{ "min(20%, 4em)", "20%", "40px" } },
+        .{ "text-indent: * each-line", .{ "max(10%, 1.5em)", "15px", "10%" } },
+    });
+}
+
+test "the spacing and the lines of texts, each of its own font size" {
+    const Text = struct {
+        fn of(comptime name: []const u8) Element {
+            return .{ .box = .{ .classes = classes(&.{ "text", name }) }, .text = "ab cd ef" };
+        }
+    };
+    const root = comptime box(&.{ "page", "ground" }, &.{ Text.of("small"), Text.of("large") });
+    // The value, and what it comes to at a font size of 10 and of 30 pixels.
+    for ([_]Case{
+        .{ "letter-spacing: *", .{ "min(50%, 7px)", "5px", "7px" } },
+        .{ "letter-spacing: *", .{ "round(up, 20%, 5px)", "5px", "10px" } },
+        .{ "word-spacing: *", .{ "max(50%, 9px)", "9px", "15px" } },
+        .{ "text-decoration: underline solid #c00 *", .{ "min(50%, 7px)", "5px", "7px" } },
+        .{ "text-decoration: line-through; text-decoration-thickness: *", .{ "max(20%, 3px)", "3px", "6px" } },
+        .{ "text-decoration: underline; text-underline-offset: *", .{ "clamp(4px, 30%, 8px)", "4px", "8px" } },
+        .{ "text-decoration: underline; text-decoration-inset: * 2px", .{ "min(25%, 30px)", "25%", "30px" } },
+        .{ "text-decoration: underline; box-decoration-break: clone; text-decoration-inset: 1px *", .{ "min(25%, 30px)", "25%", "30px" } },
+    }) |case| for ([_][]const u8{ "1", "1.5" }) |zoom| {
+        errdefer std.debug.print("{s} with {s} at zoom {s}\n", .{ case[0], case[1][0], zoom });
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var declared: [3][]const u8 = undefined;
+        for (&declared, case[1]) |*written, value| written.* = try std.mem.replaceOwned(u8, arena, case[0], "*", value);
+        const start = try std.mem.concat(arena, u8, &.{ page_sheet, ".page { zoom: ", zoom, " } .ground { display: block } .small { font-size: 10px } .large { font-size: 30px }" });
+        var tested: Drawn = undefined;
+        try tested.init(&root, try std.mem.concat(arena, u8, &.{ start, ".text {", declared[0], "}" }), wide);
+        defer tested.deinit();
+        try testing.expectEqual(0, tested.window.core.styles.?.rules.skipped.len);
+        const small, const large = declared[1..3].*;
+        try expectPicture(
+            &tested,
+            &root,
+            try std.mem.concat(arena, u8, &.{ start, ".small {", small, "} .large {", large, "}" }),
+            try std.mem.concat(arena, u8, &.{ start, ".small {", large, "} .large {", small, "}" }),
+            wide,
+        );
+    };
+}
+
+test "the functions of a text outlast the restyle that scaled them or read their em" {
+    const spaced = "letter-spacing: min(5%, *); word-spacing: min(50%, *); text-indent: min(10%, *); text-decoration: underline min(20%, *); text-underline-offset: min(30%, *); text-decoration-inset: min(5%, *) } ";
+    const sheet = comptime replaced(".zoomed { zoom: 2; " ++ spaced, "2px") ++ replaced(".font { font-size: 20px; " ++ spaced, "0.1em");
+    const root: Element = .{ .children = &.{ box(&.{"zoomed"}, &.{}), box(&.{"font"}, &.{}) } };
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    const resolver = &window.core.styles.?.resolver;
+    try testing.expectEqual(.{ 6, 6 }, .{ resolver.zoomed.values.items.len, resolver.kept.items.len });
+}
+
+/// `sheet` with `length` in place of each `*`.
+fn replaced(comptime sheet: []const u8, comptime length: []const u8) []const u8 {
+    var parts = std.mem.splitScalar(u8, sheet, '*');
+    var whole: []const u8 = parts.first();
+    while (parts.next()) |part| whole = whole ++ length ++ part;
+    return whole;
+}
+
+test "a letter spacing that a function gives inherits as the function" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{.{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "b" }} };
+    var window = try examples.open(&root, ".outer { font-size: 10px; letter-spacing: min(50%, 0.7em); text-indent: min(5%, 3px) } .inner { font-size: 30px; word-spacing: max(10%, 2px) }");
+    defer window.deinit();
+    const spacing = window.core.groups.spacingOf(examples.inherited(&window, .named("inner")).spacing);
+    try testing.expectEqual(7, spacing.letterSpacing().resolve(30));
+    try testing.expectEqual(5, spacing.letterSpacing().resolve(10));
+    try testing.expectEqual(3, spacing.word_spacing.resolve(30));
+    try testing.expectEqual(3, spacing.text_indent.of(100, true, false));
+    try testing.expectEqual(1, spacing.text_indent.of(20, true, false));
+}
+
 test "a hover that alone gives a size or a padding a function lays it out, and takes it away again" {
     for ([_][3][]const u8{
         .{ "width: 300px", "width: calc(100% - 20px)", "width: 380px" },

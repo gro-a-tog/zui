@@ -1535,7 +1535,7 @@ pub const Value = union(enum) {
     skip_ink: ?style.text_decoration.SkipInk,
     /// A list of text shadows, which a parse never leaves null.
     text_shadows: ?[]const text_shadow.Shadow,
-    word_spacing: ?style.Distance,
+    word_spacing: ?style.paint.AnyDistance,
     text_autospace: ?text.autospace.Autospace,
     hanging_punctuation: ?style.text_spacing.Hanging,
     ruby_position: ?style.text_spacing.Ruby.Position,
@@ -1780,7 +1780,7 @@ pub const Value = union(enum) {
             .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
             .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
-            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.Distance, .word_spacing },
+            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.paint.AnyDistance, .word_spacing },
             .{ ?style.text_spacing.Indent, .text_indent },                      .{ ?style.text_spacing.TabSize, .tab_size },
             .{ ?style.text_spacing.Transform, .text_transform },                .{ ?text.Family, .font_family },
             .{ ?fonts.Slant, .font_style },                                     .{ ?text.Stretch, .font_stretch },

@@ -125,7 +125,7 @@ pub fn isFillable(comptime tag: std.meta.Tag(Style.Value)) bool {
 /// arrays, structs and unions, as std/hash/auto_hash.zig walks a type. One
 /// to the calculation of a size or a side counts for none, since few have
 /// one: `Style.Value.isCalculated` tells.
-pub fn holdsPointer(comptime T: type) bool {
+fn holdsPointer(comptime T: type) bool {
     if (T == *const style.Calculation or T == *const style.CalculatedSides) return false;
     return switch (@typeInfo(T)) {
         .pointer => true,

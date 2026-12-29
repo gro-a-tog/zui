@@ -763,27 +763,37 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
 /// glyphs too.
 fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) @TypeOf(sink.*).Error!void {
     const no_size = std.math.nan(f32);
-    const none: style.Distance = .{ .px = no_size, .percent = no_size };
+    const none: style.paint.AnyDistance = .{ .distance = .{ .px = no_size, .percent = no_size } };
     const letter = look.letter_spacing orelse none;
     const word = look.word_spacing orelse none;
     const transform_of: style.text_spacing.Transform = look.text_transform orelse .{};
     try sinkValue(sink, [8]u32{
         if (look.family) |family| @backingInt(family) else std.math.maxInt(u32),
-        @bitCast(letter.px),
-        @bitCast(letter.percent),
-        @bitCast(word.px),
-        @bitCast(word.percent),
+        @bitCast(letter.distance.px),
+        @bitCast(letter.distance.percent),
+        @bitCast(word.distance.px),
+        @bitCast(word.distance.percent),
         @intFromBool(look.text_transform != null),
         @backingInt(transform_of.case) | (@as(u32, @intFromBool(transform_of.full_width)) << 8) |
             (@as(u32, @intFromBool(transform_of.full_size_kana)) << 9) | (@as(u32, @intFromBool(transform_of.math_auto)) << 10),
         @backingInt(transform_of.language),
     });
+    for ([_]?*const style.Calculation{ letter.calculation, word.calculation }) |any| if (any) |calculation| try visitCalculation(calculation, sink);
     try sinkValue(sink, look.variant orelse text.Variant.none);
     try sinkValue(sink, [3]u8{
         @intFromBool(look.variant != null),
         if (look.italic) |italic| @intFromBool(italic) else 2,
         if (look.ruby_position) |position| @backingInt(position) else 2,
     });
+}
+
+/// Hands `sink` what `calculation`, that of a length of a look, holds. Out of
+/// line, as few lengths have one.
+noinline fn visitCalculation(calculation: *const style.Calculation, sink: anytype) @TypeOf(sink.*).Error!void {
+    for (calculation.nodes) |node| {
+        try sinkValue(sink, node.value.value);
+        try sinkValue(sink, [5]u8{ @backingInt(node.tag), @backingInt(node.value.unit), @backingInt(node.first), @backingInt(node.next), @backingInt(node.rounding) });
+    }
 }
 
 fn sinkValue(sink: anytype, value: anytype) @TypeOf(sink.*).Error!void {

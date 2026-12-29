@@ -55,7 +55,7 @@ test "the spacing and the case inherit, each property on its own" {
         .text_transform = .{ .case = .uppercase },
     }, spacing(&window, .named("outer")));
     try testing.expectEqual(style.TextSpacing{
-        .word_spacing = .{ .px = 3, .percent = 0.1 },
+        .word_spacing = .{ .distance = .{ .px = 3, .percent = 0.1 } },
         .tab_size = .{ .amount = 4 },
         .text_transform = .{ .case = .uppercase },
     }, spacing(&window, .named("inner")));

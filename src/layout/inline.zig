@@ -195,8 +195,8 @@ pub const FirstLook = struct {
     variant: ?text.Variant = null,
     /// The spacing and the case of the text, in logical pixels, as
     /// `style.TextSpacing` holds them.
-    letter_spacing: ?style.Distance = null,
-    word_spacing: ?style.Distance = null,
+    letter_spacing: ?style.paint.AnyDistance = null,
+    word_spacing: ?style.paint.AnyDistance = null,
     text_transform: ?style.text_spacing.Transform = null,
     ruby_position: ?ruby.Ruby.Position = null,
 
@@ -1067,7 +1067,7 @@ pub const Lines = struct {
         // A line clamp can leave a paragraph no line.
         if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
         if (lines.is_flipped) lines.flipUnits(content);
-        if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
+        if (@abs(lines.indent.length.distance.px) > farthest) lines.holdRects();
         if (lines.has_ogham) try lines.hideOgham(gpa, content);
         if (!lines.trim.isNone()) lines.trimEdges();
         if (lines.is_phantom) lines.flatten(content.boxes[0]);

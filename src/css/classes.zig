@@ -705,8 +705,8 @@ pub const Longhands = struct {
     /// (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1). No field of
     /// the box holds them, and `style.TextSpacing` holds them whole, so the
     /// cascade composes them, as it composes a decoration.
-    letter_spacing: ?style.Distance = null,
-    word_spacing: ?style.Distance = null,
+    letter_spacing: ?style.paint.AnyDistance = null,
+    word_spacing: ?style.paint.AnyDistance = null,
     /// css-text-4's `text-autospace` (§8.4) and `text-autospace-size` (§8.5).
     text_autospace: ?text.autospace.Autospace = null,
     text_autospace_size: ?f32 = null,
@@ -3008,8 +3008,8 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_thickness, values.decorationThickness() orelse return false, at);
         } else if (eql(u8, property, "text-decoration-inset")) {
             const inset: style.text_decoration.Inset = if (values.isKeyword("auto")) .auto else inset: {
-                const start = values.lengthPercentage() orelse return false;
-                const end = if (values.isEnd()) start else values.lengthPercentage() orelse return false;
+                const start = values.anyDistance() orelse return false;
+                const end = if (values.isEnd()) start else values.anyDistance() orelse return false;
                 break :inset .{ .ends = .{ .start = start, .end = end } };
             };
             setLonghand(entry, .text_decoration_inset, inset, at);
@@ -3215,9 +3215,9 @@ const Builder = struct {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "letter-spacing")) {
-            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
+            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.anyDistance() orelse return false, at);
         } else if (eql(u8, property, "word-spacing")) {
-            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
+            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.anyDistance() orelse return false, at);
         } else if (eql(u8, property, "text-autospace")) {
             setLonghand(entry, .text_autospace, values.textAutospace() orelse return false, at);
         } else if (eql(u8, property, "text-autospace-size")) {
@@ -6516,6 +6516,7 @@ const Values = struct {
     fn decorationThickness(v: *Values) ?style.text_decoration.Thickness {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("from-font")) return .from_font;
+        if (v.calculation()) |found| return .{ .calculation = found };
         return decorationLength(style.text_decoration.Thickness, v.signedDistance(.non_negative) orelse return null);
     }
 
@@ -6523,6 +6524,7 @@ const Values = struct {
     /// font size (css-text-decor-4 §2.8).
     fn underlineOffset(v: *Values) ?style.text_decoration.Offset {
         if (v.isKeyword("auto")) return .auto;
+        if (v.calculation()) |found| return .{ .calculation = found };
         return decorationLength(style.text_decoration.Offset, v.lengthPercentage() orelse return null);
     }
 
@@ -6797,7 +6799,7 @@ const Values = struct {
                 indent.each_line = true;
             } else {
                 if (has_length) return null;
-                indent.length = v.lengthPercentage() orelse return null;
+                indent.length = v.anyDistance() orelse return null;
                 has_length = true;
             }
         }
