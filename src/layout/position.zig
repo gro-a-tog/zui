@@ -37,12 +37,14 @@ const Rect = geometry.Rect;
 /// An index into a list that names nothing.
 pub const none = std.math.maxInt(u32);
 
-/// Where an element stood across before its edges moved to device pixels:
-/// how far its left edge was from the pixel it moved to, and its width, or
-/// null for one that a line placed.
-const Across = struct {
-    off: f32 = 0,
-    width: ?f32 = null,
+/// Where an element stood before its edges moved to device pixels: how far its
+/// left and its top edge were from the pixels they moved to, and its size, or 0
+/// along an axis that nothing noted, as for one that a line placed. Only an
+/// element out of flow notes its height and its top edge.
+const Exact = struct {
+    off: Point = .{},
+    width: f32 = 0,
+    height: f32 = 0,
 };
 
 /// What a tape's elements declare of positioning and stacking, and what
@@ -60,9 +62,9 @@ pub const Scratch = struct {
 
     /// Written by layout: each element's index in `records`, or `none`.
     index: std.ArrayList(u32) = .empty,
-    /// Written by layout: where each element that has a record stood across
-    /// before its edges moved to device pixels, by its index in `records`.
-    across: std.ArrayList(Across) = .empty,
+    /// Written by layout: where each element that has a record stood before
+    /// its edges moved to device pixels, by its index in `records`.
+    exact: std.ArrayList(Exact) = .empty,
     /// Written by layout and by `plan`: whether an element of the tape may be
     /// a containing block by its transform or its filter, for which
     /// `containerAround` looks only then.
@@ -205,7 +207,7 @@ pub const Scratch = struct {
             gpa.destroy(anchors);
         }
         scratch.index.deinit(gpa);
-        scratch.across.deinit(gpa);
+        scratch.exact.deinit(gpa);
         scratch.hidden.deinit(gpa);
         scratch.outs.deinit(gpa);
         scratch.stickies.deinit(gpa);
@@ -846,7 +848,7 @@ const Home = struct {
         scratch.space = space;
         if (home.viewport) |viewport| scratch.viewport = mode.sizeOf(home.frame.sizeOf(viewport));
         scratch.around = none;
-        @memset(scratch.across.items, .{});
+        @memset(scratch.exact.items, .{});
         return space;
     }
 
@@ -896,8 +898,8 @@ pub fn areaBlockOf(scratch: *Scratch, tape: *const Tape, n: u32, space: layout.S
     return containingBlock(.grids, scratch, tape, tape.nodes.slice(), n, scratch.positionOf(n), space);
 }
 
-/// The rectangle of element `n` across before its edges moved to device
-/// pixels.
+/// The rectangle of element `n` before its edges moved to device pixels, as
+/// far as `Exact` has it.
 pub fn exactRectOf(scratch: *const Scratch, tape: *const Tape, n: u32) Rect {
     return exactRect(scratch, tape.nodes.slice(), n);
 }
@@ -908,15 +910,16 @@ pub fn paddingBoxOf(tape: *const Tape, n: u32) Rect {
     return inside(nodes.items(.rect)[n], nodes.items(.paint)[n].border_widths);
 }
 
-/// The rectangle of element `n` of the tape whose columns are `nodes`, as
-/// it stood across before its edges moved to device pixels.
+/// `exactRectOf` element `n` of the tape whose columns are `nodes`.
 fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) Rect {
     var rect = nodes.items(.rect)[n];
     const at = scratch.index.items[n];
     if (at == none) return rect;
-    const across = scratch.across.items[at];
-    rect.x += across.off;
-    rect.w = across.width orelse return rect;
+    const exact = &scratch.exact.items[at];
+    rect.x += exact.off.x;
+    rect.y += exact.off.y;
+    if (exact.width != 0) rect.w = exact.width;
+    if (exact.height != 0) rect.h = exact.height;
     return rect;
 }
 
@@ -1234,8 +1237,8 @@ pub fn run(
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
-    try scratch.across.resize(gpa, scratch.records.items.len);
-    @memset(scratch.across.items, .{});
+    try scratch.exact.resize(gpa, scratch.records.items.len);
+    @memset(scratch.exact.items, .{});
     scratch.around = none;
     scratch.outs.clearRetainingCapacity();
     scratch.met = .none;
@@ -1637,7 +1640,7 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         /// boxes out of flow whose containing block it makes.
         pub fn keepRect(part: @This(), node: Tape.Node, rect: Rect, scale: f32) void {
             const at = part.scratch.index.items[part.nodes[@backingInt(node)]];
-            if (at != none) part.scratch.across.items[at] = .{ .off = offPixel(rect.x, scale), .width = rect.w };
+            if (at != none) part.scratch.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
@@ -1692,22 +1695,34 @@ fn layOutPart(
     // paragraph.
     part.texts = tape.texts;
     defer part.texts = .empty;
-    // A root with nothing that layout computes a width for writes none.
-    tape.layout_scratch.?.root_width = std.math.nan(f32);
+    // What another try of the root noted is not this one's.
+    tape.layout_scratch.?.root_height = std.math.nan(f32);
+    const noted = scratch.index.items[scratch.part_nodes.items[0]];
+    if (noted != none) scratch.exact.items[noted] = .{};
     const size = try layout.runInFlow(Error, part, space, leaf, @TypeOf(leaf).size);
     copyBack(scratch, tape, by);
     return size;
 }
 
-/// How wide the root of the part that `layOutPart` laid out last is, before
-/// its edges moved to device pixels where layout noted that.
-fn exactWidth(scratch: *const Scratch, tape: *const Tape) f32 {
-    const exact = tape.layout_scratch.?.root_width;
-    return if (std.math.isNan(exact)) scratch.part.nodes.items(.rect)[0].w else exact;
+/// How large element `n`, the root of the part that `layOutPart` laid out last,
+/// is before its edges moved to device pixels.
+fn exactSize(scratch: *const Scratch, tape: *const Tape, n: u32) geometry.Size {
+    const snapped = scratch.part.nodes.items(.rect)[0];
+    const height = tape.layout_scratch.?.root_height;
+    const width = scratch.exact.items[scratch.index.items[n]].width;
+    return .{
+        .w = if (width == 0) snapped.w else width,
+        .h = if (std.math.isNan(height)) snapped.h else height,
+    };
 }
 
-fn holdsText(kinds: []const Tape.Kind) bool {
-    return std.mem.findScalar(Tape.Kind, kinds, .text) != null;
+/// How far from its device pixel a margin box starts along an axis where its
+/// leading inset `leading` alone places it in a containing block that starts at
+/// `at`, or 0 where its size may have a part in that.
+fn leadingOff(at: f32, leading: ?f32, trailing: ?f32, margins: [2]?f32, scale: f32) f32 {
+    const lead = leading orelse return 0;
+    if (trailing != null and (margins[0] == null or margins[1] == null)) return 0;
+    return offPixel(at + lead, scale);
 }
 
 /// How far `x` stands from the device pixel nearest it at `scale`.
@@ -2170,21 +2185,31 @@ fn placeOut(
     const across_static = left == null and right == null;
     const down_static = top == null and bottom == null;
     const is_static: [2]bool = .{ across_static, down_static };
-    _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
+    // A box is laid out from where it stands between device pixels, so that its
+    // edges, those of what it holds and its glyphs round as in flow. Where its
+    // size has a part in that, the layout below runs again from there.
+    var from = room;
+    from.corner = .{
+        .x = leadingOff(cb.x, left, right, .{ margin_left, margin_right }, space.scale),
+        .y = leadingOff(cb.y, top, bottom, .{ margin_top, margin_bottom }, space.scale),
+    };
+    _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
     // A width that shrinks to fit is the content's, bounded by the room the
     // insets leave but never narrower than the content's least width (CSS
     // 2.2 section 10.3.7). Only a box the room cut short asks for that.
     if (across.sizing == .fit and declared_width == .fit) {
         const cut = across.sizing.fit.max;
-        if (cut < declared_width.fit.max and exactWidth(scratch, tape) >= cut) {
+        if (cut < declared_width.fit.max and exactSize(scratch, tape, n).w >= cut) {
             const least = try leastWidthOfPart(Error, scratch, tape, room, context, leafSize);
             root.width = .{ .fit = .{ .min = across.sizing.fit.min, .max = @min(declared_width.fit.max, @max(cut, least)) } };
-            _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
+            _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
         }
     }
 
     var placed = scratch.part.nodes.items(.rect)[0];
-    placed.w = exactWidth(scratch, tape);
+    const exact = exactSize(scratch, tape, n);
+    placed.w = exact.w;
+    placed.h = exact.h;
     const outer: geometry.Size = .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
@@ -2216,18 +2241,16 @@ fn placeOut(
         alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), if (turned != null) containerAround(scratch, tape, n, record.position) orelse 0 else 0, false, n)
     else
         placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
-    // A box with a text is laid out again from where it stands between
-    // device pixels, so that the glyphs round as those of a box in flow do.
     // A marker holds one text alone, which starts at its corner.
     const corner: Point = .{ .x = offPixel(x - (margin_left orelse 0), space.scale), .y = offPixel(y - (margin_top orelse 0), space.scale) };
     if (is_marker) {
         if (comptime layout.keepsCorners(@TypeOf(context))) layout.leafCorner(context, @fromBackingInt(n + 1)).* = .fromParts(.{ @floatCast(corner.x * space.scale), @floatCast(corner.y * space.scale) });
-    } else if ((corner.x != 0 or corner.y != 0) and holdsText(scratch.part.nodes.items(.kind))) {
-        var from = room;
+    } else if (@max(@abs(corner.x - from.corner.x), @abs(corner.y - from.corner.y)) * space.scale > wrap.tolerance) {
         from.corner = corner;
         _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
         placed = scratch.part.nodes.items(.rect)[0];
     }
+    scratch.exact.items[scratch.index.items[n]] = .{ .off = .{ .x = offPixel(x, space.scale), .y = offPixel(y, space.scale) }, .width = exact.w, .height = exact.h };
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     if (against == .boxes or against == .grids or (is_top and !scratch.is_cut)) try moveRelative(comptime leaf_callback.isNested(@TypeOf(context)), scratch, tape, n, nodes.items(.end)[n], space);
 }
@@ -2441,6 +2464,37 @@ fn leafExtent(sizing: style.Sizing, space: f32, padding: f32) f32 {
 /// its size and its place by the same sections, with no part to gather and
 /// lay out. Its edges land on device pixels as layout lands them.
 fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, space: layout.Space) void {
+    const exact = leafRect(against, scratch, tape, nodes, n, space);
+    const scale = space.scale;
+    const low_x = @round(exact.x * scale) / scale;
+    const low_y = @round(exact.y * scale) / scale;
+    nodes.items(.rect)[n] = .{ .x = low_x, .y = low_y, .w = @round((exact.x + exact.w) * scale) / scale - low_x, .h = @round((exact.y + exact.h) * scale) / scale - low_y };
+}
+
+/// How far the left and the top edge of element `n` of `tape` were from the
+/// device pixels that the last layout moved them to, or nothing where that is not
+/// known.
+pub fn cornerOffOf(tape: *const Tape, n: u32) Point {
+    const scratch = tape.positionScratch() orelse return .{};
+    if (n >= scratch.index.items.len) return .{};
+    const at = scratch.index.items[n];
+    // What is noted of a vertical tape is in its flow.
+    if (at == none or at >= scratch.exact.items.len or tape.layout_scratch.?.apart.has_modes) return .{};
+    const exact = &scratch.exact.items[at];
+    const position = scratch.records.items[at].position;
+    const nodes = tape.nodes.slice();
+    if (exact.height != 0 or !position.isOutOfFlow() or position == .anchored or !isPlainLeaf(tape, nodes, n)) return exact.off;
+    // `placeLeaf` notes nothing, since few of what it places ask.
+    scratch.around = none;
+    const space = scratch.space;
+    const has_areas = tape.grids.items.len != 0 or hasRareBlock(scratch, tape);
+    const rect = if (has_areas) leafRect(.grids, scratch, tape, nodes, n, space) else leafRect(.boxes, scratch, tape, nodes, n, space);
+    return .{ .x = offPixel(rect.x, space.scale), .y = offPixel(rect.y, space.scale) };
+}
+
+/// Where `placeLeaf` places element `n`, before its edges move to device
+/// pixels.
+inline fn leafRect(comptime against: Against, scratch: *Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, space: layout.Space) Rect {
     const record = scratch.recordOf(n).?;
     const cb = containingBlock(against, scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
@@ -2477,10 +2531,7 @@ fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: s
         .{};
     const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position, false));
     const y = cb.y + placeAlong(cb.h, top, bottom, h, 0, 0, static.y - cb.y, false, false);
-    const scale = space.scale;
-    const low_x = @round(x * scale) / scale;
-    const low_y = @round(y * scale) / scale;
-    rects[n] = .{ .x = low_x, .y = low_y, .w = @round((x + w) * scale) / scale - low_x, .h = @round((y + h) * scale) / scale - low_y };
+    return .{ .x = x, .y = y, .w = w, .h = h };
 }
 
 /// Whether the list item of the marker `n` reads right to left, which its text
@@ -5637,6 +5688,55 @@ test "a static position is under no margin that a limit keeps inside the box bef
         .{ red, .{ .x = 80, .y = 15, .w = 10, .h = 10 } },
         .{ red, .{ .x = 120, .y = 30, .w = 10, .h = 10 } },
     });
+}
+
+/// An absolute box between device pixels with nothing inside, one that holds a box
+/// in flow, and one placed from its right and bottom edges that holds a box out
+/// of flow.
+const BetweenPixels = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *BetweenPixels, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const place: style.Inset = .{ .left = fixed(4.5), .top = fixed(4.25) };
+        const size: style.Box = .{ .position = .absolute, .width = .{ .fixed = 33.5 }, .height = .{ .fixed = 40.25 } };
+        var box = size;
+        box.inset = &place;
+        box.id = .named("bare");
+        declare(ui, box);
+        box.id = .named("holder");
+        {
+            const holder = ui.open(box);
+            defer ui.close(holder);
+            declare(ui, .{ .id = .named("held"), .width = .{ .fixed = 10.5 }, .height = .{ .fixed = 10.5 } });
+        }
+        box = size;
+        box.inset = &.{ .right = fixed(4.75), .bottom = fixed(4.5) };
+        box.id = .named("last");
+        const last = ui.open(box);
+        defer ui.close(last);
+        declare(ui, .{ .id = .named("nested"), .position = .absolute, .inset = &.{ .right = fixed(5.25), .top = fixed(5.5) }, .width = .{ .fixed = 10.5 }, .height = .{ .fixed = 10.5 } });
+    }
+};
+
+test "each edge of a box out of flow goes to the device pixel nearest it, and so do those of what it holds" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(BetweenPixels, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    inline for ([_]struct { []const u8, Rect }{
+        .{ "bare", .{ .x = 5, .y = 4, .w = 33, .h = 41 } },
+        .{ "holder", .{ .x = 5, .y = 4, .w = 33, .h = 41 } },
+        // From 4.5 to 15 across and from 4.25 to 14.75 down.
+        .{ "held", .{ .x = 5, .y = 4, .w = 10, .h = 11 } },
+        // From 61.75 to 95.25 across and from 55.25 to 95.5 down.
+        .{ "last", .{ .x = 62, .y = 55, .w = 33, .h = 41 } },
+        // From 79.5 to 90 across and from 60.75 to 71.25 down.
+        .{ "nested", .{ .x = 80, .y = 61, .w = 10, .h = 10 } },
+    }) |expected| {
+        const name, const rect = expected;
+        try testing.expectEqual(rect, (try driver.find(.{ .id = .named(name) })).rect);
+    }
 }
 
 /// Four texts that insets move by a quarter of a pixel, the first by two

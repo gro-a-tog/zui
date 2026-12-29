@@ -14,8 +14,10 @@ const Atlas = @import("../text/Atlas.zig");
 const Store = @import("../image/Store.zig");
 const css_color = @import("../css/color.zig");
 const Tape = @import("../Tape.zig");
+const layout_position = @import("../layout/position.zig");
 const Wake = @import("../input/Wake.zig");
 const composed_image = @import("composed_image.zig");
+const fit = @import("../image/fit.zig");
 const Rect = geometry.Rect;
 const Record = scene.Record;
 const Background = style.Background;
@@ -142,17 +144,25 @@ fn inset(rect: Rect, by: geometry.Edges) Rect {
 pub const Pictures = struct {
     target: *scene.Scene,
     atlas: *Atlas,
-    /// The group of the element, which says how it draws them.
-    images: ?*const style.Images = null,
+    /// What the element declares, whose group of images says how it draws them.
+    decor: ?*const Tape.Decor = null,
+    /// The tape of `decor` where a layer lies in the boxes of its element, and
+    /// null where it lies in another box.
+    tape: ?*const Tape = null,
 
     fn isNearest(pictures: Pictures) bool {
-        const group = pictures.images orelse return false;
-        return group.rendering.isNearest();
+        const own = pictures.group() orelse return false;
+        return own.rendering.isNearest();
     }
 
     fn turn(pictures: Pictures) Store.Turn {
-        const group = pictures.images orelse return .from_image;
-        return group.turn;
+        const own = pictures.group() orelse return .from_image;
+        return own.turn;
+    }
+
+    fn group(pictures: Pictures) ?*const style.Images {
+        const decor = pictures.decor orelse return null;
+        return decor.effect.images;
     }
 };
 
@@ -216,16 +226,24 @@ fn waitFor(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Ta
 
 /// Appends the records of one layer. A layer of `none` has none.
 pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, boxes: Boxes, layer: Background) Allocator.Error!?Rect {
-    return appendPlaced(gpa, records, pictures, layer, boxes.edge(layer.origin), boxes.clipOf(layer.clip), boxes.radiiOf(layer.clip));
+    return appendPlain(gpa, records, pictures, layer, boxes.edge(layer.origin), boxes.clipOf(layer.clip), boxes.radiiOf(layer.clip));
 }
 
-/// Appends the records of one layer placed and sized in `area`, which
-/// paints inside `painted`, a box whose corners have `radii`.
+/// Appends the records of one layer placed and sized in `area`, a box that is
+/// none of the element's, which paints inside `painted`, a box whose corners have
+/// `radii`.
 pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+    var apart = pictures;
+    apart.tape = null;
+    return appendPlain(gpa, records, apart, layer, area, painted, radii);
+}
+
+/// `appendTiles` for most layers.
+fn appendPlain(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     return appendTiles(false, gpa, records, pictures, layer, layer.position, area, painted, radii);
 }
 
-/// `appendPlaced` for a layer that is rare to `appendTiles`.
+/// `appendTiles` for a layer that is rare to it.
 noinline fn appendRare(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     var inner = layer;
     var spot: style.paint.AnyPosition = .{ .x = .{ .distance = layer.position.x }, .y = .{ .distance = layer.position.y } };
@@ -234,30 +252,42 @@ noinline fn appendRare(gpa: Allocator, records: *std.ArrayList(Record), pictures
         inner.image = placed.image;
         spot = placed.position;
     }
-    return appendTiles(true, gpa, records, pictures, inner, spot, area, painted, radii);
+    // One tile lies by where the box stood before its edges moved to device
+    // pixels.
+    var exact = area;
+    if (pictures.tape) |tape| {
+        const off = layout_position.cornerOffOf(tape, pictures.decor.?.node);
+        if (layer.repeat_x == .no_repeat) exact.x += off.x;
+        if (layer.repeat_y == .no_repeat) exact.y += off.y;
+    }
+    return appendTiles(true, gpa, records, pictures, inner, spot, exact, painted, radii);
 }
 
 /// `appendPlaced` of a layer that lies at `spot`, with `is_rare` for an image
-/// made of others, for a place that a math function gives and for tiles that
-/// `round` fits. A copy of its own for those, since the calls they take would
-/// cost every other layer registers.
+/// made of others, for a place that a math function gives, for tiles that
+/// `round` fits and for one tile alone. A copy of its own for those, since the
+/// calls they take would cost every other layer registers.
 fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, spot: if (is_rare) style.paint.AnyPosition else style.paint.Position, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     if (layer.image == .none) return null;
     if (!(painted.w > 0 and painted.h > 0)) return null;
     const image, const found = if (is_rare) composed_image.find(pictures, layer.image) orelse return null else find(pictures, layer.image);
     if (!is_rare) {
         if (found == .missing and image != .composed) return null;
-        if (found == .missing or layer.repeat_x == .round or layer.repeat_y == .round) return appendRare(gpa, records, pictures, layer, area, painted, radii);
+        if (found == .missing or isRareRepeat(layer.repeat_x) or isRareRepeat(layer.repeat_y)) return appendRare(gpa, records, pictures, layer, area, painted, radii);
     }
     // A gradient that no size is given fills the area it is placed in.
     var tile: geometry.Size = if (!is_rare and found == .gradient and layer.size.isAuto()) .{ .w = area.w, .h = area.h } else tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
     if (is_rare) tile = roundedTile(layer, tile, .{ .w = area.w, .h = area.h });
     if (!(tile.w > 0 and tile.h > 0)) return null;
 
-    const position: geometry.Point = .{
+    var position: geometry.Point = .{
         .x = area.x + spot.x.resolve(area.w - tile.w),
         .y = area.y + spot.y.resolve(area.h - tile.h),
     };
+    if (is_rare) {
+        if (layer.repeat_x == .no_repeat) fit.land(&position.x, &tile.w, pictures.target.scale);
+        if (layer.repeat_y == .no_repeat) fit.land(&position.y, &tile.h, pictures.target.scale);
+    }
     var across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
     var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
     if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, if (is_rare) found.plain() else found, area, painted, position, &tile, &across, &down);
@@ -291,6 +321,13 @@ fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(R
         }
     }
     return drawn;
+}
+
+/// Whether `repeat` is `round` or `no-repeat`, which one bit tells from the
+/// others.
+inline fn isRareRepeat(repeat: style.paint.Repeat) bool {
+    comptime std.safety.assert(@backingInt(style.paint.Repeat.round) & @backingInt(style.paint.Repeat.no_repeat) == 1);
+    return @backingInt(repeat) & 1 != 0;
 }
 
 /// Draws the tiles of a layer larger where fewer show the same or

@@ -10,7 +10,6 @@ const Rect = geometry.Rect;
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const style = @import("../style.zig");
-const fit = @import("../image/fit.zig");
 const image_element = @import("../image/element.zig");
 
 /// Appends the record of the video that element `n` of `tape` draws to
@@ -41,7 +40,7 @@ pub fn paint(
     };
     const width, const height = player.size();
     const size: geometry.Size = .{ .w = @floatFromInt(width), .h = @floatFromInt(height) };
-    const placed, const cut = if (look) |images| image_element.placeAs(images, entry, size, content) else .{ fit.place(entry.fit, entry.position, size, content), content };
+    const placed, const cut = image_element.placeIn(look, entry, size, content, target.scale);
     const shown = scene.intersect(placed, cut);
     if (!(shown.w > 0 and shown.h > 0)) return null;
 

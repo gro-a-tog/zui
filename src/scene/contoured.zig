@@ -725,7 +725,7 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     var look = element.look;
     look.radius = .{};
     if (edge.shaped == null) look.border_widths = edge.widths;
-    const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .images = effect.images };
+    const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .decor = &element.decor, .tape = tape };
     const bleed = element.bleedOf(target.scale);
     var boxes = layers.Boxes.of(element.rect, .{}, scene.borderWidthsOf(element.look.border_widths, effect.border_styles), element.insets).shrunk(bleed);
     const backgrounds: []const style.Background = if (is_collapsed) &.{} else effect.backgrounds;
