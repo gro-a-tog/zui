@@ -2706,6 +2706,20 @@ fn hintSize(declared: *Style) void {
     declared.height = Style.agent.height;
 }
 
+/// Lets the picture of an element show past its box where one of the rules
+/// `applicable` gives `computed` its `overflow: visible`. A picture that no
+/// rule gives an `overflow` has `clip` (css-overflow-3 §overflow-properties),
+/// which paint cuts it by.
+fn openPicture(styles: *Styles, gpa: Allocator, up: *const Parent, applicable: []const u32, computed: *Style) Allocator.Error!void {
+    if (!styles.rules.sets.contains(.overflow_x) or computed.overflow_x != .visible or computed.overflow_y != .visible) return;
+    if (winnerBelow(&styles.rules, applicable, .overflow_x, .highest, null, up) == null) return;
+    var group = computed.rare(.layers).*;
+    var look: style.Images = if (group.images) |declared| declared.* else .{};
+    look.is_open = true;
+    group.images = try styles.rules.internImages(gpa, look);
+    try computed.setRare(up.arena, .layers, group);
+}
+
 /// Readies `computed`, the style of a picture's element, for layout to size it
 /// (CSS 2.2 §10.3.2): a side the sheet left unset is the body's, and one that is
 /// `contained` has neither a size nor a ratio of the picture's own, which
@@ -2903,6 +2917,7 @@ fn shareOrCascade(
     if (up.failure) |err| return err;
     if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
         try sizePicture(&up, &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
+        try styles.openPicture(gpa, &up, applicable, &slot.styled.computed);
     };
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
@@ -3782,7 +3797,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
-        if (picture) |shown| try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
+        if (picture) |shown| {
+            try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
+            try styles.openPicture(gpa, &up, applicable, &styled.computed);
+        }
         current_color = currentOf(&styles.rules, &styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.

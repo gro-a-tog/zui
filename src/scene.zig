@@ -4521,14 +4521,14 @@ noinline fn paintContoured(
     });
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     if (decor.image == null) return paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
-    const content = try contoured.openContent(scene, gpa, segment, index, &element);
     // The run cuts the picture, whose own cut by the radius would be another.
+    const content: ?u32 = if (image_element.isOpen(decor.effect.images)) null else try contoured.openContent(scene, gpa, segment, index, &element);
     const radius = &nodes.items(.paint)[n].radius;
     const kept = radius.*;
     radius.* = .{};
     defer radius.* = kept;
     const drawn = try paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
-    contoured.closeRun(scene, segment, content);
+    if (content) |opened| contoured.closeRun(scene, segment, opened);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return drawn;
 }
