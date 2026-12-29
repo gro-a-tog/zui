@@ -28,6 +28,9 @@ pub const Display = struct {
     /// Whether it is positioned in flow, `relative` or `sticky`, or an inline
     /// box whose filter makes it a containing block as such a position does.
     is_offset: bool = false,
+    /// Whether it has a name for others to stand against (css-anchor-position-1
+    /// §2.1).
+    is_anchor: bool = false,
     /// Whether it is a part of a table, which CSS makes a table around where
     /// none holds it: an inline table in an inline box (CSS 2.2 §17.2.1).
     is_part: bool = false,
@@ -83,7 +86,7 @@ pub const Display = struct {
     }
 
     fn eql(a: Display, b: Display) bool {
-        return a.outer == b.outer and a.inner == b.inner and a.is_out_of_flow == b.is_out_of_flow and a.is_floating == b.is_floating and a.is_part == b.is_part;
+        return a.outer == b.outer and a.inner == b.inner and a.is_out_of_flow == b.is_out_of_flow and a.is_floating == b.is_floating and a.is_anchor == b.is_anchor and a.is_part == b.is_part;
     }
 };
 
@@ -142,6 +145,9 @@ pub const Plan = struct {
     /// Whether one of them is on a line, which makes a paragraph of an
     /// element that holds nothing else.
     has_inline_part: []bool,
+    /// Whether its `::before` or its `::after` is on a line, beside the text it
+    /// holds.
+    joins_text: []bool,
     /// Whether its `::before` is the block.
     starts_with_block: []bool,
     /// Whether its `text-indent` indents each line after a forced break too,
@@ -251,6 +257,8 @@ pub const Plan = struct {
         @memset(has_block_part, false);
         const has_inline_part = try arena.alloc(bool, n);
         @memset(has_inline_part, false);
+        const joins_text = try arena.alloc(bool, n);
+        @memset(joins_text, false);
         const starts_with_block = try arena.alloc(bool, n);
         @memset(starts_with_block, false);
         const indents_each_line = try arena.alloc(bool, n);
@@ -297,7 +305,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .pictures = try page.pictures.clone(arena), .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .moves_line = moves_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .pictures = try page.pictures.clone(arena), .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .joins_text = joins_text, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .moves_line = moves_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -317,6 +325,7 @@ pub const Plan = struct {
             // element of `display: contents`, stays whole once it is positioned.
             if (now.outer == .contents and plan.is_inline_box[i] and plan.isBroken(@intCast(i)) and (position == .relative or position == .sticky or isFiltered(&computed)) and plan.hasPlainBlocks(@intCast(i)))
                 now = .{ .outer = .inline_box, .is_offset = true };
+            now.is_anchor = isAnchor(&core.views.items(.tape)[0], tape_node);
             const kind: Ruby = .of(computed.display);
             if (kind != plan.rubies[i]) is_changed = true;
             plan.rubies[i] = kind;
@@ -395,6 +404,11 @@ pub const Plan = struct {
             if (parts.has_block != plan.has_block_part[i] or parts.has_inline != plan.has_inline_part[i]) is_changed = true;
             plan.has_block_part[i] = parts.has_block;
             plan.has_inline_part[i] = parts.has_inline;
+            // What stands for a broken box has no generated content of its own.
+            if (!plan.isBroken(@intCast(i))) {
+                if (parts.joins_text != plan.joins_text[i]) is_changed = true;
+                plan.joins_text[i] = parts.joins_text;
+            }
             if (parts.starts_with_block != plan.starts_with_block[i]) is_changed = true;
             plan.starts_with_block[i] = parts.starts_with_block;
         }
@@ -667,19 +681,20 @@ pub const Plan = struct {
         return (display.outer == .inline_box or display.outer == .contents) and plan.hasBlockInside(node) and !plan.isUnbroken(node);
     }
 
-    /// Whether `node` is a positioned inline box whose blocks the library
-    /// breaks the lines of its paragraph around, since the box stays the one
-    /// containing block of what is out of flow in it (CSS 2.2 §10.1).
+    /// Whether `node` is an inline box whose blocks the library breaks the
+    /// lines of its paragraph around: one that others stand against, which stays
+    /// one box for them, or one with a generated block, which no part of it
+    /// could hold.
     fn isUnbroken(plan: *const Plan, node: Document.Index) bool {
         const display = plan.displays[node];
-        return display.is_offset and display.outer == .inline_box and plan.hasPlainBlocks(node);
+        const is_whole = display.is_offset or display.is_anchor or plan.has_block_part[node];
+        return is_whole and display.outer == .inline_box and plan.hasPlainBlocks(node);
     }
 
     /// Whether every block in the inline boxes from `node` in is a block
     /// container or a table, which clears no float and holds nothing that spans
     /// the columns around it.
     fn hasPlainBlocks(plan: *const Plan, node: Document.Index) bool {
-        if (plan.has_block_part[node]) return false;
         var children = plan.page.document.children(node);
         while (children.next()) |child| {
             if (plan.page.document.kind(child) != .element) continue;
@@ -764,6 +779,7 @@ pub const Plan = struct {
 const Parts = struct {
     has_block: bool = false,
     has_inline: bool = false,
+    joins_text: bool = false,
     starts_with_block: bool = false,
     /// Whether it has an outside marker.
     has_marker: bool = false,
@@ -790,7 +806,10 @@ fn partsOf(arena: Allocator, core: anytype, tape_node: u32) Allocator.Error!Part
                 parts.has_block = true;
                 if (kind == @backingInt(Tape.Generated.before)) parts.starts_with_block = true;
             },
-            .inline_box, .atomic => parts.has_inline = true,
+            .inline_box, .atomic => {
+                parts.has_inline = true;
+                if (kind != @backingInt(Tape.Generated.marker)) parts.joins_text = true;
+            },
             .none, .contents => {},
         }
     }
@@ -853,6 +872,13 @@ fn isAligned(core: anytype, tape_node: u32) bool {
     const styles = core.styles orelse return false;
     const aligns = styles.views.items[0].aligns.items;
     return tape_node < aligns.len and aligns[tape_node] != .start;
+}
+
+/// Whether a sheet gives the element at `tape_node` an `anchor-name`.
+fn isAnchor(tape: *const Tape, tape_node: u32) bool {
+    const anchors = tape.anchors() orelse return false;
+    const entry = anchors.find(tape_node) orelse return false;
+    return entry.properties.anchor_name.len != 0;
 }
 
 /// Whether `node` is one of the elements of HTML that `display: contents`
@@ -1377,7 +1403,9 @@ const Walk = struct {
             },
             .neutral => {},
         };
-        if (has_inline and !has_block) {
+        // A generated box on a line joins the text beside it only in one
+        // paragraph with the blocks.
+        if (has_inline and (!has_block or (walk.plan.joins_text[node] and walk.plan.hasPlainBlocks(node)))) {
             const opened = walk.openParagraph(node);
             defer walk.ui.closeParagraph(opened);
             walk.inlineItems(node + 1, walk.document.end(node));
@@ -1510,7 +1538,7 @@ const Walk = struct {
         const has_inline = for (steps) |step| switch (step) {
             .item => |node| if (walk.classOf(node) == .inline_level or (is_first and walk.isMovedWithLine(node))) break true,
             .parts => break true,
-            .enter, .leave => |node| if (walk.plan.has_edges[node]) break true,
+            .enter, .leave => |node| if (walk.plan.has_edges[node] or walk.plan.joins_text[node]) break true,
             .block => unreachable,
         } else false;
         if (!has_inline) {
@@ -1751,22 +1779,29 @@ const Walk = struct {
         defer walk.ui.close(opened);
         var child = start;
         while (child < end) : (child = walk.document.end(child)) {
-            if (walk.isPart(child)) walk.block(child);
+            if (walk.isPart(child) or walk.isBoxless(child)) walk.block(child);
         }
     }
 
     /// Where the parts of a table end that start with `start` and have only
-    /// white space between them, at `stop` at the latest.
+    /// white space and elements without a box between them, at `stop` at the
+    /// latest.
     fn partsEnd(walk: *const Walk, start: Document.Index, stop: Document.Index) Document.Index {
         const document = walk.document;
         var end = start;
         var child = start;
         while (child < stop) : (child = document.end(child)) {
             if (document.kind(child) == .text and isSpace(document.text(child))) continue;
+            if (walk.isBoxless(child)) continue;
             if (!walk.isPart(child)) break;
             end = document.end(child);
         }
         return end;
+    }
+
+    /// Whether `node` is an element whose `display` is `none`.
+    fn isBoxless(walk: *const Walk, node: Document.Index) bool {
+        return walk.document.kind(node) == .element and walk.plan.displays[node].outer == .none;
     }
 
     fn isPart(walk: *const Walk, node: Document.Index) bool {

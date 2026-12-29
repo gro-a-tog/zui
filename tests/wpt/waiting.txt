@@ -68,7 +68,6 @@ css/css-lists/li-value-reversed-007b.html
 
 # Contradict css-tables-3 §3.3.2 and §3.8.2: they want no `border-spacing` for a column that no cell reaches and whose width is a percentage or zero, though a `col` defines it and the spacing of a table is one more than its columns.
 css/css-tables/col-definite-size-001.html
-css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
 
 # Wait for the 13 pixels that browsers give `medium` under a lone `font-family: monospace`, which the loader of the tests does not set. Their reference draws its rows at `font-size: 2em`, and from 16 pixels the last row is wider than the window and wraps, where the tests have `white-space: nowrap`.
@@ -105,9 +104,6 @@ css/css-multicol/with-custom-layout-on-same-element.https.html
 # Contradicts Unicode: the test wants `İ` in lowercase as `i` alone, where SpecialCasing.txt keeps the dot above it (U+0307), as text-transform-lowercase-102 asserts. No browser passes.
 css/css-text/text-transform/text-transform-upperlower-006.html
 
-# Waits for an inline block to round its edges from where its line puts it on the page, as a float does: one that stands at 11.2 pixels and is 136.4 wide ends at 147 where the float ends at 148. It passed while zui read no `border: thin solid`, which both pages draw. (PPP)
-css/CSS2/floats-clear/floats-141.xht
-
 # Waits for a picture under `filter()` to be scaled so that its edge and the edge of its shadow add up to opaque. zui scales the picture smoothly and draws its shadow after, so four columns where the two edges meet stay half transparent, as in WebKitGTK. The test passed while zui did not read `filter()` as an image and dropped the mask. (FPP)
 css/filter-effects/filter-function/filter-function-008.html
 
@@ -123,3 +119,7 @@ css/css-fonts/standard-font-family-20.html
 
 # Contradicts css-lists-3 §3.4 as every browser reads it: its list holds an item with nothing inside, whose outside marker makes a line, and its reference has no line for it. WebKitGTK, Chrome and Firefox all fail it.
 css/css-display/run-in/run-in-listitem-between-001.xht
+
+# Contradict css/CSS2/floats/floats-wrap-bfc-with-margin-001.html and -002.tentative.html, which at least two of WebKitGTK, Chrome and Firefox pass: there a negative margin gives a box that starts a block formatting context no room beside a float, and one whose margin makes it wider than that room goes below the float. These two want the box beside the float, reaching out of its container by the margin. CSS 2.2 §9.5 leaves open when a box goes below a float. WebKitGTK, Chrome and Firefox fail both on wpt.fyi.
+css/CSS2/floats/floats-wrap-bfc-with-margin-006.tentative.html
+css/CSS2/floats/floats-wrap-bfc-with-margin-007.tentative.html

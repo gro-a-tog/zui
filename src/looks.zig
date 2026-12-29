@@ -348,11 +348,16 @@ noinline fn tintLines(core: *const Core, tape: *const Tape, segment: *scene.Segm
     const end = tape.nodes.items(.end)[node];
     var changed = false;
     for (text_decoration.drawnOf(tape)) |*drawn| {
-        const element = tape.decors.items[drawn.decor].node;
+        // `recolorText` recolors those of a first line and a first letter.
+        const decor = switch (drawn.by) {
+            .decor => |decor| decor,
+            .first_line, .first_letter => continue,
+        };
+        const element = tape.decors.items[decor].node;
         if (element < node or element >= end) continue;
         const source = colorSource(tape, element);
         if (source > node) continue;
-        const color = lookColorFrom(core, tape, element, source, looked, state) orelse text_decoration.restColor(tape, drawn.decor, drawn.text);
+        const color = lookColorFrom(core, tape, element, source, looked, state) orelse text_decoration.restColor(tape, decor, drawn.text);
         changed = drawn.recolor(segment.records.items, color, alphaOf(tape, drawn.text)) or changed;
     }
     return changed;
@@ -492,7 +497,7 @@ fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
 /// and changes nothing, where paint left no note of where the records are:
 /// a tape with planes, a mounted view, an element with a decor of its own,
 /// one that draws and has no look whose target holds its record, or a first
-/// line or first letter with a box.
+/// line or first letter with a box or lines.
 pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[index];
@@ -504,7 +509,7 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
     const kinds = nodes.items(.kind);
     const end = nodes.items(.end)[node];
     if (tape.paragraphScratch()) |paragraphs| for (paragraphs.firsts.items) |firsts| {
-        if (firsts.node >= node and firsts.node < end and firsts.hasBox()) return false;
+        if (firsts.node >= node and firsts.node < end and (firsts.hasBox() or firsts.hasLines())) return false;
     };
     for (node + 1..end) |at| switch (kinds[at]) {
         .slot => return false,

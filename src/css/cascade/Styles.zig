@@ -1377,6 +1377,10 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
 /// Names for the sweep under way what the elements of `tape` have.
 fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
     for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
+    if (tape.paragraphScratch()) |paragraphs| for (paragraphs.firsts.items) |*firsts| {
+        if (firsts.line) |*line| rules.moving.name(rules, &.{ .backgrounds = line.backgrounds });
+        if (firsts.letter) |*letter| rules.moving.name(rules, &.{ .backgrounds = letter.backgrounds });
+    };
     for (tape.grids.items) |*record| {
         if (record.template) |template| rules.templates.name(template);
     }
@@ -1865,7 +1869,7 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
 /// container.
 pub fn keepOpen(styles: *const Styles, core: *const Core, element: tree.Element, entries: *std.ArrayList(u32)) bool {
     if (styles.rules.typographic_reach == 0) return false;
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder = .{ .styles = styles, .core = core, .element = element, .is_pseudo = true };
     var kept: usize = 0;
     for (entries.items) |entry| {
         const gate = styles.rules.gateOf(entry);
@@ -1915,13 +1919,17 @@ const Finder = struct {
     styles: *const Styles,
     core: *const Core,
     element: tree.Element,
+    /// Whether the query is one for a pseudo-element of `element`, which then
+    /// is the nearest of its ancestors.
+    is_pseudo: bool = false,
     has_asked: bool = false,
 
     pub fn find(finder: *Finder, wanted: query.Node.Container) ?query.evaluate.Found {
         finder.has_asked = true;
         const views = finder.styles.views.items;
         var ancestors: tree.Ancestors = .init(finder.core, finder.element);
-        while (ancestors.next()) |up| {
+        var next = if (finder.is_pseudo) finder.element else ancestors.next();
+        while (next) |up| : (next = ancestors.next()) {
             if (wanted.isStyleOnly()) return .{ .element = pack(up) };
             if (up.view >= views.len) continue;
             const list = views[up.view].containers.items;
@@ -2597,7 +2605,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (own.color != null) sources[node] = node;
         }
         if (row == Core.root and node == 0) zooming.keepRootFont(styles, core, element, groups[node]);
-        if (styles_firsts and kinds[node] == .box) try followFirsts(styles, core, tape, view, element, groups, own_customs);
+        if (styles_firsts and kinds[node] == .box) {
+            try followFirsts(styles, core, tape, view, element, groups, own_customs);
+            try firsts_cascade.readyPaint(core, row, node);
+        }
         if (kinds[node] == .slot) {
             const child = payloads[node];
             const is_handed = switch (inherit.handDown(core, child, groups[node])) {
@@ -2734,6 +2745,20 @@ fn pictureOf(saved: *const Saved) ?*const Tape.Image {
 fn hintSize(declared: *Style) void {
     declared.width = Style.agent.width;
     declared.height = Style.agent.height;
+}
+
+/// Lets the picture of an element show past its box where one of the rules
+/// `applicable` gives `computed` its `overflow: visible`. A picture that no
+/// rule gives an `overflow` has `clip` (css-overflow-3 §overflow-properties),
+/// which paint cuts it by.
+fn openPicture(styles: *Styles, gpa: Allocator, up: *const Parent, applicable: []const u32, computed: *Style) Allocator.Error!void {
+    if (!styles.rules.sets.contains(.overflow_x) or computed.overflow_x != .visible or computed.overflow_y != .visible) return;
+    if (winnerBelow(&styles.rules, applicable, .overflow_x, .highest, null, up) == null) return;
+    var group = computed.rare(.layers).*;
+    var look: style.Images = if (group.images) |declared| declared.* else .{};
+    look.is_open = true;
+    group.images = try styles.rules.internImages(gpa, look);
+    try computed.setRare(up.arena, .layers, group);
 }
 
 /// Readies `computed`, the style of a picture's element, for layout to size it
@@ -2933,6 +2958,7 @@ fn shareOrCascade(
     if (up.failure) |err| return err;
     if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
         try sizePicture(&up, &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
+        try styles.openPicture(gpa, &up, applicable, &slot.styled.computed);
     };
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
@@ -3017,7 +3043,7 @@ fn styleGenerated(
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (index.generated.holds_pictures) styles.shown_pictures = .none;
     if (which == .marker) {
-        made = try styles.styleMarker(core, element, parent, slot, customs, &owner);
+        made = try styles.styleMarker(core, element, parent, slot, customs, &owner, up.around.spacing);
     } else {
         made.content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner);
         if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
@@ -3060,13 +3086,14 @@ noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, de
 
 /// What the sheet gives the marker `element` of its list item `parent`,
 /// whose style `slot` holds: the `content` of its rules, or where that is
-/// `normal`, what `list-style-type` gives (css-lists-3 §3.3). An element
-/// that is no list item, or whose type is `none`, has no marker. Out of
-/// line, as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
+/// `normal`, what `list-style-type` gives (css-lists-3 §3.3). It inherits
+/// `spacing`. An element that is no list item, or whose type is `none`, has no
+/// marker. Out of line, as few sheets make a list item.
+noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject, spacing: style.text_spacing.Id) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
-    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse));
+    const indents = !core.groups.spacingOf(spacing).text_indent.isZero();
+    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse), indents);
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, null, owner) orelse .normal;
     if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
     const item: tree.Element = .{ .view = element.view, .node = parent };
@@ -3812,7 +3839,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
-        if (picture) |shown| try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
+        if (picture) |shown| {
+            try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
+            try styles.openPicture(gpa, &up, applicable, &styled.computed);
+        }
         current_color = currentOf(&styles.rules, &styled.computed, &up);
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
@@ -4280,7 +4310,7 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
             break :kept kept;
         };
     }
-    if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
+    if ((group.text_transform != null or declared != null) and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
 }
 

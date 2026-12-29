@@ -658,8 +658,13 @@ pub const Item = struct {
         };
     }
 
-    /// Whether its content gives it its size along `axis`, so that padding
-    /// it takes once its area is known makes it larger: a size of content,
+    /// Takes the sizes, the limits and the padding of `sized`, which are of
+    /// border boxes, and keeps its place.
+    pub fn takeSizes(item: *Item, sized: *const Item) void {
+        inline for (.{ "width", "height", "min_width", "min_height", "max_width", "max_height", "padding" }) |name| @field(item, name) = @field(sized, name);
+    }
+
+    /// Whether its content gives it its size along `axis`: a size of content,
     /// or `auto` where it does not stretch.
     pub fn isContentSized(item: *const Item, axis: Axis, template: *const Template) bool {
         return switch (item.size(axis)) {
@@ -1865,6 +1870,8 @@ pub const Layout = struct {
     /// algorithm does with them, dense or not. Returns the track counts of
     /// the implicit grid.
     fn placeInOrder(layout: *Layout, flow: Flow, most: [2]i32) [2]u32 {
+        // A grid of no items has its explicit tracks alone (§grid-model).
+        if (layout.order.items.len == 0) return .{ @intCast(most[0]), @intCast(most[1]) };
         const major: Axis = if (flow == .row) .vertical else .horizontal;
         const minor = major.other();
         // Step 3: the explicit tracks across the flow, and at least one.
@@ -2537,7 +2544,8 @@ pub const Layout = struct {
                     if (item.may_share_columns) try layout.noteSharer(gpa, .horizontal, layout.ownerTemplate(template, items, placed), item, placed, number, context);
                 },
                 .vertical => {
-                    const height = try context.height(number, placed.size[0]);
+                    const height = (if (items[number - layout.base].has_ratio) try layout.stretchedHeight(whole, template, items, number, context) else null) orelse
+                        try context.height(number, placed.size[0]);
                     placed.content[1] = .{ height, height };
                     if (comptime std.meta.hasMethod(@TypeOf(context), "leastHeight")) if (context.leastHeight(number)) |least| {
                         placed.content[1][0] = @min(least, height);
@@ -2548,6 +2556,23 @@ pub const Layout = struct {
                 },
             }
         }
+    }
+
+    /// The height that its aspect ratio gives item `number` where its own is a
+    /// share of rows not known yet: it counts as `auto`, with which `normal`
+    /// stretches the item across (§algo-content, css-sizing-3 §5.2.1). Null
+    /// for any other item, and for a context that makes no height of a width.
+    noinline fn stretchedHeight(layout: *const Layout, whole: *const Layout, template: *const Template, items: []const Item, number: usize, context: anytype) !?f32 {
+        if (comptime !std.meta.hasMethod(@TypeOf(context), "ratioHeight")) return null;
+        const index = number - layout.base;
+        var item = items[index];
+        var placed = layout.view[index];
+        if (!item.height.isShare() or item.is_replaced or (layout.fixedArea(&placed) orelse whole.fixedArea(&placed)) != null) return null;
+        item.height = .auto;
+        const width = placed.size[0];
+        // The grid around a subgrid may size the columns, and the area is of those.
+        layout.alignItem(.horizontal, layout.ownerTemplate(template, items, &placed), &item, &placed, 0, placed.area[0]);
+        return if (placed.size[0] == width) null else try context.ratioHeight(number, placed.size[0]);
     }
 
     /// Notes that item `number`, in the grid of `template`, aligns by a
@@ -2892,10 +2917,10 @@ pub const Layout = struct {
         return if (sharer.baseline.is_high) free - shim else shim;
     }
 
-    /// Which baseline `item` of the grid of `template` shares down its row: 0
-    /// for its first, 1 for its last, or null when it shares none.
+    /// Which baseline `item` of the grid of `template` gives the row it is
+    /// aligned in: 0 for its first, 1 for its last, or null when it gives none.
+    /// An auto margin moves the item and leaves that baseline, as in a flex line.
     fn sharedSide(item: *const Item, template: *const Template) ?u1 {
-        if (item.margin.top == .auto or item.margin.bottom == .auto) return null;
         return switch (item.alignment(.vertical, template)) {
             .baseline => 0,
             .last_baseline => 1,
@@ -3687,6 +3712,20 @@ pub const Layout = struct {
         if (layout.isTurned(axis)) layout.placeItem(true, axis, template, items, item, placed) else layout.placeItem(false, axis, template, items, item, placed);
     }
 
+    /// Sizes and places item `index` along `axis` again in the area that it
+    /// has, now that its content with its padding is `grown` larger. Along the
+    /// axis that lanes stack their items on it stays where they put it.
+    pub noinline fn placeGrown(layout: *const Layout, axis: Axis, template: *const Template, items: []const Item, index: usize, grown: f32) void {
+        const placed = &layout.view[index];
+        if (layout.stack.axis == axis) {
+            if (items[index].isContentSized(axis, template)) placed.size[@backingInt(axis)] += grown;
+            return;
+        }
+        for (&placed.content[@backingInt(axis)]) |*size| size.* += grown;
+        placed.automatic[@backingInt(axis)] = @max(layout.automaticMinimum(axis, &items[index], placed, null), items[index].padding[@backingInt(axis)]);
+        layout.placeInTracks(axis, template, items, &items[index], placed);
+    }
+
     /// Sizes and places one item along `axis` in an area that starts at
     /// `start` and is `area` long.
     fn alignItem(layout: *const Layout, axis: Axis, template: *const Template, item: *const Item, placed: *Placed, start: f32, area: f32) void {
@@ -4399,6 +4438,22 @@ test "§auto-tracks: the specification's grid of one explicit cell and three imp
     try expectRect(&layout, 1, .{ .x = 20, .y = 0, .w = 40, .h = 20 });
     try expectRect(&layout, 2, .{ .x = 0, .y = 20, .w = 20, .h = 40 });
     try expectRect(&layout, 3, .{ .x = 20, .y = 20, .w = 40, .h = 40 });
+}
+
+test "§grid-model: a grid of no items has its explicit tracks and no implicit one" {
+    const templates = [_]Template{
+        .{ .auto_columns = &.{.fixed(40)}, .auto_rows = &.{.fixed(40)} },
+        .{ .columns = trackList(&.{.fixed(20)}), .auto_columns = &.{.fixed(40)}, .auto_rows = &.{.fixed(40)} },
+    };
+    for (templates, [_]f32{ 0, 20 }) |template, width| {
+        var layout: Layout = .empty;
+        defer layout.deinit(testing.allocator);
+        const size = try layout.layOut(testing.allocator, &template, &.{}, fitting, Boxes{ .contents = &no_content });
+        try testing.expectEqual(width, size.w);
+        try testing.expectEqual(0, size.h);
+        try testing.expectEqual(template.columns.len, layout.trackCount(.horizontal));
+        try testing.expectEqual(0, layout.trackCount(.vertical));
+    }
 }
 
 test "§auto-placement-algo: an item past the explicit columns adds columns" {

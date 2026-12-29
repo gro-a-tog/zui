@@ -8,6 +8,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const text = @import("../../text.zig");
 const inline_layout = @import("../../layout/inline.zig");
+const examples = @import("examples.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const Ui = @import("../../Ui.zig");
@@ -138,6 +139,27 @@ test "a first letter inherits what its paragraph computed, which is its parent (
     try testing.expectEqual(geometry.Edges.all(7), letter.padding);
 }
 
+test "the space after a floated first letter goes from the start of its line where the paragraph collapses it (css-text-3 §4.1.2)" {
+    const root: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"p"}) }, .text = "A bc", .is_paragraph = true };
+    const sheet = ".p { display: block; font-size: 10px } .p::first-letter { float: left; margin-right: 3px } ";
+    const Case = struct { sheet: []const u8, starts: [3]f32 };
+    for ([_]Case{
+        .{ .sheet = sheet, .starts = .{ 0, 8, 13 } },
+        .{ .sheet = sheet ++ ".p { white-space: normal }", .starts = .{ 0, 8, 13 } },
+        .{ .sheet = sheet ++ ".p { white-space: pre-wrap }", .starts = .{ 0, 13, 18 } },
+    }) |case| {
+        var window = try examples.open(&root, case.sheet);
+        defer window.deinit();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var starts: std.ArrayList(f32) = .empty;
+        defer starts.deinit(testing.allocator);
+        for (records) |record| if (record.kind == .glyph) try starts.append(testing.allocator, record.rect.x);
+        std.mem.sort(f32, starts.items, {}, std.sort.asc(f32));
+        try testing.expectEqualSlices(f32, &case.starts, starts.items);
+    }
+}
+
 test "a block that starts with a paragraph hands its first line to that paragraph, and one that does not hands it to none" {
     var window = try open(
         \\.outer { display: block }
@@ -226,6 +248,83 @@ test "the first line of a block is inside its paragraph, whose own values it goe
     try testing.expect(letter.has_digraph);
 }
 
+test "a first line and a first letter take the pictures and the lines their rules give (css-pseudo-4 §2.1.2, §2.2.3)" {
+    var window = try open(
+        \\.lead::first-line { background-image: linear-gradient(#ff0000, #0000ff); text-decoration: underline }
+        \\.lead::first-letter { background: linear-gradient(#ff0000, #0000ff), linear-gradient(#00ff00, #0000ff); text-decoration: line-through #00ff00 }
+    );
+    defer window.deinit();
+    const firsts = firstsOf(&window);
+    const line = firsts[0].line.?;
+    try testing.expectEqual(1, line.backgrounds.len);
+    try testing.expect(line.hasBackground());
+    try testing.expect(line.decoration.?.line.underline);
+    const letter = firsts[0].letter.?;
+    try testing.expectEqual(2, letter.backgrounds.len);
+    try testing.expect(letter.hasBox());
+    try testing.expect(letter.decoration.?.line.line_through);
+    try testing.expectEqual(Color.rgb(0x00ff00), letter.decoration.?.color.?);
+}
+
+/// How many records of `kind` the last frame drew.
+fn countRecords(window: *TestWindow, kind: @import("../../scene.zig").Record.Kind) !usize {
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| count += @intFromBool(record.kind == kind);
+    return count;
+}
+
+test "a hover that puts a gradient behind a first letter makes it a box, which goes with the hover" {
+    var window = try open(".lead:hover::first-letter { background: linear-gradient(#ff0000, #0000ff) }");
+    defer window.deinit();
+    const rect = window.core.views.items(.tape)[Core.root].nodes.items(.rect)[paragraphNodes(&window)[0]];
+    for (0..2) |_| {
+        try testing.expectEqual(0, try countRecords(&window, .gradient));
+        try window.dispatch(.{ .pointer_move = .{ .x = rect.x + 4, .y = rect.y + rect.h / 2 } });
+        try window.frame();
+        try testing.expectEqual(1, try countRecords(&window, .gradient));
+        try window.dispatch(.pointer_leave);
+        try window.frame();
+    }
+}
+
+test "a faded paragraph fades as one picture where its first letter or its first line draws a box or lines (css-color-4 §3.3)" {
+    inline for (.{
+        .{ "::first-letter { color: #ff0000 }", 0 },
+        .{ "::first-letter { background: #ff0000 }", 2 },
+        .{ "::first-letter { text-decoration: underline }", 2 },
+        .{ "::first-line { background: linear-gradient(#ff0000, #0000ff) }", 2 },
+        .{ "::first-line { text-decoration: underline }", 2 },
+    }) |case| {
+        var window = try open(".lead { opacity: 0.5 } .lead" ++ case[0]);
+        defer window.deinit();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var marks: usize = 0;
+        for (records) |record| marks += @intFromBool(record.groupOf() != null);
+        try testing.expectEqual(case[1], marks);
+    }
+}
+
+test "vertical-align moves a first letter that has no background and no border (css-pseudo-4 §2.2.3)" {
+    // How far below the letter's glyph the one after it is.
+    var drops: [2]f32 = undefined;
+    for (&drops, [_][]const u8{ "color: #ff0000", "color: #ff0000; vertical-align: super" }) |*drop, declared| {
+        var buffer: [128]u8 = undefined;
+        var window = try open(try std.mem.print(&buffer, ".lead::first-letter {{ {s} }}", .{declared}));
+        defer window.deinit();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        const letter, const next = for (records, 0..) |record, i| {
+            if (record.kind == .glyph and std.meta.eql(record.color, Color.rgb(0xff0000))) break .{ record, records[i + 1] };
+        } else return error.TestUnexpectedResult;
+        try testing.expectEqual(.glyph, next.kind);
+        drop.* = next.rect.y - letter.rect.y;
+    }
+    try testing.expect(drops[1] > drops[0]);
+}
+
 test "a hover on a block's first line restyles it with no body, and a sheet without the pseudo-elements leaves none" {
     var window = try open(
         \\.lead::first-line { color: #ff0000 }
@@ -276,4 +375,17 @@ test "the rules of a first line behind @media and @container apply while their c
     try window.frame();
     try testing.expectEqual(0, firstsOf(&window).len);
     try testing.expectEqual(renders, window.core.views.items(.renders)[Core.root]);
+}
+
+test "the nearest container of a first letter is the element that has it (css-conditional-5 §5)" {
+    var window = try open(
+        \\.outer { container-type: inline-size; width: 300px } .outer > * { container-type: inline-size; width: 100px }
+        \\@container (width < 200px) { .outer > *::first-letter { color: #0000ff } .outer > * { color: #ff0000 } }
+        \\@container (width > 200px) { .outer > *::first-line { color: #00ff00 } }
+    );
+    defer window.deinit();
+    const firsts = firstsOf(&window);
+    try testing.expectEqual(1, firsts.len);
+    try testing.expectEqual(null, firsts[0].line);
+    try testing.expectEqual(Color.rgb(0x0000ff), firsts[0].letter.?.look.color.?);
 }

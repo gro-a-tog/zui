@@ -256,6 +256,15 @@ pub const FirstLine = struct {
     /// Painted behind the content of the line, as tall as the paragraph's
     /// font, as WebKit paints the root inline box of a first line.
     background: geometry.Color = .transparent,
+    /// Over that color, the top one first. The sheet keeps them.
+    backgrounds: []const style.Background = &.{},
+    /// The lines it draws across its text, or null for none.
+    decoration: ?style.TextDecoration = null,
+
+    /// Whether it paints anything behind its line.
+    pub fn hasBackground(line: *const FirstLine) bool {
+        return line.background.a != 0 or line.backgrounds.len != 0;
+    }
 };
 
 /// What a sheet gives the first letter of a paragraph with
@@ -266,6 +275,10 @@ pub const FirstLine = struct {
 pub const FirstLetter = struct {
     look: FirstLook = .{},
     background: geometry.Color = .transparent,
+    /// Over that color, the top one first. The sheet keeps them.
+    backgrounds: []const style.Background = &.{},
+    /// The lines it draws across the letter, or null for none.
+    decoration: ?style.TextDecoration = null,
     border_color: geometry.Color = .transparent,
     border_widths: geometry.Edges = .{},
     radius: geometry.Corners = .{},
@@ -284,7 +297,7 @@ pub const FirstLetter = struct {
     pub fn hasBox(letter: FirstLetter) bool {
         const widths = letter.border_widths;
         const has_border = letter.border_color.a != 0 and (widths.top > 0 or widths.right > 0 or widths.bottom > 0 or widths.left > 0);
-        return letter.background.a != 0 or has_border;
+        return letter.background.a != 0 or letter.backgrounds.len != 0 or has_border;
     }
 };
 
@@ -370,8 +383,15 @@ pub const Firsts = struct {
 
     /// Whether paint draws a box behind the line or the letter.
     pub fn hasBox(firsts: Firsts) bool {
-        if (firsts.line) |line| if (line.background.a != 0) return true;
+        if (firsts.line) |line| if (line.hasBackground()) return true;
         return if (firsts.letter) |letter| letter.hasBox() else false;
+    }
+
+    /// Whether the line or the letter draws lines of its own across its text.
+    pub fn hasLines(firsts: Firsts) bool {
+        if (firsts.line) |line| if (line.decoration) |own| if (!own.line.isNone()) return true;
+        const letter = firsts.letter orelse return false;
+        return if (letter.decoration) |own| !own.line.isNone() else false;
     }
 };
 
@@ -495,6 +515,14 @@ pub const Box = struct {
     /// Whether its start edge takes room along its line.
     pub fn hasStartRoom(box: Box) bool {
         return startEdgeOf(box) != 0;
+    }
+
+    /// Whether its end edge takes room along its line.
+    pub fn hasEndRoom(box: Box) bool {
+        return switch (box.direction) {
+            .left_to_right => box.margin_right != 0 or box.padding.right != 0,
+            .right_to_left => box.margin_left != 0 or box.padding.left != 0,
+        };
     }
 
     /// Whether glyph `g` is inside it.
@@ -4215,7 +4243,7 @@ pub const Kept = struct {
             var change: f32 = 0;
             while (next < extremes.len) : (next += 1) {
                 const offset = kept.atomics.items[next];
-                const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
+                const u = unitOf(units, offset) orelse continue;
                 if (units[u].first >= line.end) break;
                 change += extremes[next].get(extreme) - kept.sizes.items[offset - 1].w;
             }
@@ -4248,7 +4276,7 @@ pub const Kept = struct {
     pub fn placeAtomics(kept: *Kept, tape: *const Tape, paragraph: u32, scale: f32, at: geometry.Point) void {
         const units = kept.shaped.units.items;
         for (kept.atomics.items) |offset| {
-            const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
+            const u = unitOf(units, offset) orelse continue;
             const corner = kept.lines.unit_rects.items[u];
             if (corner.w < 0) continue;
             kept.placePart(tape, paragraph, offset, scale, .{ .x = corner.x + at.x, .y = corner.y + at.y });
@@ -4276,12 +4304,13 @@ pub const Kept = struct {
         const y = @floor(corner.y + 0.5) / scale;
         const box = kept.float_rects.items[offset - 1];
         const left = @floor(corner.x + box.x * scale + 0.5);
+        const top = @floor(corner.y + box.y * scale + 0.5);
         const x = kept.partLeft(offset, scale, corner.x) / scale;
         kept.placed.items[offset - 1] = .{
             .x = left / scale,
-            .y = y + box.y,
+            .y = top / scale,
             .w = (@floor(corner.x + (box.x + box.w) * scale + 0.5) - left) / scale,
-            .h = box.h,
+            .h = (@floor(corner.y + (box.y + box.h) * scale + 0.5) - top) / scale,
         };
         for (offset + 1..ends[paragraph + offset] - paragraph) |e| {
             if (e - 1 >= kept.float_rects.items.len) break;
@@ -4712,7 +4741,7 @@ pub const Scratch = struct {
             if (!kept.is_shaped or (!is_cut and lines.rubies.items.len == 0)) continue;
             const units = kept.shaped.units.items;
             for (kept.atomics.items) |offset| {
-                const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse {
+                const u = unitOf(units, offset) orelse {
                     if (!ruby.isShown(kept, offset)) try hide(hidden, gpa, ends, declared.node + offset);
                     continue;
                 };
@@ -5343,7 +5372,13 @@ fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
     return std.math.order(node, flexbox.node);
 }
 
-pub fn orderUnit(element: u32, unit: Unit) std.math.Order {
+/// The first of `units` that is of the element at offset `element`, or null.
+pub fn unitOf(units: []const Unit, element: u32) ?usize {
+    const at = std.sort.lowerBound(Unit, units, element, orderUnit);
+    return if (at < units.len and units[at].element == element) at else null;
+}
+
+fn orderUnit(element: u32, unit: Unit) std.math.Order {
     return std.math.order(element, unit.element);
 }
 
@@ -6448,6 +6483,26 @@ test "an inline grid stands on the baseline that an item of its first row shares
     }
 }
 
+fn declareMarginGrid(ui: *Ui, _: TestProps) void {
+    const template = &@import("grid.zig").Template{ .columns = &.{ .{ .track = .auto }, .{ .track = .auto } }, .align_items = .start };
+    ui.write("ab", .{});
+    const grid = ui.open(.{ .display = .inline_flex, .grid = template });
+    defer ui.close(grid);
+    ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 40 } }));
+    ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 20 }, .align_self = .baseline, .margin = .{ .bottom = .auto } }));
+}
+
+test "an inline grid stands on the baseline of an item that an auto margin moves (css-grid-2 §10.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareMarginGrid), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // "ab" stands on the bottom edge of the item of 20, and not on that of
+    // the first item, which is 40 high.
+    try testing.expectEqual(20 - 12, glyphs[0].y);
+}
+
 /// Declares a text and a paragraph whose lines their `align-content` moves,
 /// after a paragraph that holds one as an inline block and padding that is
 /// a share.
@@ -7067,6 +7122,24 @@ test "two inline blocks whose widths end between device pixels fill a line as wi
     try testing.expectEqual(21, rects[rects.len - 1].x);
     try testing.expectEqual(20, rects[rects.len - 1].w);
     try testing.expectEqual(21, rects[rects.len - 2].w);
+}
+
+fn declareBlocksBetweenRows(ui: *Ui, _: TestProps) void {
+    inline for (0..3) |_| {
+        ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 19.25 }, .background = blue }));
+    }
+}
+
+test "an inline block whose height ends between device pixels makes a line as high, and each of its edges rounds (CSS 2.2 §10.8.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareBlocksBetweenRows), .{ .width = 20 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // A line is 19.25 and the 4 of its text below the baseline.
+    const rects = rectsOf(&window);
+    for (rects[rects.len - 3 ..], [_]f32{ 0, 23, 47 }, [_]f32{ 19, 20, 19 }) |rect, y, h| {
+        try testing.expectEqual(y, rect.y);
+        try testing.expectEqual(h, rect.h);
+    }
 }
 
 fn declareBetweenPixels(ui: *Ui, _: TestProps) void {

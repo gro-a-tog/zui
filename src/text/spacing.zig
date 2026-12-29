@@ -11,6 +11,7 @@ const text = @import("../text.zig");
 const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
 const vertical = @import("vertical.zig");
+const wrap = @import("wrap.zig");
 const wrapping = @import("wrapping.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
@@ -50,6 +51,11 @@ pub const Device = struct {
     /// opens none, since the room reaches across items.
     autospace: text.autospace.Autospace = .none,
     autospace_size: f32 = 0,
+    /// How far in the first line of a text of its own starts, and whether the
+    /// line after each forced break does too. An item of a paragraph has none,
+    /// whose lines take the paragraph's.
+    indent: f32 = 0,
+    indents_each: bool = false,
     /// The emphasis marks that make the rows taller, or null for none.
     emphasis: ?*const style.Emphasis = null,
     /// How a vertical text sets, and nothing for a horizontal one.
@@ -100,6 +106,10 @@ pub const Device = struct {
         if (device.autospace != text.autospace.Autospace.none) {
             hasher.update(std.mem.asBytes(&device.autospace));
             hasher.update(std.mem.asBytes(&device.autospace_size));
+        }
+        if (device.indent != 0) {
+            hasher.update(std.mem.asBytes(&device.indent));
+            hasher.update(std.mem.asBytes(&device.indents_each));
         }
         if (device.overflow) |sides| hasher.update(std.mem.asBytes(sides));
         if (device.emphasis) |emphasis| {
@@ -188,6 +198,42 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bi
         shift += extra;
         pen += advance + extra;
         first = end;
+    }
+}
+
+/// Starts the lines of a shaped text in as `device` asks (css-text-3 §7.1).
+/// In a text with `levels`, whose rows are put in visual order by the
+/// advances, the glyph at the edge where a line starts takes the room into
+/// its own. Out of line, as few texts have an indent.
+pub noinline fn indentLines(device: Device, is_right_to_left: bool, glyphs: []text.ShapedGlyph, levels: []const bidi.Level, breaks: []wrap.Break) void {
+    var shift: f32 = 0;
+    var first: usize = 0;
+    var from: usize = 0;
+    for (breaks, 0..) |b, i| {
+        if (!b.mandatory) continue;
+        const has_room = (from == 0 or device.indents_each) and b.glyph > first;
+        // The first glyph that moves with the room.
+        var moved = first;
+        if (has_room and levels.len != 0) {
+            const is_against = (levels[first] & 1 == 1) != is_right_to_left;
+            if (is_against) {
+                while (moved + 1 < b.glyph and levels[moved + 1] == levels[first]) moved += 1;
+            }
+            glyphs[moved].advance += device.indent;
+            // The room is right of it only where the text reads right to left.
+            if (!is_right_to_left) glyphs[moved].x += if (is_against) -device.indent else device.indent;
+            moved += 1;
+        }
+        const after = if (has_room) shift + device.indent else shift;
+        for (glyphs[first..b.glyph], first..) |*glyph, g| glyph.x += if (g < moved) shift else after;
+        for (breaks[from .. i + 1]) |*inside| {
+            const by = if (inside.glyph < moved) shift else after;
+            inside.x += by;
+            inside.content_end += by;
+        }
+        shift = after;
+        first = b.glyph;
+        from = i + 1;
     }
 }
 

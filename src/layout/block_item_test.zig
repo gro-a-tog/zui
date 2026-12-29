@@ -89,6 +89,47 @@ test "a block alone in an inline box makes no empty line, and the inline box has
     try expectRects(declareAlone, &.{ .{ .w = 100, .h = 40 }, null, inner, inner, null, .{ .x = 4, .y = 4, .w = 72, .h = 32 } });
 }
 
+fn declareEndAfterBlock(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    for (0..2) |i| {
+        const span = ui.open(.{ .display = .@"inline", .padding = .{ .right = 6 } });
+        ui.write("aa", .{});
+        if (i == 0) ui.close(ui.open(block(20, .{}))) else {
+            const inner = ui.openParagraph(.{ .display = .block }, .{});
+            ui.write("cc", .{});
+            ui.closeParagraph(inner);
+        }
+        ui.close(span);
+        ui.write(" b", .{});
+        ui.close(ui.open(block(10, .{})));
+    }
+    const last = ui.open(.{ .display = .@"inline", .padding = .{ .right = 6 } });
+    ui.close(ui.open(block(20, .{})));
+    ui.close(last);
+}
+
+test "the end edge of an inline box stands on a line below the block before it, with the text after the box (CSS 2.2 §9.2.1.1)" {
+    try expectRects(declareEndAfterBlock, &.{
+        .{ .w = 100, .h = 62 + 58 + 20 + 16 },
+        null,
+        null,
+        .{ .w = 16, .h = 16 },
+        .{ .y = 16, .w = 100, .h = 20 },
+        .{ .x = 6, .y = 36, .w = 16, .h = 16 },
+        .{ .y = 52, .w = 100, .h = 10 },
+        null,
+        .{ .y = 62, .w = 16, .h = 16 },
+        .{ .y = 78, .w = 100, .h = 16 },
+        null,
+        .{ .y = 78, .w = 16, .h = 16 },
+        .{ .x = 6, .y = 94, .w = 16, .h = 16 },
+        .{ .y = 110, .w = 100, .h = 10 },
+        .{ .y = 140, .w = 6, .h = 16 },
+        .{ .y = 120, .w = 100, .h = 20 },
+    });
+}
+
 fn declareMargins(ui: *Ui) void {
     const p = ui.openParagraph(.{}, .{});
     defer ui.closeParagraph(p);
