@@ -6653,15 +6653,12 @@ const Values = struct {
         return borderStyleOf(v.textOf(token));
     }
 
-    /// A number or a percentage of one, as a filter function's amount.
+    /// A number or a percentage of one, as a filter function's amount, which
+    /// is never below zero.
     fn amount(v: *Values) ?f32 {
-        const token = v.next() orelse return null;
-        const value: f32 = @floatCast(tokenizer.numberValue(v.textOf(token)));
-        return switch (token.tag) {
-            .number => value,
-            .percentage => value / 100,
-            else => null,
-        };
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(css_values.Accepts.number_percentage.nonNegative(), null) orelse return null;
+        return @floatCast(if (numeric.unit == .percent) numeric.value / 100 else numeric.value);
     }
 
     /// The id of the filter element that `url(#id)` names, as a slice of
@@ -11827,6 +11824,9 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqualStrings("neck", compiled.class("quoted").box.filter.?[0].url);
     // A URL of another document names no element of the window.
     try std.testing.expectEqual(1, (comptime sheet(".far { filter: url(filters.svg#neck) }")).unmapped.len);
+    const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .below { filter: grayscale(-1) }");
+    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .invert = 0.3 }, .{ .contrast = 3 }, .{ .sepia = 0.25 }, .{ .saturate = 0 } }, amounts.class("whole").box.filter.?);
+    try expectReasons(amounts, &.{.value});
 }
 
 /// Checks a class of `.a` with `.b` over it, as the test below compiles
