@@ -3,7 +3,6 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
-const motion = @import("../../motion.zig");
 const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
 const examples = @import("examples.zig");
@@ -51,7 +50,7 @@ test "a transition moves the widths, the colors and the insets of lines with no 
         try testing.expectEqual(0, dial.window.core.stats.views_rendered);
         try expectWidths(&dial, &.{ 15, 25 });
         const row = &(try linesOf(&dial)).row;
-        try testing.expectEqualDeep(&[_]?Color{motion.interpolate.lerp(Color, red, blue, 0.5)}, row.colors.leading);
+        try testing.expectEqualDeep(&[_]?Color{Color.rgb(0x800080)}, row.colors.leading);
         try testing.expectApproxEqAbs(6, row.insets.cap_start.distance.distance.px, 0.01);
         try testing.expectApproxEqAbs(0.2, row.insets.cap_end.distance.distance.percent, 0.001);
         try dial.step(1001);
@@ -118,8 +117,20 @@ test "a line of no color goes with the text's, css-color-4 §resolving-other-col
         try dial.turn(true);
         try dial.step(500);
         const moves = !std.mem.eql(u8, name, "rule-color");
-        try testing.expectEqual(if (moves) motion.interpolate.lerp(Color, red, blue, 0.5) else blue, (try linesOf(&dial)).ink);
+        try testing.expectEqual(if (moves) Color.rgb(0x800080) else blue, (try linesOf(&dial)).ink);
     }
+}
+
+test "a line of the text's color moves from it to one of its own, mixed in sRGB (css-color-4 §12)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { display: grid; color: red; row-rule: 2px solid; transition: row-rule-color 1s linear }
+        \\.on { row-rule-color: lime }
+    );
+    defer dial.window.deinit();
+    try dial.turn(true);
+    try dial.step(250);
+    try testing.expectEqualDeep(&[_]?Color{.rgb(0xbf4000)}, (try linesOf(&dial)).row.colors.leading);
 }
 
 test "a change of lines under way turns them back or goes on from where they show, css-transitions-1 §reversing" {

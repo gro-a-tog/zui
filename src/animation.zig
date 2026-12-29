@@ -6298,6 +6298,8 @@ fn colorShown(color: Color) Shown {
     return .{ .vector = vector };
 }
 
+/// Writes `color` from `at` on, for `colorOf` to read, in gamma-encoded sRGB
+/// with its alpha multiplied in.
 pub fn writeColor(vector: *Vector, comptime at: usize, color: Color) void {
     const alpha = @as(f32, @floatFromInt(color.a)) / 255;
     vector[at] = @as(f32, @floatFromInt(color.r)) / 255 * alpha;
@@ -6313,6 +6315,15 @@ pub fn colorOf(vector: Vector, comptime at: usize) Color {
     const a: u8 = @intFromFloat(@round(alpha * 255));
     if (a == 0) return .transparent;
     return .{ .r = level(vector[at] / alpha), .g = level(vector[at + 1] / alpha), .b = level(vector[at + 2] / alpha), .a = a };
+}
+
+/// The color `t` of the way from `a` to `b`, mixed as `writeColor` says.
+pub fn mixColors(a: Color, b: Color, t: f32) Color {
+    var from: Vector = @splat(0);
+    var to: Vector = @splat(0);
+    writeColor(&from, 0, a);
+    writeColor(&to, 0, b);
+    return colorOf(from + (to - from) * @as(Vector, @splat(t)), 0);
 }
 
 fn level(channel: f32) u8 {
