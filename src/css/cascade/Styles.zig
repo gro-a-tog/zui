@@ -4265,7 +4265,7 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
             break :kept kept;
         };
     }
-    if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
+    if ((group.text_transform != null or declared != null) and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
 }
 
