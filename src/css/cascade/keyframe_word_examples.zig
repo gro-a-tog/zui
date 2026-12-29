@@ -74,7 +74,7 @@ const rows = [_]Row{
     .{ .name = "border", .own = "8px solid #0a141e", .around = "40px solid #c86432", .initial = "medium none currentcolor", .to = "100px solid #64c8fa" },
     .{ .name = "outline", .own = "8px solid #0a141e", .around = "40px dotted #c86432", .initial = "medium none currentcolor", .to = "100px solid #64c8fa" },
     .{ .name = "background", .own = "#0a141e", .around = "#c86432", .initial = "none", .to = "#64c8fa" },
-    .{ .name = "border-inline-width", .own = "8px", .around = "40px", .initial = "3px", .to = "100px", .beside = "border-style: solid" },
+    .{ .name = "border-inline-width", .own = "8px", .around = "40px", .initial = "medium", .to = "100px", .beside = "border-style: solid" },
     .{ .name = "border-end-start-radius", .own = "8px", .around = "10%", .initial = "0px", .to = "100px" },
     .{ .name = "padding-inline-start", .own = "8px", .around = "40px", .initial = "0px", .to = "100px" },
     .{ .name = "font-size", .own = "8px", .around = "40px", .initial = "medium", .to = "100px", .is_inherited = true },
