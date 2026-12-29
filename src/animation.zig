@@ -1176,12 +1176,29 @@ pub const Stored = struct {
     /// The clip path, or with `is_border` the border shape, `t` of the way
     /// from `from` to `to`, which lasts until the next.
     fn between(stored: *Stored, is_border: bool, from: *const BorderShape, to: *const BorderShape, t: f32) Shown {
-        // Either may be what this gave last, under another animation.
-        const inner: ?style.ClipPath = if (from.inner == null and to.inner == null) null else .{
-            .shape = from.innerOrOuter().shape.?.mix(to.innerOrOuter().shape.?, t, &stored.lists.inner),
-            .box = to.innerOrOuter().box,
+        return stored.sum(is_border, &.{ .{ .of = from, .weight = 1 - t }, .{ .of = to, .weight = t } });
+    }
+
+    /// A clip path as a border shape, and how much of it a sum takes.
+    const Term = struct { of: *const BorderShape, weight: f32 };
+
+    /// `terms` together, as `between` gives two. One of them may be what this
+    /// gave last, under another animation.
+    fn sum(stored: *Stored, is_border: bool, terms: []const Term) Shown {
+        var outer: [style.shape.most_terms]style.Shape.Term = undefined;
+        var inner: [style.shape.most_terms]style.Shape.Term = undefined;
+        var has_inner = false;
+        for (terms, outer[0..terms.len], inner[0..terms.len]) |term, *out, *in| {
+            out.* = .{ .shape = term.of.outer.shape.?, .weight = term.weight };
+            in.* = .{ .shape = term.of.innerOrOuter().shape.?, .weight = term.weight };
+            has_inner = has_inner or term.of.inner != null;
+        }
+        const last = terms[terms.len - 1].of;
+        const boxes = [2]style.shape.Box{ last.outer.box, last.innerOrOuter().box };
+        stored.clip = .{
+            .outer = .{ .shape = .sum(outer[0..terms.len], &stored.lists.outer), .box = boxes[0] },
+            .inner = if (has_inner) .{ .shape = .sum(inner[0..terms.len], &stored.lists.inner), .box = boxes[1] } else null,
         };
-        stored.clip = .{ .outer = .{ .shape = from.outer.shape.?.mix(to.outer.shape.?, t, &stored.lists.outer), .box = to.outer.box }, .inner = inner };
         return if (is_border) .{ .class = .border, .held = .{ .border = &stored.clip } } else .{ .class = .shape, .held = .{ .clip = &stored.clip.outer } };
     }
 
@@ -1550,7 +1567,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         if (list.moves(.backdrop_filter)) stores.insert(.backdrop_filter);
         if (list.moves(.clip_path)) stores.insert(.clip_path);
         // `all` names it for an element that has none too.
-        if (list.moves(.border_shape) and borderShapeOf(tape, node) != null) stores.insert(.border_shape);
+        if (list.moves(.border_shape) and (borderShapeOf(tape, node) != null or table.entries.contains(.{ .element = key, .property = .border_shape }))) stores.insert(.border_shape);
         if (list.moves(.offset_rotate)) stores.insert(.offset_rotate);
     }
     var item_at = animated;
@@ -1621,9 +1638,10 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     if (transition) |list| while (moved_each.next()) |property| {
         const item = list.of(property) orelse continue;
         const declared = fresh[@backingInt(property)];
-        // A filter list or a clip path that does not move keeps what the
-        // element declares, which no value of a motion can hold.
-        if (isStored(property) and declared.class == .discrete) {
+        // A filter list that does not move keeps what the element declares,
+        // which no value of a motion can hold. An element at rest with no
+        // border shape needs none, though `all` names it.
+        if (isStored(property) and declared.class == .discrete and !declared.is_none and !(property == .border_shape and table.entries.contains(.{ .element = key, .property = property }))) {
             _ = table.remove(.{ .element = key, .property = property });
             continue;
         }
@@ -2800,7 +2818,7 @@ noinline fn keepClips(core: *Core, row: u32, key: Tape.Key, property: Property, 
             const clip: BorderShape = if (property == .border_shape)
                 ((frame.border_shape orelse continue) orelse continue).*
             else
-                .{ .outer = frame.clip_path orelse continue };
+                .{ .outer = (frame.clip_path orelse continue) orelse continue };
             try core.views.items(.tape)[row].markStepped(gpa);
             try stored.lists.ensureRoom(gpa, &clip);
             most = @max(most, clip.countParts());
@@ -3049,6 +3067,7 @@ fn keyframeValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tap
     if (stops.len == 0) return base;
     const frames = &stops.frames;
     const interval = stops.around(at);
+    if (holdsShape(property)) return keyframeShape(keyframed, stored orelse return base, tape, property, .{ frames[interval.first], frames[interval.second] }, interval.fraction, base);
     if (base.isShadow()) if (stored) |found| {
         const kept = &found.shadows;
         const from = frameList(keyframed, kept.slots.getPtr(.first), tape, property, frames[interval.first], &base);
@@ -3064,10 +3083,6 @@ fn keyframeValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tap
     const to = frameValue(keyframed, stored, tape, property, frames[interval.second], base, &lists[1]);
     if (Shown.movesByLength(property, from, to)) return betweenLengths(stored.?.lengths.?, property, from, to, interval.fraction);
     if (!from.isInterpolable(to)) return if (interval.fraction < 0.5) from else to;
-    if (from.isShape() or to.isShape()) {
-        const ends = [2]BorderShape{ shapesOf(from), shapesOf(to) };
-        return stored.?.between(property == .border_shape, &ends[0], &ends[1], interval.fraction);
-    }
     if (from.autos != to.autos) return betweenSides(from, to, interval.fraction);
     if (from.filters != to.filters) {
         const pair = pairFilters(from, to).?;
@@ -3077,6 +3092,38 @@ fn keyframeValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tap
     if (from.isShadow()) return .ofShadow(vector, shadowBetween(from, to));
     const class = if (to.class == .percent or from.is_none) to.class else from.class;
     return .{ .vector = vector, .class = class, .autos = from.autos, .filters = from.filters };
+}
+
+/// `keyframeValue` for a clip path or a border shape `fraction` of the way
+/// between what two of `frames` give, of which null stands for `base`. A
+/// keyframe that does not replace adds its numbers to those of `base` where both
+/// are of one kind (css-shapes-2 §interpolating-shape). Out of line, as few
+/// keyframes move a shape.
+noinline fn keyframeShape(keyframed: *const Keyframed, stored: *Stored, tape: *const Tape, property: Property, frames: [2]?*const style.Keyframe, fraction: f32, base: Shown) Shown {
+    var ends: [2]Shown = @splat(base);
+    var is_added: [2]bool = @splat(false);
+    var list: length_lists.List = undefined;
+    for (&ends, &is_added, frames) |*end, *adds, frame| if (frame) |found| {
+        end.* = encodeKeyframe(found, property, tape, keyframed.node, &list);
+        adds.* = keyframed.compositionOf(found) != .replace and base.isInterpolable(end.*);
+    };
+    var weights = [2]f32{ 1 - fraction, fraction };
+    if (!ends[0].isInterpolable(ends[1])) {
+        const nearer = @intFromBool(fraction >= 0.5);
+        if (!is_added[nearer]) return ends[nearer];
+        weights = @splat(0);
+        weights[nearer] = 1;
+        ends[1 - nearer] = ends[nearer];
+    }
+    const under = (if (is_added[0]) weights[0] else 0) + (if (is_added[1]) weights[1] else 0);
+    const adds = is_added[0] or is_added[1];
+    if (!ends[0].isShape() and !ends[1].isShape() and !(adds and base.isShape())) {
+        const moved = ends[0].vector * @as(Vector, @splat(weights[0])) + ends[1].vector * @as(Vector, @splat(weights[1]));
+        return .{ .vector = if (adds) moved + base.vector * @as(Vector, @splat(under)) else moved, .class = ends[0].class };
+    }
+    const shapes = [3]BorderShape{ shapesOf(ends[0]), shapesOf(ends[1]), if (adds) shapesOf(base) else Stored.nothing_cut };
+    const terms = [3]Stored.Term{ .{ .of = &shapes[0], .weight = weights[0] }, .{ .of = &shapes[1], .weight = weights[1] }, .{ .of = &shapes[2], .weight = under } };
+    return stored.sum(property == .border_shape, terms[0..if (adds) 3 else 2]);
 }
 
 /// `keyframeValue` for a property of which some keyframe sets some sides or
@@ -3234,7 +3281,7 @@ fn compose(property: Property, under: Shown, value: Shown, composition: style.An
         .filter, .backdrop_filter => return composeFilters(under, value, composition),
         else => {},
     }
-    if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none or value.isShape() or under.isShape()) return value;
+    if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none) return value;
     const class = if (under.class == .percent) under.class else value.class;
     return .{ .vector = under.vector + value.vector, .class = class, .autos = value.autos, .filters = value.filters };
 }
@@ -5506,9 +5553,9 @@ fn composeFilters(under: Shown, value: Shown, composition: style.Animation.Compo
 /// A clip path as it moves: an `inset()` with no rounded corners by its
 /// four sides, or a `circle()` of a length by its radius and its center,
 /// each distance by its pixels and its share, in the border box. `none` moves
-/// as an inset of nothing, and at rest makes no group. Any other moves whole.
+/// to no other. Any other moves whole.
 fn clipShown(clip: ?*const style.ClipPath) Shown {
-    const found = clip orelse return .{ .is_none = true, .held = .{ .clip = &Stored.nothing_cut.outer } };
+    const found = clip orelse return .{ .is_none = true, .class = .discrete, .held = .{ .clip = null } };
     const whole: Shown = .{ .class = .shape, .held = .{ .clip = found } };
     if (found.box != .border_box) return whole;
     var shown = whole;
@@ -5535,7 +5582,7 @@ fn clipOf(shown: Shown) style.ClipPath {
     const v = shown.vector;
     return switch (shown.class) {
         .shape => shown.held.clip.?.*,
-        .other => .{ .shape = .{ .circle = .{ .radius = .{ .length = .{ .px = @max(v[0], 0), .percent = @max(v[1], 0) } }, .center = .{ .x = .{ .px = v[2], .percent = v[3] }, .y = .{ .px = v[4], .percent = v[5] } } } } },
+        .other => .{ .shape = .{ .circle = .{ .radius = .{ .length = style.shape.notNegative(style.paint.Distance{ .px = v[0], .percent = v[1] }) }, .center = .{ .x = .{ .px = v[2], .percent = v[3] }, .y = .{ .px = v[4], .percent = v[5] } } } } },
         else => .{ .shape = .{ .inset = .{ .top = .{ .px = v[0], .percent = v[1] }, .right = .{ .px = v[2], .percent = v[3] }, .bottom = .{ .px = v[4], .percent = v[5] }, .left = .{ .px = v[6], .percent = v[7] } } } },
     };
 }
@@ -6430,16 +6477,18 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const stored = table.stored.get(.{ .element = nodes.items(.key)[node], .property = property }) orelse return false;
             const effect = &tape.decors.items[index].effect;
             const is_own = shown.eql(stored.declared);
-            if (shown.class == .discrete and !is_own) return false;
+            if (shown.class == .discrete and !shown.is_none and !is_own) return false;
             if (property == .filter) {
                 effect.filter = if (is_own) stored.own.filters else filtersOf(shown, &stored.filters);
             } else if (property == .backdrop_filter) {
                 effect.backdrop_filter = if (is_own) stored.own.filters else filtersOf(shown, &stored.filters);
             } else if (is_own) {
                 effect.clip_path = stored.own.clip;
+            } else if (shown.is_none) {
+                effect.clip_path = null;
             } else {
                 stored.clip = .{ .outer = clipOf(shown) };
-                effect.clip_path = if (shown.is_none) null else &stored.clip.outer;
+                effect.clip_path = &stored.clip.outer;
             }
             return true;
         },
@@ -6751,7 +6800,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
             lengthShown(@field(keyframe, @tagName(limit)).?, @field(keyframe.lengthsOf(), @tagName(limit))),
         .filter => filterShown(keyframe.filter.?),
         .backdrop_filter => filterShown(keyframe.backdrop_filter.?),
-        .clip_path => clipShown(&keyframe.clip_path.?),
+        .clip_path => clipShown(if (keyframe.clip_path.?) |*clip| clip else null),
         .border_shape => borderShown(keyframe.border_shape.?),
         .offset_distance => distanceShown(keyframe.offset_distance.?, list),
         .offset_rotate => rotationShown(keyframe.offset_rotate.?),
@@ -8959,6 +9008,16 @@ const Clipped = struct {
         };
     }
 
+    /// Whether the swatch has a clip path or a border shape.
+    fn isCut(clipped: *Clipped) !bool {
+        const tape = &clipped.driver.window.core.views.items(.tape)[0];
+        const found = try clipped.driver.find(.{ .id = .named("swatch") });
+        const decor = tape.decorOf(nodeOf(tape, found.key).?) orelse return false;
+        const effect = &tape.decors.items[decor].effect;
+        const images = effect.images orelse return effect.clip_path != null;
+        return effect.clip_path != null or (images.contour orelse return false).border_shape != null;
+    }
+
     /// Expects the first point of the polygon that clips the swatch.
     fn expectPoint(clipped: *Clipped, x: f32, y: f32) !void {
         const point = (try clipped.shape()).polygon.points[0];
@@ -8973,7 +9032,8 @@ test "a polygon and a path move point by point to one of as many, and to any oth
         .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(20px 10%, 80px 0px, 0px 40px)", .half = .pixels(10) },
         .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(100% 0px, 80px 0px, 0px 40px)", .half = .share(0.5) },
         .{ .from = "path('M 0 0 H 80 L 0 40 z')", .to = "path('M 20 0 H 80 L 0 40 z')", .half = .pixels(10) },
-        .{ .from = "path('M 0 0 H 80 L 0 40 z')", .to = "shape(from 20px 0px, line to 80px 0px, line to 0px 40px, close)", .half = .pixels(10) },
+        .{ .from = "path('M 0 0 L 80 0 L 0 40 z')", .to = "shape(from 20px 0px, line to 80px 0px, line to 0px 40px, close)", .half = .pixels(10) },
+        .{ .from = "path('M 0 0 H 80 L 0 40 z')", .to = "shape(from 20px 0px, line to 80px 0px, line to 0px 40px, close)", .half = null },
         .{ .from = "ellipse(10px 20px at 0px 0px)", .to = "ellipse(30px 20px at 0px 0px)", .half = .pixels(20) },
         .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(20px 0px, 80px 0px)", .half = null },
         .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(evenodd, 20px 0px, 80px 0px, 0px 40px)", .half = null },
@@ -9186,24 +9246,35 @@ test "a clip path moves from what the element showed when a look brings the tran
     try clipped.expectPoint(20, 10);
 }
 
-test "a clip path moves from none by an inset of nothing, with corners that round, and jumps to none from a polygon" {
-    var clipped: Clipped = undefined;
-    try clipped.open(testing.allocator,
-        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: clip-path 1s linear }
-        \\.swatch:open { clip-path: inset(10px round 8px) }
-    );
-    defer clipped.harness.deinit();
-    try testing.expectEqual(null, (try swatchDecor(clipped.driver)).effect.clip_path);
-    try clipped.turn(true);
-    try clipped.wait(500);
-    const inset = (try clipped.shape()).inset;
-    try testing.expectApproxEqAbs(5, inset.top.px, 0.01);
-    try testing.expectApproxEqAbs(4, inset.radii[0].x.px, 0.01);
-    try clipped.wait(600);
-    try testing.expectEqual(8, (try clipped.shape()).inset.radii[0].x.px);
-    try clipped.turn(false);
-    try clipped.wait(1100);
-    try testing.expectEqual(null, (try swatchDecor(clipped.driver)).effect.clip_path);
+test "a clip path and a border shape jump to and from none, half way where the transition allows it (css-shapes-1 §interpolating-shape)" {
+    for ([_][2][]const u8{
+        .{ "clip-path", "inset(10px)" },
+        .{ "clip-path", "inset(10px round 8px)" },
+        .{ "clip-path", "polygon(0px 0px, 80px 0px, 0px 40px)" },
+        .{ "border-shape", "circle(20px)" },
+    }) |case| for ([_]bool{ false, true }) |is_discrete| {
+        const property, const shape = case;
+        errdefer std.debug.print("{s}: {s} {}\n", .{ property, shape, is_discrete });
+        var buffer: [512]u8 = undefined;
+        var clipped: Clipped = undefined;
+        try clipped.open(testing.allocator, try std.mem.print(&buffer,
+            \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; border: 1px solid; transition: {s} 1s linear{s} }}
+            \\.swatch:open {{ {s}: {s} }}
+        , .{ property, if (is_discrete) " allow-discrete" else "", property, shape }));
+        defer clipped.harness.deinit();
+        try testing.expect(!try clipped.isCut());
+        for ([_]bool{ true, false }) |is_cut| {
+            clipped.driver.window.core.allowKeep(0);
+            try clipped.turn(is_cut);
+            try clipped.wait(400);
+            try testing.expectEqual(is_cut != is_discrete, try clipped.isCut());
+            try clipped.wait(200);
+            try testing.expectEqual(is_cut, try clipped.isCut());
+            try clipped.wait(600);
+            try testing.expectEqual(is_cut, try clipped.isCut());
+            try testing.expect(!clipped.driver.window.hasFrameTimers());
+        }
+    };
 }
 
 test "keyframes move a clip path over what the animation before them shows of it" {
@@ -9253,7 +9324,7 @@ test "a clip path that may move and is none makes no group at rest" {
     driver.window.invalidate();
     try harness.advance(.zero);
     try harness.advance(.fromMilliseconds(500));
-    try testing.expectApproxEqAbs(@as(f32, 5), (try swatchDecor(driver)).effect.clip_path.?.shape.?.inset.top.px, 0.01);
+    try testing.expectEqual(10, (try swatchDecor(driver)).effect.clip_path.?.shape.?.inset.top.px);
     on = false;
     driver.window.invalidate();
     try harness.advance(.zero);

@@ -1794,8 +1794,8 @@ pub const Keyframe = struct {
     max_height: ?Length = null,
     filter: ?[]const Filter = null,
     backdrop_filter: ?[]const Filter = null,
-    clip_path: ?ClipPath = null,
-    /// A null inside is `none`, which jumps.
+    /// A null inside is `none`, which jumps, as in `border_shape`.
+    clip_path: ??ClipPath = null,
     border_shape: ??*const paint.BorderShape = null,
     offset_distance: ?paint.AnyDistance = null,
     offset_rotate: ?Offset.Rotation = null,

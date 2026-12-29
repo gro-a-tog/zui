@@ -287,7 +287,8 @@ fn animate(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles
     const own_value = valueOf(own, property);
     for (animations) |*item| {
         const at = styles.custom_motions.progressOf(key, item, now) orelse continue;
-        var stops: CustomMotions.Stops(Value) = .{ .own = own_value, .easing = item.easing };
+        // The first goes over the element's own, and each over those before it.
+        var stops: CustomMotions.Stops(Value) = .{ .own = valueOf(shown, property), .easing = item.easing };
         for (item.steps) |frame| {
             if (property != frame.property) continue;
             const value = try keyframeValue(styles, core, up, property, frame.value, own_value) orelse continue;

@@ -8255,11 +8255,11 @@ const Values = struct {
             v.builder.is_out_of_memory = true;
             return null;
         };
-        const commands = read orelse return null;
-        return .{ .commands = v.builder.keep(style.Shape.Command, commands) orelse return null, .rule = rule orelse .nonzero };
+        const path = read orelse return null;
+        return .{ .commands = v.builder.keep(style.Shape.Command, path.commands) orelse return null, .rule = rule orelse .nonzero, .forms = path.forms };
     }
 
-    fn readPath(arena: Allocator, quoted: []const u8) Allocator.Error!?[]const style.Shape.Command {
+    fn readPath(arena: Allocator, quoted: []const u8) Allocator.Error!?style.Shape.Path {
         var data: std.ArrayList(u8) = .empty;
         try Index.decodeValue(arena, &data, quoted);
         return path_data.read(arena, data.items);
@@ -8273,6 +8273,7 @@ const Values = struct {
         const start = v.placeOfShape(Kind) orelse return null;
         var buffer: [most_parts]Kind.Command = undefined;
         var pen: path_data.PenOf(Kind) = .{ .commands = v.listOf(Kind.Command, &buffer) orelse return null };
+        pen.note(.move, .origin);
         pen.move(start);
         if (!v.isComma()) return null;
         while (true) {
@@ -8280,7 +8281,7 @@ const Values = struct {
             v.shapeCommand(Kind, &pen) orelse return null;
             if (!v.isComma()) break;
         }
-        return .{ .commands = v.finished(Kind.Command, pen.commands) orelse return null, .rule = rule };
+        return .{ .commands = v.finished(Kind.Command, pen.commands) orelse return null, .rule = rule, .forms = pen.forms(false) };
     }
 
     /// Reads one command of `shape()` and puts it down with `pen`.
@@ -8291,33 +8292,56 @@ const Values = struct {
             .{ "move", .move },   .{ "line", .line },     .{ "hline", .hline }, .{ "vline", .vline },
             .{ "curve", .curve }, .{ "smooth", .smooth }, .{ "arc", .arc },     .{ "close", .close },
         }) orelse return null;
-        if (name == .close) return pen.close();
+        if (name == .close) {
+            pen.note(.close, .origin);
+            return pen.close();
+        }
         const is_by = v.isKeyword("by");
         if (!is_by and !v.isKeyword("to")) return null;
+        const base: path_data.Origin = if (is_by) .start else .origin;
         const from = pen.at;
         if (name == .hline or name == .vline) {
             const distance = v.lineEnd(Length, name == .hline, is_by) orelse return null;
             var to = from;
             const along = if (name == .hline) &to.x else &to.y;
             along.* = if (is_by) v.sumIn(Length, .{ along.*, distance }, .{ 1, 1 }) orelse return null else distance;
+            pen.note(if (name == .hline) .hline else .vline, base);
             return pen.line(to);
         }
         const to = (if (is_by) v.movedBy(Kind, from, v.twoDistances(Kind) orelse return null) else v.placeOfShape(Kind)) orelse return null;
         switch (name) {
-            .move => pen.move(to),
-            .line => pen.line(to),
+            .move => {
+                pen.note(.move, base);
+                pen.move(to);
+            },
+            .line => {
+                pen.note(.line, base);
+                pen.line(to);
+            },
             .curve => {
                 if (!v.isKeyword("with")) return null;
-                const first = v.controlPoint(Kind, is_by, from, to) orelse return null;
-                if (!v.isDelim('/')) return pen.quad(first, to);
-                pen.cubic(first, v.controlPoint(Kind, is_by, from, to) orelse return null, to);
+                const first = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                if (!v.isDelim('/')) {
+                    pen.note(.quad, base);
+                    return pen.quad(first, to);
+                }
+                const second = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                pen.note(.cubic, base);
+                pen.cubic(first, second, to);
             },
             .smooth => {
-                if (!v.isKeyword("with")) return pen.quad(v.reflected(Kind, from, pen.lastControl(.quad)) orelse return null, to);
-                const second = v.controlPoint(Kind, is_by, from, to) orelse return null;
+                if (!v.isKeyword("with")) {
+                    pen.note(.smooth_quad, base);
+                    return pen.quad(v.reflected(Kind, from, pen.lastControl(.quad)) orelse return null, to);
+                }
+                const second = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                pen.note(.smooth_cubic, base);
                 pen.cubic(v.reflected(Kind, from, pen.lastControl(.cubic)) orelse return null, second, to);
             },
-            .arc => pen.arc(v.shapeArc(Kind, to) orelse return null),
+            .arc => {
+                pen.note(.arc, base);
+                pen.arc(v.shapeArc(Kind, to) orelse return null);
+            },
             .hline, .vline, .close => unreachable,
         }
     }
@@ -8351,20 +8375,23 @@ const Values = struct {
         });
     }
 
-    /// A control point of a curve between `start` and `end`: a place of the
-    /// box, or two distances from an end or from the corner of the box, which
-    /// a curve `is_by` counts from its start where they say no other.
-    fn controlPoint(v: *Values, comptime Kind: type, is_by: bool, start: Kind.Place, end: Kind.Place) ?Kind.Place {
+    /// A control point of a curve from `pen` to `end`: a place of the box, or two
+    /// distances from an end or from the corner of the box, which a curve
+    /// `is_by` counts from its start where they say no other.
+    fn controlPoint(v: *Values, comptime Kind: type, pen: *path_data.PenOf(Kind), is_by: bool, end: Kind.Place) ?Kind.Place {
         const is_pair = v.isAtDistance();
         const given = (if (is_by) v.twoDistances(Kind) else v.placeOfShape(Kind)) orelse return null;
-        if (!v.isKeyword("from")) return if (is_by) v.movedBy(Kind, start, given) else given;
-        if (!is_pair) return null;
-        const Origin = enum { start, end, origin };
-        return v.movedBy(Kind, switch (v.keyword(Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null) {
-            .start => start,
-            .end => end,
-            .origin => .top_left,
-        }, given);
+        var base: path_data.Origin = if (is_by) .start else .origin;
+        if (v.isKeyword("from")) {
+            if (!is_pair) return null;
+            base = v.keyword(path_data.Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null;
+        }
+        pen.noteOrigin(base);
+        return switch (base) {
+            .start => v.movedBy(Kind, pen.at, given),
+            .end => v.movedBy(Kind, end, given),
+            .origin => given,
+        };
     }
 
     /// What follows the end of an arc: `of` and its radii, and its sweep, its

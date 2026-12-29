@@ -2536,7 +2536,7 @@ const Builder = struct {
                     frame.backdrop_filter = try arena.dupe(style.Filter, filters);
                 },
                 .clip_path => if (box.clip_path) |found| {
-                    frame.clip_path = if (found) |clip| try clip.dupe(arena) else .{ .shape = .{ .inset = .{} } };
+                    frame.clip_path = if (found) |clip| @as(?style.ClipPath, try clip.dupe(arena)) else @as(?style.ClipPath, null);
                 },
                 .border_shape => if (longhands.border_shape) |found| {
                     frame.border_shape = if (found) |shape| kept: {

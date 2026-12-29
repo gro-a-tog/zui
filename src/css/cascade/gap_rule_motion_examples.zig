@@ -132,6 +132,17 @@ test "a line of the text's color moves from it to one of its own, mixed in sRGB 
     try testing.expectEqualDeep(&[_]?Color{.rgb(0xbf4000)}, (try linesOf(&dial)).row.colors.leading);
 }
 
+test "an animation of lines starts from what those before it show (web-animations-1 §the-effect-stack)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\@keyframes under { from, to { row-rule-width: 20px } }
+        \\@keyframes over { to { row-rule-width: 40px } }
+        \\.card { display: grid; row-rule: 10px solid red; animation: under 1s linear -0.5s paused, over 1s linear -0.5s paused }
+    );
+    defer dial.window.deinit();
+    try expectWidths(&dial, &.{30});
+}
+
 test "a change of lines under way turns them back or goes on from where they show, css-transitions-1 §reversing" {
     var dial: Dial = .{};
     try dial.init(

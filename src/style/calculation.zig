@@ -134,9 +134,9 @@ pub const Calculation = union(enum) {
             }
             const parts = sums.parts.items[first..];
             if (parts.len == 0) return .{ .distance = base };
-            const sum = sums.calculations.addOneAssumeCapacity();
-            sum.* = .{ .mix = .{ .px = base.px, .percent = base.percent, .parts = parts } };
-            return .{ .calculation = sum };
+            const mixed = sums.calculations.addOneAssumeCapacity();
+            mixed.* = .{ .mix = .{ .px = base.px, .percent = base.percent, .parts = parts } };
+            return .{ .calculation = mixed };
         }
 
         /// Adds `part` to the parts from `first` on, where an equal tree counts
@@ -151,16 +151,21 @@ pub const Calculation = union(enum) {
         }
     };
 
-    /// The length `t` of the way from `a` to `b`, whose calculations
-    /// `isMovable`. What it adds lies in `arena`, beside their trees.
+    /// The length `t` of the way from `a` to `b`, as `sum` gives it.
     pub fn between(arena: Allocator, a: AnyDistance, b: AnyDistance, t: f32) Allocator.Error!AnyDistance {
+        return sum(arena, &.{ .{ .of = a, .weight = 1 - t }, .{ .of = b, .weight = t } });
+    }
+
+    /// The sum of `terms`, each times its weight, whose calculations
+    /// `isMovable`. What it adds lies in `arena`, beside their trees.
+    pub fn sum(arena: Allocator, terms: []const Term) Allocator.Error!AnyDistance {
         var parts: usize = 0;
-        for ([_]AnyDistance{ a, b }) |end| if (end.calculation) |calculation| {
+        for (terms) |term| if (term.of.calculation) |calculation| {
             parts += calculation.countParts();
         };
         var sums: Sums = .{};
         if (parts != 0) try sums.ensureRoom(arena, 1, parts);
-        return sums.add(&.{ .{ .of = a, .weight = 1 - t }, .{ .of = b, .weight = t } });
+        return sums.add(terms);
     }
 
     /// How many trees one that `isMovable` adds.
