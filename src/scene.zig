@@ -8174,8 +8174,8 @@ pub const Spatial = struct {
     reaches_out: bool = false,
     /// Whether the last paint made a plane drawn flat in another.
     has_flattened: bool = false,
-    /// Whether the last paint found an element that a transform moves over one
-    /// after it.
+    /// Whether a paint found an element that a transform moves over one after
+    /// it.
     is_covering: bool = false,
     /// The allocator that grows these lists, which paint hands over, so
     /// that `movePlane` sorts again with it.
@@ -8354,7 +8354,6 @@ noinline fn paintSpatial(
     }
     const spatial = &scene.spatial.items[index];
     spatial.gpa = gpa;
-    spatial.is_covering = is_covering;
     const declared = tape.declaredTransforms();
     const clips = tape.clips.items.len;
     try spatial.planes.ensureTotalCapacity(gpa, declared.len);
@@ -8374,6 +8373,7 @@ noinline fn paintSpatial(
         scene_fragments.endPlanes(tape, spatial);
     } else if (is_stacked) {
         const positions = tape.positionScratch().?;
+        if (is_covering) spatial.is_covering = true;
         try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
         // As `paintRounded` says.
         if (positions.cuts_pointer or is_covering) positions.is_planned = true;
@@ -8407,7 +8407,7 @@ noinline fn paintSpatial(
 ///
 /// An element inside an element whose `display` is `none`, or that is one,
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
-/// Returns whether an element comes after one that a transform moves, which it
+/// Returns whether an element may come after one that a transform moves, which it
 /// may then lie under.
 /// Inline, since each copy of `paintSpatial` calls it and a frame with a
 /// plane pays for the call.
@@ -8423,7 +8423,9 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
     var joined: u32 = none;
     var has_later = false;
     for (transforms, 0..) |*declared, i| {
-        while (innermost != none and ends[transforms[innermost].node] <= declared.node) innermost = transforms[innermost].outer;
+        while (innermost != none and ends[transforms[innermost].node] <= declared.node) : (innermost = transforms[innermost].outer) {
+            if (transforms[innermost].role != .participant) has_later = true;
+        }
         while (hidden.len != 0 and ends[hidden[0]] <= declared.node) hidden = hidden[1..];
         if (hidden.len != 0 and hidden[0] <= declared.node) {
             declared.outer = innermost;
@@ -8461,11 +8463,11 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
             (if (innermost == none) .root else .flattened)
         else
             .none;
-        if (declared.role == .none) continue;
-        innermost = @intCast(i);
-        if (declared.role == .participant) joined = innermost else if (ends[declared.node] != ends.len) has_later = true;
+        if (declared.role != .none) innermost = @intCast(i);
+        if (declared.role == .participant) joined = @intCast(i);
     }
-    return has_later;
+    // Those around the innermost end where it does or later.
+    return has_later or (innermost != none and ends[transforms[innermost].node] != ends.len);
 }
 
 /// Whether an element of `tape` that a transform moves may reach over one after

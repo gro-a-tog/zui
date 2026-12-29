@@ -116,36 +116,45 @@ fn keepLists(kept: *Kept, parent: *Styles.Parent, computed: *Style) Allocator.Er
     }
 }
 
-/// Starts the restyle of view `row`, which has `count` nodes, with the
-/// effective zoom of the element that its slot is.
-pub noinline fn begin(styles: *Styles, core: *const Core, row: u32, count: usize) Allocator.Error!void {
-    const view = &styles.views.items[row];
-    try view.zooms.resize(core.gpa, count);
-    view.handed_zoom = 1;
-    if (row == Core.root) return;
+/// Keeps the effective zoom of each element of view `row`, whose restyle ends,
+/// and has each view inside it restyled whose slot hands it another one than it
+/// had. A pass of its own, so that the restyle asks for it once a view.
+pub noinline fn noteView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const views = core.views.slice();
-    const up = views.items(.parent)[row];
-    const slot = views.items(.slot)[row];
-    if (up < styles.views.items.len and slot < styles.views.items[up].zooms.items.len) view.handed_zoom = styles.views.items[up].zooms.items[slot];
+    const nodes = views.items(.tape)[row].nodes.slice();
+    const view = &styles.views.items[row];
+    view.handed_zoom = 1;
+    if (row != Core.root) {
+        const up = views.items(.parent)[row];
+        const slot = views.items(.slot)[row];
+        if (up < styles.views.items.len and slot < styles.views.items[up].zooms.items.len) view.handed_zoom = styles.views.items[up].zooms.items[slot];
+    }
+    try view.zooms.resize(core.gpa, nodes.len);
+    for (nodes.items(.kind), nodes.items(.payload), 0..) |kind, payload, i| {
+        const node: u32 = @intCast(i);
+        view.zooms.items[node] = switch (kind) {
+            .text, .icon => continue,
+            .box, .slot => effectiveAt(styles, core, .{ .view = row, .node = node }),
+        };
+        if (kind != .slot or payload >= styles.views.items.len or styles.hasRun(core, payload)) continue;
+        if (styles.views.items[payload].handed_zoom != view.zooms.items[node]) try styles.queueHanded(core, payload);
+    }
 }
 
-/// Keeps the effective zoom of element `node` of `view`, whose own is `own`.
-pub fn note(view: *Styles.View, tape: *const Tape, node: u32, own: f32) void {
-    view.zooms.items[node] = own * keptAround(view, tape, node);
+/// Whether `element` had another effective zoom at the last restyle of its view
+/// than its rules give it now, which multiplies the lengths of every element
+/// inside it.
+pub noinline fn isNew(styles: *Styles, core: *const Core, element: tree.Element) bool {
+    const zooms = styles.views.items[element.view].zooms.items;
+    return element.node < zooms.len and zooms[element.node] != effectiveAt(styles, core, element);
 }
 
-/// Whether element `node` of `view` had another effective zoom at the last
-/// restyle of the view than it has with `own`, which multiplies the lengths of
-/// every element inside it.
-pub fn isNew(view: *const Styles.View, tape: *const Tape, node: u32, own: f32) bool {
-    return view.zooms.items.len > node and view.zooms.items[node] != own * keptAround(view, tape, node);
-}
-
-/// The effective zoom of the element around element `node` of `view`, as the
-/// last restyle of the view found it.
-fn keptAround(view: *const Styles.View, tape: *const Tape, node: u32) f32 {
-    const parent = tape.nodes.items(.parent)[node];
-    return if (parent == node) view.handed_zoom else view.zooms.items[parent];
+/// The effective zoom of `element`, by what `noteView` kept of the one around it
+/// in its view.
+fn effectiveAt(styles: *Styles, core: *const Core, element: tree.Element) f32 {
+    const view = &styles.views.items[element.view];
+    const parent = core.views.items(.tape)[element.view].nodes.items(.parent)[element.node];
+    return ownOf(styles, core, element) * if (parent == element.node) view.handed_zoom else view.zooms.items[parent];
 }
 
 /// The product of the `zoom` of each element around the one that `parent`

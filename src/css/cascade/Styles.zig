@@ -2330,8 +2330,6 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (tracks_flow) try view.flows.resize(gpa, nodes.len) else view.flows.clearRetainingCapacity();
     view.sizes.clearRetainingCapacity();
     const tracks_line = tracks_align or tracks_flow;
-    const tracks_zoom = features.contains(.zoom);
-    if (tracks_zoom) try zooming.begin(styles, core, row, nodes.len);
     // Only a sheet that makes boxes for `::before` and `::after` has any
     // in the tape, and the room of their texts is that of the last run.
     const generates = features.contains(.generated);
@@ -2443,7 +2441,6 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         var own_align: ?inline_layout.TextAlign = null;
         const made: Made = if (generates) styles.madeOf(nodes, node) else .element;
         const is_flowed = tracks_flow and view.isFlowed(tape, node);
-        if (tracks_zoom) zooming.note(view, tape, node, 1);
         if (entries.len != 0 or was_saved or takes_align or made != .element or is_flowed) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
@@ -2488,7 +2485,6 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             const is_styled = entries.len != 0 or made != .element;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
             if (tracks_align and is_styled) own_align = computed.text_align;
-            if (tracks_zoom) zooming.note(view, tape, node, computed.rare(.transforms).zoom);
             if (counts) try styles.counters.noteElement(gpa, styles, row, if (is_styled) shared.applicable.items else &.{}, .{
                 .node = node,
                 .end = nodes.items(.end)[node],
@@ -2581,10 +2577,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // put back.
             const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_flow != logical.Flow.initial;
             const has_new_shadows = writes_shadows and text_shadows.isHandedNew(core, tape, node, child);
-            const has_new_zoom = tracks_zoom and child < styles.views.items.len and styles.views.items[child].handed_zoom != view.zooms.items[node];
-            if ((is_handed or has_new_customs or has_new_line or has_new_shadows or has_new_zoom) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
+            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
         }
     }
+    if (features.contains(.zoom)) try zooming.noteView(styles, core, row);
     if (extended and (tracks_flow or view.handed_flow != was_flow)) if (tape.layout_scratch) |scratch| {
         scratch.mode = view.handed_flow.mode;
         scratch.apart.has_modes = scratch.mode.isVertical() or tape.hasModes();
@@ -3802,7 +3798,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     try styles.setMotions(core, row, node, moves);
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
-    if (styles.rules.has_zoom and zooming.isNew(view, tape, node, styled.computed.rare(.transforms).zoom)) return styles.restyleView(core, row);
+    if (styles.rules.has_zoom and zooming.isNew(styles, core, element)) return styles.restyleView(core, row);
     // A text shadow inherits, so a change of the element's reaches the
     // views inside it.
     const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
