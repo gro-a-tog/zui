@@ -70,6 +70,25 @@ test "`overflow-clip-margin` moves the edge that a clip cuts at, and of a scroll
     }
 }
 
+test "`overflow` applies to no inline box, and to one that floats or is a block of its line (css-overflow-3 §3.1)" {
+    const root: Element = .{ .box = .{ .id = .named("p"), .classes = examples.classes(&.{"p"}) }, .is_paragraph = true, .children = &.{
+        .{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{ "span", "line" }) }, .text = "a" },
+        .{ .box = .{ .id = .named("block"), .classes = examples.classes(&.{ "span", "block" }) }, .text = "b" },
+        .{ .box = .{ .id = .named("float"), .classes = examples.classes(&.{ "span", "float" }) }, .text = "c" },
+    } };
+    var window = try examples.open(&root,
+        \\.p { display: block }
+        \\.span { display: inline; overflow: hidden }
+        \\.block { display: inline-block }
+        \\.float { float: left }
+    );
+    defer window.deinit();
+    const tape = tapeOf(&window);
+    try testing.expectEqual(null, tape.clipOf(examples.find(&window, .named("line"))));
+    try testing.expect(tape.clipOf(examples.find(&window, .named("block"))) != null);
+    try testing.expect(tape.clipOf(examples.find(&window, .named("float"))) != null);
+}
+
 test "each side of `overflow-clip-margin` has its own edge, an inline one follows the direction, and a child may inherit it" {
     const root = box("root", &.{ box("sides", &.{}), box("axes", &.{}), box("rtl", &.{}), box("giver", &.{box("taker", &.{})}) });
     var window = try examples.open(&root,

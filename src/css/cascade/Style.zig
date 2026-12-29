@@ -3623,6 +3623,9 @@ pub fn nextRecords(
         });
     }
 
+    // `overflow` applies to no inline box (css-overflow-3 §3.1).
+    if (result.clip != null and declared_records.clip == null and s.display != .none and isInlineBox(tape, node, result)) result.clip = null;
+
     // Only an element that its body opened as a paragraph has lines to put
     // in place, and the body keeps the paragraph's record. Such an element
     // takes `unicode-bidi` as the paragraph's, and any other as its inline
