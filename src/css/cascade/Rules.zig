@@ -2765,7 +2765,7 @@ const Builder = struct {
                 }
                 if (b.scaled.items.len != scaled_start) b.scaled_rules.set(r);
                 for (b.applications.items[start..]) |application| {
-                    if (isRecordProperty(application.property)) b.record_rules.set(r);
+                    if (isRecordProperty(application.property) or b.needsRecord(application)) b.record_rules.set(r);
                     if (application.value & scaled_value != 0 or application.value & contextual_value == 0) continue;
                     const needs = b.contextual.items[application.value & ~contextual_value].needs;
                     if (needs.contains(.viewport) or (needs.contains(.customs) and b.has_viewport_customs)) b.viewport_rules.set(r);
@@ -3156,6 +3156,23 @@ const Builder = struct {
             slot.* = valueOf(property, compiled.classes[class]) orelse return null;
         }
         return .init(base, probes);
+    }
+
+    /// Whether the value of `application`, of a property that no record holds,
+    /// may still need one, for a size of content or for what a percentage or a
+    /// function of a size or of the padding adds.
+    fn needsRecord(b: *const Builder, application: Application) bool {
+        const may_measure = switch (application.property) {
+            .width, .height, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left => true,
+            else => false,
+        };
+        if (application.value & scaled_value != 0) return may_measure;
+        if (application.value & contextual_value == 0) return b.values.items[application.value].needsRecord();
+        if (!may_measure) return false;
+        const range = b.sheet.declarations[b.contextual.items[application.value & ~contextual_value].declaration].value;
+        return for (b.sheet.tokens[range.start..range.end]) |token| {
+            if (token.tag == .function or token.tag == .percentage) break true;
+        } else false;
     }
 
     fn add(b: *Builder, property: Style.Property, is_important: bool, order: u22, value: Style.Value) Allocator.Error!void {

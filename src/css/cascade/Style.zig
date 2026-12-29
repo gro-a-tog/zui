@@ -1702,6 +1702,20 @@ pub const Value = union(enum) {
         return value.calculation() != null or (value == .padding and value.padding.calculations != null);
     }
 
+    /// Whether this value of an alignment, a size or the padding needs a record,
+    /// since no column holds all of it.
+    pub fn needsRecord(value: Value) bool {
+        return switch (value) {
+            .align_main => |alignment| alignment.isRare(),
+            .align_cross => |alignment| alignment.isRare(),
+            .extent => |size| size.sizing.isIntrinsic() or size.offset != 0 or size.calculation != null,
+            .gap => |side| side.percent != 0,
+            .padding => |sides| sides.calculations != null or !std.meta.eql(sides.share, geometry.Edges{}),
+            .calc_size, .mixed, .inherit => true,
+            else => false,
+        };
+    }
+
     /// The calculation that gives this value of a size or of a side, or null.
     pub fn calculation(value: Value) ?*const style.Calculation {
         return switch (value) {

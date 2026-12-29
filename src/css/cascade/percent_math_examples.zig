@@ -9,6 +9,7 @@ const geometry = @import("../../geometry.zig");
 const Software = @import("../../software/Renderer.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
+const Dial = @import("font_size_examples.zig").Dial;
 const compiled_classes = @import("../classes.zig");
 const Element = examples.Element;
 const classes = examples.classes;
@@ -307,4 +308,32 @@ test "a shape that math functions measure gives a float its shape, and a picture
     const view = app.classes[0].longhands.object_view_box.?.?;
     try testing.expectEqual(geometry.Rect{ .w = 15, .h = 10 }, view.viewOf(.{ .w = 30, .h = 10 }));
     try testing.expectEqual(geometry.Rect{ .w = 80, .h = 10 }, view.viewOf(.{ .w = 100, .h = 10 }));
+}
+
+test "a hover that alone gives a size or a padding a function lays it out, and takes it away again" {
+    for ([_][3][]const u8{
+        .{ "width: 300px", "width: calc(100% - 20px)", "width: 380px" },
+        .{ "width: 300px", "width: min(50%, 60px)", "width: 60px" },
+        .{ "width: min(50%, 60px)", "width: max(50%, 60px)", "width: 200px" },
+        .{ "height: 30px", "height: min(50%, 3em)", "height: 42px" },
+        .{ "width: 30px", "width: max-content", "width: max-content; min-width: 0" },
+        .{ "padding: 3px", "padding: min(5%, 11px)", "padding: 11px" },
+        .{ "padding-left: 3px", "padding-left: calc(5% + 1px)", "padding-left: 21px" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[1]});
+        var rects: [2][3]geometry.Rect = undefined;
+        for (&rects, case[1..3]) |*shown, value| {
+            var buffer: [512]u8 = undefined;
+            var dial: Dial = .{};
+            try dial.init(try std.mem.print(&buffer, ".card {{ width: 400px; height: 200px }} .inner {{ {s} }} .card:hover .inner {{ {s} }}", .{ case[0], value }));
+            defer dial.window.deinit();
+            for (shown, [_]f32{ 5, -5, 5 }) |*rect, x| {
+                try dial.window.dispatch(.{ .pointer_move = .{ .x = x, .y = 5 } });
+                try dial.window.frame();
+                rect.* = examples.rect(&dial.window, .named("inner"));
+            }
+        }
+        try testing.expectEqual(rects[1], rects[0]);
+        try testing.expect(!std.meta.eql(rects[0][0], rects[0][1]));
+    }
 }
