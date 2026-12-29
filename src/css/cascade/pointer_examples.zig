@@ -541,3 +541,49 @@ test "a box hides what is inside it for as long as the pointer is over it, where
         }
     }
 }
+
+/// A box of the class `first`, and after it one of the class `around` that
+/// holds one of the class `turned` before a text.
+const PlaneBefore = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PlaneBefore, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .classes = classesOf(&.{"first"}) }));
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        ui.close(ui.open(.{ .classes = classesOf(&.{"turned"}) }));
+        const words = ui.open(.{ .classes = classesOf(&.{"words"}) });
+        defer ui.close(words);
+        ui.write("some words", .{});
+    }
+};
+
+test "each transformed element knows the one around it while a rule for the pointer that gives or takes a transform waits for a paint" {
+    const plain = ".first, .turned, .words { width: 50px; height: 20px } .around, .turned { rotate: 1deg } ";
+    for ([_][]const u8{
+        ".first { rotate: 1deg } .first:hover { rotate: none }",
+        ".first:hover { rotate: 1deg }",
+        ".first:hover + .around { rotate: none }",
+        ".first { rotate: 1deg } .first:hover, .first:hover + .around { rotate: none }",
+    }) |rules| {
+        errdefer std.debug.print("{s}\n", .{rules});
+        var buffer: [512]u8 = undefined;
+        var window: TestWindow = try .init(testing.allocator, testing.io, PlaneBefore, .{}, .{ .sheet = try std.mem.print(&buffer, "{s}{s}", .{ plain, rules }) });
+        defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .pointer_move = .{ .x = 25, .y = 10 } });
+        const tape = window.core.tapeOf(0);
+        const ends = tape.nodes.items(.end);
+        const transforms = tape.declaredTransforms();
+        for (transforms, 0..) |transform, i| {
+            if (transform.outer == @TypeOf(transform).none) continue;
+            try testing.expect(transform.outer < i);
+            try testing.expect(transform.node < ends[transforms[transform.outer].node]);
+        }
+        // Each asks which planes are around the text.
+        for ([_]bool{ true, false }) |is_pressed| try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 25, .y = 50 }, .button = .left, .pressed = is_pressed } });
+        try window.frame();
+    }
+}
