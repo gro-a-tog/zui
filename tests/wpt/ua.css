@@ -46,7 +46,7 @@ body { margin: 8px; }
 html {
   color: black;
   font-family: serif;
-  font-size: 16px;
+  font-size: medium;
   line-height: normal;
   white-space: normal;
   hyphens: manual;
@@ -256,6 +256,11 @@ video { object-fit: contain; }
 [zui-wpt-part=blocks]::before, [zui-wpt-part=contents]::before {
   content: none !important;
 }
+
+/* The size of generated content in `monospace` alone, which has another base */
+[zui-wpt-before-size]::before { font-size: attr(zui-wpt-before-size px) !important; }
+[zui-wpt-after-size]::after { font-size: attr(zui-wpt-after-size px) !important; }
+[zui-wpt-marker-size]::marker { font-size: attr(zui-wpt-marker-size px) !important; }
 
 /* A block whose parent box is an inline box, to which justify-items does not
    apply, takes none from the block around it (css-align-3 section 6.1) */

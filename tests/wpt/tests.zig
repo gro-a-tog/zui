@@ -99,6 +99,8 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
     .{ .name = "direction-body.html", .bytes = "<!DOCTYPE html><link rel=match href=direction-body-ref.html><style>body { direction: rtl; height: 0; margin: 0 } html::before, html::after { content: ''; height: 50px; background: green } html::before { display: inline-block; width: 50px; vertical-align: top } html::after { display: block; margin-top: 50px; margin-inline-end: calc(100% - 50px) }</style><body>" },
     .{ .name = "direction-body-ref.html", .bytes = "<!DOCTYPE html><style>body { margin: 0; height: 0 } div { position: absolute; width: 50px; height: 50px; background: green }</style><body><div style='right: 0'></div><div style='left: 0; top: 100px'></div>" },
+    .{ .name = "monospace.html", .bytes = "<!DOCTYPE html><link rel=match href=monospace-ref.html><style>body, pre { margin: 0 } i, p::before { content: ''; display: block; width: 1em; height: 1em; background: green } p { margin: 0 } p::before { font: medium monospace } .a { font-family: monospace } .b { font: 2em monospace } .c { font-family: serif } .d { font: 20px monospace } .e { font-family: monospace, serif }</style><body><div class=a><i></i><div class=b><i></i></div><div class=c><i></i></div></div><pre><i></i></pre><div class=d><i></i></div><div class=e><i></i></div><p></p>" },
+    .{ .name = "monospace-ref.html", .bytes = "<!DOCTYPE html><style>body { margin: 0 } div { background: green }</style><body><div style='width: 13px; height: 13px'></div><div style='width: 26px; height: 26px'></div><div style='width: 16px; height: 16px'></div><div style='width: 13px; height: 13px'></div><div style='width: 20px; height: 20px'></div><div style='width: 16px; height: 16px'></div><div style='width: 13px; height: 13px'></div>" },
     .{ .name = "placed.html", .bytes = "<!DOCTYPE html><link rel=match href=placed-ref.html><style>html { position: absolute; right: 0; bottom: 0; width: 25%; height: 50% }" ++ filled },
     .{ .name = "placed-ref.html", .bytes = "<!DOCTYPE html><body><div style='position: fixed; right: 0; bottom: 0; width: 25%; height: 50%; background: green'></div>" },
     .{ .name = "wide.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>:root { width: 50px; height: 2rem; font-size: 25px }" ++ filled },
@@ -374,6 +376,12 @@ test "the overflow of the root, or else of the body, is the viewport's (css-over
 
 test "the root uses the direction of the body and hands down its own (css-writing-modes-4 §8)" {
     const outcome = try runPage("direction-body.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a size that a keyword gives has a base of 13 pixels in monospace alone, as browsers have it" {
+    const outcome = try runPage("monospace.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
