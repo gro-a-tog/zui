@@ -2377,7 +2377,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The first lines and the first letters of the paragraphs, which the
     // extended copy alone writes, and empties for a sheet that styles none.
     if (extended) try firsts_cascade.begin(styles, gpa, tape);
-    const styles_firsts = features.contains(.firsts);
+    const styles_firsts = features.contains(.firsts) or features.contains(.text_fit);
     // The shadows the elements give the texts.
     const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
@@ -3771,7 +3771,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     }
     // A picture's box takes its style from the generated box around it.
     if (styles.rules.index.generated.holds_pictures and tree.isInGenerated(nodes, node)) return;
-    if (styles.rules.features.intersectWith(comptime .initMany(&.{ .firsts, .line_clamp })).count() != 0) {
+    if (styles.rules.features.intersectWith(comptime .initMany(&.{ .firsts, .text_fit, .line_clamp })).count() != 0) {
         // The first line and the first letter of a paragraph take what the
         // blocks around it hand down, which the walk of the view finds.
         if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);

@@ -703,6 +703,7 @@ pub const names = [_][]const u8{
     "text-emphasis-position",
     "text-emphasis-skip",
     "text-emphasis-style",
+    "text-fit",
     "text-group-align",
     "text-indent",
     "text-justify",
