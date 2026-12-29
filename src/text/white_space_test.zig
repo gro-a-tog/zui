@@ -197,6 +197,14 @@ test "a segment break after a zero width space goes, though a float stands betwe
     try expectLines(&window, &.{"a\u{200b}\u{fffc}b"});
 }
 
+test "a segment break at the start of a box goes with the text before it, however long that text grew" {
+    const letters: [40][3]u8 = comptime @splat("\u{4e00}".*);
+    const more: []const Item = comptime &.{ .{ .open = "b" }, .{ .text = "\n" ++ std.mem.asBytes(&letters) }, .close };
+    var window = try open(comptime &[_]Item{.{ .text = "\u{4e00}" }} ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more, ".p { white-space: normal }");
+    defer window.deinit();
+    try testing.expectEqual(3 + 12 * 40 * 3, keptOf(&window).shaped.text.items.len);
+}
+
 test "under plaintext each forced break starts a bidi paragraph with a direction of its own" {
     var window = try open(&.{.{ .text = "ab\n\u{5d0}\u{5d1}" }}, ".p { width: 80px; white-space: pre; unicode-bidi: plaintext; text-align: start }");
     defer window.deinit();
@@ -1377,4 +1385,30 @@ test "letters of a cursive script join across the edge of an inline box, and not
         for (glyphs) |glyph| try testing.expectEqual(8, glyph.advance);
         try testing.expectEqual(penOf(&window, 0).x - 8, penOf(&window, 2).x);
     }
+}
+
+test "a line spread between its letters is painted anew when its room or its alignment changes" {
+    inline for (.{ "text-align: justify; text-align-last: justify", "text-align-last: justify; text-justify: inter-character", "text-align: justify" }) |declared| {
+        var window = try open(&.{.{ .text = "\u{4e00}\u{4e01}" }}, ".p { white-space: normal; " ++ declared ++ " } .outer { width: 100% }");
+        defer window.deinit();
+        const kept = keptOf(&window);
+        for ([_]f32{ 500, 600 }) |width| {
+            try window.resize(.{ .w = width, .h = 600 }, 1);
+            window.invalidate();
+            try window.frame();
+            try expectPainted(kept);
+        }
+        try window.setSheet(".p { font-size: 16px } .outer { width: 100% }", null);
+        try window.frame();
+        try testing.expectEqual(8, kept.lines.positions.items[1].x);
+        try expectPainted(kept);
+    }
+}
+
+/// Fails unless the records of the two glyphs of `kept` stand as far apart as
+/// its lines put them.
+fn expectPainted(kept: *const inline_layout.Kept) !void {
+    const records = kept.records.items;
+    try testing.expectEqual(2, records.len);
+    try testing.expectEqual(kept.lines.positions.items[1].x, records[1].rect.x - records[0].rect.x);
 }

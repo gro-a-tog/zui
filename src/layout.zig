@@ -2465,8 +2465,10 @@ fn Pass(
 
         /// What the children of element `n`, which declared a flexbox
         /// record, need along `axis`: as blocks when it stacks them, and as
-        /// flex items otherwise.
+        /// flex items otherwise. Nothing of a subgrid, which the grid around it
+        /// measures after it.
         fn ownContent(noalias pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
+            if (gridded and pass.columns.isSubgrid(n)) return 0;
             return if (pass.columns.isBlock(n)) pass.blockContent(axis, n) else pass.flexContent(axis, n);
         }
 
@@ -5861,16 +5863,19 @@ fn Pass(
                 // The first item is the first child of the grid.
                 const n = sizes.nodes[0] - 1;
                 const own = &columns.rect[sizes.nodes[item]];
-                own.x = columns.rect[n].x + columns.layout[n].padding.left + rect.x;
+                // The pass across has put the edge of the grid on its pixel.
+                own.x = columns.rect[n].x + sizes.pass.gridParts(n).layout.stack.rest + columns.layout[n].padding.left + rect.x;
                 own.w = rect.w;
             }
 
             /// Lays item `item` out across again where `placeAcross` put it,
-            /// and measures it down.
-            pub noinline fn layAcross(sizes: GridSizes, item: usize) Error!void {
+            /// and measures it down. A subgrid, which is not `is_whole`, only
+            /// takes its pixels, since its grid lays out what it holds.
+            pub noinline fn layAcross(sizes: GridSizes, item: usize, is_whole: bool) Error!void {
                 const pass = sizes.pass;
                 const columns = pass.columns;
                 const node = sizes.nodes[item];
+                if (!is_whole) return snap(.horizontal, &columns.rect[node], pass.scale, 1 / pass.scale);
                 const last = columns.end[node];
                 if (last > node + 1) _ = try pass.measure(.horizontal, node + 1, last, pass.context);
                 try pass.arrange(.horizontal, node, last);
@@ -5953,7 +5958,10 @@ fn Pass(
             const parts = pass.gridParts(n);
             const gpa = pass.scratch.gpa;
             const spaces = pass.gridSpaces(n, null);
-            if (axis == .horizontal) _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
+            if (axis == .horizontal) {
+                if (parts.template.lanes != null) parts.layout.stack.restart();
+                _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
+            }
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.measure(gpa, gridAxis(axis), parts.template, parts.items, sizes);
             const space = spaces[@intFromBool(axis == .vertical)];
@@ -6013,11 +6021,28 @@ fn Pass(
             if (pass.gridSpaces(n, width)[1].size() == inner) return;
             if (!try parts.layout.place(gpa, parts.template, parts.items, .{ .definite(width), .definite(inner) })) return;
             try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, GridSizes{ .pass = pass, .nodes = parts.nodes });
+            try pass.runningScale().gridAcross(n, parts);
+        }
+
+        /// Stacks the items of the lanes of element `n` across again, in the
+        /// rows that its content box, `inner` high, gives them, and sizes the
+        /// rows in `space` again.
+        noinline fn restackLanes(pass: Self, n: usize, parts: GridParts, space: css_grid.Space, inner: f32) Error!void {
+            const gpa = pass.scratch.gpa;
+            try parts.layout.arrange(gpa, .vertical, parts.template, parts.items, inner);
+            try pass.runningScale().gridAcross(n, parts);
+            _ = try parts.layout.sizeTracks(gpa, .vertical, parts.template, parts.items, space);
+            parts.layout.stack.is_recounted = false;
+        }
+
+        /// The pass with the scale of the columns that are being filled, which
+        /// lays out across while the pass down runs.
+        fn runningScale(pass: Self) Self {
             var across = pass;
             if (pass.scratch.columns) |found| if (found.is_running) {
                 across.scale = found.scale;
             };
-            try across.gridAcross(n, parts);
+            return across;
         }
 
         /// Sizes the columns of the grid of element `n` in the content box that
@@ -6057,6 +6082,7 @@ fn Pass(
             // Its own width has no say in its min-content width, so an
             // automatic repeat counts no track in it (css-grid-2 §7.2.3.2).
             if (pass.columns.layout[n].width == .fixed) spaces[0] = pass.columns.gridSpace(pass.scratch, .horizontal, n, null);
+            if (parts.template.lanes != null) parts.layout.stack.restart();
             _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
@@ -6081,6 +6107,15 @@ fn Pass(
             }
             const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else .definite(inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
+            if (axis == .vertical and parts.layout.stack.is_recounted) {
+                @branchHint(.unlikely);
+                try pass.restackLanes(n, parts, space, inner);
+            }
+            if (axis == .horizontal and parts.layout.stack.axis == .vertical) {
+                @branchHint(.unlikely);
+                const x = columns.rect[n].x;
+                parts.layout.stack.rest = x - @floor(x * pass.scale + 0.5) * (1 / pass.scale);
+            }
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {
                 const rect = parts.layout.itemRect(index);
@@ -8049,10 +8084,23 @@ fn sizePartIn(
         try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
     extent.w = size.w;
     extent.h = size.h;
-    extent.is_held = tape.layout_scratch.?.is_root_held;
+    extent.is_held = tape.layout_scratch.?.is_root_held or (std.math.isFinite(limit) and takesWidthShare(part));
     if (extent.float != .none) extent.shape = try partShape(tape.layout_scratch.?, part, size, limit);
     if (tape.layout_scratch.?.has_padding_share) copyPartPadding(tape, part, base);
     return extent;
+}
+
+/// Whether the width of the margin box of the root of `part` follows the width
+/// of its space: it fills it, or a length of it is a share.
+fn takesWidthShare(part: *const Tape) bool {
+    switch (part.nodes.items(.layout)[0].width) {
+        .grow, .percent, .fit_content => return true,
+        .fixed, .fit, .min_content, .max_content => {},
+    }
+    const records = part.rare_layouts.items;
+    if (records.len == 0 or records[0].node != 0) return false;
+    const root = &records[0];
+    return root.min_width == .percent or root.max_width == .percent or root.margin.left == .percent or root.margin.right == .percent or root.hasAddedPadding();
 }
 
 /// The left margin of the root of `part`, whose lengths `scratch` holds,

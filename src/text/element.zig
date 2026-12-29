@@ -1426,9 +1426,40 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             },
         }
     }
+    if (tape.rare_layouts.items.len != 0 or tape.layout_scratch.?.position != null) try visitPlaces(tape, declared, sink);
     if (is_apart) try visitBytes(tape, declared, sink) else try sink.update(tape.bytes.items[bytes_start..bytes_end]);
     if (tape.spacings != null) try visitSpacings(tape, declared, sink);
     if (paragraphs.firsts.items.len != 0) try typographic.visitInputs(paragraphs, p, sink);
+}
+
+/// Hands `sink` what each box of the paragraph `declared` that is more than an
+/// inline box on its lines is there. Only a box with a record of a layout or of
+/// a position can be, so the walk is of the records.
+noinline fn visitPlaces(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) @TypeOf(sink.*).Error!void {
+    const end = tape.nodes.items(.end)[declared.node];
+    const rare_layouts = tape.rare_layouts.items;
+    for (rare_layouts[std.sort.upperBound(Tape.RareLayout, rare_layouts, declared.node, orderRareLayout)..]) |*record| {
+        if (record.node >= end) break;
+        try visitPlace(tape, declared.node, record.node, sink);
+    }
+    const positions = tape.declaredPositions();
+    for (positions[std.sort.upperBound(Tape.Position, positions, declared.node, orderPosition)..]) |*record| {
+        if (record.node >= end) break;
+        try visitPlace(tape, declared.node, record.node, sink);
+    }
+}
+
+fn visitPlace(tape: *const Tape, paragraph: u32, n: u32, sink: anytype) @TypeOf(sink.*).Error!void {
+    if (tape.nodes.items(.kind)[n] != .box) return;
+    const level = inline_layout.levelOf(tape, n);
+    const side = inline_layout.floatOf(tape, n);
+    const is_out = inline_layout.isOutOfFlow(tape, n);
+    if (level == .box and side == .none and !is_out) return;
+    try sinkValue(sink, [_]u32{ n - paragraph, @bitCast([_]u8{ @backingInt(level), @backingInt(side), @intFromBool(is_out), 0 }) });
+}
+
+fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
+    return std.math.order(n, record.node);
 }
 
 /// Hands `sink` the bytes of the texts of the paragraph `declared`, those
@@ -2130,6 +2161,8 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
     const value: style.TextSpacing = if (run.spacing == .none) .{} else tape.spacings.?.get(run.spacing);
     const unit = &shaped.units.items[shaped.units.items.len - 1];
     if (value.wrapping.changesText()) {
+        // What stands before is a piece of the text, which must stay in its place.
+        try shaped.text.ensureUnusedCapacity(gpa, bytes.len);
         var state = spaceBefore(tape, shaped, first, value);
         const before = state.before;
         // One that starts a line leaves no place for that line to end.
@@ -3558,7 +3591,7 @@ fn makeParagraphRecords(
     try kept.records_lines.ensureTotalCapacity(own_gpa, lines.len);
     var can_keep = kept.records_contents == kept.contents and kept.records_scale == scale and
         kept.records_generation == system.atlas.generation and kept.glyph_records.items.len == glyph_count + 1 and
-        kept.records_corner.eql(kept.corner);
+        kept.records_corner.eql(kept.corner) and !kept.lines.is_spread and !kept.has_spread_records;
     var attempts: u2 = 0;
     attempt: while (attempts < 2) : (attempts += 1) {
         const generation = system.atlas.generation;
@@ -3651,6 +3684,7 @@ fn makeParagraphRecords(
         kept.records_scale = scale;
         kept.records_generation = generation;
         kept.records_corner = kept.corner;
+        kept.has_spread_records = kept.lines.is_spread;
         return;
     }
     return error.AtlasFull;

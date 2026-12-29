@@ -925,6 +925,8 @@ pub const Lines = struct {
     has_tabs: bool = false,
     /// Whether the content holds an ogham space mark.
     has_ogham: bool = false,
+    /// Whether `justify.spread` moved glyphs, of which their line says nothing.
+    is_spread: bool = false,
     /// For each unit and then each inline box, which places its `text-justify`
     /// spreads, where one of a paragraph that `justify` spreads differs from
     /// the paragraph's own, or nothing.
@@ -1054,6 +1056,7 @@ pub const Lines = struct {
     /// `layOut` for a paragraph whose lines go around floats, are
     /// indented, or wrap as its anchor's wrapping says.
     fn layOutRare(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        lines.is_spread = false;
         if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) {
             try lines.layOutAround(gpa, content, limit, text_align);
         } else {
@@ -3355,7 +3358,8 @@ pub const PartSize = struct {
     clear: style.Clear = .none,
     /// What lines wrap around where that is not the margin box.
     shape: float.Shape.Ref = .none,
-    /// Whether the paragraph's width left it narrower than its content.
+    /// Whether its width is what the paragraph's width made it: less than its
+    /// content, or a share.
     is_held: bool = false,
 
     pub fn of(extent: geometry.Size) PartSize {
@@ -4090,6 +4094,8 @@ pub const Kept = struct {
     records_generation: u32 = 0,
     /// The corner the records were made for.
     records_corner: LineCache.Corner = .{},
+    /// Whether they were made for lines that `Lines.is_spread` was true of.
+    has_spread_records: bool = false,
     /// For a paragraph inside a float or an atomic inline among the runs
     /// of another: how far the corner of that box's margin box stands from
     /// the device pixel its paragraph's lines put it on, which `corner`
@@ -4179,8 +4185,8 @@ pub const Kept = struct {
         return kept.is_least_asked and kept.atomic_extremes.items.len != kept.atomics.items.len;
     }
 
-    /// Whether `part_limit` left a float or an atomic inline of the paragraph
-    /// narrower than its content.
+    /// Whether the width of a float or an atomic inline of the paragraph is what
+    /// `part_limit` made it.
     pub fn hasHeldPart(kept: *const Kept) bool {
         for ([_][]const u32{ kept.atomics.items, kept.floats.items }) |offsets| {
             for (offsets) |offset| if (kept.float_extents.items[offset - 1].is_held) return true;
@@ -4420,11 +4426,11 @@ pub const Typographic = struct {
     letter_extent: geometry.Size = .{},
     letter_rect: geometry.Rect = .{},
     letter_records: [2]u32 = .{ 0, 0 },
-    /// The metrics of the floating letter's font, rounded, and the height
-    /// of its one line.
+    /// The metrics of the floating letter's font, rounded, and what its one
+    /// line has above them.
     letter_ascent: f32 = 0,
     letter_descent: f32 = 0,
-    letter_line_height: f32 = 0,
+    letter_leading: f32 = 0,
     /// How many floats among the runs come before the floating letter,
     /// which is where its float is among `Lines.float_sizes` and
     /// `Lines.own`.
@@ -4750,8 +4756,9 @@ pub const Scratch = struct {
             return .{ .x = kept.penAtEnd(index, is_reversed), .y = line.top, .height = line.height };
         };
         const middle = rect.y + rect.h / 2;
-        // A line with nothing on it has no height (CSS 2.2 §9.4.2).
-        const is_bare = kept.shaped.glyphs.items.len == 0;
+        // A line with nothing on it, or with spaces alone that collapse, has no
+        // height that holds the middle (CSS 2.2 §9.4.2).
+        const is_bare = lines.is_phantom or kept.shaped.glyphs.items.len == 0;
         for (lines.lines.items, 0..) |line, index| {
             if (middle >= line.top + line.height and !is_bare) continue;
             const is_first = box.first == line.first;
@@ -4999,7 +5006,7 @@ pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     if (tape.nodes.items(.kind)[n] != .box) return .none;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .none;
-    return if (rare_layouts[found].display == .contents) .none else rare_layouts[found].float;
+    return if (rare_layouts[found].display == .contents or rare_layouts[found].display == .none) .none else rare_layouts[found].float;
 }
 
 /// Adds element `n`, whose subtree ends before `ends[n]`, to `hidden`, a
@@ -5222,14 +5229,15 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     c = ends[c];
                     continue;
                 };
-                const lines = scratch.kept.items[q].lines.lineBoxes();
+                const inside = &scratch.kept.items[q];
+                const lines = inside.lines.lineBoxes();
                 if (lines.len != 0) {
                     const line = if (takes_last) lines[lines.len - 1] else lines[0];
-                    // The anchor stands at the top of the content box, where
-                    // layout has yet to give the tape the padding it adds.
+                    // The anchor stands on the device pixel of the content box,
+                    // which layout found for a box that stood `shift` from one.
                     const anchor = c - paragraph;
-                    const top = if (hasPaddingShare(tape, c) and anchor < kept.float_rects.items.len) kept.float_rects.items[anchor].y else rect.y + layouts[c].padding.top;
-                    baseline = top * scale + line.top + line.baseline;
+                    const top = if (anchor < kept.float_rects.items.len) kept.float_rects.items[anchor].y * scale + inside.corner.offset().y - inside.shift.offset().y else (rect.y + layouts[c].padding.top) * scale;
+                    baseline = top + line.top + line.baseline;
                     if (!takes_last) break;
                 }
                 c = ends[c];
@@ -5283,13 +5291,6 @@ fn standInBaseline(tape: *const Tape, scratch: *const Scratch, paragraph: u32, r
 /// of a scroll container at `rect`, as css-align-3 §9.1 keeps it.
 fn heldInside(rect: geometry.Rect, scale: f32, baseline: f32) f32 {
     return std.math.clamp(baseline, rect.y * scale, (rect.y + rect.h) * scale);
-}
-
-/// Whether layout adds to the padding of element `n`.
-fn hasPaddingShare(tape: *const Tape, n: u32) bool {
-    const rare_layouts = tape.rare_layouts.items;
-    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
-    return rare_layouts[found].has_padding_share;
 }
 
 /// Whether element `n`, in the paragraph at element `paragraph`, has no baseline

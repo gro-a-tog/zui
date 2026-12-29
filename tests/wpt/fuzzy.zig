@@ -14,8 +14,11 @@ pub const Difference = struct {
     /// How many pixels differ in some channel.
     total_pixels: u32 = 0,
 
-    pub fn isNone(difference: Difference) bool {
-        return difference.total_pixels == 0;
+    /// Whether two windows that show the same may differ so. Each keeps a
+    /// picture at a place of its own in its atlas, and a sample of it there
+    /// rounds up to one step otherwise.
+    pub fn isRounding(difference: Difference) bool {
+        return difference.max_difference <= 1;
     }
 
     pub fn format(difference: Difference, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -144,6 +147,14 @@ test "the two counts of a difference" {
     const difference = measure(.{ .width = 3, .height = 1, .pixels = &a }, .{ .width = 3, .height = 1, .pixels = &b });
     try testing.expectEqual(2, difference.total_pixels);
     try testing.expectEqual(55, difference.max_difference);
+}
+
+test "one step of a color is a rounding, and two are not" {
+    var pixels: [2][8]u8 = .{ .{ 9, 9, 9, 255, 20, 20, 20, 255 }, .{ 9, 10, 9, 255, 20, 20, 19, 255 } };
+    const pictures: [2]Picture = .{ .{ .width = 2, .height = 1, .pixels = &pixels[0] }, .{ .width = 2, .height = 1, .pixels = &pixels[1] } };
+    try testing.expect(measure(pictures[0], pictures[1]).isRounding());
+    pixels[1][0] = 7;
+    try testing.expect(!measure(pictures[0], pictures[1]).isRounding());
 }
 
 test "fuzziness parses named, positional, ranged and keyed" {

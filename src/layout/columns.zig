@@ -51,6 +51,9 @@ pub const Container = struct {
     count: u32 = 1,
     width: f32 = 0,
     gap: f32 = 0,
+    /// Whether this layout has found them, which it does for the first box
+    /// inside.
+    is_fit: bool = false,
     /// The left edge of its first column before the cut moved it, and the
     /// top of its box when its content was cut.
     left: f32 = 0,
@@ -86,13 +89,14 @@ pub const Container = struct {
     }
 
     /// Finds the columns of a content box from `start` that is `inner` wide.
-    fn fit(container: *Container, start: f32, inner: f32) f32 {
+    pub fn fit(container: *Container, start: f32, inner: f32) f32 {
         const gap: style.paint.AnyDistance = .{ .distance = container.declared.gap, .calculation = container.gap_calculation };
         container.start = start;
         container.inner = inner;
         container.gap = @max(gap.resolve(inner), 0);
         const used = container.declared.use(inner, container.gap);
         container.count = used.count;
+        container.is_fit = true;
         container.width = used.width;
         return used.width;
     }
@@ -366,7 +370,8 @@ fn orderContainer(n: u32, container: Container) std.math.Order {
 }
 
 /// Finds the containers of `tape` and what spans their columns, before the
-/// passes run. A container keeps the height that the last layout gave it.
+/// passes run. A container keeps the height that the last layout gave it, but for
+/// a cell with a height of its own.
 pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
     const layout_scratch = tape.layout_scratch.?;
     const gpa = layout_scratch.gpa;
@@ -406,9 +411,16 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.mode = if (turned) |flows| flows.modes.items[record.node] else if (layout_scratch.apart.has_modes) layout_scratch.flows.?.frame else .horizontal_tb;
         container.is_rtl = record.is_rtl;
         container.is_apart = false;
+        container.is_fit = false;
         container.floor = 0;
         container.is_aligned = false;
-        if (!is_same) container.held = null;
+        // The columns of a cell with a height end with its row, which that
+        // number makes, so they would never outgrow what they held before.
+        const is_held_in = record.display == .table_cell and switch (nodes.items(.layout)[record.node].height) {
+            .fixed, .percent => true,
+            else => false,
+        };
+        if (!is_same or is_held_in) container.held = null;
         if (!is_same) container.baselines = null;
         const role = &scratch.roles.items[record.lengths];
         role.container = @intCast(count);
@@ -445,6 +457,12 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         while (at != 0 and !declaredPosition(found, at).isOutOfFlow()) at = parents[at];
         if (at != 0) container.out = at;
     };
+    // The cut places columns in the columns around them by the height that they
+    // start from, and has the passes run again for none, so they start from
+    // their content as in a first layout.
+    for (scratch.all()) |*container| {
+        if (container.outer != none and scratch.all()[container.outer].out == container.out) container.held = null;
+    }
     for (tape.rare_layouts.items) |*record| {
         const of = tape.lengthsOf(record) orelse continue;
         if (of.columns.column_span != .all or record.node == 0 or record.float != .none) continue;

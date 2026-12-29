@@ -7,7 +7,9 @@
 //! records and that no longer passes, and each test that crashes zui.
 //! `-Dwpt-quick` runs only the recorded tests and those of
 //! `tests/wpt/crashes.txt`, and `-Dwpt-gains` adds each new pass to the record
-//! and takes it out of `tests/wpt/waiting.txt`.
+//! and takes it out of `tests/wpt/waiting.txt`. `zig build wpt-live` changes
+//! the pages of the recorded tests while a window shows them, and lists each
+//! change after which the window differs from a new one.
 
 const std = @import("std");
 
@@ -42,12 +44,16 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const step = b.step("wpt", "Run the CSS tests of web-platform-tests that compare pictures or positions, and fail on a test tests/wpt/passes.txt records that no longer passes or a test that crashes zui");
     const draw_step = b.step("wpt-draw", "Draw one page of web-platform-tests as the wpt step does: zig build wpt-draw -- <page> <out.png> [<root of the page>]");
 
-    // The build fetches the XML reader only when one of the two steps runs.
+    const changes = b.option(u32, "wpt-changes", "How many changes zig build wpt-live makes to each page, by default 6") orelse 6;
+    const live_step = b.step("wpt-live", "Change the pages of the recorded tests while a window shows them, and list each change after which the window differs from a new one");
+
+    // The build fetches the XML reader only when one of the three steps runs.
     // It comes from a namespace of its own, as build/icons.zig takes
     // svg2tvg, whose XML reader is the same package: otherwise a program
     // that builds zui for two targets meets the package with two sets of
     // options, which std refuses.
     b.declareDependencyStep(draw_step, "xml");
+    b.declareDependencyStep(live_step, "xml");
     const xml = b.createNamespace().dependencyStep(step, "xml", .{ .target = target, .optimize = .safe }) orelse return;
 
     // A frame of 800 by 600 pixels on the software renderer is slow in a
@@ -139,6 +145,21 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     } else {
         step.dependOn(&run.step);
     }
+
+    // Asked for by name, since a run takes several minutes.
+    const live = b.addRunArtifact(exe);
+    live.addArg("--fonts");
+    live.addDirectoryArg(fonts_dir);
+    live.addArg("live");
+    live.addDirectoryArg(b.path("tests/wpt/upstream"));
+    live.addDirectoryArg(b.graph.path(.install_prefix, "wpt"));
+    live.addFileArg(b.path("tests/wpt/passes.txt"));
+    live.addArg(b.fmt("{d}", .{changes}));
+    if (jobs) |n| live.addArgs(&.{ "--jobs", b.fmt("{d}", .{n}) });
+    live.stdio = .inherit;
+    live.has_side_effects = true;
+    live.step.dependOn(&fetch.step);
+    live_step.dependOn(&live.step);
 
     // One page drawn as zui draws it, for a person to look at.
     const draw = b.addRunArtifact(exe);
