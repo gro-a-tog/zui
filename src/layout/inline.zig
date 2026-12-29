@@ -1083,6 +1083,9 @@ pub const Lines = struct {
         } else {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
+        if ((limit <= 0 or std.math.isInf(limit)) and (lines.startOf(limit, true, false) < 0 or lines.startOf(limit, false, false) < 0)) {
+            lines.size.w = @max(lines.size.w, lines.widestPiece(content, limit));
+        }
         if (lines.rubies.items.len != 0) ruby.growLast(lines, content.boxes);
         if (lines.blocks.items.len != 0) {
             block_item.finish(lines);
@@ -1250,6 +1253,28 @@ pub const Lines = struct {
     noinline fn widestCut(lines: *const Lines) f32 {
         var widest: f32 = 0;
         for (lines.lines.items) |line| widest = @max(widest, line.width);
+        return widest;
+    }
+
+    /// The width of the widest piece of `content` that no line breaks inside,
+    /// with the indent of a line that it starts. A negative indent lets pieces
+    /// share a line of no width, where the least width of a paragraph takes
+    /// every break (css-sizing-3 §2.1).
+    noinline fn widestPiece(lines: *const Lines, content: Content, limit: f32) f32 {
+        const uses_emergency = usesEmergency(lines.wrapping, 0);
+        const hyphen: Hyphen = .of(lines, content);
+        var widest: f32 = 0;
+        var first: u32 = 0;
+        var x: f32 = 0;
+        var is_after_break = false;
+        for (content.breaks) |b| {
+            if (b.kind == .emergency and !uses_emergency) continue;
+            const start = if (lines.isBlockAt(content, first)) 0 else lines.startOf(limit, first == 0, is_after_break);
+            widest = @max(widest, start + b.content_end + hyphen.after(b) - x);
+            first = b.glyph;
+            x = hyphen.startAfter(b);
+            is_after_break = b.mandatory;
+        }
         return widest;
     }
 
