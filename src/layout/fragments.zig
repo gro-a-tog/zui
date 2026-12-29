@@ -3587,6 +3587,10 @@ const Walk = struct {
     /// top border edge at `top` in column `k` around.
     fn columns(walk: *Walk, m: u32, n: u32, top: f32, k: u32, is_pinned: bool) Error!?End {
         const c = &walk.scratch.all()[m];
+        if (!c.is_fit) {
+            const sides = walk.layouts[n].padding;
+            _ = c.fit(walk.rects[n].x + sides.left, @max(walk.rects[n].w - sides.left - sides.right, 0));
+        }
         const cut = walk.cutOf();
         const content: Content = if (walk.paragraphOf(n)) |p| .{ .paragraph = p } else .children;
         const aligned = if (walk.recordOf(n)) |record| (if (record.align_content == .stretch or !record.display.isBlock()) null else record) else null;

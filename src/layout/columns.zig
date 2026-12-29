@@ -49,6 +49,9 @@ pub const Container = struct {
     count: u32 = 1,
     width: f32 = 0,
     gap: f32 = 0,
+    /// Whether this layout has found them, which it does for the first box
+    /// inside.
+    is_fit: bool = false,
     /// The left edge of its first column before the cut moved it, and the
     /// top of its box when its content was cut.
     left: f32 = 0,
@@ -84,13 +87,14 @@ pub const Container = struct {
     }
 
     /// Finds the columns of a content box from `start` that is `inner` wide.
-    fn fit(container: *Container, start: f32, inner: f32) f32 {
+    pub fn fit(container: *Container, start: f32, inner: f32) f32 {
         const gap = container.declared.gap;
         container.start = start;
         container.inner = inner;
         container.gap = @max(gap.px + gap.percent * inner, 0);
         const used = container.declared.use(inner, container.gap);
         container.count = used.count;
+        container.is_fit = true;
         container.width = used.width;
         return used.width;
     }
@@ -404,6 +408,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.mode = if (turned) |flows| flows.modes.items[record.node] else if (layout_scratch.apart.has_modes) layout_scratch.flows.?.frame else .horizontal_tb;
         container.is_rtl = record.is_rtl;
         container.is_apart = false;
+        container.is_fit = false;
         container.floor = 0;
         container.is_aligned = false;
         // The columns of a cell with a height end with its row, which that

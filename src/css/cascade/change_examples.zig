@@ -496,3 +496,17 @@ test "the columns of a cell with a height take what their content needs, whateve
         }
     }.declare);
 }
+
+test "columns that lose their content keep the rules that the gaps of empty ones show (css-gaps-1 §visibility)" {
+    try expectRenewed(
+        \\.columns { display: block; width: 320px; height: 100px; columns: 3; column-fill: auto; column-gap: 20px; column-rule: 6px solid blue; column-rule-visibility-items: all }
+        \\.item { display: block; height: 80px; background-color: green }
+        \\.gone { display: none }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const columns = ui.open(.{ .classes = classesOf(&.{"columns"}) });
+            defer ui.close(columns);
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "item", "gone" }) else classesOf(&.{"item"}) }));
+        }
+    }.declare);
+}
