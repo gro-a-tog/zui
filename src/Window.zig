@@ -33,6 +33,7 @@ const layout_position = @import("layout/position.zig");
 const css_clamp = @import("layout/clamp.zig");
 const float_image = @import("layout/float_image.zig");
 const flows = @import("layout/flows.zig");
+const scroll_origin = @import("layout/scroll_origin.zig");
 const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
@@ -1764,9 +1765,11 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
             .w = if (std.math.isFinite(space.w)) space.w else settled_size.w,
             .h = if (std.math.isFinite(space.h)) space.h else settled_size.h,
         }, scale);
-        for (tape.layout_scratch.?.flows.?.scrolls.origins.items) |origin| {
-            if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
-        }
+        core.shiftScrolls(tape);
+    } else if (apart.has_origins) {
+        @branchHint(.unlikely);
+        scroll_origin.forget(tape);
+        core.shiftScrolls(tape);
     }
     const size = if (index == root) frame.sizeOf(settled_size) else settled_size;
     views.items(.dirty)[index].layout = false;
@@ -1790,6 +1793,14 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         }
     }
     return size;
+}
+
+/// Tells the motion of each scroll container of `tape` how far the last layout
+/// moved its offset, as `scroll_origin` says.
+fn shiftScrolls(core: *Self, tape: *const Tape) void {
+    for (tape.layout_scratch.?.flows.?.scrolls.origins.items) |origin| {
+        if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
+    }
 }
 
 /// Gives each slot of `tape` whose `display` is `contents` what the first

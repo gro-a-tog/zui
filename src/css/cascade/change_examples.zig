@@ -24,7 +24,7 @@ const Page = struct {
 };
 
 /// Fails unless a window that `sheet` styles draws what `declare` declares
-/// after the change as a new window of it does.
+/// after the change as a new window of it does, and so once it is undone.
 fn expectRenewed(sheet: []const u8, declare: *const fn (ui: *Ui, is_changed: bool) void) !void {
     const gpa = testing.allocator;
     var is_changed = false;
@@ -32,12 +32,20 @@ fn expectRenewed(sheet: []const u8, declare: *const fn (ui: *Ui, is_changed: boo
     var window: TestWindow = try .init(gpa, testing.io, Page, props, .{ .sheet = sheet });
     defer window.deinit();
     try window.frame();
-    is_changed = true;
-    window.invalidate();
-    try window.frame();
-    var renewed: TestWindow = try .init(gpa, testing.io, Page, props, .{ .sheet = sheet });
-    defer renewed.deinit();
-    try renewed.frame();
+    for ([_]bool{ true, false }) |change| {
+        errdefer std.debug.print("{s}\n", .{if (change) "changed" else "undone"});
+        is_changed = change;
+        window.invalidate();
+        try window.frame();
+        var renewed: TestWindow = try .init(gpa, testing.io, Page, props, .{ .sheet = sheet });
+        defer renewed.deinit();
+        try renewed.frame();
+        try expectSameRecords(&renewed, &window);
+    }
+}
+
+fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
+    const gpa = testing.allocator;
     const expected = try renewed.renderer.records(gpa);
     defer gpa.free(expected);
     const found = try window.renderer.records(gpa);
@@ -443,4 +451,32 @@ test "the lines of an orthogonal box in a view fill the window after it changes 
         try testing.expect(down.h > size.h / 2 and down.h <= size.h);
         for ([_]u32{ 0, 1 }) |row| try testing.expectEqualSlices(Rect, renewed.core.tapeOf(row).nodes.items(.rect), window.core.tapeOf(row).nodes.items(.rect));
     }
+}
+
+/// A scroll container and what it holds, `before` and `after` a change.
+fn Scrolled(comptime before: []const []const u8, comptime after: []const []const u8) type {
+    return struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const container = ui.open(.{ .classes = if (is_changed) classesOf(after) else classesOf(before) });
+            defer ui.close(container);
+            ui.close(ui.open(.{ .classes = classesOf(&.{"inside"}) }));
+        }
+    };
+}
+
+test "a scroll container shows its start after its writing mode changes or it scrolls again (css-overflow-3 §scroll-origin-position)" {
+    const vertical: []const []const u8 = &.{ "scroller", "vertical" };
+    const horizontal: []const []const u8 = &.{"scroller"};
+    const sheet =
+        \\.scroller, .plain { display: block; width: 100px; height: 100px }
+        \\.scroller { overflow: auto }
+        \\.vertical { writing-mode: vertical-rl }
+        \\.inside { display: block; width: 300px; height: 40px; background: green }
+    ;
+    const states = [_][]const []const u8{ vertical, horizontal, &.{"plain"}, &.{ "plain", "vertical" } };
+    inline for (states, 0..) |before, i| inline for (states[i + 1 ..]) |after| {
+        errdefer std.debug.print("{s} and {s}\n", .{ before[before.len - 1], after[after.len - 1] });
+        try expectRenewed(sheet, Scrolled(before, after).declare);
+        try expectRenewed(sheet, Scrolled(after, before).declare);
+    };
 }

@@ -15,7 +15,8 @@ const scrollable_overflow = @import("../scene/scrollable_overflow.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 
-/// A scroll container of a vertical mode in the last layout.
+/// A scroll container of a vertical mode in the last layout, or one that had
+/// such a mode in the layout before.
 pub const Origin = struct {
     node: u32,
     key: Tape.Key,
@@ -43,7 +44,8 @@ pub const Scratch = struct {
     /// one that is horizontal.
     pub fn contentOf(scratch: *const Scratch, node: u32) ?geometry.Size {
         const found = std.sort.binarySearch(Origin, scratch.origins.items, node, orderOrigin) orelse return null;
-        return scratch.origins.items[found].content;
+        const origin = &scratch.origins.items[found];
+        return if (origin.mode.isVertical()) origin.content else null;
     }
 
     fn orderOrigin(node: u32, origin: Origin) std.math.Order {
@@ -70,7 +72,8 @@ pub fn measure(tape: *Tape, scale: f32) Allocator.Error!void {
     for (tape.clips.items, 0..) |clip, index| {
         if (clip.scroll == .none) continue;
         const mode = held.modes.items[clip.node];
-        if (!mode.isVertical()) continue;
+        const last = own.shiftBefore(clip.key);
+        if (!mode.isVertical() and last.x == 0 and last.y == 0) continue;
         flows.turnTo(tape, mode, held.screen);
         // The longest margin at an end is that of the flow.
         scratch.end_margin = null;
@@ -79,6 +82,24 @@ pub fn measure(tape: *Tape, scale: f32) Allocator.Error!void {
     }
     flows.turnTo(tape, frame, held.screen);
     scratch.end_margin = null;
+    scratch.apart.has_origins = own.origins.items.len != 0;
+}
+
+/// Moves the offset of each container of the last layout back to where it is
+/// from the start that the screen gives it, for a layout of `tape` in which no
+/// element has a vertical mode.
+pub fn forget(tape: *Tape) void {
+    const scratch = tape.layout_scratch.?;
+    for (scratch.flows.?.scrolls.origins.items) |*origin| {
+        origin.moved = .{};
+        for (tape.clips.items) |*clip| if (clip.key == origin.key) {
+            origin.moved = .{ .x = -origin.shift.x, .y = -origin.shift.y };
+            clip.offset.x += origin.moved.x;
+            clip.offset.y += origin.moved.y;
+        };
+        origin.shift = .{};
+    }
+    scratch.apart.has_origins = false;
 }
 
 /// Moves what the containers of `measure` hold, once `tape` is on screen.

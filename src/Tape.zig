@@ -2400,7 +2400,10 @@ pub const LayoutScratch = struct {
         has_shape_image: bool = false,
         /// Whether `mode` or that of an element of the tape is vertical.
         has_modes: bool = false,
-        _: u5 = 0,
+        /// Whether the last layout moved the offsets of scroll containers to
+        /// where their vertical modes start, as `scroll_origin` says.
+        has_origins: bool = false,
+        _: u4 = 0,
 
         pub const none: Apart = .{};
     };
