@@ -2255,11 +2255,11 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
     const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
-    if (!is_plain_forced and styles.isExtended(core, row)) {
-        try @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
-        if (styles.rules.has_zoom) try zooming.noteView(styles, core, row);
-    } else try @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
-    if (styles.rules.hands_down) try styles.handToViews(core, row);
+    if (!is_plain_forced and styles.isExtended(core, row))
+        try @call(.never_inline, restyleViewIn, .{ styles, core, row, true })
+    else
+        try @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
+    if (styles.rules.hands_to_views) try styles.handToViews(core, row);
 }
 
 /// Whether view `row` needs the work that few views need in the loop over
@@ -3625,9 +3625,11 @@ noinline fn handDown(styles: *Styles, core: *Core, element: tree.Element) Alloca
     while (child < ends[element.node]) : (child = ends[child]) try styles.follow(core, .{ .view = element.view, .node = child });
 }
 
-/// `handDown` for the slots of view `row`, which was restyled whole.
+/// `handDown` for the slots of view `row`, which was restyled whole, and what
+/// they hand of `zoom`.
 noinline fn handToViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
-    for (core.views.items(.children)[row].items) |child| try styles.follow(core, .{ .view = child, .node = 0 });
+    if (styles.rules.has_zoom) try zooming.noteView(styles, core, row);
+    if (styles.rules.hands_down) for (core.views.items(.children)[row].items) |child| try styles.follow(core, .{ .view = child, .node = 0 });
 }
 
 fn follow(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {

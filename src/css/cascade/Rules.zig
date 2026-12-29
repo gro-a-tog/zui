@@ -206,6 +206,9 @@ inherits_inset: bool = false,
 /// property that CSS does not inherit, as `takesFromParent` says, so that a
 /// restyle of one element alone goes on to those inside that take from it.
 hands_down: bool = false,
+/// Whether the restyle of a whole view goes on to those mounted in it, as
+/// `hands_down` or `has_zoom` ask for.
+hands_to_views: bool = false,
 /// The properties that hold a color which a rule may inherit so.
 handed_colors: std.EnumSet(Style.Property) = .empty,
 /// Whether `hands_down` holds in a sheet with a value that reads the
@@ -999,6 +1002,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
             else => {},
         }
     }
+    rules.hands_to_views = rules.hands_down or rules.has_zoom;
     if (rules.hands_down) rules.hands_own_color = for (rules.contextual) |contextual| {
         if (contextual.needs.contains(.color) or contextual.needs.contains(.customs)) break true;
     } else for (rules.applications) |application| {
@@ -1190,8 +1194,6 @@ pub const Feature = enum {
     /// A rule sets `direction` or a vertical `writing-mode`, which each
     /// element hands down, or a side that follows them.
     flow,
-    /// A rule sets `zoom`, which multiplies the lengths of every element inside.
-    zoom,
     /// A rule makes boxes for `::before`, `::after` or `::marker`.
     generated,
     /// A rule for an element may set `content` to a picture, which then stands
@@ -1265,7 +1267,6 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .pointer_events => rules.sets.contains(.pointer_events),
         .text_align => rules.sets.contains(.text_align),
         .flow => rules.sets.contains(.text_direction) or rules.has_modes or rules.has_flow_relative,
-        .zoom => rules.has_zoom,
         .generated => !rules.index.generated.isEmpty(),
         .replaced => Generated.replacesElements(rules),
         .floats => rules.sets.contains(.float) or for (rules.values) |value| {

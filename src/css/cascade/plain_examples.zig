@@ -131,7 +131,6 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .pointer_events => ".a { pointer-events: auto }",
         .text_align => ".a { text-align: center }",
         .flow => ".a { direction: rtl }",
-        .zoom => ".a { zoom: 2 }",
         .generated => ".a::before { content: \"x\" }",
         .replaced => ".a { content: linear-gradient(#ff0000, #0000ff) }",
         .floats => ".a { float: left; display: table-cell; align-content: center }",
@@ -172,7 +171,6 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .pointer_events => if (tape.targetOf(0)) |target| tape.targets.items[target].flags.restores else false,
         .text_align => view.aligns.items.len != 0,
         .flow => view.flows.items.len != 0,
-        .zoom => view.zooms.items.len != 0,
         .generated => view.rooms.list.items.len != 0,
         .replaced => if (tape.decorOf(0)) |decor| tape.decors.items[decor].effect.backgrounds.len != 0 else false,
         // The block that the cell becomes aligns what is inside it.
