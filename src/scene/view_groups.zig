@@ -37,6 +37,14 @@ pub const Reach = struct {
     }
 };
 
+/// Where the clip paths and the masks around a view cut it, as a hash, or 0
+/// for a view that none cuts.
+pub const Cut = struct {
+    /// When `hold` last ran.
+    last: u32 = 0,
+    now: u32 = 0,
+};
+
 /// The left and the top edge of a rectangle, and the negated right and bottom
 /// one, so that each is larger the further in it is.
 const Edges = @Vector(4, f32);
@@ -55,7 +63,10 @@ fn isWithin(edges: Edges, room: Edges) bool {
 pub noinline fn notePaints(scene: *Scene, gpa: Allocator, rows: []const u32, segments: []const u32) Allocator.Error!void {
     const reaches = &scene.reaches;
     const missing = scene.segments.items.len - reaches.items.len;
-    if (missing != 0) try reaches.appendNTimes(gpa, .unknown, missing);
+    if (missing != 0) {
+        try scene.view_cuts.appendNTimes(gpa, .{}, scene.segments.items.len - scene.view_cuts.items.len);
+        try reaches.appendNTimes(gpa, .unknown, missing);
+    }
     if (scene.extras.view_groups) return;
     for (rows) |row| {
         const index = segments[row];
@@ -80,12 +91,14 @@ fn holdsViews(scene: *const Scene, index: u32) bool {
 pub noinline fn hold(scene: *Scene) void {
     scene.extras.view_groups = false;
     @memset(scene.reaches.items, .free);
+    for (scene.view_cuts.items) |*cut| cut.now = 0;
     for (scene.effects.items, 0..) |*effects, index| {
-        if (effects.groups.items.len == 0 and effects.cuts == 0) continue;
+        if (effects.groups.items.len == 0) continue;
         if (scene.segments.items[index].planes_of != Plane.none) continue;
         holdIn(scene, @intCast(index));
-        if (scene.has_damage) damageCuts(scene, effects, @intCast(index));
+        if (scene.has_damage) noteCuts(scene, @intCast(index));
     }
+    if (scene.has_damage) damageCut(scene);
 }
 
 /// The effect groups that segment `index` records. A paint that met no decor
@@ -193,30 +206,29 @@ fn isInGroup(groups: []const scenes.Group, child: u32) bool {
     return false;
 }
 
-/// Damages every view in segment `index` when a clip path or a mask around one
-/// came, went or cuts elsewhere, which shows another part of what they draw.
-fn damageCuts(scene: *Scene, effects: *scenes.Effects, index: u32) void {
-    var cuts: std.hash.Wyhash = .init(0);
-    var has_cut = false;
+/// Notes where each clip path and mask of segment `index` cuts the views in it.
+fn noteCuts(scene: *Scene, index: u32) void {
     for (groupsOf(scene, index)) |*group| {
         const limit = group.limit orelse continue;
-        if (group.first_child == group.end_child) continue;
-        has_cut = true;
-        cuts.update(std.mem.asBytes(&[_]f32{ limit.x, limit.y, limit.w, limit.h }));
-        cuts.update(std.mem.asBytes(&[_]u32{ group.first_child, group.end_child }));
+        const hash: u32 = @truncate(std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]f32{ limit.x, limit.y, limit.w, limit.h })));
+        for (scene.segments.items[index].children.items[group.first_child..group.end_child]) |child| noteCut(scene, child.segment, hash | 1);
     }
-    const hash = if (has_cut) cuts.final() | 1 else 0;
-    if (hash == effects.cuts) return;
-    effects.cuts = hash;
-    damageInside(scene, index);
 }
 
-/// Has `compose` damage all that the views inside segment `index` covered and
-/// cover.
-fn damageInside(scene: *Scene, index: u32) void {
-    for (scene.segments.items[index].children.items) |child| {
+/// Adds `hash` to what cuts the view of segment `index` and those inside it.
+fn noteCut(scene: *Scene, index: u32, hash: u32) void {
+    if (index < scene.view_cuts.items.len) scene.view_cuts.items[index].now +%= hash;
+    for (scene.segments.items[index].children.items) |child| noteCut(scene, child.segment, hash);
+}
+
+/// Has `compose` damage all that each view covered and covers which a clip path
+/// or a mask cuts otherwise than before, since another part of it shows. The
+/// segment that the view stood in may be another one now.
+fn damageCut(scene: *Scene) void {
+    for (scene.view_cuts.items, 0..) |*cut, index| {
+        if (cut.now == cut.last) continue;
+        cut.last = cut.now;
         // No opacity is equal to this one.
-        if (child.segment < scene.drawn.items.len) scene.drawn.items[child.segment].placement.opacity = std.math.nan(f32);
-        damageInside(scene, child.segment);
+        if (index < scene.drawn.items.len) scene.drawn.items[index].placement.opacity = std.math.nan(f32);
     }
 }

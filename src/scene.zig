@@ -1576,9 +1576,6 @@ pub const Damage = struct {
 /// paint of the segment that walks its decors writes them again.
 pub const Effects = struct {
     groups: std.ArrayList(Group) = .empty,
-    /// A hash of where clip paths and masks cut the views in the groups, when
-    /// `compose` last read them, or 0 where none does.
-    cuts: u64 = 0,
 
     pub fn deinit(effects: *Effects, gpa: Allocator) void {
         effects.groups.deinit(gpa);
@@ -1885,6 +1882,9 @@ pub const Scene = struct {
     /// By the index of its segment, where each view may draw with no effect
     /// group to measure again, once `has_view_groups` is set.
     reaches: std.ArrayList(view_groups.Reach) = .empty,
+    /// What cuts the view of each segment, for `view_groups.hold`, as long as
+    /// `reaches`.
+    view_cuts: std.ArrayList(view_groups.Cut) = .empty,
     /// The scrollbars that show, which `compose` draws after the runs of
     /// their containers.
     bars: Bars = .{},
@@ -1965,6 +1965,7 @@ pub const Scene = struct {
         }
         scene.drawn.deinit(gpa);
         scene.reaches.deinit(gpa);
+        scene.view_cuts.deinit(gpa);
         for (scene.spatial.items) |*spatial| spatial.deinit(gpa);
         scene.spatial.deinit(gpa);
         scene.animations.deinit(gpa);
