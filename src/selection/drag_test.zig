@@ -456,11 +456,27 @@ test "the pointer is an I-beam on the lines of a text that a press selects from,
         errdefer std.debug.print("at {d} {d}\n", .{ case.at.x, case.at.y });
         try move(w, case.at);
         try testing.expectEqual(case.shape, w.cursor());
-        // A press that selects follows what is under it.
+        // A press that has selected nothing follows what is under it.
         try button(w, case.at, true);
         try testing.expectEqual(case.shape, w.cursor());
         try button(w, case.at, false);
     }
+    // A drag that selects keeps the I-beam over what is no text and over an
+    // element that takes a press, but not over one with a shape of its own.
+    try button(w, .{ .x = 25, .y = 10 }, true);
+    for ([_]Case{
+        .{ .at = .{ .x = 150, .y = 10 }, .shape = .text },
+        .{ .at = .{ .x = 15, .y = 110 }, .shape = .text },
+        .{ .at = .{ .x = 25, .y = 30 }, .shape = .pointer },
+        .{ .at = .{ .x = 15, .y = 90 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 190 }, .shape = .text },
+    }) |case| {
+        errdefer std.debug.print("dragged to {d} {d}\n", .{ case.at.x, case.at.y });
+        try move(w, case.at);
+        try testing.expectEqual(case.shape, w.cursor());
+    }
+    try button(w, .{ .x = 15, .y = 190 }, false);
+    try testing.expectEqual(.default, w.cursor());
     // A press that a button holds selects no text it moves over.
     try button(w, .{ .x = 15, .y = 110 }, true);
     try move(w, .{ .x = 25, .y = 10 });
