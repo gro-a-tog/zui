@@ -4591,6 +4591,49 @@ test "a box that a view hands to the one around it is damaged when it fills besi
     }
 }
 
+/// A view that hands a box 100 by 20 out of flow to the view around it, and one
+/// 50 by 20 inside it with a hover look.
+const HandedInside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HandedInside, ui: *Ui, _: Props) !void {
+        _ = ui.mount(Boxes, .{}, .{ .width = .fill, .height = .fill });
+    }
+
+    const Boxes = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Boxes, ui: *Ui, _: Boxes.Props) !void {
+            const boxes = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(boxes);
+            const outer = ui.open(.{ .position = .relative, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .background = .rgb(0x303030) });
+            defer ui.close(outer);
+            ui.close(ui.open(.{
+                .id = .named("lit"),
+                .position = .absolute,
+                .width = .{ .fixed = 50 },
+                .height = .{ .fixed = 20 },
+                .background = .rgb(0x808080),
+                .hover = .{ .background = .rgb(0xa0a0a0) },
+            }));
+        }
+    };
+};
+
+test "the look of a box handed on inside another is painted over its own record" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HandedInside, .{}, .{ .size = .{ .w = 100, .h = 20 } });
+    defer window.deinit();
+    try window.frame();
+    for ([_]?geometry.Point{ null, .{ .x = 25, .y = 10 }, null }) |place| {
+        try window.dispatch(if (place) |at| .{ .pointer_move = at } else .pointer_leave);
+        try window.frame();
+        const lit: geometry.Color = if (place == null) .rgb(0x808080) else .rgb(0xa0a0a0);
+        var colors: [2]geometry.Color = undefined;
+        for (&colors, window.core.scene.items.items) |*color, item| color.* = window.core.scene.segments.items[item.segment].records.items[item.first].color;
+        try testing.expectEqualSlices(geometry.Color, &.{ .rgb(0x303030), lit }, &colors);
+    }
+}
+
 test "a view that goes damages what it showed" {
     const Shelf = struct {
         pub const Props = struct { shows: *const bool };

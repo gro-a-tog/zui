@@ -3355,15 +3355,12 @@ fn endLifts(scene: *Scene, gpa: Allocator, tape: *Tape, scratch: *const position
         for (lift.node..ends[lift.node]) |n| if (!isInTop(scratch.tops.items, ends, @intCast(n))) forgetHeld(tape, @intCast(n));
     }
     for (tape.targets.items, 0..) |*target, i| {
-        for (lifts, lifted.hands.items) |lift, hand| {
-            if (lift.proxy != position.none or target.node < lift.node or target.node >= ends[lift.node]) continue;
-            if (isInTop(scratch.tops.items, ends, target.node)) break;
-            if (target.flags.hasAny(.looks) and target.record != Tape.Target.no_record) {
-                lifted.looks.appendAssumeCapacity(.{ .target = @intCast(i), .segment = hand.segment, .record = target.record });
-            }
-            target.record = Tape.Target.no_record;
-            break;
+        const lift = scratch.liftOf(ends, target.node);
+        if (lift == position.none or isInTop(scratch.tops.items, ends, target.node)) continue;
+        if (target.flags.hasAny(.looks) and target.record != Tape.Target.no_record) {
+            lifted.looks.appendAssumeCapacity(.{ .target = @intCast(i), .segment = lifted.hands.items[lift].segment, .record = target.record });
         }
+        target.record = Tape.Target.no_record;
     }
 }
 
