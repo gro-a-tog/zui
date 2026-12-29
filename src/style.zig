@@ -771,7 +771,7 @@ pub const Lengths = struct {
     /// record holds it: `Tape.RareLayout.calculated_ratio` where there is
     /// none and a calculation is over a size of content.
     pub fn markRatio(lengths: *const Lengths, ratio: f32) f32 {
-        return if (ratio == 0 and lengths.calculations.areOverContent()) Tape.RareLayout.calculated_ratio else ratio;
+        return if (ratio == 0 and lengths.calculations.areMeasured()) Tape.RareLayout.calculated_ratio else ratio;
     }
 
     /// Whether an origin of a transform or of a perspective is more than a share.
@@ -1832,6 +1832,9 @@ pub const Keyframe = struct {
         max_width: f32 = 0,
         min_height: f32 = 0,
         max_height: f32 = 0,
+        /// Whether the size is a `calc-size()`, as `style.Lengths` marks it.
+        is_width_calc_size: bool = false,
+        is_height_calc_size: bool = false,
         margin: geometry.Edges = .{},
         inset: geometry.Edges = .{},
         padding_share: geometry.Edges = .{},

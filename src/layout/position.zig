@@ -1914,11 +1914,11 @@ fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: 
     };
 }
 
-/// Makes each size of `root` that `calculations` says is `stretch` one
+/// Makes each size of `root` that `calculations` says is over `stretch` one
 /// that grows, to which `along` gives the room between the insets.
 noinline fn growStretched(root: *Tape.Layout, calculations: *const style.Calculations) void {
-    if (layout.isStretch(calculations.width)) root.width = .{ .grow = 1 };
-    if (layout.isStretch(calculations.height)) root.height = .{ .grow = 1 };
+    if (layout.isOverStretch(calculations.width)) root.width = .{ .grow = 1 };
+    if (layout.isOverStretch(calculations.height)) root.height = .{ .grow = 1 };
 }
 
 /// Where an element out of flow goes along one axis, as the distance of its

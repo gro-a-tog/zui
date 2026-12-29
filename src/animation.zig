@@ -333,7 +333,7 @@ pub const Shown = struct {
             if (a.class == .discrete or b.class == .discrete) return false;
             const from = heldLengths(a) orelse &length_lists.List{};
             const to = heldLengths(b) orelse &length_lists.List{};
-            return from.basis.meets(to.basis) and from.isMovable() and to.isMovable();
+            return a.lengthBasis().meets(b.lengthBasis()) and from.isMovable() and to.isMovable();
         }
         if (a.isShadow() or b.isShadow()) return a.isShadow() and b.isShadow() and shadows.isInterpolable(a.items().slice(), b.items().slice());
         if (a.class == .border or b.class == .border) return a.class == b.class and a.held.border.isMovable(b.held.border);
@@ -363,16 +363,22 @@ pub const Shown = struct {
         return shown.class == .fixed or shown.class == .percent;
     }
 
-    /// The keyword of the size of content that it is or is over, `none` for a
-    /// length, or null for a value of the size `property` that moves to no other.
-    fn basisOf(shown: Shown, property: Property) ?length_lists.List.Basis {
+    /// What it is over, a length.
+    fn lengthBasis(shown: Shown) length_lists.List.Basis {
         if (shown.class == .lengths) return shown.held.lengths.basis;
-        if (shown.class != .discrete) return .none;
-        if (shown.eql(calculated) or shown.eql(stretch)) return null;
+        return if (shown.class == .percent and shown.is_calc_size) .share else .none;
+    }
+
+    /// The keyword that it is or is over, what `lengthBasis` gives for a length,
+    /// or null for a value of the size `property` that moves to no other.
+    fn basisOf(shown: Shown, property: Property) ?length_lists.List.Basis {
+        if (shown.class != .discrete) return shown.lengthBasis();
+        if (shown.eql(calculated)) return null;
+        if (shown.eql(stretch)) return .stretch;
         return if (isSize(property)) basisOfSizing(sizingOf(shown)) else basisOfLimit(mixedOf(shown.vector, 0).length, property);
     }
 
-    /// Whether it is a size of content that `calc-size()` gives.
+    /// Whether a `calc-size()` gives it.
     fn isCalcSize(shown: Shown) bool {
         return shown.is_calc_size or (shown.class == .lengths and shown.held.lengths.basis != .none);
     }
@@ -404,8 +410,9 @@ pub const Shown = struct {
     /// may be a keyword where it is a size.
     fn lengthsAs(shown: Shown, property: Property) length_lists.List {
         if (shown.class == .discrete and size_properties.contains(property)) {
-            var list: length_lists.List = .of(&.{.{ .calculation = &style.Calculation.content }});
-            list.basis = shown.basisOf(property).?;
+            const basis = shown.basisOf(property).?;
+            var list: length_lists.List = .of(&.{.{ .calculation = if (basis == .stretch) &style.Calculation.filled else &style.Calculation.content }});
+            list.basis = basis;
             return list;
         }
         if (layer_properties.contains(property)) return shown.layerList();
@@ -2048,7 +2055,7 @@ noinline fn reserveLengths(table: *Table, tape: *const Tape, gpa: Allocator, key
         const own = fresh[@backingInt(property)];
         // Paint holds one length at each corner and no other radii.
         const is_radius = property == .radius;
-        const moves_keywords = size_properties.contains(property) and (sizes == .allow_keywords or own.is_calc_size);
+        const moves_keywords = size_properties.contains(property) and (sizes == .allow_keywords or own.is_calc_size or haveCalcSize(animated, property));
         var is_held = own.class == .lengths or (is_radius and own.class != .number) or (moves_keywords and isKeyword(own, property));
         var parts = countParts(own, property);
         var at = animated;
@@ -2071,6 +2078,18 @@ noinline fn reserveLengths(table: *Table, tape: *const Tape, gpa: Allocator, key
         const lists = try table.stored.get(.{ .element = key, .property = property }).?.lengthLists(gpa);
         try lists.ensureRoom(gpa, parts);
     }
+}
+
+/// Whether a keyframe of `animated` gives `property` a `calc-size()`.
+fn haveCalcSize(animated: ?*const style.Animation, property: Property) bool {
+    var at = animated;
+    while (at) |item| : (at = item.next) {
+        for (item.keyframes.frames) |*frame| {
+            const lengths = frame.lengthsOf();
+            if (if (property == .width) lengths.is_width_calc_size else property == .height and lengths.is_height_calc_size) return true;
+        }
+    }
+    return false;
 }
 
 /// How many trees the lengths of `shown`, a value of `property`, hold together,
@@ -2330,7 +2349,7 @@ fn mixesSizes(animated: ?*const style.Animation, fresh: *const [property_count]S
         var has_pixels = false;
         var has_share = false;
         const own = fresh[@backingInt(property)];
-        const moves_keywords = sizes == .allow_keywords or own.is_calc_size;
+        const moves_keywords = sizes == .allow_keywords or own.is_calc_size or haveCalcSize(animated, property);
         var at = animated;
         while (at) |item| : (at = item.next) {
             for (item.keyframes.frames) |*frame| {
@@ -2669,13 +2688,13 @@ fn movesOverContent(property: Property, a: Shown, b: Shown, is_allowed: bool) bo
     if (!size_properties.contains(property) or !(is_allowed or a.isCalcSize() or b.isCalcSize())) return false;
     const one = a.basisOf(property) orelse return false;
     const other = b.basisOf(property) orelse return false;
-    return (one != .none or other != .none) and one.meets(other);
+    return (one.isKeyword() or other.isKeyword()) and one.meets(other);
 }
 
 /// Whether `shown`, a value of the size `property`, is a keyword that a motion
 /// is over.
 fn isKeyword(shown: Shown, property: Property) bool {
-    return shown.class == .discrete and (shown.basisOf(property) orelse .none) != .none;
+    return shown.class == .discrete and shown.basisOf(property) != null;
 }
 
 fn isSize(property: Property) bool {
@@ -6599,10 +6618,8 @@ fn sizingShown(sizing: style.Sizing) Shown {
 /// what the element declares.
 const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
 
-/// The size `stretch`, which moves to no other.
+/// The size `stretch`, which moves over the room that it fills.
 const stretch: Shown = .{ .vector = numbers(1, .{-2}).vector, .class = .discrete };
-
-const stretch_calculation: style.Calculation = .stretch;
 
 /// The keyword of the size of content that `sizing` is, `none` for a length, or
 /// null for one that no motion is over, as `fit-content()` is.
@@ -6634,7 +6651,11 @@ fn basisOfLimit(length: style.Length, property: Property) ?length_lists.List.Bas
 fn calculationShown(calculation: *const style.Calculation, basis: ?length_lists.List.Basis, list: *length_lists.List) Shown {
     if (calculation.* == .stretch) return stretch;
     const shown = listShown(&.{.{ .calculation = calculation }}, list);
-    if (calculation.isOverContent()) list.basis = basis orelse return calculated;
+    list.basis = switch (calculation.over()) {
+        .length => .none,
+        .content => basis orelse return calculated,
+        .stretch => .stretch,
+    };
     return shown;
 }
 
@@ -6664,7 +6685,7 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
             const is_limit = size != .width and size != .height;
             const field = &@field(if (is_limit) record else &tape.nodes.items(.layout)[node], name);
             field.* = switch (list.basis) {
-                .none => .{ .percent = 0 },
+                .none, .share, .stretch => .{ .percent = 0 },
                 .auto => .auto,
                 .min_content => .min_content,
                 .max_content => .max_content,
@@ -6676,7 +6697,7 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
                 return;
             }
             // Layout asks for the calculation where the record says so.
-            if (list.basis != .none and record.aspect_ratio == 0) record.aspect_ratio = Tape.RareLayout.calculated_ratio;
+            if (list.basis.isKeyword() and record.aspect_ratio == 0) record.aspect_ratio = Tape.RareLayout.calculated_ratio;
             @field(held, name) = style.Calculation.placeholder;
             @field(held.calculations, name) = calculation;
             tape.layout_scratch.?.has_calculation = true;
@@ -6725,7 +6746,7 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
 /// Gives the size `property` of element `node` of `tape` the size `stretch`.
 /// Out of line, as few motions show one.
 noinline fn writeStretch(table: *const Table, tape: *Tape, node: u32, property: Property) void {
-    writeLengths(table, tape, node, property, &.of(&.{.{ .calculation = &stretch_calculation }}));
+    writeLengths(table, tape, node, property, &.of(&.{.{ .calculation = &style.Calculation.filled }}));
 }
 
 /// Whether a length of some element of `tape` may have a calculation.
@@ -6739,10 +6760,20 @@ fn sizeShown(tape: *const Tape, node: u32, sizing: style.Sizing, comptime proper
     var shown = sizingShown(sizing);
     if (lengthsAt(tape, node)) |lengths| {
         const name = @tagName(property);
-        if (sizing != .fixed) if (@field(lengths.calculations, name)) |calculation| return calculationShown(calculation, basisOfSizing(sizing), list);
+        const is_calc_size = @field(lengths, "is_" ++ name ++ "_calc_size");
+        if (sizing != .fixed) if (@field(lengths.calculations, name)) |calculation| return calculatedSize(calculation, sizing, is_calc_size, list);
         if (sizing == .percent) shown.vector[0] = @field(lengths, name);
-        shown.is_calc_size = @field(lengths, "is_" ++ name ++ "_calc_size");
+        shown.is_calc_size = is_calc_size;
     }
+    return shown;
+}
+
+/// The width or the height that `calculation` stands in for beside `sizing`,
+/// and that a `calc-size()` gives where `is_calc_size` says so.
+fn calculatedSize(calculation: *const style.Calculation, sizing: style.Sizing, is_calc_size: bool, list: *length_lists.List) Shown {
+    const shown = calculationShown(calculation, basisOfSizing(sizing), list);
+    // Only one with a percentage is no length by now.
+    if (is_calc_size and shown.class == .lengths and list.basis == .none) list.basis = .share;
     return shown;
 }
 
@@ -6839,9 +6870,11 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
 fn keyframeSize(keyframe: *const style.Keyframe, comptime property: Property, list: *length_lists.List) Shown {
     const lengths = keyframe.lengthsOf();
     const sizing = @field(keyframe, @tagName(property)).?;
-    if (@field(lengths.calculations, @tagName(property))) |calculation| return calculationShown(calculation, basisOfSizing(sizing), list);
+    const is_calc_size = @field(lengths, "is_" ++ @tagName(property) ++ "_calc_size");
+    if (@field(lengths.calculations, @tagName(property))) |calculation| return calculatedSize(calculation, sizing, is_calc_size, list);
     var shown = sizingShown(sizing);
     if (shown.class == .percent) shown.vector[0] = @field(lengths, @tagName(property));
+    shown.is_calc_size = is_calc_size;
     return shown;
 }
 

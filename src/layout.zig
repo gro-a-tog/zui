@@ -1728,7 +1728,7 @@ inline fn addedTo(comptime axis: Axis, comptime which: style.Calculations.Name, 
 /// margin above or below is of the width, which is not known here, and counts
 /// as what it adds. Out of line, as few sizes are calculations.
 noinline fn calculate(calculation: *const style.Calculation, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, is_across: bool, basis: f32, room: f32, extra: f32) f32 {
-    if (calculation.* != .stretch) return calculation.resolve(basis, 0);
+    if (calculation.over() != .stretch) return calculation.resolve(basis, 0);
     const margin = flexbox.margin;
     const sides: [2]style.Length = if (is_across) .{ margin.left, margin.right } else .{ margin.top, margin.bottom };
     const added: [2]f32 = if (is_across) .{ lengths.margin.left, lengths.margin.right } else .{ lengths.margin.top, lengths.margin.bottom };
@@ -1738,12 +1738,17 @@ noinline fn calculate(calculation: *const style.Calculation, flexbox: *const Tap
         .percent => |fraction| (if (is_across) fraction * basis else 0) + length,
         .auto, .min_content, .max_content, .fit_content => 0,
     };
-    return calculation.resolve(room, around);
+    return if (calculation.* == .mix) calculation.mix.resolve(basis, atLeast(room - around, 0)) else calculation.resolve(room, around);
 }
 
 /// Whether `calculation` is CSS's `stretch`.
-pub fn isStretch(calculation: ?*const style.Calculation) bool {
+fn isStretch(calculation: ?*const style.Calculation) bool {
     return if (calculation) |kept| kept.* == .stretch else false;
+}
+
+/// Whether `calculation` is `stretch` or a calculation over it.
+pub fn isOverStretch(calculation: ?*const style.Calculation) bool {
+    return if (calculation) |kept| kept.over() == .stretch else false;
 }
 
 /// Whether `length` is a size of content, which only a measure resolves.
@@ -2240,7 +2245,7 @@ fn Pass(
                 .fit => if (!flexbox.isDerived()) extent else if (axis == .horizontal) try pass.derivedWidth(i, extent) else pass.derivedHeight(i, extent),
                 .grow => extent,
                 // A share of a width not known counts as `auto`.
-                .percent => if (axis == .vertical or flexbox.aspect_ratio <= 0) extent else try pass.widthByRatio(i, extent),
+                .percent => if (!flexbox.isDerived()) extent else if (axis == .horizontal) try pass.derivedShare(axis, i, extent) else pass.derivedShare(axis, i, extent),
                 // A size of content is the size its ratio gives the box
                 // from its other size (css-sizing-4 §5.1).
                 .min_content, .max_content, .fit_content => if (!flexbox.isDerived()) extent else if (axis == .horizontal) try pass.derivedWidth(i, extent) else pass.derivedHeight(i, extent),
@@ -2254,6 +2259,14 @@ fn Pass(
         noinline fn derivedWidth(pass: *const Self, i: usize, extent: f32) Error!f32 {
             const own = if (pass.columns.rareLayoutOf(i).aspect_ratio > 0) try pass.widthByRatio(i, extent) else extent;
             return pass.calculatedSize(.horizontal, i, own);
+        }
+
+        /// `extent` for element `i`, whose size along `axis` is a share, or
+        /// `stretch` in a calculation, of a size that is not known.
+        noinline fn derivedShare(pass: *const Self, comptime axis: Axis, i: usize, extent: f32) if (axis == .horizontal) Error!f32 else f32 {
+            const flexbox = pass.columns.rareLayoutOf(i);
+            if (isOverStretch(@field(pass.columns.lengthsOf(flexbox).calculations, @tagName(axis.names().size)))) return pass.calculated(axis, axis.names().size, i, null, extent);
+            return if (axis == .horizontal and flexbox.aspect_ratio > 0) try pass.widthByRatio(i, extent) else extent;
         }
 
         /// `derivedWidth` for the height.
@@ -2846,7 +2859,7 @@ fn Pass(
             const flexbox = pass.columns.rareLayoutOf(c);
             if (flexbox.lengths == Tape.RareLayout.none) return false;
             const calculations = &pass.columns.lengths[flexbox.lengths].calculations;
-            return isStretch(calculations.height) or isStretch(calculations.min_height) or isStretch(calculations.max_height);
+            return isOverStretch(calculations.height) or isOverStretch(calculations.min_height) or isOverStretch(calculations.max_height);
         }
 
         /// The height of child `c` of a block container, of which
@@ -4712,10 +4725,11 @@ fn Pass(
         /// containing block `basis` long: of its content, or of the room that a
         /// size of `auto` fills between two insets.
         noinline fn calculatedRoot(pass: *const Self, comptime axis: Axis, basis: ?f32, extent: f32) f32 {
+            const sizing = axis.sizing(&pass.columns.layout[0]);
+            if (sizing == .grow) return pass.calculated(axis, axis.names().size, 0, basis, extent);
             const kept = pass.keywordSize(axis, 0) orelse return extent;
-            return switch (axis.sizing(&pass.columns.layout[0])) {
-                .fixed, .percent => extent,
-                .grow => pass.calculated(axis, axis.names().size, 0, basis, extent),
+            return switch (sizing) {
+                .fixed, .percent, .grow => extent,
                 .fit, .min_content, .max_content => pass.calculated(axis, axis.names().size, 0, basis, kept),
                 // `fitContentWidth` has made it.
                 .fit_content => if (axis == .horizontal) extent else pass.calculated(axis, axis.names().size, 0, basis, kept),
@@ -7262,7 +7276,7 @@ fn Pass(
                     .fixed, .min_content, .max_content => measured,
                     .percent => share: {
                         if (axis == .vertical and pass.isShareDefinite(axis, n)) pass.markDefinite(axis, c);
-                        const is_stretched = pass.scratch.has_calculation and flexbox.lengths != Tape.RareLayout.none and isStretch(@field(columns.lengthsOf(flexbox).calculations, @tagName(axis.names().size)));
+                        const is_stretched = pass.scratch.has_calculation and flexbox.lengths != Tape.RareLayout.none and isOverStretch(@field(columns.lengthsOf(flexbox).calculations, @tagName(axis.names().size)));
                         if (!has_late and !is_stretched) break :share measured;
                         break :share try pass.whole.sharedAcross(axis, c, padding, bounds.inner, stretched, measured);
                     },
@@ -7361,10 +7375,10 @@ fn Pass(
         /// items have either beside a length.
         noinline fn sharedAcross(pass: *const Self, comptime axis: Axis, c: usize, padding: f32, basis: f32, room: f32, measured: f32) Error!f32 {
             const flexbox = pass.columns.rareLayoutOf(c);
-            const calculations = &pass.columns.lengthsOf(flexbox).calculations;
-            if (!isStretch(@field(calculations, @tagName(axis.names().size)))) return pass.holdLate(axis, c, padding, basis, measured);
+            const calculation = @field(pass.columns.lengthsOf(flexbox).calculations, @tagName(axis.names().size));
+            if (!isOverStretch(calculation)) return pass.holdLate(axis, c, padding, basis, measured);
             pass.markDefinite(axis, c);
-            return pass.holdLate(axis, c, padding, basis, room);
+            return pass.holdLate(axis, c, padding, basis, pass.calculated(axis, axis.names().size, c, basis, room));
         }
 
         /// Marks item `c` of a flex line as of a definite height where
@@ -9800,6 +9814,7 @@ fn gridMargin(flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, co
 /// area less what `addedTo` takes off it.
 fn gridPercent(comptime axis: Axis, comptime which: style.Calculations.Name, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, fraction: f32, extra: f32) css_grid.Length {
     if (@field(lengths.calculations, @tagName(which))) |calculation| {
+        if (calculation.over() == .stretch and calculation.* == .mix) return .{ .calculated = .{ .over = .stretch, .extra = extra, .calculation = calculation } };
         if (calculation.* == .stretch) return .{ .mixed = .{ .percent = 1, .px = addedTo(axis, which, flexbox, lengths, 0, extra) + extra } };
         return .{ .mixed = .{ .percent = 0, .px = extra, .calculation = calculation } };
     }

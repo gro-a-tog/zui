@@ -46,11 +46,13 @@ const cases = [_]Case{
     .{ "height", "height: 10px", "auto", "100px", "add", .{ 45, 75, 135 } },
     .{ "height", "height: fit-content", "min-content", "200px", "add", .{ 50, 50, 250 } },
     .{ "height", "height: 10px", "calc-size(auto, size + 10px)", "auto", "replace", .{ 63, 57, 45 } },
-    .{ "height", "height: 10px", "stretch", "100px", "replace", .{ 200, 200, 100 } },
-    .{ "height", "height: 10px", "100px", "stretch", "replace", .{ 100, 100, 200 } },
+    .{ "height", "height: 10px", "stretch", "100px", "replace", .{ 230, 170, 50 } },
+    .{ "height", "height: 10px", "calc-size(any, 100px)", "calc-size(stretch, size / 2 + 20px)", "replace", .{ 94, 106, 130 } },
+    .{ "height", "height: 10px", "max-content", "stretch", "replace", .{ 50, 50, 200 } },
+    .{ "height", "height: 10px", "calc-size(auto, size)", "calc-size(50%, size)", "replace", .{ 50, 50, 100 } },
     .{ "height", "height: 10px", "fit-content(20px)", "100px", "replace", .{ 50, 50, 100 } },
     .{ "min-height", "height: 0", "min-content", "100px", "replace", .{ 35, 65, 125 } },
-    .{ "min-height", "height: 0", "100px", "stretch", "replace", .{ 100, 100, 200 } },
+    .{ "min-height", "height: 0", "100px", "stretch", "replace", .{ 70, 130, 250 } },
     .{ "max-height", "height: 300px", "max-content", "10px", "replace", .{ 62, 38, 0 } },
     .{ "max-height", "height: 300px", "none", "10px", "replace", .{ 300, 300, 10 } },
     .{ "width", "width: 10px", "min-content", "200px", "replace", .{ 0, 88, 280 } },
@@ -200,6 +202,30 @@ test "a size on its way to auto follows content that grows, and goes back from w
     try stepTo(&window, 1000);
     try testing.expectEqual(0, extentOf(&window, "block", "height"));
     try testing.expect(!window.hasFrameTimers());
+}
+
+test "a transition that names a size by an axis of the flow moves the width or the height that it is there (css-logical-1 §2)" {
+    for ([_][]const u8{ "horizontal-tb", "vertical-rl" }) |mode| for ([_][]const u8{ "BLOCK-SIZE", "inline-size" }, 0..) |property, axis| {
+        errdefer std.debug.print("{s} in {s}\n", .{ property, mode });
+        const sheet = try testing.allocator.print("{s}" ++
+            \\.box {{ display: block; writing-mode: {s}; width: 20px; height: 20px; transition: {s} 1s linear }}
+            \\.on {{ width: 100px; height: 100px }}
+            \\
+        , .{ contexts_sheet, mode, property });
+        defer testing.allocator.free(sheet);
+        var is_on = false;
+        var extra: f32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Contexts, .{ .is_on = &is_on, .extra = &extra }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        is_on = true;
+        window.invalidate();
+        try stepTo(&window, 0);
+        try stepTo(&window, 500);
+        const moves_width = (axis == 1) != std.mem.eql(u8, mode, "vertical-rl");
+        try testing.expectApproxEqAbs(@as(f32, if (moves_width) 60 else 100), extentOf(&window, "block", "width"), 0.02);
+        try testing.expectApproxEqAbs(@as(f32, if (moves_width) 100 else 60), extentOf(&window, "block", "height"), 0.02);
+    };
 }
 
 test "calc-size() makes a part of what each keyword gives in every kind of container (css-sizing-4 §7)" {

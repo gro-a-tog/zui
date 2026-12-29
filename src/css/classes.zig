@@ -5412,17 +5412,32 @@ const CalcSize = struct {
     /// does not name `size` is that calculation. Null when `b` has no
     /// memory left for a calculation.
     fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
-        if (size.calculation) |found| return .calculatedOf(size.keyword.?, found);
+        if (size.calculation) |found| return size.over(b, found.of_content);
         if (size.keyword != null and size.scale != 0) {
             const is_size = std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
-            if (is_size) return .{ .length = size.keyword.? };
+            if (is_size) return if (size.isOverStretch()) .calculated(&.stretch) else .{ .length = size.keyword.? };
             const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
                 .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
             })) orelse return null;
-            return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, .{ .of_content = nodes }) orelse return null);
+            return size.over(b, nodes);
         }
         if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
         return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
+    }
+
+    /// Whether its keyword is `stretch`, which a percentage stands for as it
+    /// does in `style.Mixed.calculated`.
+    fn isOverStretch(size: *const CalcSize) bool {
+        return size.keyword.? == .percent;
+    }
+
+    /// The size that the tree `nodes` gives over its keyword.
+    fn over(size: *const CalcSize, b: *Builder, nodes: []const css_values.Node) ?style.Mixed(style.Sizing) {
+        const calculation: style.Calculation = if (size.isOverStretch())
+            .{ .mix = .{ .px = 0, .percent = 0, .parts = b.keep(css_values.Weighted, &.{.{ .nodes = nodes, .weight = 1 }}) orelse return null, .over = .stretch } }
+        else
+            .{ .of_content = nodes };
+        return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, calculation) orelse return null);
     }
 };
 
@@ -5983,10 +5998,16 @@ const Values = struct {
         return .{ .length = .{ .fixed = @floatCast(numeric.value) } };
     }
 
+    /// Whether the next token is `stretch`, by its own name or WebKit's older
+    /// one, which it reads.
+    fn isStretch(v: *Values) bool {
+        return v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available");
+    }
+
     /// A size that is not negative, as `mixed` reads one, or a calculation
     /// that no sum of a length and a percentage is, or `stretch`.
     fn resolvedSize(v: *Values, comptime T: type) ?style.Mixed(T) {
-        if (v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available")) return .calculated(&.stretch);
+        if (v.isStretch()) return .calculated(&.stretch);
         if (v.calculation()) |found| return .calculated(found);
         if (v.anchored(.size)) |found| return .calculated(found orelse return null);
         return v.mixed(T, .non_negative);
@@ -6149,6 +6170,8 @@ const Values = struct {
                 return if (v.isClose()) .{ .sum = sum } else null;
             }
             if (v.sizeKeyword()) |found| break :basis .{ .keyword = found orelse return null, .scale = 1 };
+            // `calculatedOf` keeps the percentage that a `stretch` stands beside.
+            if (v.isStretch()) break :basis .{ .keyword = .{ .percent = 0 }, .scale = 1 };
             if (v.opens("calc-size(")) {
                 v.index += 1;
                 break :basis v.calcSize() orelse return null;

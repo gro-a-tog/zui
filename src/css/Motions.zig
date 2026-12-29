@@ -122,9 +122,11 @@ timelines: css_timelines.Declarations,
 /// Whether a transition moves `color` and not every property, in a sheet
 /// where an element may draw in its color, as `inkedBy` finds.
 moves_ink: bool = false,
-/// Whether keyframes or a starting style set a flow-relative property, whose
-/// sides are those of the element's flow.
+/// Whether keyframes, a starting style or `transition-property` names a
+/// flow-relative property, which is that of the element's flow.
 follows_flow: bool = false,
+/// Whether an item of `transition-property` is an `Item.axis`.
+names_axes: bool = false,
 /// Whether one of `keyframes` is in `waiting_rules`, or a starting style holds a
 /// CSS-wide keyword.
 waits: bool = false,
@@ -185,6 +187,9 @@ pub const Read = struct {
 /// One item of a longhand's list.
 pub const Item = union(enum) {
     properties: style.Animatable.Set,
+    /// A size along an axis of the flow, such as `block-size` of
+    /// `transition-property`, as the initial flow has it.
+    axis: Style.Property,
     /// A custom property that `transition-property` names, as the sheet
     /// writes it.
     custom: []const u8,
@@ -267,7 +272,8 @@ pub const Rare = struct {
     /// What the element's animations follow, as
     /// `css_timelines.Declarations.followedBy` reads it, or `none` for the clock.
     timeline: u32 = none,
-    /// The flow that the flow-relative declarations of `starting` follow.
+    /// The flow that the flow-relative declarations of `starting` and each
+    /// `Item.axis` follow.
     flow: logical.Flow = .initial,
 };
 
@@ -563,6 +569,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .step_runs = step_runs,
         .stepping = stepping,
         .follows_flow = builder.follows_flow,
+        .names_axes = builder.names_axes,
         .waits = waiting_rules.len != 0 or for (startings) |read| {
             if (read.waits) break true;
         } else false,
@@ -673,6 +680,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         .starting = has_transition and motions.startings.len != 0,
         .animation = motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none,
         .inked = motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none,
+        .axes = motions.names_axes and winners[@backingInt(Longhand.transition_property)] != none,
     };
     if (parts != Parts{}) key.rare = try motions.rareOf(gpa, rules, entries, subject, parts);
     const found = try motions.built.getOrPut(gpa, key);
@@ -684,7 +692,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 }
 
 /// Which parts of `Rare` an element may have.
-const Parts = bitpack struct(u3) { starting: bool = false, animation: bool = false, inked: bool = false };
+const Parts = bitpack struct(u4) { starting: bool = false, animation: bool = false, inked: bool = false, axes: bool = false };
 
 /// The place in `rares` of what `entries` give the element `subject` of `parts`,
 /// or `none` where they give nothing.
@@ -704,6 +712,10 @@ noinline fn rareOf(motions: *Motions, gpa: Allocator, rules: *const Rules, entri
     if (parts.inked) {
         rare.inked = inkedBy(rules, entries, subject);
         if (rare.inked.count() != 0) has_any = true;
+    }
+    if (parts.axes and flow.mode.isVertical()) {
+        rare.flow = flow;
+        has_any = true;
     }
     return if (has_any) @intCast((try motions.rares.getOrPut(gpa, rare)).index) else none;
 }
@@ -777,6 +789,7 @@ pub fn addOwn(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32,
         motions.has_widened = true;
     }
     if (rules.drawsInColor() and movesColorAlone(made, builder.items.items)) motions.moves_ink = true;
+    if (builder.names_axes) motions.names_axes = true;
     const steps = stepsOf(rules, own, builder.items.items);
     if (steps.count() != 0) try motions.widenStepping(gpa, read, steps);
     return @intCast(builder.reads.items.len - 1);
@@ -953,6 +966,9 @@ pub fn mayMove(motions: *const Motions, moved: style.Animatable.Set) bool {
         const range = read.lists.get(.transition_property);
         for (motions.items.items[range.start..range.end]) |item| switch (item) {
             .properties => |set| if (set.intersectWith(moved).count() != 0) return true,
+            .axis => |size| for ([_]logical.Flow{ .initial, .{ .mode = .vertical_rl } }) |flow| {
+                if (moved.contains(animatableOf(Style.flowed(size, flow)).?)) return true;
+            },
             else => {},
         };
     }
@@ -1299,6 +1315,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             // An item that names a custom property moves no other.
             .properties = switch (names[i]) {
                 .properties => |set| set,
+                .axis => |size| .initOne(animatableOf(Style.flowed(size, rare.flow)).?),
                 else => .empty,
             },
             .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = timed(easings[i % easings.len].easing, durations[i % durations.len].time) } },
@@ -1651,7 +1668,19 @@ fn propertyItem(word: []const u8) Item {
     var stepping = Stepped.setBy(word);
     stepping.remove(.gap_ink);
     if (stepping.count() != 0) return .{ .stepped = stepping };
-    return .{ .properties = animatedBy(word) };
+    return if (axisSize(word)) |size| .{ .axis = size } else .{ .properties = animatedBy(word) };
+}
+
+/// The size that `name` gives along an axis of the flow, as the initial flow
+/// has it, or null for any other property.
+fn axisSize(name: []const u8) ?Style.Property {
+    const known = (properties.lookup(name) orelse return null).text() orelse return null;
+    if (logical.physicalOf(known) == null) return null;
+    for (Style.propertiesOf(known)) |property| switch (property) {
+        .width, .height, .min_width, .max_width, .min_height, .max_height => return property,
+        else => {},
+    };
+    return null;
 }
 
 /// `easing`, which runs over `duration`: a spring's progress spans that
@@ -2124,6 +2153,7 @@ const Builder = struct {
     has_zoom: bool = false,
     /// Whether a declaration names a flow-relative property, as `Motions` says.
     follows_flow: bool = false,
+    names_axes: bool = false,
     /// The color of the element whose own keyframes are read.
     current: ?geometry.Color = null,
     /// That element, where a keyframe holds a CSS-wide keyword.
@@ -2480,12 +2510,7 @@ const Builder = struct {
                     @field(frame, name) = @field(box, name) orelse continue;
                     @field(lengths, name) = @field(held, name);
                     @field(lengths.calculations, name) = try deep.dupe(arena, calculation);
-                    // `calc-size(auto, size)` moves as no other `auto` does.
-                    if (property == .width or property == .height) {
-                        const sizing: style.Sizing = @field(frame, name).?;
-                        const is_length = sizing == .fixed or sizing == .percent;
-                        if (@field(held, "is_" ++ name ++ "_calc_size") and calculation == null and !is_length) @field(lengths.calculations, name) = &style.Calculation.content;
-                    }
+                    if (property == .width or property == .height) @field(lengths, "is_" ++ name ++ "_calc_size") = @field(held, "is_" ++ name ++ "_calc_size");
                 },
                 .padding => {
                     frame.padding = box.padding orelse continue;
@@ -2799,6 +2824,10 @@ const Builder = struct {
     /// The item of `transition-property` that `word` names.
     fn namedItem(b: *Builder, word: []const u8) Allocator.Error!Item {
         const item = propertyItem(word);
+        if (item == .axis) {
+            b.names_axes = true;
+            b.follows_flow = true;
+        }
         if (item != .custom or !b.keeps_names) return item;
         return .{ .custom = try b.arena.allocator().dupe(u8, word) };
     }
@@ -3148,6 +3177,8 @@ const Merging = struct {
                 @field(merging.into, name) = @field(from, name);
                 @field(merging.lengths, name) = @field(lengths, name);
                 @field(merging.lengths.calculations, name) = @field(lengths.calculations, name);
+                const mark = "is_" ++ name ++ "_calc_size";
+                if (@hasField(style.Keyframe.Lengths, mark)) @field(merging.lengths, mark) = @field(lengths, mark);
             },
             inline else => |other| @field(merging.into, @tagName(other)) = @field(from, @tagName(other)),
         }

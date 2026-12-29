@@ -15,7 +15,7 @@ pub const List = struct {
     autos: u4 = 0,
     /// Of the sizes of background layers, `animation.Shown.filters`.
     kinds: u32 = 0,
-    /// Of a size, the keyword of the size of content that its length is over.
+    /// Of a size, the keyword that its length is over.
     basis: Basis = .none,
 
     pub const max = 8;
@@ -24,6 +24,9 @@ pub const List = struct {
     /// (css-values-5 §calc-size), or `none` for a length.
     pub const Basis = enum {
         none,
+        /// The percentage of a `calc-size()`, which no keyword meets.
+        share,
+        stretch,
         auto,
         min_content,
         max_content,
@@ -33,6 +36,11 @@ pub const List = struct {
         /// §interp-calc-size).
         pub fn meets(a: Basis, b: Basis) bool {
             return a == .none or b == .none or a == b;
+        }
+
+        /// Whether it is a keyword.
+        pub fn isKeyword(basis: Basis) bool {
+            return basis != .none and basis != .share;
         }
     };
 
@@ -233,7 +241,7 @@ test "a length that does not move shows as it is" {
     const gpa = testing.allocator;
     var lists: Lists = .{};
     defer lists.deinit(gpa);
-    const fixed: Calculation = .stretch;
+    const fixed: Calculation = .{ .limit = &largest(10) };
     const list: List = .of(&.{ .pixels(4), .{ .calculation = &fixed } });
     try testing.expect(list.moves(0) and !list.moves(1) and !list.isMovable());
     try testing.expectEqual(list.items, lists.show(&list).items);

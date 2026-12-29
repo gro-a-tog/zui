@@ -33,8 +33,20 @@ pub const Calculation = union(enum) {
     /// resolves it before layout finds them takes that none is found.
     anchored: Anchored,
 
+    /// What the leaf `size` of a tree is.
+    pub const Over = enum {
+        /// Nothing, since no leaf is one.
+        length,
+        /// A size of content, beside whose keyword the calculation stands.
+        content,
+        /// The room in the containing block, as `stretch` fills it.
+        stretch,
+    };
+
     /// The size of content that a keyword alone gives.
     pub const content: Calculation = .{ .of_content = &.{.{ .tag = .value, .value = .init(1, .size) }} };
+    /// What `stretch` alone gives.
+    pub const filled: Calculation = .stretch;
 
     /// Pixels and a share beside trees of nodes, each as often as its weight
     /// says, since CSS interpolates a math function as the sum of the two ends,
@@ -43,11 +55,11 @@ pub const Calculation = union(enum) {
         px: f32,
         percent: f32,
         parts: []const values.Weighted,
-        /// Whether a part is over a size of content.
-        is_over_content: bool = false,
+        over: Over = .length,
 
-        /// Out of line, so that the copies of layout stay small.
-        noinline fn resolve(mix: *const Mix, basis: f32, size: f32) f32 {
+        /// Its length where a percentage is of `basis` and `size` comes to
+        /// `size`. Out of line, so that the copies of layout stay small.
+        pub noinline fn resolve(mix: *const Mix, basis: f32, size: f32) f32 {
             var length: f64 = mix.px + (mix.percent * basis);
             for (mix.parts) |part| length += part.weight * values.inLayout(part.nodes, basis, size);
             return @floatCast(length);
@@ -91,18 +103,24 @@ pub const Calculation = union(enum) {
     /// over a size of content where the keywords are the same.
     pub fn isMovable(calculation: *const Calculation) bool {
         return switch (calculation.*) {
-            .nodes, .of_content, .mix => true,
-            .stretch, .limit, .anchored => false,
+            .nodes, .of_content, .mix, .stretch => true,
+            .limit, .anchored => false,
+        };
+    }
+
+    /// What it is over.
+    pub fn over(calculation: *const Calculation) Over {
+        return switch (calculation.*) {
+            .of_content => .content,
+            .stretch => .stretch,
+            .mix => |*mix| mix.over,
+            .nodes, .limit, .anchored => .length,
         };
     }
 
     /// Whether it is over a size of content.
     pub fn isOverContent(calculation: *const Calculation) bool {
-        return switch (calculation.*) {
-            .of_content => true,
-            .mix => |*mix| mix.is_over_content,
-            .stretch, .nodes, .limit, .anchored => false,
-        };
+        return calculation.over() == .content;
     }
 
     /// Whether it is what the keyword alone gives, as `content` is.
@@ -139,7 +157,7 @@ pub const Calculation = union(enum) {
         /// until `clear`. Asserts that there is room.
         pub fn add(sums: *Sums, terms: []const Term) AnyDistance {
             var base: Distance = .{};
-            var is_over_content = false;
+            var is_over: Over = .length;
             const first = sums.parts.items.len;
             for (terms) |term| {
                 const calculation = term.of.calculation orelse {
@@ -147,7 +165,7 @@ pub const Calculation = union(enum) {
                     base.percent += term.weight * term.of.distance.percent;
                     continue;
                 };
-                if (term.weight != 0 and calculation.isOverContent()) is_over_content = true;
+                if (term.weight != 0 and calculation.over() != .length) is_over = calculation.over();
                 switch (calculation.*) {
                     .nodes, .of_content => |nodes| sums.addPart(first, .{ .nodes = nodes, .weight = term.weight }),
                     .mix => |*mix| {
@@ -155,18 +173,19 @@ pub const Calculation = union(enum) {
                         base.percent += term.weight * mix.percent;
                         for (mix.parts) |part| sums.addPart(first, .{ .nodes = part.nodes, .weight = term.weight * part.weight });
                     },
-                    .stretch, .limit, .anchored => unreachable,
+                    .stretch => sums.addPart(first, .{ .nodes = content.of_content, .weight = term.weight }),
+                    .limit, .anchored => unreachable,
                 }
             }
             const parts = sums.parts.items[first..];
             if (parts.len == 0) return .{ .distance = base };
-            // Where a motion starts or ends, the size of content is alone.
-            if (is_over_content and parts.len == 1 and parts[0].weight == 1 and base.px == 0 and base.percent == 0 and deep.eql(parts[0].nodes, content.of_content)) {
+            // Where a motion starts or ends, the keyword is alone.
+            if (is_over != .length and parts.len == 1 and parts[0].weight == 1 and base.px == 0 and base.percent == 0 and deep.eql(parts[0].nodes, content.of_content)) {
                 sums.parts.shrinkRetainingCapacity(first);
-                return .{ .calculation = &content };
+                return .{ .calculation = if (is_over == .content) &content else &filled };
             }
             const mixed = sums.calculations.addOneAssumeCapacity();
-            mixed.* = .{ .mix = .{ .px = base.px, .percent = base.percent, .parts = parts, .is_over_content = is_over_content } };
+            mixed.* = .{ .mix = .{ .px = base.px, .percent = base.percent, .parts = parts, .over = is_over } };
             return .{ .calculation = mixed };
         }
 
@@ -218,7 +237,7 @@ pub const Calculation = union(enum) {
         return switch (calculation.*) {
             .stretch => basis - around,
             .nodes, .of_content, .limit => |nodes| @floatCast(values.inLayout(nodes, basis, 0)),
-            .mix => |*mix| mix.resolve(basis, 0),
+            .mix => |*mix| mix.resolve(basis, if (mix.over == .stretch) @max(basis - around, 0) else 0),
             .anchored => |*anchored| @floatCast(values.inLayout(anchored.without orelse return 0, basis, 0)),
         };
     }
@@ -228,7 +247,7 @@ pub const Calculation = union(enum) {
         return switch (calculation.*) {
             .stretch, .nodes, .limit, .anchored => size,
             .of_content => |nodes| @floatCast(values.inLayout(nodes, basis, size)),
-            .mix => |*mix| if (mix.is_over_content) mix.resolve(basis, size) else size,
+            .mix => |*mix| if (mix.over != .length) mix.resolve(basis, size) else size,
         };
     }
 };
@@ -294,10 +313,11 @@ pub const Calculations = struct {
         return calculations.margin.isAny() or calculations.inset.isAny() or calculations.padding.isAny() or calculations.row_gap != null or calculations.column_gap != null;
     }
 
-    /// Whether one of them is over a size of content.
-    pub fn areOverContent(calculations: *const Calculations) bool {
+    /// Whether layout works one of them out over a size that it measures: a
+    /// size of content, or `stretch` where nothing says how much room there is.
+    pub fn areMeasured(calculations: *const Calculations) bool {
         inline for (@typeInfo(Name).@"enum".field_names) |name| {
-            if (calculations.isOverContent(@field(Name, name))) return true;
+            if (@field(calculations, name)) |calculation| if (calculation.* != .stretch and calculation.over() != .length) return true;
         }
         return false;
     }

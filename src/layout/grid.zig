@@ -90,7 +90,7 @@ pub const Length = union(enum) {
 
     /// A calculation over what a keyword gives an item.
     pub const Calculated = struct {
-        over: enum(u32) { auto, min_content, max_content, fit_content },
+        over: enum(u32) { auto, min_content, max_content, fit_content, stretch },
         /// What the border box holds past the size it is of.
         extra: f32,
         calculation: *const style.Calculation,
@@ -101,6 +101,7 @@ pub const Length = union(enum) {
                 .min_content => .min_content,
                 .max_content => .max_content,
                 .fit_content => .fit_content_stretch,
+                .stretch => .{ .percent = 1 },
             };
         }
 
@@ -161,7 +162,7 @@ pub const Length = union(enum) {
             .min_content => content[0],
             .max_content => content[1],
             .fit_content => |limit| @min(content[1], @max(content[0], limitOf(limit, area, room))),
-            .calculated => |calculated| calculated.resolve(area, calculated.keyword().ofContent(content, area, room) orelse return null),
+            .calculated => |calculated| calculated.resolve(area, if (calculated.over == .stretch and area != null) room else calculated.keyword().ofContent(content, area, room) orelse return null),
             .auto, .fixed, .percent, .mixed => null,
         };
     }
@@ -697,7 +698,11 @@ pub const Item = struct {
         return switch (item.size(axis)) {
             .min_content, .max_content, .fit_content => true,
             .auto => item.fitsContent(axis, template),
-            .calculated => |calculated| calculated.over != .auto or item.fitsContent(axis, template),
+            .calculated => |calculated| switch (calculated.over) {
+                .min_content, .max_content, .fit_content => true,
+                .auto => item.fitsContent(axis, template),
+                .stretch => false,
+            },
             .fixed, .percent, .mixed => false,
         };
     }
@@ -733,7 +738,7 @@ pub const Item = struct {
         return switch (item.height) {
             .fixed, .percent, .mixed => .start,
             .auto => if (item.isStretchedDown(template)) .start else .stretch,
-            .calculated => |calculated| if (calculated.over == .auto and item.isStretchedDown(template)) .start else .stretch,
+            .calculated => |calculated| if (calculated.over == .stretch or (calculated.over == .auto and item.isStretchedDown(template))) .start else .stretch,
             .min_content, .max_content, .fit_content => .stretch,
         };
     }
@@ -751,7 +756,7 @@ pub const Item = struct {
         return switch (item.height) {
             .percent, .mixed => true,
             .auto => item.isStretchedDown(template),
-            .calculated => |calculated| calculated.over == .auto and item.isStretchedDown(template),
+            .calculated => |calculated| calculated.over == .stretch or (calculated.over == .auto and item.isStretchedDown(template)),
             .fixed, .min_content, .max_content, .fit_content => false,
         };
     }
@@ -2889,7 +2894,7 @@ pub const Layout = struct {
         }
         minimum.* = switch (minimum.*) {
             .auto => .auto,
-            .calculated => |calculated| .{ .fixed = calculated.resolve(null, calculated.keyword().ofContent(content, null, content[0]) orelse automatic) },
+            .calculated => |calculated| .{ .fixed = calculated.resolve(null, calculated.keyword().ofContent(content, null, content[0]) orelse if (calculated.over == .auto) automatic else calculated.extra) },
             else => .{ .fixed = minimum.resolve(0) orelse minimum.ofContent(content, null, content[0]).? },
         };
         if (maximum.ofContent(content, null, content[1])) |most| maximum.* = .{ .fixed = most };
