@@ -4421,6 +4421,12 @@ fn Pass(
             return layout.padding.top + item.top + own;
         }
 
+        /// Whether item `c` is a text with no line, which is no item in CSS
+        /// (css-flexbox-1 §4), as a generated box with a picture keeps one.
+        fn isEmptyText(pass: Self, c: usize) bool {
+            return pass.columns.kind[c] == .text and pass.columns.rect[c].h == 0;
+        }
+
         /// An item of a flex container, how far below the top of the
         /// container's content box it starts, and its height.
         const ItemPlace = struct { node: usize, top: f32, extent: f32 };
@@ -4440,11 +4446,13 @@ fn Pass(
             var items = line.first;
             var edge = n + 1;
             var count: u32 = 0;
+            var skipped: u32 = 0;
             var used: f32 = -gap;
             var grow: f32 = 0;
             while (count < line.count) {
                 const c = items.next() orelse break;
-                if (count == 0 or !takes_first) edge = c;
+                if (count == skipped and pass.isEmptyText(c)) skipped += 1;
+                if (count <= skipped or !takes_first) edge = c;
                 count += 1;
                 used += columns.rect[c].h + pass.margins(.vertical, c, basis) + gap;
                 grow += columns.rareLayoutOf(c).flex.grow;
@@ -4459,7 +4467,8 @@ fn Pass(
             } else {
                 spread = spreadMain(columns.layout[n].align_main, free, count) orelse .{ .offset = css_alignment.ofMain(columns.layout[n].align_main, mainWay(can_turn, .vertical, flexbox)).offset(free) };
             }
-            const rest = if (takes_first) spread.offset else if (grow > 0 and free > 0) 0 else free - spread.offset - spread.between * @as(f32, @floatFromInt(count - 1));
+            const before = (gap + spread.between) * @as(f32, @floatFromInt(@min(skipped, count -| 1)));
+            const rest = if (takes_first) spread.offset + before else if (grow > 0 and free > 0) 0 else free - spread.offset - spread.between * @as(f32, @floatFromInt(count - 1));
             return .{
                 .node = edge,
                 .extent = extent,
@@ -4536,9 +4545,11 @@ fn Pass(
             const takes_first = is_first != flexbox.reverse;
             var items = line.first;
             var edge = n + 1;
+            var skipped: usize = 0;
             for (0..line.cross.count) |index| {
                 const c = items.next() orelse break;
-                if (index == 0 or !takes_first) edge = c;
+                if (index == skipped and pass.isEmptyText(c)) skipped += 1;
+                if (index <= skipped or !takes_first) edge = c;
             }
             const own = columns.rareLayoutOf(edge);
             const mirror = isCrossMirrored(.vertical, flexbox);

@@ -3043,12 +3043,7 @@ fn styleGenerated(
         .text => {},
         .parts => |range| {
             if (styles.generated.hasCounters(range)) made.use = .{ .parts = range };
-            if (index.generated.holds_pictures) {
-                styles.shown_pictures = .{ .parts = range };
-                // Its line is a block in it where no paragraph holds it.
-                const display = &slot.styled.computed.display;
-                if (display.* == .@"inline" and styles.generated.picturesOf(made.content) != 0 and !content_pictures.isInLines(&core.views.items(.tape)[element.view], element.node)) display.* = .inline_block;
-            }
+            if (index.generated.holds_pictures) styles.shown_pictures = .{ .parts = range };
         },
         .inherited, .substituted => unreachable,
     }

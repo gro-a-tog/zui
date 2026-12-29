@@ -102,8 +102,8 @@ pub fn styleOf(styles: *Styles, core: *Core, element: tree.Element, shown: Shown
     if (tree.isGenerated(nodes, up)) {
         const is_inline = isInLines(tape, element.node);
         if (shown != .none) computed.display = if (is_inline) .contents else .block;
-        // The line shrinks as an item where the sheet makes the box a flex
-        // container.
+        // An inline box that no paragraph holds lays out as a flex container,
+        // whose line takes the width that is left.
         computed.flex_shrink = 1;
         try setParagraph(core.gpa, tape, element.node, shown != .none and !is_inline);
         return computed;
@@ -130,9 +130,9 @@ pub fn styleOf(styles: *Styles, core: *Core, element: tree.Element, shown: Shown
     return computed;
 }
 
-/// Whether element `n` of `tape`, a generated box or the line in one, is among
-/// the lines of a paragraph that holds the box as inline content.
-pub fn isInLines(tape: *const Tape, n: u32) bool {
+/// Whether the line at `n` of `tape`, inside a generated box, is among the
+/// lines of a paragraph that holds the generated box as inline content.
+fn isInLines(tape: *const Tape, n: u32) bool {
     const parents = tape.nodes.items(.parent);
     var at = n;
     while (parents[at] != at) {
@@ -266,14 +266,15 @@ test "a generated box with a picture gives a row the baseline of its line, whate
             .{ .box = .{ .id = .named("item"), .classes = examples.classes(&.{"item"}) }, .text = "x" },
         } },
     } };
-    var tops: [2]f32 = undefined;
-    inline for (&tops, .{ "inline", "block" }) |*top, display| {
-        var window = try examples.open(&root, ".row { display: flex; align-items: baseline; font-size: 40px } .item { display: block; font-size: 10px } .row::before { display: " ++ display ++ "; content: \"a\" " ++ dot ++ " }");
+    var block: f32 = 0;
+    inline for (.{ "display: block;", "", "display: inline;", "display: flex; flex-direction: row;", "display: flex; flex-direction: column-reverse;" }) |display| {
+        var window = try examples.open(&root, ".row { display: flex; flex-direction: row; align-items: baseline; font-size: 40px } .item { display: block; font-size: 10px } .row::before { " ++ display ++ " content: \"a\" " ++ dot ++ " }");
         defer window.deinit();
-        top.* = examples.rect(&window, .named("item")).y;
+        const top = examples.rect(&window, .named("item")).y;
+        if (block == 0) block = top;
+        try testing.expect(top > 0);
+        try testing.expectEqual(block, top);
     }
-    try testing.expect(tops[1] > 0);
-    try testing.expectEqual(tops[1], tops[0]);
 }
 
 test "list-style-image is the marker, and list-style-type where the image does not load (css-lists-3 §3.2)" {
