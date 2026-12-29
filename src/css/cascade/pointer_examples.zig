@@ -491,3 +491,53 @@ test "a box that lights up under the pointer is drawn again though a press resty
     try testing.expectEqual(geometry.Color.rgb(0x00ffff), box.color);
     try testing.expect(drawn.damage.holds(.of(box.rect, drawn.scale, drawn.pixelSize())));
 }
+
+/// A box of the class `box`, and of `held` where a rule for the pointer is to
+/// hold without it, around a clickable box in a view of its own.
+const Hidden = struct {
+    pub const Props = struct { is_held: bool };
+
+    pub fn render(_: *Hidden, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.open(.{ .display = .block, .classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"}) });
+        defer ui.close(box);
+        _ = ui.mount(Target, .{}, .{ .id = .named("target") });
+    }
+
+    const Target = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Target, ui: *Ui, _: Target.Props) !void {
+            const root = ui.open(.{ .display = .block });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .display = .block, .width = .{ .fixed = 80 }, .height = .{ .fixed = 80 }, .classes = classesOf(&.{"inner"}), .clickable = true }));
+        }
+    };
+};
+
+test "a box hides what is inside it for as long as the pointer is over it, where a view of its own, a plane or the page holds that" {
+    const gpa = testing.allocator;
+    for ([_][]const u8{ "", "position: absolute", "transform: translateX(0)" }) |inner| {
+        errdefer std.debug.print("{s}\n", .{inner});
+        const sheet = try gpa.print(
+            \\.box {{ position: relative; width: 100px; height: 100px }}
+            \\.inner {{ background-color: green; {s} }}
+            \\.inner:active {{ background-color: lime }}
+            \\.box:hover *, .box.held * {{ visibility: hidden }}
+        , .{inner});
+        defer gpa.free(sheet);
+        var window: TestWindow = try .init(gpa, testing.io, Hidden, .{ .is_held = false }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for ([_]bool{ true, false, true }) |is_over| {
+            errdefer std.debug.print("{s} the box\n", .{if (is_over) "over" else "past"});
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = 50, .y = 50 } } else .pointer_leave);
+            try window.frame();
+            var renewed: TestWindow = try .init(gpa, testing.io, Hidden, .{ .is_held = is_over }, .{ .sheet = sheet });
+            defer renewed.deinit();
+            try renewed.frame();
+            try change_examples.expectSameRecords(&renewed, &window);
+        }
+    }
+}

@@ -2093,7 +2093,10 @@ noinline fn paintHidden(
     inherited: visibility.Visibility,
 ) @TypeOf(system.*).Error!void {
     try visibility.mute(&scene.hiding, gpa, tape, inherited);
-    defer visibility.unmute(&scene.hiding, tape, &scene.segments.items[index], segments, index);
+    defer {
+        visibility.unmute(&scene.hiding, tape, &scene.segments.items[index], segments, index);
+        forgetHiddenLooks(scene, tape, index);
+    }
     if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
     // A view that hides only what its slot hands it may have no list of
     // transforms.
@@ -3084,7 +3087,8 @@ fn paintStacked(
                 // A copy cuts what it holds as the clip does.
                 if (curves) try curveRun(scene, gpa, tape, out, out_index, step.index);
                 out.stacking.sources.appendAssumeCapacity(step.index);
-                break :drawn null;
+                // What it holds shows inside it, wherever layout put that.
+                break :drawn rect;
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];
@@ -8316,6 +8320,31 @@ pub fn heldLook(scene: *const Scene, index: u32, target: u32) ?struct { u32, u32
         return .{ look.segment, look.record };
     }
     return null;
+}
+
+/// Forgets where the held records of the elements that `visibility.mute`
+/// found hidden in `tape` are, so that no look shows on one. `index` is the
+/// segment of the view of `tape`.
+fn forgetHiddenLooks(scene: *Scene, tape: *const Tape, index: u32) void {
+    const hidden = scene.hiding.hidden.items;
+    if (index < scene.spatial.items.len) dropLooks(HeldLook, &scene.spatial.items[index].looks, tape, hidden);
+    if (index < scene.lifted.items.len) dropLooks(LiftedLook, &scene.lifted.items[index].looks, tape, hidden);
+}
+
+/// Takes the looks of the elements `hidden`, which are in declaration order,
+/// out of `looks`.
+fn dropLooks(comptime Look: type, looks: *std.ArrayList(Look), tape: *const Tape, hidden: []const u32) void {
+    var kept: usize = 0;
+    for (looks.items) |look| {
+        if (std.sort.binarySearch(u32, hidden, tape.targets.items[look.target].node, orderNode) != null) continue;
+        looks.items[kept] = look;
+        kept += 1;
+    }
+    looks.shrinkRetainingCapacity(kept);
+}
+
+fn orderNode(sought: u32, node: u32) std.math.Order {
+    return std.math.order(sought, node);
 }
 
 /// Whether a plane of the view whose segment is `index`, or what the view
