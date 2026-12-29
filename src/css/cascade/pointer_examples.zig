@@ -7,6 +7,9 @@ const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
 const change_examples = @import("change_examples.zig");
 const Ui = @import("../../Ui.zig");
+const geometry = @import("../../geometry.zig");
+const input = @import("../../input.zig");
+const style = @import("../../style.zig");
 const TestWindow = @import("../../testing.zig").Window;
 
 /// A box of the class `box`, and of `held` where a rule for the pointer is to
@@ -101,6 +104,61 @@ test "a press finds each text where it stands while a rule for the pointer waits
             try testing.expectEqual(is_out, window.core.tapeOf(0).positionScratch().?.positionOf(2).isOutOfFlow());
             try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = false } });
         }
+        try window.frame();
+    }
+}
+
+/// A view that holds a box of the class `inner`, which a click runs again.
+const Around = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Around, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        _ = ui.mount(Clicked, .{}, .{ .id = .named("clicked") });
+    }
+
+    const Clicked = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Clicked, ui: *Ui, _: Clicked.Props) !void {
+            const box = ui.open(.{ .id = .named("box"), .clickable = true, .width = .fill, .height = .{ .fixed = 100 }, .classes = classesOf(&.{"box"}) });
+            defer ui.close(box);
+            _ = ui.wasClicked(box);
+            inline for (.{ "leaf", "inner", "leaf" }) |name| ui.close(ui.open(.{ .classes = classesOf(&.{name}) }));
+        }
+    };
+};
+
+test "a view that a click runs again or a rule for the pointer colors keeps how a sheet positions each element" {
+    for ([_][]const u8{
+        ".inner { position: fixed; top: 10px }",
+        ".inner { position: fixed; top: 10px } .leaf { position: relative } .box:hover { color: teal }",
+        ".inner, .leaf { position: relative } .box:hover, .box:active { color: teal }",
+        ".inner { position: absolute } .leaf { position: static }",
+        ".box, .leaf { position: relative } .inner { position: sticky; top: 0px }",
+    }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const scratch = window.core.tapeOf(1).positionScratch().?;
+        var placed: [4]style.Position = undefined;
+        for (&placed, 0..) |*position, n| position.* = scratch.positionOf(@intCast(n));
+        const at: geometry.Point = .{ .x = 50, .y = 50 };
+        for ([_]input.Event{
+            .{ .pointer_move = at },
+            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+            .pointer_leave,
+        }) |event| {
+            errdefer std.debug.print("{t}\n", .{event});
+            try window.dispatch(event);
+            try window.frame();
+            for (placed, 0..) |position, n| try testing.expectEqual(position, scratch.positionOf(@intCast(n)));
+        }
+        window.core.scene.damageAll();
+        window.core.is_stale = true;
         try window.frame();
     }
 }

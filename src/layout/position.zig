@@ -36,6 +36,9 @@ const Rect = geometry.Rect;
 
 /// An index into a list that names nothing.
 pub const none = std.math.maxInt(u32);
+/// What `Scratch.index` holds for an element that had a record when the view
+/// was laid out last, and which a restyle took it from since.
+const removed = none - 1;
 
 /// Where an element stood before its edges moved to device pixels: how far its
 /// left and its top edge were from the pixels they moved to, and its size, or 0
@@ -60,7 +63,8 @@ pub const Scratch = struct {
     /// on a tape whose sheet names no anchor.
     anchors: ?*css_anchor.Declared = null,
 
-    /// Written by layout: each element's index in `records`, or `none`.
+    /// Written by layout: each element's index in `records`, or `none`. A
+    /// restyle keeps it in step with `records` and may leave `removed`.
     index: std.ArrayList(u32) = .empty,
     /// Written by layout: where each element that has a record stood before
     /// its edges moved to device pixels, by its index in `records`.
@@ -294,26 +298,29 @@ pub const Scratch = struct {
     /// since a copy costs each absolute box about fifty instructions a call.
     fn recordOf(scratch: *const Scratch, n: u32) ?*const Tape.Position {
         const at = scratch.index.items[n];
-        return if (at == none) null else &scratch.records.items[at];
+        return if (at >= removed) null else &scratch.records.items[at];
     }
 
-    /// Has `index` name the same record for each element as before a restyle put
-    /// one in for `node` or took it away, for what reads the tape until the next
-    /// layout, which alone places `node` by a new one. Only one put in as the
-    /// first allocates.
+    /// Has `index` name the record of each element that the last layout found
+    /// one for, now that a restyle put one in for `node` or took it away. One
+    /// that no layout has seen yet stays unnamed until the next. Only one put
+    /// in as the first allocates.
     pub noinline fn followRecord(scratch: *Scratch, gpa: Allocator, tape: *const Tape, node: u32) Allocator.Error!void {
         const records = scratch.records.items;
-        if (records.len == 1 and records[0].node == node) {
-            // The last layout may have written none.
+        const first = std.sort.lowerBound(Tape.Position, records, node, orderRecord);
+        const is_put_in = first < records.len and records[first].node == node;
+        if (scratch.index.items.len == 0 and is_put_in and records.len == 1) {
+            // The last layout, if there was one, found none.
             try scratch.index.resize(gpa, tape.nodes.len);
             @memset(scratch.index.items, none);
             return;
         }
         const index = scratch.index.items;
-        // The view rendered since, and the layout of this frame writes them.
+        // The view declared other elements since, which a layout follows.
         if (index.len != tape.nodes.len) return;
-        index[node] = none;
-        const first = std.sort.lowerBound(Tape.Position, records, node, orderRecord);
+        if (!is_put_in and index[node] != none) index[node] = removed;
+        // A view that declares again what it declared before is not laid out,
+        // so each element that had a record then has it by its new index.
         for (records[first..], first..) |*record, i| {
             if (index[record.node] != none) index[record.node] = @intCast(i);
         }
@@ -914,7 +921,7 @@ pub fn paddingBoxOf(tape: *const Tape, n: u32) Rect {
 fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) Rect {
     var rect = nodes.items(.rect)[n];
     const at = scratch.index.items[n];
-    if (at == none) return rect;
+    if (at >= removed) return rect;
     const exact = &scratch.exact.items[at];
     rect.x += exact.off.x;
     rect.y += exact.off.y;
@@ -1640,7 +1647,7 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         /// boxes out of flow whose containing block it makes.
         pub fn keepRect(part: @This(), node: Tape.Node, rect: Rect, scale: f32) void {
             const at = part.scratch.index.items[part.nodes[@backingInt(node)]];
-            if (at != none) part.scratch.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
+            if (at < removed) part.scratch.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
