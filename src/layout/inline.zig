@@ -4426,11 +4426,11 @@ pub const Typographic = struct {
     letter_extent: geometry.Size = .{},
     letter_rect: geometry.Rect = .{},
     letter_records: [2]u32 = .{ 0, 0 },
-    /// The metrics of the floating letter's font, rounded, and the height
-    /// of its one line.
+    /// The metrics of the floating letter's font, rounded, and what its one
+    /// line has above them.
     letter_ascent: f32 = 0,
     letter_descent: f32 = 0,
-    letter_line_height: f32 = 0,
+    letter_leading: f32 = 0,
     /// How many floats among the runs come before the floating letter,
     /// which is where its float is among `Lines.float_sizes` and
     /// `Lines.own`.
