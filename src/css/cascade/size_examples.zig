@@ -643,3 +643,27 @@ test "an item whose lines run across those of its container takes a basis that i
         try testing.expectEqual(case[3], rect.h);
     }
 }
+
+test "the least width of a paragraph holds its widest float, by the least width of the float's content (css-sizing-3 §2.1)" {
+    const root: Element = .{ .box = .{ .id = .named("around"), .classes = classes(&.{"around"}) }, .children = &.{.{
+        .box = .{ .id = .named("lines"), .classes = classes(&.{"lines"}) },
+        .is_paragraph = true,
+        .children = &.{
+            .{ .box = .{ .classes = classes(&.{"word"}) } },
+            .{ .box = .{ .id = .named("float"), .classes = classes(&.{"float"}) }, .is_paragraph = true, .children = &.{ .{ .box = .{ .classes = classes(&.{"part"}) } }, .{ .box = .{ .classes = classes(&.{"part"}) } } } },
+        },
+    }} };
+    inline for (.{
+        .{ "width: min-content", "", 50 },
+        .{ "width: min-content", "width: 60px", 60 },
+        .{ "width: min-content", "margin-left: 5px; padding-right: 50%", 55 },
+        .{ "width: max-content", "", 110 },
+        .{ "float: left", "", 50 },
+        .{ "position: absolute", "", 50 },
+    }) |case| {
+        errdefer std.log.err("{s}, {s}", .{ case[0], case[1] });
+        var window = try examples.open(&root, ".around, .lines { display: block } .around { position: relative; width: 20px } .word { display: inline-block; width: 10px; height: 9px } .float { float: left; display: block } .part { display: inline-block; width: 50px; height: 9px } .lines { " ++ case[0] ++ " } .float { " ++ case[1] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[2], examples.rect(&window, .named("lines")).w);
+    }
+}

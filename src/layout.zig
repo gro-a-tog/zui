@@ -7738,7 +7738,7 @@ fn sizeFloats(
                 done.is_least_asked = false;
             }
             current = kept;
-            kept.atomic_extremes.clearRetainingCapacity();
+            kept.forgetExtremes();
             kept.is_float_met = true;
             kept.has_height_share = false;
             kept.has_box_share = false;
@@ -7766,7 +7766,7 @@ fn sizeFloats(
         if (counted.* >= list.len or list[counted.*] != offset) kept.is_shaped = false;
         counted.* += 1;
         if (record.display == .ruby_text) paragraphs.noteRuby();
-        const has_extremes = !is_float and kept.is_least_asked;
+        const has_extremes = kept.is_least_asked;
         const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, at, kept, scale, context, leafSize) else null;
         if (nodes.items(.layout)[n].height == .percent or record.min_height == .percent or record.max_height == .percent) {
             kept.has_height_share = true;
@@ -7775,7 +7775,7 @@ fn sizeFloats(
         if (css_flows.hasRegions(tape.layout_scratch.?) and record.writingMode().isOrthogonal(tape.modeOf(at))) kept.has_height_share = true;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         const extent = kept.float_extents.items[offset - 1];
-        if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(extent.w));
+        if (has_extremes) try kept.noteExtremes(paragraphs.gpa, is_float, extremes orelse .initFill(extent.w));
         // One that is new to the paragraph has cleared the flag above, and
         // has no size to compare.
         if (kept.is_shaped and !std.meta.eql(had, extent)) kept.is_shaped = false;
@@ -7919,8 +7919,14 @@ fn sizeParts(
         kept.sizes.items[offset - 1] = extent.size();
         if (has_extremes) kept.atomic_extremes.items[i] = extremes orelse .initFill(extent.w);
     }
+    const has_least = has_extremes and kept.floats_least != null;
+    if (has_least) kept.floats_least = null;
     // After the annotations of a ruby, which may hold some.
-    for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, n + offset, n, kept, scale, context, leafSize);
+    for (kept.floats.items) |offset| {
+        const extremes = if (has_least) try extremesOf(Error, paragraphs, tape, n + offset, n, kept, scale, context, leafSize) else null;
+        try sizeFloat(Error, paragraphs, tape, n + offset, n, kept, scale, context, leafSize);
+        if (has_least) try kept.noteExtremes(paragraphs.gpa, true, extremes orelse .initFill(kept.float_extents.items[offset - 1].w));
+    }
 }
 
 /// Sizes again the floats and atomic inlines with a percent height of each
@@ -8137,7 +8143,7 @@ fn sizeFloat(
     if (is_block) try block_item.keepPlace(kept, paragraphs.gpa, n - paragraph, &paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
 }
 
-/// The least and the most width that atomic inline `n` of a paragraph takes,
+/// The least and the most width that atomic inline or float `n` of a paragraph takes,
 /// with a percent of its margins and its padding as 0 (css-sizing-3 §5.2.1), or
 /// null for one that no width of the paragraph changes. The texts inside it
 /// are left cut for its most, so `sizeFloat` lays it out again.
@@ -8191,10 +8197,10 @@ noinline fn extremesOf(
     return extremes;
 }
 
-/// Fills in `Kept.atomic_extremes` of each paragraph asked for its least width
-/// that does not have them, and returns whether it sized any atomic inline. The
-/// parts share the layout scratch of the tape, so the copy lays out again after
-/// that.
+/// Fills in `Kept.atomic_extremes` and `Kept.floats_least` of each paragraph
+/// asked for its least width that does not have them, and returns whether it
+/// sized any part. The parts share the layout scratch of the tape, so the copy
+/// lays out again after that.
 fn findExtremes(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -8207,15 +8213,17 @@ fn findExtremes(
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         if (!kept.lacksExtremes() or !kept.is_float_met) continue;
-        kept.atomic_extremes.clearRetainingCapacity();
-        for (kept.atomics.items) |offset| {
-            const n = found.node + offset;
-            const own = kept.sizes.items[offset - 1].w;
-            const extremes = try extremesOf(Error, paragraphs, tape, n, found.node, kept, scale, context, leafSize);
-            try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(own));
-            if (extremes == null) continue;
-            try sizeFloat(Error, paragraphs, tape, n, found.node, kept, scale, context, leafSize);
-            is_sized = true;
+        kept.forgetExtremes();
+        for ([_][]const u32{ kept.atomics.items, kept.floats.items }, [_]bool{ false, true }) |offsets, is_float| {
+            for (offsets) |offset| {
+                const n = found.node + offset;
+                const own = if (is_float) kept.float_extents.items[offset - 1].w else kept.sizes.items[offset - 1].w;
+                const extremes = try extremesOf(Error, paragraphs, tape, n, found.node, kept, scale, context, leafSize);
+                try kept.noteExtremes(paragraphs.gpa, is_float, extremes orelse .initFill(own));
+                if (extremes == null) continue;
+                try sizeFloat(Error, paragraphs, tape, n, found.node, kept, scale, context, leafSize);
+                is_sized = true;
+            }
         }
     }
     return is_sized;
@@ -8819,11 +8827,12 @@ pub fn ParagraphLeaf(comptime Error: type, comptime Outer: type) type {
 }
 
 /// The width of a paragraph whose lines are `width` wide, with each atomic
-/// inline on them as wide as it goes at `extreme`.
+/// inline on them as wide as it goes at `extreme`. The least holds each float,
+/// which the lines go under.
 fn extremeWidth(kept: *inline_layout.Kept, width: f32, extreme: Extreme) f32 {
     const is_held = extreme == .largest and kept.hasHeldPart();
     if (is_held) kept.is_widest_held = true;
-    if (kept.atomics.items.len == 0) return width;
+    if (kept.atomics.items.len == 0 and (extreme == .largest or kept.floats.items.len == 0)) return width;
     // A block-level box is as wide as the paragraph was the last time.
     if (extreme == .least or is_held or kept.lines.blocks.items.len != 0) kept.is_least_asked = true;
     return kept.extremeWidth(extreme) orelse width;

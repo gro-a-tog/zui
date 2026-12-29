@@ -4186,6 +4186,8 @@ pub const Kept = struct {
     /// The least and the most width of each of `atomics`, for a paragraph that
     /// layout asks for its least width, which `is_least_asked` tells, or none.
     atomic_extremes: std.ArrayList(Extremes) = .empty,
+    /// The least width that holds each of `floats` there, or null.
+    floats_least: ?f32 = null,
     is_least_asked: bool = false,
     /// Whether layout asked the paragraph for its widest line while one of its
     /// parts was held to `part_limit`, which that width is not of.
@@ -4216,9 +4218,23 @@ pub const Kept = struct {
     pub const LinePaint = enum(u8) { none, done };
 
     /// Whether the paragraph was asked for its least width and does not know
-    /// that of its atomic inlines.
+    /// that of its atomic inlines and its floats.
     pub fn lacksExtremes(kept: *const Kept) bool {
-        return kept.is_least_asked and kept.atomic_extremes.items.len != kept.atomics.items.len;
+        if (!kept.is_least_asked) return false;
+        return kept.atomic_extremes.items.len != kept.atomics.items.len or (kept.floats.items.len != 0 and kept.floats_least == null);
+    }
+
+    /// Drops what `noteExtremes` keeps.
+    pub fn forgetExtremes(kept: *Kept) void {
+        kept.atomic_extremes.clearRetainingCapacity();
+        kept.floats_least = null;
+    }
+
+    /// Keeps the least and the most width of the next of `atomics`, or of one
+    /// of `floats`.
+    pub fn noteExtremes(kept: *Kept, gpa: std.mem.Allocator, is_float: bool, extremes: Extremes) std.mem.Allocator.Error!void {
+        if (!is_float) return kept.atomic_extremes.append(gpa, extremes);
+        kept.floats_least = @max(kept.floats_least orelse 0, extremes.get(.least));
     }
 
     /// Whether the width of a float or an atomic inline of the paragraph is what
@@ -4232,10 +4248,12 @@ pub const Kept = struct {
 
     /// The width of the lines, in logical pixels, with each atomic inline on
     /// them as wide as `extreme` has it, or null where the paragraph does not
-    /// have `atomic_extremes`.
+    /// have `atomic_extremes`. The least is no narrower than `floats_least`,
+    /// which it needs too.
     pub fn extremeWidth(kept: *const Kept, extreme: Extreme) ?f32 {
         const extremes = kept.atomic_extremes.items;
         if (extremes.len != kept.atomics.items.len) return null;
+        const floats = if (extreme == .least and kept.floats.items.len != 0) kept.floats_least orelse return null else 0;
         const scale = kept.shaped.scale;
         const units = kept.shaped.units.items;
         var widest: f32 = 0;
@@ -4252,7 +4270,7 @@ pub const Kept = struct {
             widest = @max(widest, line.width);
             widest_changed = @max(widest_changed, line.width + change * scale);
         }
-        return (kept.lines.size.w + widest_changed - widest) / scale;
+        return @max(floats, (kept.lines.size.w + widest_changed - widest) / scale);
     }
 
     /// The width to cut the lines at for a content box `width` wide, in
