@@ -122,3 +122,13 @@ test "a box shows the background of a rule for the pointer that also gives it a 
     try expectPointed("", "background-color: aqua; pointer-events: auto; cursor: pointer");
     try expectPointed("border-color: gray", "background-color: aqua; color: teal; list-style-type: square");
 }
+
+test "a box shows a marker while a rule for the pointer makes it a list item, and no longer (css-lists-3 §2.1)" {
+    try expectPointed("", "display: list-item; list-style: decimal inside");
+    try expectPointed("display: list-item; list-style: decimal inside", "display: block");
+    try expectHeld(
+        \\.box { width: 100px; height: 100px; list-style: square inside }
+        \\.inner { width: 90px; height: 70px }
+        \\.box:has(> .inner:hover), .box.held { display: list-item }
+    );
+}

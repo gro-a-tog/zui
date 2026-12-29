@@ -803,8 +803,8 @@ fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape:
 
 /// Writes down what a restyle of element `node` of view `row` alone gives
 /// it, in the place of what the view's restyle found, as `noteElement`
-/// writes it, and has the counters walk when it changed. Returns whether the
-/// markers of the list items inside it read another list style from it.
+/// writes it, and has the counters walk when it changed. Returns whether its
+/// marker comes or goes, or the markers inside it read another list style.
 pub fn noteAlone(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!bool {
     const view = try counters.viewOf(gpa, row);
     const node = noted.node;
@@ -823,7 +823,7 @@ pub fn noteAlone(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32,
         try view.steps.insert(gpa, at, step);
     }
     counters.is_stale = true;
-    return last.marking != step.marking;
+    return last.marking != step.marking or last.is_item != step.is_item;
 }
 
 /// The element whose rules `subject`'s are, from which an entry inside
