@@ -399,8 +399,8 @@ pub const Plan = struct {
             plan.starts_with_block[i] = parts.starts_with_block;
         }
         // An inline box that holds a block was declared as a box, and is
-        // declared again as none now that the cascade has said it is one
-        // and whether it is positioned.
+        // declared again now that the cascade has said it is one, as none or,
+        // where it is positioned, in a paragraph that its blocks break.
         for (plan.tape_nodes, plan.is_known, 0..) |tape_node, *is_known, i| {
             if (tape_node == no_node or is_known.*) continue;
             const node: Document.Index = @intCast(i);
@@ -428,7 +428,7 @@ pub const Plan = struct {
                 plan.is_decorating[i] = isDecorating(&core.views.items(.tape)[0], tape_node);
                 plan.is_space[i] = computed.rare(.transforms).transform_style == .preserve_3d;
             }
-            if (plan.isBroken(node)) is_changed = true;
+            if (plan.isBroken(node) or (plan.isUnbroken(node) and plan.hasBlockInside(node))) is_changed = true;
         }
         if (!plan.is_viewport_known) {
             plan.is_viewport_known = true;
