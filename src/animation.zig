@@ -172,18 +172,16 @@ pub const Running = struct {
         /// The most functions of a list that moves by them.
         const max_len = 8;
 
-        /// A copy of `list`, or null where it is null or too long.
-        fn of(list: ?*const style.TransformList) ?Functions {
-            const functions = (list orelse return null).functions;
-            if (functions.len > max_len) return null;
-            var kept: Functions = .{ .len = @intCast(functions.len) };
-            @memcpy(kept.buffer[0..functions.len], functions);
-            return kept;
-        }
-
-        /// Resolves its shares for a reference box of `size`.
-        fn resolve(kept: *Functions, size: geometry.Size) void {
-            for (kept.buffer[0..kept.len]) |*function| function.resolve(size);
+        /// Holds a copy of `list`, whose shares are resolved where `size` gives
+        /// the reference box. Returns false for a list that is null or too long.
+        fn take(kept: *Functions, list: ?*const style.TransformList, size: ?geometry.Size) bool {
+            const functions = (list orelse return false).functions;
+            if (functions.len > max_len) return false;
+            kept.len = @intCast(functions.len);
+            const copies = kept.buffer[0..functions.len];
+            @memcpy(copies, functions);
+            if (size) |box| for (copies) |*copy| copy.resolve(box);
+            return true;
         }
 
         pub fn slice(kept: *const Functions) []const style.TransformFunction {
@@ -202,6 +200,23 @@ pub const Running = struct {
     /// Whether the transform has arrived by `now`.
     pub fn isDone(running: *const Running, now: Io.Timestamp) bool {
         return running.run.isDone(now);
+    }
+
+    /// Finds the way from `from` to `target`: between the lists of `way` where
+    /// `has_lists` says that it holds both, else between the two matrices.
+    /// Returns false when it jumps, where a matrix cannot be decomposed.
+    fn findWay(running: *Running, has_lists: bool, from: Mat4, target: Mat4) bool {
+        if (has_lists) return running.way.functions.between().isContinuous();
+        running.way = .{ .matrix = motion.matrix.Between.init(from, target) orelse return false };
+        return true;
+    }
+
+    /// Makes `from`, which `functions` give where they are known, what a change
+    /// reverses the transition to.
+    fn reverseTo(running: *Running, from: Mat4, functions: ?*const style.TransformList) void {
+        running.reversing_from = from;
+        running.reversing_list = @as(Functions, .{});
+        if (!running.reversing_list.?.take(functions, null)) running.reversing_list = null;
     }
 };
 
@@ -3259,81 +3274,57 @@ fn isSame(a: Mat4, a_list: ?*const style.TransformList, b: Mat4, b_list: ?*const
     return std.meta.eql(a, b);
 }
 
-/// The way of a transition: between the lists `was` and `next`, or between
-/// the matrices `from` and `target` where one of the lists is not known. Null
-/// when it jumps, where a matrix cannot be decomposed.
-fn wayBetween(was: ?Running.Functions, next: ?Running.Functions, from: Mat4, target: Mat4) ?Running.Way {
-    if (was) |first| if (next) |last| {
-        const lists: Running.Lists = .{ .from = first, .to = last };
-        return if (lists.between().isContinuous()) .{ .functions = lists } else null;
-    };
-    return .{ .matrix = motion.matrix.Between.init(from, target) orelse return null };
-}
-
-/// The functions of `list` for a reference box of `size`, or null where they
-/// are not known.
-fn functionsIn(list: ?*const style.TransformList, size: geometry.Size) ?Running.Functions {
-    var kept = Running.Functions.of(list) orelse return null;
-    kept.resolve(size);
-    return kept;
-}
-
 /// Sends `transform` toward `target`, as css-transitions-1 §3 starts a
 /// transition: from where it rests, or from where it shows, reversed when
 /// it goes back to where it started. A transform that cannot be decomposed,
 /// or a transition with no time, jumps.
 fn change(table: *Table, transform: *Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size) void {
     const now = table.now;
-    const next = if (transform.running) |*running|
-        (if (running.isDone(now)) startAtRest(transform, target, functions, declared, size, now) else changeRunning(running, transform, target, functions, declared, size, now))
+    // Built in place, since a transition holds two lists of functions.
+    var next: Running = undefined;
+    const has_started = if (transform.running) |*running|
+        (if (running.isDone(now)) startAtRest(&next, transform, target, functions, declared, size, now) else changeRunning(&next, running, transform, target, functions, declared, size, now))
     else
-        startAtRest(transform, target, functions, declared, size, now);
+        startAtRest(&next, transform, target, functions, declared, size, now);
     transform.target = target;
     transform.functions = functions;
-    transform.running = if (next) |moving| (if (moving.isDone(now)) null else moving) else null;
+    if (has_started and !next.isDone(now)) transform.running = next else transform.running = null;
 }
 
-/// The transition that a change of `transform`, at rest, to `target`
-/// starts at `now`. Null when it jumps.
-fn startAtRest(transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) ?Running {
-    const was = functionsIn(restingList(transform.target, transform.functions), size);
-    return .{
-        .way = wayBetween(was, functionsIn(restingList(target, functions), size), transform.target, target) orelse return null,
-        .run = css.Run.init(now, declared.timing, declared.delay) orelse return null,
-        .reversing_from = transform.target,
-        .reversing_list = .of(transform.functions),
-    };
+/// Makes `next` the transition that a change of `transform`, at rest, to
+/// `target` starts at `now`. Returns false when it jumps.
+fn startAtRest(next: *Running, transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) bool {
+    next.run = css.Run.init(now, declared.timing, declared.delay) orelse return false;
+    next.way = .{ .functions = undefined };
+    const lists = &next.way.functions;
+    const has_lists = lists.from.take(restingList(transform.target, transform.functions), size) and lists.to.take(restingList(target, functions), size);
+    if (!next.findWay(has_lists, transform.target, target)) return false;
+    next.reverseTo(transform.target, transform.functions);
+    return true;
 }
 
-/// The transition that a change of `transform` to `target` at `now` makes
-/// of `running`: reversed as `css.Run.reversed` times it when `target` is
-/// its reversing-adjusted start value, and anew otherwise
-/// (css-transitions-1 §3). Null when it jumps.
-fn changeRunning(running: *const Running, transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) ?Running {
+/// Makes `next` the transition that a change of `transform` to `target` at
+/// `now` makes of `running`: reversed as `css.Run.reversed` times it when
+/// `target` is its reversing-adjusted start value, and anew otherwise
+/// (css-transitions-1 §3). Returns false when it jumps.
+fn changeRunning(next: *Running, running: *const Running, transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) bool {
     const shown = running.at(now);
-    if (std.meta.eql(shown, target)) return null;
-    const was: ?Running.Functions = switch (running.way) {
-        .functions => |*lists| was: {
-            var at_now: Running.Functions = .{};
-            at_now.len = @intCast(lists.between().functionsAt(running.run.output(now), &at_now.buffer).len);
-            break :was at_now;
+    if (std.meta.eql(shown, target)) return false;
+    next.way = .{ .functions = undefined };
+    const lists = &next.way.functions;
+    const has_lists = switch (running.way) {
+        .functions => |*way| has_lists: {
+            lists.from.len = @intCast(way.between().functionsAt(running.run.output(now), &lists.from.buffer).len);
+            break :has_lists lists.to.take(restingList(target, functions), size);
         },
-        .matrix => null,
+        .matrix => false,
     };
-    const way = wayBetween(was, functionsIn(restingList(target, functions), size), shown, target) orelse return null;
+    if (!next.findWay(has_lists, shown, target)) return false;
     const reversing_list: ?style.TransformList = if (running.reversing_list) |*list| .{ .functions = list.slice() } else null;
-    if (isSame(running.reversing_from, if (reversing_list) |*list| list else null, target, functions)) return .{
-        .way = way,
-        .run = running.run.reversed(now, declared.timing, declared.delay) orelse return null,
-        .reversing_from = transform.target,
-        .reversing_list = .of(transform.functions),
-    };
-    return .{
-        .way = way,
-        .run = css.Run.init(now, declared.timing, declared.delay) orelse return null,
-        .reversing_from = shown,
-        .reversing_list = null,
-    };
+    const is_reversed = isSame(running.reversing_from, if (reversing_list) |*list| list else null, target, functions);
+    next.run = (if (is_reversed) running.run.reversed(now, declared.timing, declared.delay) else css.Run.init(now, declared.timing, declared.delay)) orelse return false;
+    if (is_reversed) next.reverseTo(transform.target, transform.functions) else next.reverseTo(shown, null);
+    return true;
 }
 
 /// Drops the transitions of `transform` of the view whose segment is

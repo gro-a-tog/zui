@@ -1487,8 +1487,16 @@ pub const Translate = struct {
 
     /// The translation in a reference box of `size`.
     pub fn vector(translate: Translate, size: geometry.Size) space.Vec3 {
-        const by: paint.Position = if (translate.calculated) |calculated| calculated.in(size) else .{ .x = translate.x, .y = translate.y };
-        return .{ .x = by.x.resolve(size.w), .y = by.y.resolve(size.h), .z = translate.z };
+        if (translate.calculated) |calculated| {
+            @branchHint(.cold);
+            return calculatedVector(calculated, translate.z, size);
+        }
+        return .{ .x = translate.x.resolve(size.w), .y = translate.y.resolve(size.h), .z = translate.z };
+    }
+
+    /// Out of line, as few translations have a function.
+    noinline fn calculatedVector(by: *const paint.AnyPosition, z: f32, size: geometry.Size) space.Vec3 {
+        return .{ .x = by.x.resolve(size.w), .y = by.y.resolve(size.h), .z = z };
     }
 };
 

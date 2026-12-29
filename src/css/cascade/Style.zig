@@ -2489,7 +2489,7 @@ pub const Records = struct {
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
         const y = b orelse return a == null;
-        const empty: Tape.Transform = .init(0, .{});
+        const empty: Tape.Transform = comptime .init(0, .{});
         const x = a orelse &empty;
         return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and

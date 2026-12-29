@@ -28,8 +28,8 @@ pub const TransformFunction = union(enum) {
     pub const Skew = struct { along_x: f32 = 0, along_y: f32 = 0 };
 
     /// The matrix of the function for a reference box of `size`.
-    pub fn matrixIn(function: TransformFunction, size: geometry.Size) Mat4 {
-        switch (function) {
+    pub fn matrixIn(function: *const TransformFunction, size: geometry.Size) Mat4 {
+        switch (function.*) {
             .translate => |translate| return .translation(translate.vector(size)),
             .rotate => |rotate| return rotate.matrix(),
             .scale => |scale| return .scaling(.{ .x = scale.x, .y = scale.y, .z = scale.z }),
@@ -115,7 +115,7 @@ pub const TransformFunction = union(enum) {
 /// applied last.
 pub fn matrixOf(list: []const TransformFunction, size: geometry.Size) Mat4 {
     var result: Mat4 = .identity;
-    for (list) |function| result = result.times(function.matrixIn(size));
+    for (list) |*function| result = result.times(function.matrixIn(size));
     return result;
 }
 
@@ -133,7 +133,10 @@ pub const Between = struct {
     pub noinline fn at(between: Between, t: f32) Mat4 {
         var result: Mat4 = .identity;
         var pairs: Pairs = .{ .between = between };
-        while (pairs.next()) |pair| result = result.times(pair[0].mix(pair[1], t, between.size).matrixIn(between.size));
+        while (pairs.next()) |pair| {
+            const function = pair[0].mix(pair[1], t, between.size);
+            result = result.times(function.matrixIn(between.size));
+        }
         return result;
     }
 
