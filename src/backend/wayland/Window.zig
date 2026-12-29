@@ -505,7 +505,10 @@ fn requestAttention(window: *Window) Allocator.Error!void {
     window.activation_token = token;
     token.setSurface(window.wl_surface);
     const seat = &window.connection.seat;
-    if (seat.proxy) |proxy| token.setSerial(seat.serial, proxy);
+    // wlroots refuses a token that names a seat whose focus is elsewhere.
+    if (seat.proxy) |proxy| {
+        if (seat.keyboard_focus == window or seat.pointer_focus == window) token.setSerial(seat.serial, proxy);
+    }
     token.commit();
 }
 
@@ -1160,6 +1163,30 @@ test "a window rings the compositor's bell with its surface" {
     const log = try session.logged();
     defer std.testing.allocator.free(log);
     try display_test.expectInOrder(log, &.{ "wl_registry.bind xdg_system_bell_v1 1", "xdg_system_bell_v1.ring surface", "xdg_system_bell_v1.ring surface" });
+}
+
+test "a request for attention names the seat only where the window has its focus" {
+    const with_seat = "xdg_activation_token_v1.set_serial seat";
+    for ([_]FakeCompositor.Offers.PointerPlace{ .in_window, .elsewhere }) |place| {
+        errdefer std.debug.print("{t}\n", .{place});
+        var session: display_test.Session = undefined;
+        try session.start(.{ .activation = place });
+        defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
+        const window = try session.platform.openWindow(.{ .title = "attention", .size = .{ .w = 320, .h = 200 } });
+        defer session.platform.closeWindow(window);
+        // The window asks for its pointer in the first round trip, and the
+        // pointer enters it in the second.
+        try display_test.roundtrip(&session.platform);
+        try display_test.roundtrip(&session.platform);
+        try window.control(.attention);
+        // The token comes with the first round trip, and goes to `activate`
+        // before the second.
+        try display_test.roundtrip(&session.platform);
+        const log = try session.logged();
+        defer std.testing.allocator.free(log);
+        try display_test.expectInOrder(log, &.{ "xdg_activation_token_v1.set_surface surface", "xdg_activation_token_v1.commit", "xdg_activation_v1.activate token surface" });
+        try std.testing.expectEqual(@intFromBool(place == .in_window), display_test.countLines(log, with_seat));
+    }
 }
 
 test "a compositor with none of the three protocols: the window binds none, keeps nothing awake, and its hold, bell and icon send nothing" {
