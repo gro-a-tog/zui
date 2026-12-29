@@ -1440,25 +1440,32 @@ const All = struct {
         if (search.views.dirty[index].layout) return;
         const tape = &search.views.tape[index];
         const nodes = tape.nodes.slice();
-        const kinds = nodes.items(.kind);
+        const kinds = std.mem.sliceAsBytes(nodes.items(.kind));
         const rects = nodes.items(.rect);
         const payloads = nodes.items(.payload);
         var runs: Runs = .init(tape, first, end);
         var n = first;
         while (runs.next()) |run_end| : (n = run_end) {
             const seen = pointAmongRects(&search.views, search.drawn, index, n, at) orelse continue;
-            for (kinds[n..run_end], rects[n..run_end], n..) |kind, rect, i| {
-                const node: u32 = @intCast(i);
-                if (contains(rect, seen) and shownAmongRects(&search.views, search.drawn, index, node, at) != null) try search.out.append(search.gpa, .{ .view = index, .node = node });
-                if (kind == .slot and payloads[node] < search.views.tape.len) try search.addMounted(index, node, payloads[node], at);
+            while (n < run_end) {
+                // Most elements neither hold the point nor mount a view.
+                const slot = std.mem.findScalarPos(u8, kinds[0..run_end], n, @backingInt(Tape.Kind.slot)) orelse run_end;
+                const until = @min(slot + 1, run_end);
+                for (rects[n..until], n..) |rect, i| {
+                    const node: u32 = @intCast(i);
+                    if (contains(rect, seen) and shownAmongRects(&search.views, search.drawn, index, node, at) != null) try search.out.append(search.gpa, .{ .view = index, .node = node });
+                }
+                n = @intCast(until);
+                if (slot == run_end) break;
+                const child = payloads[slot];
+                if (child < search.views.tape.len) try search.addMounted(index, @intCast(slot), child, at, seen);
             }
         }
     }
 
     /// Adds the elements at `at` of view `child`, which element `slot` of view
-    /// `index` mounts.
-    fn addMounted(search: *const All, index: u32, slot: u32, child: u32, at: Point) Allocator.Error!void {
-        const seen = pointAmongRects(&search.views, search.drawn, index, slot, at) orelse return;
+    /// `index` mounts. `seen` is where `at` falls among the rectangles there.
+    fn addMounted(search: *const All, index: u32, slot: u32, child: u32, at: Point, seen: Point) Allocator.Error!void {
         const nodes = search.views.tape[index].nodes.slice();
         const rect = nodes.items(.rect)[slot];
         const padding = nodes.items(.layout)[slot].padding;
@@ -1469,7 +1476,10 @@ const All = struct {
         if (shownInSlot(&search.views, search.drawn, index, slot, at) == null) return;
         if (is_seen) return search.addNodes(child, 0, @intCast(search.views.tape[child].nodes.len), inside);
         // A view mounted in it may reach past what it painted.
-        for (search.views.children[child].items) |inner| try search.addMounted(child, search.views.slot[inner], inner, inside);
+        for (search.views.children[child].items) |inner| {
+            const within = search.views.slot[inner];
+            try search.addMounted(child, within, inner, inside, pointAmongRects(&search.views, search.drawn, child, within, inside) orelse continue);
+        }
     }
 };
 
