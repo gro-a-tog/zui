@@ -526,6 +526,12 @@ pub const RareLayout = struct {
         return !std.math.isPositiveZero(record.aspect_ratio);
     }
 
+    /// Whether a calculation makes a size of an element that has no aspect
+    /// ratio.
+    pub fn isCalculated(record: *const RareLayout) bool {
+        return std.math.signbit(record.aspect_ratio);
+    }
+
     /// Whether every field but `node` has its default, as `std.meta.eql`
     /// compares them.
     pub fn isPlain(record: *const RareLayout) bool {

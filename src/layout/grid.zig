@@ -62,6 +62,9 @@ pub const Length = union(enum) {
     min_content,
     max_content,
     fit_content: Mixed,
+    /// For an item's size and its limits alone: a `calc-size()` over `auto`
+    /// or a size of its content (css-sizing-4 §7).
+    calculated: Calculated,
 
     pub const zero: Length = .{ .fixed = 0 };
     /// `fit-content` with no limit of its own.
@@ -82,6 +85,29 @@ pub const Length = union(enum) {
             const calculation = mixed.calculation orelse return mixed.percent * basis + mixed.px;
             const length = calculation.resolve(basis, 0);
             return (if (mixed.percent == of_either_sign) length else @max(length, 0)) + mixed.px;
+        }
+    };
+
+    /// A calculation over what a keyword gives an item.
+    pub const Calculated = struct {
+        over: enum(u32) { auto, min_content, max_content, fit_content },
+        /// What the border box holds past the size it is of.
+        extra: f32,
+        calculation: *const style.Calculation,
+
+        fn keyword(calculated: Calculated) Length {
+            return switch (calculated.over) {
+                .auto => .auto,
+                .min_content => .min_content,
+                .max_content => .max_content,
+                .fit_content => .fit_content_stretch,
+            };
+        }
+
+        /// What it comes to where the keyword gives `size`, and where a
+        /// percentage is of `area`, or of nothing while that is not known.
+        fn resolve(calculated: Calculated, area: ?f32, size: f32) f32 {
+            return @max(calculated.calculation.resolveContent(area orelse 0, size - calculated.extra), 0) + calculated.extra;
         }
     };
 
@@ -107,7 +133,7 @@ pub const Length = union(enum) {
                 .distance = if (mixed.calculation) |calculation| calculation.standIn() else .{ .px = mixed.px, .percent = mixed.percent },
                 .calculation = mixed.calculation,
             },
-            .auto, .min_content, .max_content, .fit_content => .{},
+            .auto, .min_content, .max_content, .fit_content, .calculated => .{},
         };
     }
 
@@ -115,7 +141,7 @@ pub const Length = union(enum) {
     /// content, or a fraction of a length that is not known.
     pub fn resolve(length: Length, basis: ?f32) ?f32 {
         return switch (length) {
-            .auto, .min_content, .max_content, .fit_content => null,
+            .auto, .min_content, .max_content, .fit_content, .calculated => null,
             .fixed => |value| value,
             .percent => |fraction| if (basis) |known| fraction * known else null,
             .mixed => |mixed| if (basis) |known| mixed.resolve(known) else null,
@@ -124,7 +150,7 @@ pub const Length = union(enum) {
 
     /// Whether it holds a fraction of the length it resolves against.
     pub fn isShare(length: Length) bool {
-        return length == .percent or length == .mixed;
+        return length == .percent or length == .mixed or length == .calculated;
     }
 
     /// The size `min_content`, `max_content` or `fit_content` gives an item
@@ -135,6 +161,7 @@ pub const Length = union(enum) {
             .min_content => content[0],
             .max_content => content[1],
             .fit_content => |limit| @min(content[1], @max(content[0], limitOf(limit, area, room))),
+            .calculated => |calculated| calculated.resolve(area, calculated.keyword().ofContent(content, area, room) orelse return null),
             .auto, .fixed, .percent, .mixed => null,
         };
     }
@@ -669,9 +696,15 @@ pub const Item = struct {
     pub fn isContentSized(item: *const Item, axis: Axis, template: *const Template) bool {
         return switch (item.size(axis)) {
             .min_content, .max_content, .fit_content => true,
-            .auto => item.alignment(axis, template) != .stretch or item.margin.start(axis) == .auto or item.margin.end(axis) == .auto,
+            .auto => item.fitsContent(axis, template),
+            .calculated => |calculated| calculated.over != .auto or item.fitsContent(axis, template),
             .fixed, .percent, .mixed => false,
         };
+    }
+
+    /// Whether a size of `auto` along `axis` is of its content.
+    inline fn fitsContent(item: *const Item, axis: Axis, template: *const Template) bool {
+        return item.alignment(axis, template) != .stretch or item.margin.start(axis) == .auto or item.margin.end(axis) == .auto;
     }
 
     pub fn alignment(item: *const Item, axis: Axis, template: *const Template) SelfAlignment {
@@ -700,6 +733,7 @@ pub const Item = struct {
         return switch (item.height) {
             .fixed, .percent, .mixed => .start,
             .auto => if (item.isStretchedDown(template)) .start else .stretch,
+            .calculated => |calculated| if (calculated.over == .auto and item.isStretchedDown(template)) .start else .stretch,
             .min_content, .max_content, .fit_content => .stretch,
         };
     }
@@ -717,6 +751,7 @@ pub const Item = struct {
         return switch (item.height) {
             .percent, .mixed => true,
             .auto => item.isStretchedDown(template),
+            .calculated => |calculated| calculated.over == .auto and item.isStretchedDown(template),
             .fixed, .min_content, .max_content, .fit_content => false,
         };
     }
@@ -725,7 +760,7 @@ pub const Item = struct {
     /// `isHeightDependent`.
     fn heightIn(item: *const Item, area: f32) f32 {
         const margins = (item.margin.start(.vertical).resolve(area) orelse 0) + (item.margin.end(.vertical).resolve(area) orelse 0);
-        const height = item.height.resolve(area) orelse (area - margins);
+        const height = item.height.resolve(area) orelse if (item.height == .calculated) item.height.calculated.resolve(area, area - margins) else area - margins;
         return @max(clampSize(height, item.min_height.resolve(area) orelse 0, item.max_height.resolve(area) orelse inf), 0);
     }
 
@@ -747,6 +782,14 @@ pub const Item = struct {
         return switch (axis) {
             .horizontal => item.max_width,
             .vertical => item.max_height,
+        };
+    }
+
+    /// Where it has its size, its minimum and its maximum along `axis`.
+    fn lengths(item: *Item, axis: Axis) [3]*Length {
+        return switch (axis) {
+            .horizontal => .{ &item.width, &item.min_width, &item.max_width },
+            .vertical => .{ &item.height, &item.min_height, &item.max_height },
         };
     }
 };
@@ -2788,6 +2831,10 @@ pub const Layout = struct {
     /// is of the area's width once the columns are arranged.
     pub fn contributions(axis: Axis, item: *const Item, placed: *const Placed, automatic: f32) Contribution {
         const index = @backingInt(axis);
+        if (item.size(axis) == .calculated or item.minimum(axis) == .calculated) {
+            @branchHint(.unlikely);
+            return calculatedContributions(axis, item, placed, automatic);
+        }
         const margins = marginSum(axis, item, placed, true) + placed.extra[index][0] + placed.extra[index][1];
         const content = placed.content[index];
         // A size of content contributes as such under either constraint,
@@ -2818,10 +2865,35 @@ pub const Layout = struct {
         const minimum = if (preferred != null or is_fitted)
             min_content
         else switch (item.minimum(axis)) {
-            .fixed, .percent, .mixed, .min_content, .max_content, .fit_content => least + margins,
+            .fixed, .percent, .mixed, .min_content, .max_content, .fit_content, .calculated => least + margins,
             .auto => automatic + margins,
         };
         return .{ .minimum = minimum, .min_content = min_content, .max_content = max_content };
+    }
+
+    /// `contributions` of an item whose size or minimum is a `calc-size()`:
+    /// those of one whose content is what the calculation of its size makes of
+    /// it, and whose minimum is a length. Out of line, as few items have one.
+    noinline fn calculatedContributions(axis: Axis, item: *const Item, placed: *const Placed, automatic: f32) Contribution {
+        const index = @backingInt(axis);
+        const content = placed.content[index];
+        var plain = item.*;
+        var taken = placed.*;
+        var least = automatic;
+        const size, const minimum, const maximum = plain.lengths(axis);
+        if (size.* == .calculated) {
+            const calculated = size.calculated;
+            for (&taken.content[index]) |*extent| extent.* = calculated.resolve(null, extent.*);
+            size.* = calculated.keyword();
+            least = @min(least, taken.content[index][0]);
+        }
+        minimum.* = switch (minimum.*) {
+            .auto => .auto,
+            .calculated => |calculated| .{ .fixed = calculated.resolve(null, calculated.keyword().ofContent(content, null, content[0]) orelse automatic) },
+            else => .{ .fixed = minimum.resolve(0) orelse minimum.ofContent(content, null, content[0]).? },
+        };
+        if (maximum.ofContent(content, null, content[1])) |most| maximum.* = .{ .fixed = most };
+        return contributions(axis, &plain, &taken, least);
     }
 
     /// Finds what every item contributes to the tracks of `axis`, once the
@@ -3754,6 +3826,7 @@ pub const Layout = struct {
                 layout.automaticMinimum(axis, item, placed, area)
             else
                 placed.automatic[index],
+            .calculated => |calculated| calculated.resolve(area, calculated.keyword().ofContent(content, area, room) orelse layout.automaticMinimum(axis, item, placed, area)),
         };
         const most = item.maximum(axis).resolve(area) orelse item.maximum(axis).ofContent(content, area, room) orelse inf;
         const preferred = item.size(axis).resolve(area) orelse item.size(axis).ofContent(content, area, room) orelse
@@ -3762,7 +3835,8 @@ pub const Layout = struct {
             else
                 // Any other alignment fits the item to its content.
                 @min(placed.content[index][1], @max(placed.content[index][0], room));
-        const size = @max(clampSize(preferred, least, most), item.padding[index]);
+        const own = if (item.size(axis) == .calculated) calculatedSize(axis, item, preferred, least, most, area) else clampSize(preferred, least, most);
+        const size = @max(own, item.padding[index]);
 
         const free = room - size;
         var offset = before;
@@ -3796,6 +3870,16 @@ pub const Layout = struct {
         }
         placed.offset[index] = start + offset;
         placed.size[index] = size;
+    }
+
+    /// The size along `axis` of `item`, which is a `calc-size()`, in an area
+    /// `area` long, held between `least` and `most`: `preferred`, or for one
+    /// over `auto` what it makes of that. As a length it caps an automatic
+    /// minimum. Out of line, as few items have one.
+    noinline fn calculatedSize(axis: Axis, item: *const Item, preferred: f32, least: f32, most: f32, area: f32) f32 {
+        const calculated = item.size(axis).calculated;
+        const size = if (calculated.over == .auto) calculated.resolve(area, preferred) else preferred;
+        return clampSize(size, if (item.minimum(axis) == .auto) @min(least, size) else least, most);
     }
 };
 
@@ -3836,7 +3920,7 @@ fn isZero(length: Length) bool {
     return switch (length) {
         .fixed, .percent => |value| value == 0,
         .mixed => |mixed| mixed.percent == 0 and mixed.px == 0 and mixed.calculation == null,
-        .auto, .min_content, .max_content, .fit_content => false,
+        .auto, .min_content, .max_content, .fit_content, .calculated => false,
     };
 }
 
@@ -4116,6 +4200,8 @@ fn hashLength(hasher: *std.hash.Wyhash, length: Length) void {
     switch (length) {
         .fixed, .percent => |value| hasher.update(std.mem.asBytes(&value)),
         .mixed, .fit_content => |mixed| hashMixed(hasher, mixed),
+        // No track and no gap has one.
+        .calculated => unreachable,
         .auto, .min_content, .max_content => {},
     }
 }

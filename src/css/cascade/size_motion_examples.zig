@@ -140,7 +140,7 @@ test "a size goes to and from each keyword with no jump in every kind of contain
     for ([_][]const u8{ "width", "height" }) |property| for ([_][]const u8{ "auto", "min-content", "max-content", "fit-content" }) |keyword| for ([_]bool{ false, true }) |is_back| {
         errdefer std.debug.print("{s}: {s}, back: {}\n", .{ property, keyword, is_back });
         const sheet = try testing.allocator.print("{s}" ++
-            \\.box {{ min-width: 0; min-height: 0; {s}: {s}; transition: {s} 1s linear }}
+            \\.box {{ {s}: {s}; transition: {s} 1s linear }}
             \\.on {{ {s}: {s} }}
         , .{ contexts_sheet, property, if (is_back) keyword else "10px", property, property, if (is_back) "10px" else keyword });
         defer testing.allocator.free(sheet);
@@ -159,8 +159,6 @@ test "a size goes to and from each keyword with no jump in every kind of contain
             inline for (Contexts.names, row) |name, *size| size.* = extentOf(&window, name, property);
         }
         inline for (Contexts.names, 0..) |name, i| {
-            if (@abs((sizes[0][i] + sizes[3][i]) / 2 - sizes[2][i]) > 0.02) std.debug.print("X {s} {s} back {} {s}: {d}, {d}, {d}, {d}\n", .{ property, keyword, is_back, name, sizes[0][i], sizes[1][i], sizes[2][i], sizes[3][i] });
-            if (true) continue;
             errdefer std.debug.print("{s}: {d}, {d}, {d}, {d}\n", .{ name, sizes[0][i], sizes[1][i], sizes[2][i], sizes[3][i] });
             try testing.expectApproxEqAbs(sizes[0][i], sizes[1][i], 0.02);
             try testing.expectApproxEqAbs((sizes[0][i] + sizes[3][i]) / 2, sizes[2][i], 0.02);
@@ -192,14 +190,102 @@ test "a size on its way to auto follows content that grows, and goes back from w
     extra = 100;
     window.invalidate();
     try stepTo(&window, 500);
-    try testing.expectApproxEqAbs(75, extentOf(&window, "block", "height"), 0.02);
+    try testing.expectApproxEqAbs(50, extentOf(&window, "block", "height"), 0.02);
     is_on = false;
     window.invalidate();
     try stepTo(&window, 500);
-    try testing.expectApproxEqAbs(75, extentOf(&window, "block", "height"), 0.02);
+    try testing.expectApproxEqAbs(50, extentOf(&window, "block", "height"), 0.02);
     try stepTo(&window, 750);
-    try testing.expectApproxEqAbs(37.5, extentOf(&window, "block", "height"), 0.02);
+    try testing.expectApproxEqAbs(25, extentOf(&window, "block", "height"), 0.02);
     try stepTo(&window, 1000);
     try testing.expectEqual(0, extentOf(&window, "block", "height"));
     try testing.expect(!window.hasFrameTimers());
+}
+
+test "calc-size() makes a part of what each keyword gives in every kind of container (css-sizing-4 §7)" {
+    for ([_][]const u8{ "width", "height" }) |property| for ([_][]const u8{ "auto", "min-content", "max-content", "fit-content" }) |keyword| {
+        var whole: [Contexts.names.len]f32 = undefined;
+        try sizesIn(property, keyword, &whole);
+        const is_width = std.mem.eql(u8, property, "width");
+        for ([_][]const u8{ "5px", "10%" }) |added| {
+            const value = try testing.allocator.print("calc-size({s}, size / 2 + {s})", .{ keyword, added });
+            defer testing.allocator.free(value);
+            var sizes: [Contexts.names.len]f32 = undefined;
+            try sizesIn(property, value, &sizes);
+            inline for (Contexts.names, whole, sizes) |name, all, size| {
+                errdefer std.debug.print("{s}: {s} in {s}\n", .{ property, value, name });
+                // A percentage is of the containing block, which is the area
+                // of a grid's item.
+                const basis: f32 = if (std.mem.eql(u8, name, "grid")) (if (is_width) 300 else 120) else if (is_width) 400 else 150;
+                try testing.expectApproxEqAbs(all / 2 + if (added[1] == 'p') 5 else basis / 10, size, 0.02);
+            }
+        }
+    };
+}
+
+/// The size of each element of `Contexts` whose `property` is `value`.
+fn sizesIn(property: []const u8, value: []const u8, sizes: *[Contexts.names.len]f32) !void {
+    const sheet = try testing.allocator.print("{s}.box {{ {s}: {s} }}", .{ contexts_sheet, property, value });
+    defer testing.allocator.free(sheet);
+    const is_on = false;
+    const extra: f32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Contexts, .{ .is_on = &is_on, .extra = &extra }, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    inline for (Contexts.names, sizes) |name, *size| size.* = extentOf(&window, name, property);
+}
+
+test "a limit takes calc-size() over a size of content, and auto between two insets fills them first (css-sizing-4 §7, css-position-3 §4.1)" {
+    const Limit = struct { []const u8, []const u8, []const u8, f32 };
+    for ([_]Limit{
+        .{ "height: 0", "min-height", "calc-size(min-content, size / 2 + 10px)", 35 },
+        .{ "height: 100px", "max-height", "calc-size(max-content, size / 2 + 10px)", 35 },
+        .{ "width: 0", "min-width", "calc-size(min-content, size * 2)", 80 },
+        .{ "width: 100px", "max-width", "calc-size(max-content, size / 2 + 10px)", 55 },
+    }) |limit| {
+        const rest, const property, const value, const expected = limit;
+        const sheet = try testing.allocator.print("{s}.box {{ {s}; {s}: {s} }}", .{ contexts_sheet, rest, property, value });
+        defer testing.allocator.free(sheet);
+        const is_on = false;
+        const extra: f32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Contexts, .{ .is_on = &is_on, .extra = &extra }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        inline for (Contexts.names) |name| {
+            errdefer std.debug.print("{s}: {s} in {s}\n", .{ property, value, name });
+            try testing.expectApproxEqAbs(expected, extentOf(&window, name, property[4..]), 0.02);
+        }
+    }
+    var window = try examples.open(&root, page_sheet ++
+        \\.page { position: relative }
+        \\.box { position: absolute; inset: 10px 20px; width: calc-size(auto, size / 2); height: calc-size(auto, size - 25%) }
+    );
+    defer window.deinit();
+    try testing.expectApproxEqAbs(180, sizeIn(&window, "width"), 0.02);
+    try testing.expectApproxEqAbs(130, sizeIn(&window, "height"), 0.02);
+}
+
+test "a frame that moves sizes to and from keywords allocates nothing" {
+    const sheet = contexts_sheet ++
+        \\@keyframes grow { from { width: 10px; min-height: min-content } to { width: auto; min-height: 120px } }
+        \\.box { height: 0; transition: height 1s linear; animation: grow 300ms linear infinite alternate }
+        \\.on { height: fit-content }
+        \\
+    ;
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var is_on = false;
+    const extra: f32 = 20;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Contexts, .{ .is_on = &is_on, .extra = &extra }, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    for (1..9) |tenth| {
+        const before = failing;
+        try stepTo(&window, @as(i96, tenth) * 100);
+        if (tenth < 3) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
 }

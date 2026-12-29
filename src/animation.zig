@@ -6670,6 +6670,11 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
                 .max_content => .max_content,
                 .fit_content => if (is_limit) .fit_content else .fit_content_stretch,
             };
+            if (calculation.isContent()) {
+                @field(held, name) = 0;
+                @field(held.calculations, name) = null;
+                return;
+            }
             // Layout asks for the calculation where the record says so.
             if (list.basis != .none and record.aspect_ratio == 0) record.aspect_ratio = Tape.RareLayout.calculated_ratio;
             @field(held, name) = style.Calculation.placeholder;

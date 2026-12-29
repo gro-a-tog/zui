@@ -105,6 +105,11 @@ pub const Calculation = union(enum) {
         };
     }
 
+    /// Whether it is what the keyword alone gives, as `content` is.
+    pub fn isContent(calculation: *const Calculation) bool {
+        return calculation.* == .of_content and deep.eql(calculation.of_content, content.of_content);
+    }
+
     /// The sums that lengths on their way come to, in memory that `ensureRoom`
     /// makes beforehand.
     pub const Sums = struct {
@@ -155,6 +160,11 @@ pub const Calculation = union(enum) {
             }
             const parts = sums.parts.items[first..];
             if (parts.len == 0) return .{ .distance = base };
+            // Where a motion starts or ends, the size of content is alone.
+            if (is_over_content and parts.len == 1 and parts[0].weight == 1 and base.px == 0 and base.percent == 0 and deep.eql(parts[0].nodes, content.of_content)) {
+                sums.parts.shrinkRetainingCapacity(first);
+                return .{ .calculation = &content };
+            }
             const mixed = sums.calculations.addOneAssumeCapacity();
             mixed.* = .{ .mix = .{ .px = base.px, .percent = base.percent, .parts = parts, .is_over_content = is_over_content } };
             return .{ .calculation = mixed };
@@ -287,8 +297,14 @@ pub const Calculations = struct {
     /// Whether one of them is over a size of content.
     pub fn areOverContent(calculations: *const Calculations) bool {
         inline for (@typeInfo(Name).@"enum".field_names) |name| {
-            if (@field(calculations, name)) |calculation| if (calculation.isOverContent()) return true;
+            if (calculations.isOverContent(@field(Name, name))) return true;
         }
         return false;
+    }
+
+    /// Whether that of `name` is over a size of content.
+    pub fn isOverContent(calculations: *const Calculations, comptime name: Name) bool {
+        const calculation = @field(calculations, @tagName(name)) orelse return false;
+        return calculation.isOverContent();
     }
 };
