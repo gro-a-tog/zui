@@ -3667,9 +3667,14 @@ pub const Layout = struct {
     }
 
     /// Sizes and places item `index` along `axis` again in the area that it
-    /// has, now that its content with its padding is `grown` larger.
+    /// has, now that its content with its padding is `grown` larger. Along the
+    /// axis that lanes stack their items on it stays where they put it.
     pub noinline fn placeGrown(layout: *const Layout, axis: Axis, template: *const Template, items: []const Item, index: usize, grown: f32) void {
         const placed = &layout.view[index];
+        if (layout.stack.axis == axis) {
+            if (items[index].isContentSized(axis, template)) placed.size[@backingInt(axis)] += grown;
+            return;
+        }
         for (&placed.content[@backingInt(axis)]) |*size| size.* += grown;
         placed.automatic[@backingInt(axis)] = @max(layout.automaticMinimum(axis, &items[index], placed, null), items[index].padding[@backingInt(axis)]);
         layout.placeInTracks(axis, template, items, &items[index], placed);
