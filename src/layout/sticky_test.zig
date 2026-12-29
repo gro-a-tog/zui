@@ -89,6 +89,21 @@ test "a sticky row or cell may leave its row and its group, and stays in its tab
     try expectDrawn(&page, rest ++ ".blue { top: 30px }", 130, -10, -10);
 }
 
+test "a sticky cell in a sticky row of a sticky group stays in the table, however far each has moved" {
+    const row = comptime box("row", &.{box("cell", &.{})});
+    const body = comptime box("group", &.{ row, row, row });
+    const page = comptime box("port", &.{box("contents", &.{ box("space", &.{}), box("table", &.{ box("head", &.{box("top", &.{box("red", &.{})})}), body }) })});
+    const rest = ".contents { display: block; height: 700px } .table { display: table; border-collapse: collapse } .head { display: table-header-group } .group { display: table-row-group } .row, .top { display: table-row } .cell, .red { display: table-cell; width: 50px; height: 50px } .head, .top, .red { position: sticky; top: 25px } ";
+    // The rows are 50 high, and the table goes from 80 to 280.
+    inline for (.{ "", ".top { position: static }", ".head { position: static }" }) |other| {
+        errdefer std.log.err("{s}", .{other});
+        try expectDrawn(&page, rest ++ other, 30, 50, null);
+        try expectDrawn(&page, rest ++ other, 105, 25, null);
+        try expectDrawn(&page, rest ++ other, 230, 0, null);
+        try expectDrawn(&page, rest ++ other, 250, -20, null);
+    }
+}
+
 test "a sticky inline box is held by the block around its paragraph" {
     const words: Element = comptime .{ .box = .{ .id = .named("red"), .classes = examples.classes(&.{"red"}) }, .text = "a" };
     const page = box("port", &.{ line("lines", &.{words}), long });

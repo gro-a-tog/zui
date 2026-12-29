@@ -55,6 +55,7 @@ test {
     _ = @import("cascade/lane_examples.zig");
     _ = @import("cascade/lane_gaps_examples.zig");
     _ = @import("cascade/generated_examples.zig");
+    _ = @import("cascade/grid_examples.zig");
     _ = @import("cascade/motion_examples.zig");
     _ = @import("cascade/keyframe_side_examples.zig");
     _ = @import("cascade/keyframe_word_examples.zig");
@@ -81,6 +82,7 @@ test {
     _ = @import("cascade/typographic_examples.zig");
     _ = @import("cascade/side_examples.zig");
     _ = @import("cascade/size_examples.zig");
+    _ = @import("cascade/table_examples.zig");
     _ = @import("cascade/values_examples.zig");
     _ = @import("cascade/substitution_examples.zig");
     _ = @import("cascade/variables_examples.zig");
