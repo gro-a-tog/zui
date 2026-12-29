@@ -174,13 +174,19 @@ pub const Mat4 = extern struct {
         return @reduce(.And, kept == V12{ 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1 }) and self.r2.z > 0;
     }
 
+    /// Whether the matrix moves each point within the plane of its z, as every
+    /// 2D transform does.
+    pub fn isPlanar(self: Mat4) bool {
+        const V8 = @Vector(8, f32);
+        const depth: V8 = .{ self.r2.x, self.r2.y, self.r2.z, self.r2.w, self.r3.x, self.r3.y, self.r3.z, self.r3.w };
+        return @reduce(.And, depth == V8{ 0, 0, 1, 0, 0, 0, 0, 1 });
+    }
+
     /// Whether the matrix lays space onto a plane, a line or a point, so that
     /// it has no inverse.
     pub fn isSingular(self: Mat4) bool {
         // Most matrices move a plane within itself.
-        const V8 = @Vector(8, f32);
-        const depth: V8 = .{ self.r2.x, self.r2.y, self.r2.z, self.r2.w, self.r3.x, self.r3.y, self.r3.z, self.r3.w };
-        if (@reduce(.And, depth == V8{ 0, 0, 1, 0, 0, 0, 0, 1 })) return self.r0.x * self.r1.y == self.r1.x * self.r0.y;
+        if (self.isPlanar()) return self.r0.x * self.r1.y == self.r1.x * self.r0.y;
         return self.determinant() == 0;
     }
 

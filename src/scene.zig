@@ -8174,6 +8174,9 @@ pub const Spatial = struct {
     reaches_out: bool = false,
     /// Whether the last paint made a plane drawn flat in another.
     has_flattened: bool = false,
+    /// Whether the last paint found an element that a transform moves over one
+    /// after it.
+    is_covering: bool = false,
     /// The allocator that grows these lists, which paint hands over, so
     /// that `movePlane` sorts again with it.
     gpa: ?Allocator = null,
@@ -8323,8 +8326,10 @@ noinline fn paintSpatial(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
-    placePlanes(&scene.animations, tape);
-    const is_covering = tape.declaredPositions().len == 0 and coversLater(tape);
+    // One that lies over an element after it stays there until it has moved
+    // back, though it rests clear of it.
+    const is_covering = placePlanes(&scene.animations, tape) and tape.declaredPositions().len == 0 and
+        ((index < scene.spatial.items.len and scene.spatial.items[index].is_covering) or coversLater(tape));
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (!is_stacked and (is_covering or isOutOfTreeOrder(tape) or mayRootBackdrops(tape))) {
         try tape.markStepped(gpa);
@@ -8349,6 +8354,7 @@ noinline fn paintSpatial(
     }
     const spatial = &scene.spatial.items[index];
     spatial.gpa = gpa;
+    spatial.is_covering = is_covering;
     const declared = tape.declaredTransforms();
     const clips = tape.clips.items.len;
     try spatial.planes.ensureTotalCapacity(gpa, declared.len);
@@ -8401,9 +8407,11 @@ noinline fn paintSpatial(
 ///
 /// An element inside an element whose `display` is `none`, or that is one,
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
+/// Returns whether an element comes after one that a transform moves, which it
+/// may then lie under.
 /// Inline, since each copy of `paintSpatial` calls it and a frame with a
 /// plane pays for the call.
-inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
+inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
     const transforms = tape.declaredTransforms();
     const parents = tape.nodes.items(.parent);
     const ends = tape.nodes.items(.end);
@@ -8413,6 +8421,7 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
     var innermost: u32 = none;
     // The last plane that joined a context.
     var joined: u32 = none;
+    var has_later = false;
     for (transforms, 0..) |*declared, i| {
         while (innermost != none and ends[transforms[innermost].node] <= declared.node) innermost = transforms[innermost].outer;
         while (hidden.len != 0 and ends[hidden[0]] <= declared.node) hidden = hidden[1..];
@@ -8452,9 +8461,11 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
             (if (innermost == none) .root else .flattened)
         else
             .none;
-        if (declared.role != .none) innermost = @intCast(i);
-        if (declared.role == .participant) joined = @intCast(i);
+        if (declared.role == .none) continue;
+        innermost = @intCast(i);
+        if (declared.role == .participant) joined = innermost else if (ends[declared.node] != ends.len) has_later = true;
     }
+    return has_later;
 }
 
 /// Whether an element of `tape` that a transform moves may reach over one after
@@ -8470,38 +8481,67 @@ noinline fn coversLater(tape: *const Tape) bool {
         if (ends[declared.node] == nodes.len) continue;
         // Keyframes may take it anywhere.
         if (declared.animation) |list| if (list.setsPlane()) return true;
-        const pivot = declared.origin.in(animation.referenceBox(tape, declared));
-        const matrix = perspectiveOf(tape, @intCast(i)).times(animation.restOf(tape, declared).about(pivot));
-        const reach = reachOf(matrix, rects[declared.node]) orelse return true;
+        const reach = Reach.of(tape, @intCast(i)) orelse return true;
         var at = declared.node;
-        while (parents[at] != at) : (at = parents[at]) {
+        while (parents[at] != at) {
             var next = ends[at];
-            while (next < ends[parents[at]]) : (next = ends[next]) if (isOver(reach, rects[next])) return true;
+            at = parents[at];
+            while (next < ends[at]) : (next = ends[next]) if (reach.isOver(rects[next])) return true;
         }
     }
     return false;
 }
 
-/// A rectangle that holds `rect` and where `matrix` puts it, or null when a
-/// part of it lands behind the eye.
-fn reachOf(matrix: space.Mat4, rect: Rect) ?Rect {
-    var low: @Vector(2, f32) = .{ rect.x, rect.y };
-    var high: @Vector(2, f32) = .{ rect.x + rect.w, rect.y + rect.h };
-    for ([_]f32{ low[0], high[0], low[0], high[0] }, [_]f32{ low[1], low[1], high[1], high[1] }) |x, y| {
-        const corner = matrix.timesVec4(.{ .x = x, .y = y, .z = 0, .w = 1 });
-        if (corner.w <= 0) return null;
-        const place: @Vector(2, f32) = .{ corner.x / corner.w, corner.y / corner.w };
-        low = @min(low, place);
-        high = @max(high, place);
-    }
-    return .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
-}
+/// The least rectangle around the box of an element and where its transform
+/// puts it.
+const Reach = struct {
+    /// The right and the bottom edge, and the left and the top one negated, so
+    /// that one comparison of all four says whether a box is under it.
+    edges: @Vector(4, f32),
 
-/// Whether `a` and `b` share more than a rounding of their edges.
-fn isOver(a: Rect, b: Rect) bool {
-    const slack = 0.01;
-    return a.x + a.w > b.x + slack and b.x + b.w > a.x + slack and a.y + a.h > b.y + slack and b.y + b.h > a.y + slack;
-}
+    /// That of the element of 3D record `index` of `tape` once no transition
+    /// moves it, or null when a part of it lands behind the eye.
+    fn of(tape: *const Tape, index: u32) ?Reach {
+        const declared = &tape.declaredTransforms()[index];
+        const rect = tape.nodes.items(.rect)[declared.node];
+        const pivot = declared.origin.in(animation.referenceBox(tape, declared));
+        const rest = animation.restOf(tape, declared);
+        const start: @Vector(2, f32) = .{ rect.x, rect.y };
+        const size: @Vector(2, f32) = .{ rect.w, rect.h };
+        var low = start;
+        var high = start + size;
+        if (rest.isPlanar()) {
+            // A perspective leaves what stays in the plane where it is.
+            const half = size * @as(@Vector(2, f32), @splat(0.5));
+            const about: @Vector(2, f32) = .{ pivot.x, pivot.y };
+            const middle = start + half - about;
+            const x: @Vector(2, f32) = .{ rest.r0.x, rest.r1.x };
+            const y: @Vector(2, f32) = .{ rest.r0.y, rest.r1.y };
+            const z: @Vector(2, f32) = .{ rest.r0.z, rest.r1.z };
+            const moved: @Vector(2, f32) = .{ rest.r0.w, rest.r1.w };
+            const place = about + moved + (x * @as(@Vector(2, f32), @splat(middle[0]))) + (y * @as(@Vector(2, f32), @splat(middle[1]))) - (z * @as(@Vector(2, f32), @splat(pivot.z)));
+            const extent = (@abs(x) * @as(@Vector(2, f32), @splat(half[0]))) + (@abs(y) * @as(@Vector(2, f32), @splat(half[1])));
+            low = @min(low, place - extent);
+            high = @max(high, place + extent);
+        } else {
+            const matrix = perspectiveOf(tape, index).times(rest.about(pivot));
+            for ([_]f32{ low[0], high[0], low[0], high[0] }, [_]f32{ low[1], low[1], high[1], high[1] }) |x, y| {
+                const corner = matrix.timesVec4(.{ .x = x, .y = y, .z = 0, .w = 1 });
+                if (corner.w <= 0) return null;
+                const place: @Vector(2, f32) = .{ corner.x / corner.w, corner.y / corner.w };
+                low = @min(low, place);
+                high = @max(high, place);
+            }
+        }
+        // More than a rounding of an edge lies over a box.
+        const slack: @Vector(4, f32) = @splat(0.01);
+        return .{ .edges = @as(@Vector(4, f32), .{ high[0], high[1], -low[0], -low[1] }) - slack };
+    }
+
+    fn isOver(reach: Reach, rect: Rect) bool {
+        return @reduce(.And, reach.edges > @Vector(4, f32){ rect.x, rect.y, -(rect.x + rect.w), -(rect.y + rect.h) });
+    }
+};
 
 /// The parent of element `node` in the box tree, which has no box of an element
 /// whose `display` is `contents`, or `node` for the first of its view.
@@ -8913,7 +8953,9 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .role = declared.role,
         .transform = animation.shownOf(animations, tape, declared),
         .origin = declared.origin.in(rect),
-        .perspective = perspectiveOf(tape, index),
+        // Inlined by force, as std/hash/cityhash.zig inlines its mixing, since
+        // each plane would pay for the call.
+        .perspective = @call(.always_inline, perspectiveOf, .{ tape, index }),
         .outline = .{},
         .context = context,
         .backface = declared.backface,
@@ -9242,6 +9284,7 @@ pub fn dropSpatial(scene: *Scene, index: u32) void {
     spatial.looks.clearRetainingCapacity();
     spatial.order.clearRetainingCapacity();
     spatial.flat_bounds = .{};
+    spatial.is_covering = false;
     // `sortPlanes` passes over a view with no allocator, until it paints a
     // plane again.
     spatial.gpa = null;

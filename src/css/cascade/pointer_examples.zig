@@ -196,6 +196,24 @@ test "a box that a rule for the pointer moves over the next one is over it, and 
     }
 }
 
+test "a box that moves back over a transition stays over the next one until it is there, though its body runs on the way" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Beside, .{}, .{ .sheet = ".box, .inner { width: 100px; height: 100px } .box { transition: transform 1s linear } .box:hover { transform: translateY(20px) }" });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 90 } });
+    try window.frame();
+    try stepTo(&window, 1000);
+    try window.dispatch(.pointer_leave);
+    try window.frame();
+    for ([_]struct { u32, bool }{ .{ 1500, true }, .{ 2000, false } }) |step| {
+        try stepTo(&window, step[0]);
+        window.invalidate();
+        try window.frame();
+        const scratch = window.core.tapeOf(0).positionScratch().?;
+        try testing.expectEqual(step[1], scratch.is_planned and scratch.rank.items[1] > scratch.rank.items[2]);
+    }
+}
+
 /// A box of the class `box` before one of the class `inner` around a text.
 const Beside = struct {
     pub const Props = struct {};
