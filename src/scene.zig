@@ -1431,7 +1431,7 @@ pub const Drawn = struct {
     comptime {
         // A size that is a power of two saves `compose` and each look a step
         // where they index by the segment. A debug build's lists are larger.
-        if (@sizeOf(usize) == 8 and @sizeOf(std.debug.SafetyLock) == 0) std.safety.assert(@sizeOf(Drawn) == 128);
+        if (@sizeOf(usize) == 8 and @sizeOf(std.safety.Lock) == 0) std.safety.assert(@sizeOf(Drawn) == 128);
     }
 };
 
