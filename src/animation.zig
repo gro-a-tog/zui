@@ -959,6 +959,12 @@ pub const Table = struct {
         if (place != Entry.resting) table.active.items[place] = @intCast(at);
     }
 
+    /// Whether the element with `key` has a transition of `property`, one that is
+    /// no transform.
+    fn hasTransition(table: *const Table, key: Tape.Key, property: Property) bool {
+        return table.properties.contains(property) and table.entries.contains(.{ .element = key, .property = property });
+    }
+
     /// Removes the entry of `key`, and returns whether there was one.
     fn remove(table: *Table, key: Key) bool {
         table.removeAt(table.entries.getIndex(key) orelse return false);
@@ -4270,7 +4276,7 @@ fn paintOf(core: *const Core, tape: *const Tape, node: u32, target: Tape.Target,
 /// Whether a transition or an animation of the element with `key` moves
 /// `property`.
 fn isAnimated(table: *const Table, key: Tape.Key, property: Property) bool {
-    if (table.entries.contains(.{ .element = key, .property = property })) return true;
+    if (table.hasTransition(key, property)) return true;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) return false;
@@ -4301,7 +4307,7 @@ noinline fn isHeldOf(table: *const Table, key: Tape.Key, properties: Property.Se
 /// Whether a transition or an animation shows `property` of the element with
 /// `key`, so that no look does.
 fn hidesLook(table: *const Table, key: Tape.Key, property: Property) bool {
-    return table.entries.contains(.{ .element = key, .property = property }) or isHeld(table, key, .initOne(property));
+    return table.hasTransition(key, property) or isHeld(table, key, .initOne(property));
 }
 
 /// What `recolorTexts` did.
@@ -4374,7 +4380,7 @@ noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) 
 }
 
 /// The properties a look sets, which `restate` moves.
-const look_properties = [_]Property{ .background, .border_color, .shadow, .color };
+const look_properties: Property.Set = .initMany(&.{ .background, .border_color, .shadow, .color });
 
 /// Whether a transition or an animation moves a property that a look of the
 /// element with `key` sets, so that `looks.apply` hands the look to
@@ -4385,10 +4391,11 @@ const look_properties = [_]Property{ .background, .border_color, .shadow, .color
 /// and no look pays for a call.
 pub inline fn movesLook(table: *const Table, key: Tape.Key) bool {
     if (table.entries.count() == 0) return false;
-    for (look_properties) |property| {
+    var each = table.properties.intersectWith(look_properties).iterator();
+    while (each.next()) |property| {
         if (table.entries.contains(.{ .element = key, .property = property })) return true;
     }
-    return isHeld(table, key, .initMany(&look_properties));
+    return isHeld(table, key, look_properties);
 }
 
 /// Takes in what the pointer and the keyboard now do to the element `at`
@@ -4403,7 +4410,8 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     var has_color = false;
     if (target.flags.hasAny(.{ .hover = true, .active = true, .focus = true })) {
         var is_moved = false;
-        for (look_properties) |property| {
+        var each = table.properties.intersectWith(look_properties).iterator();
+        while (each.next()) |property| {
             const index = table.entries.getIndex(.{ .element = key, .property = property }) orelse continue;
             const entry = &table.entries.values()[index];
             const moving = &entry.value.property;
@@ -5175,7 +5183,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .width => sizeShown(tape, node, layout.width, .width, list),
         .height => sizeShown(tape, node, layout.height, .height, list),
         .padding => paddingShown(tape, node, list),
-        .row_gap, .column_gap => gapShown(tape, node, property, list),
+        inline .row_gap, .column_gap => |gap| gapShown(tape, node, gap, list),
         .border_widths => edgesShown(paint.border_widths),
         .color => textColorShown(tape, node),
         .translate => translateShown(individualOf(tape, node).translate, list),
@@ -5194,7 +5202,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .visibility => visibilityShown(visibility.visibilityOf(tape, node)),
         .outline_color, .outline_width, .outline_offset, .outline_style => outlineShown(outlineOf(decor), property),
         .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto),
-        .transform_origin, .perspective_origin => originShown(tape, node, property, list),
+        inline .transform_origin, .perspective_origin => |origin| originShown(tape, node, origin, list),
     };
 }
 
@@ -6098,7 +6106,9 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             };
         },
         .padding => writePadding(tape, node, shown),
-        .row_gap, .column_gap => writeGap(table, tape, node, property, shown),
+        // Known when it is compiled, which leaves `property` out of the
+        // registers of every other write.
+        inline .row_gap, .column_gap => |gap| writeGap(table, tape, node, gap, shown),
         .border_widths => {
             const padding = minus(layout.padding, paint.border_widths);
             paint.border_widths = edgesOf(v);
@@ -6237,7 +6247,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             record.moved_pointer_events = next;
             return was != next;
         },
-        .transform_origin, .perspective_origin => return writeOrigin(tape, node, property, v),
+        inline .transform_origin, .perspective_origin => |origin| return writeOrigin(tape, node, origin, v),
     }
     return false;
 }
