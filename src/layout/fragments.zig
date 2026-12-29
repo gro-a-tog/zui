@@ -655,9 +655,9 @@ const Walk = struct {
     /// The writing modes of the elements where they have more than one.
     turned: ?*const css_flows.Scratch,
     state: State = .{},
-    /// Whether what it walks is out of flow, which changes the height of no
-    /// row.
-    is_out: bool = false,
+    /// The element out of flow that it walks, which changes the height of no
+    /// row around it, or 0.
+    out_of_flow: u32 = 0,
     /// The container that `error.Again` walks again, and whether that is
     /// since its first line has no room.
     again: u32 = none,
@@ -911,7 +911,7 @@ const Walk = struct {
         const start = last.start + last.height;
         // The last of more columns than a view can use holds all that is
         // left.
-        const own = if (walk.is_out and plan.is_filled and plan.height < inf) plan.height else row.height;
+        const own = if (walk.isSettled(c) and plan.is_filled and plan.height < inf) plan.height else row.height;
         const height = if (c.columns.items.len < max_columns) @max(own, least_height) else inf;
         try c.columns.append(gpa, .{ .start = start, .height = height, .room = height, .row = @intCast(r) });
         return k + 1;
@@ -1008,6 +1008,12 @@ const Walk = struct {
         return at;
     }
 
+    /// Whether the rows of container `c` have their heights, since what it walks
+    /// is out of flow in them. Columns inside that have not.
+    fn isSettled(walk: *const Walk, c: *const Container) bool {
+        return c.node < walk.out_of_flow;
+    }
+
     /// Where the content of column `k` around the container ends.
     fn endAround(walk: *const Walk, k: u32) f32 {
         const outer = walk.state.outer orelse return inf;
@@ -1066,7 +1072,7 @@ const Walk = struct {
         const plan = &c.plan.items[r];
         if (plan.phase == .unknown) {
             const is_measured = if (walk.state.outer) |outer| walk.isMeasured(outer) else false;
-            plan.* = if (walk.is_out)
+            plan.* = if (walk.isSettled(c))
                 .{ .phase = .settled, .height = if (limit < inf) limit else c.rows.items[r - 1].height, .is_filled = true }
             else if (tier.end < inf and c.declared.column_fill == .balance)
                 .{ .phase = .settled, .height = limit, .is_filled = true, .is_tentative = true }
@@ -4727,7 +4733,7 @@ fn cutAcross(walk: *Walk, n: u32, around: u32, flow: u32) Allocator.Error!void {
         at = cut.places.items[c.node].flow;
     }
     states[0].orphans, states[0].widows = leastLines(walk, n);
-    walk.is_out = true;
+    walk.out_of_flow = n;
     const c = &all[flow];
     const r = rowUnder(walk, c, flow, around);
     const row = c.rows.items[r];
@@ -7311,6 +7317,44 @@ test "a relative offset inside the containing block of a box out of flow moves t
     // The offset of the box that contains it moves both parts.
     try testing.expectEqual(Rect{ .x = 10, .y = 45, .w = 50, .h = 10 }, fragments[0].rect);
     try testing.expectEqual(Rect{ .x = 110, .y = 5, .w = 50, .h = 50 }, fragments[1].rect);
+}
+
+/// Columns in a box out of flow, which is itself in columns, or on a line in
+/// that box.
+const ColumnsInside = struct {
+    pub const Props = struct { is_on_line: bool };
+
+    pub fn render(_: *ColumnsInside, ui: *Ui, props: Props) !void {
+        const columns = ui.open(.{ .classes = &.{.named("columns")} });
+        defer ui.close(columns);
+        const around = ui.open(.{ .classes = &.{.named("around")} });
+        defer ui.close(around);
+        const out = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = if (props.is_on_line) 0 else 30 } }, .classes = &.{.named("out")} });
+        defer ui.close(out);
+        const line = if (props.is_on_line) ui.openParagraph(.{ .width = .fill }, .{}) else null;
+        defer if (line) |opened| ui.close(opened);
+        const inside = ui.open(.{ .display = if (props.is_on_line) .inline_block else .block, .classes = &.{.named("inside")} });
+        defer ui.close(inside);
+        for (0..4) |at| ui.close(ui.open(.{ .id = .index(at), .classes = &.{.named("block")} }));
+    }
+};
+
+test "columns in a box out of flow have the height that their content gives them, css-multicol-1 §7" {
+    const sheet = ".columns { display: block; width: 200px; height: 50px; columns: 2; column-gap: 0; column-fill: auto } .around { display: block; position: relative } .out { display: block; width: 100px } .inside { width: 100px; columns: 2; column-gap: 0 } .block { display: block; height: 20px }";
+    const Case = struct { bool, [4][2]f32 };
+    for ([_]Case{
+        // They go on in the next column, and each part of them balances.
+        .{ false, .{ .{ 0, 30 }, .{ 50, 30 }, .{ 100, 0 }, .{ 150, 0 } } },
+        // They stay whole on the line, where nothing limits them.
+        .{ true, .{ .{ 0, 0 }, .{ 0, 20 }, .{ 50, 0 }, .{ 50, 20 } } },
+    }) |case| {
+        const is_on_line, const places = case;
+        errdefer std.debug.print("on a line: {}\n", .{is_on_line});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(ColumnsInside, .{ .is_on_line = is_on_line }, .{ .size = .{ .w = 400, .h = 200 }, .sheet = sheet });
+        for (places, 0..) |place, at| try testing.expectEqual(Rect{ .x = place[0], .y = place[1], .w = 50, .h = 20 }, (try driver.find(.{ .id = .index(at) })).rect);
+    }
 }
 
 test "a box with a filter contains a fixed box over the columns that it goes on in, filter-effects-1 §5" {

@@ -103,6 +103,21 @@ test "a transition of font-size moves the em of an element and of what is inside
     }
 }
 
+test "a font size that an easing takes past its end stops at none" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { font-size: 10px; width: 10em; padding: 0; transition: font-size 1s cubic-bezier(0, 2, 1, 2) }
+        \\.on { font-size: 0px }
+        \\.inner { width: 2em; height: 10px }
+    );
+    defer dial.window.deinit();
+    try dial.turn(true);
+    try dial.step(500);
+    try dial.expect(0, 0, 0);
+    try dial.step(1000);
+    try dial.expect(0, 0, 0);
+}
+
 test "a frame that moves a font size alone takes in no transition" {
     var dial: Dial = .{};
     try dial.init(

@@ -2141,6 +2141,19 @@ fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query
     return all;
 }
 
+/// Whether a rule may change which lines count against a clamp on `element` or
+/// around it, by making the element a formatting context of its own or none
+/// (css-overflow-4 §max-lines).
+fn mayMoveClamp(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    const groups = styles.views.items[element.view].groups.items;
+    const parent = core.views.items(.tape)[element.view].nodes.items(.parent)[element.node];
+    const outer = if (parent == element.node) core.handed.items[element.view].group else groups[parent];
+    for ([_]inherit.Group{ groups[element.node], outer }) |group| {
+        if (core.groups.spacingOf(core.groups.get(group).spacing).wrapping.isClamped()) return styles.setsRecords(element);
+    }
+    return false;
+}
+
 /// Whether a rule that matches `element`, its gates open or shut, sets
 /// what a record holds.
 fn setsRecords(styles: *const Styles, element: tree.Element) bool {
@@ -3742,9 +3755,12 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     }
     // A picture's box takes its style from the generated box around it.
     if (styles.rules.index.generated.holds_pictures and tree.isInGenerated(nodes, node)) return;
-    // The first line and the first letter of a paragraph take what the
-    // blocks around it hand down, which the walk of the view finds.
-    if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
+    if (styles.rules.features.intersectWith(comptime .initMany(&.{ .firsts, .line_clamp })).count() != 0) {
+        // The first line and the first letter of a paragraph take what the
+        // blocks around it hand down, which the walk of the view finds.
+        if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
+        if (styles.mayMoveClamp(core, element)) return styles.restyleView(core, row);
+    }
     styles.stats.alone += 1;
     if (styles.custom_motions.hasElements()) styles.noteLive(core, element);
     defer styles.live_readers.is_noting = false;

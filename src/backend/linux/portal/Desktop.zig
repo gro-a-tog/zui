@@ -192,6 +192,7 @@ const Outgoing = struct {
         errdefer arena.deinit();
         const parent_copy = try arena.allocator().dupe(u8, parent);
         var copy = asked.*;
+        copy.activation_token = try arena.allocator().dupe(u8, asked.activation_token);
         var secret: []u8 = undefined;
         // The secret's bytes are the last thing it copies, so no failure
         // leaves them behind.
@@ -1007,7 +1008,7 @@ const Serving = struct {
             const path = try gpa.dupe(u8, requests.requestPath(&path_buffer, session.uniqueName(), token));
             errdefer gpa.free(path);
             try serving.pending.ensureUnusedCapacity(gpa, 1);
-            const serial = try requests.writeCall(session, &outgoing.asked.request, outgoing.parent, token);
+            const serial = try requests.writeCall(session, &outgoing.asked, outgoing.parent, token);
             try session.send();
             serving.pending.appendAssumeCapacity(.{
                 .window = outgoing.window,

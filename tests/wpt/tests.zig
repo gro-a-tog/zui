@@ -17,7 +17,6 @@ test {
     _ = @import("live.zig");
     _ = @import("Script.zig");
     _ = @import("Syntax.zig");
-    _ = @import("calls.zig");
     _ = @import("cuts.zig");
     _ = @import("encoding.zig");
     _ = @import("entities.zig");
@@ -31,6 +30,16 @@ test {
     _ = @import("query.zig");
     _ = @import("rewrite.zig");
     _ = @import("shadow.zig");
+    _ = @import("values/Checks.zig");
+    _ = @import("values/judge.zig");
+    _ = @import("values/Record.zig");
+    _ = @import("values/examples.zig");
+    _ = @import("values/meaning.zig");
+    _ = @import("values/names.zig");
+    _ = @import("values/plain.zig");
+    _ = @import("values/rules.zig");
+    _ = @import("values/texts.zig");
+    _ = @import("values/used.zig");
     _ = @import("waiting.zig");
 }
 
@@ -480,6 +489,52 @@ test "a test of positions passes when each number in it holds (cssom-view-1 §ex
     }
 }
 
+test "a test of positions compares at each time that its scripts ask, in the window that their changes reach" {
+    const page = compares ++
+        \\<script src=support/style-change.js></script><body style='margin: 0'>
+        \\<div id=item style='width: 20px'></div><p id=next class=other style='margin: 0; height: 10px'></p><script>
+        \\setup({ explicit_done: true });
+        \\function change(phase, expected) {
+        \\  for (var id in expected) {
+        \\    var element = document.getElementById(id);
+        \\    element.className += ' ' + phase;
+        \\    for (var name in expected[id]) element.setAttribute(name, expected[id][name]);
+        \\  }
+        \\  checkLayout('.' + phase, false);
+        \\}
+        \\change('before', { item: { 'data-expected-width': 20 }, next: { 'data-offset-y': 0 } });
+        \\item.style.height = '30px';
+        \\grow(item, 50);
+        \\change('after', { item: { 'data-expected-width': 50 }, next: { 'data-offset-y': NEXT } });
+        \\done();
+        \\</script>
+    ;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "support");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "support/style-change.js", .data = "function grow(element, width) { element.style.width = width + 'px'; }" });
+    for ([_][]const u8{ "30", "31" }) |next| {
+        const written = try std.mem.replaceOwned(u8, testing.allocator, page, "NEXT", next);
+        defer testing.allocator.free(written);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "test.html", .data = written });
+        var renderer: run.Renderer(Backend) = try .init(testing.allocator, testing.io, tmp.dir, load, .{});
+        defer renderer.deinit();
+        const outcome = try renderer.runTest("test.html", null);
+        defer outcome.deinit(testing.allocator);
+        errdefer std.debug.print("{any}\n", .{outcome});
+        if (std.mem.eql(u8, next, "30")) {
+            try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+            continue;
+        }
+        try testing.expectEqual(.misplaced, std.meta.activeTag(outcome));
+        try testing.expectEqual(1, outcome.misplaced.failed);
+        try testing.expectEqual(4, outcome.misplaced.count);
+        // The fault is not in how zui follows the change.
+        try testing.expect(!outcome.misplaced.is_stale);
+        try testing.expectEqualStrings("offset-y 30 not 31 of p.other before after", outcome.misplaced.first());
+    }
+}
+
 test "a test of positions fails with the first number that does not hold" {
     const outcome = try runPositions(compares ++ "<body><p class='a b' data-offset-x=9 data-expected-width=50 style='width: 20px'><b data-expected-width=1px>x</b></p><script>checkLayout('.a')</script>");
     defer outcome.deinit(testing.allocator);
@@ -494,10 +549,12 @@ test "a test of positions that asks or holds more than was compared is not run, 
     const Case = struct { []const u8, Page.Reason, []const u8 };
     const held = "<p class=a style='width: 20px' data-expected-width=20></p>";
     for ([_]Case{
-        .{ "<body>" ++ held ++ "<script>checkLayout('.a'); document.body.remove();</script>", .script, "document.body.remove();" },
+        .{ "<body>" ++ held ++ "<script>checkLayout('.a'); location.reload();</script>", .script, "location" },
+        .{ "<body>" ++ held ++ "<script>setup({ single_test: true }); checkLayout('.a');</script>", .script, "setup" },
+        .{ "<body>" ++ held ++ "<script>checkLayout(document.body)</script>", .script, "checkLayout(node)" },
         .{ "<body onload=\"checkLayout('.a')\">" ++ held ++ "<script src=support/change.js></script>", .script, "support/change.js" },
-        .{ "<body>" ++ held ++ "<script>checkLayout('.a')</script>" ++ held, .script, "checkLayout('.a')" },
-        .{ "<body>" ++ held ++ "<p onclick='go()'></p><script>checkLayout('.a')</script>", .script, "onclick" },
+        .{ "<body>" ++ held ++ "<script>checkLayout('.a')</script>" ++ held, .unmeasured, "data-expected-width that no selector picks" },
+        .{ "<body>" ++ held ++ "<p onerror='go()'></p><script>checkLayout('.a')</script>", .script, "onerror" },
         .{ "<body><iframe></iframe>" ++ held ++ "<script>checkLayout('.a')</script>", .element, "iframe" },
         .{ "<body>" ++ held ++ "<script>checkLayout('.a:first-child')</script>", .unmeasured, "selector .a:first-child" },
         .{ "<body>" ++ held ++ "<p><b data-offset-x=8></b></p><script>checkLayout('.a')</script>", .unmeasured, "data-offset-x that no selector picks" },

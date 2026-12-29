@@ -12,6 +12,7 @@ const Document = @import("Document.zig");
 const Dom = @import("Dom.zig");
 const Syntax = @import("Syntax.zig");
 const members = @import("members.zig");
+const Checks = @import("values/Checks.zig");
 const Script = @This();
 
 /// Holds the page and every value of the scripts.
@@ -56,11 +57,18 @@ listeners: std.ArrayList(Listener) = .empty,
 onload: ?Task = null,
 /// The handlers of the elements that load something, in the page's order.
 element_handlers: std.ArrayList(*const Source) = .empty,
+/// The pictures that load once the page is read, or once it was, whose
+/// `picture_handlers` then run.
+loading: std.ArrayList(Dom.Index) = .empty,
+picture_handlers: std.hash_map.Auto(Dom.Index, Value) = .empty,
 fonts_ready: *Promise,
 now: u32 = 0,
 frames: u32 = 0,
 /// How many frames were drawn since the test stopped waiting.
 still_frames: u32 = 0,
+/// What takes the checks of a page that asks what values mean, or null for a
+/// page that draws.
+checks: ?*Checks = null,
 
 pub const Error = Allocator.Error || Io.Cancelable || error{ Unread, Finished };
 
@@ -69,6 +77,8 @@ pub const Stage = struct {
     document: Document,
     /// What scrolls once it is laid out, in order.
     scrolls: std.ArrayList(Scroll) = .empty,
+    /// The selector of each `checkLayout` that then compares positions.
+    checks: std.ArrayList([]const u8) = .empty,
     /// The time on the harness's clock, in milliseconds.
     time: u32,
 };
@@ -132,6 +142,8 @@ pub const Value = union(enum) {
     /// The globals `Promise` and `Array`.
     promises,
     arrays,
+    /// A function that records what a page checks.
+    check: Checks.Function,
 };
 
 pub const Closure = struct {
@@ -142,13 +154,18 @@ pub const Closure = struct {
 /// The functions of a window and of the scripts that the tests share.
 pub const Native = enum {
     add_event_listener,
+    check_layout,
+    check_layout_for_anchor_pos,
+    end_test,
     get_computed_style,
     request_animation_frame,
     scroll_window,
     set_timeout,
+    set_up_test,
     take_screenshot,
     take_screenshot_delayed,
     wait_for_at_least_one_frame,
+    wait_for_next_frame,
 };
 
 const window_functions = std.StaticStringMap(Native).initComptime(.{
@@ -161,10 +178,15 @@ const window_functions = std.StaticStringMap(Native).initComptime(.{
     .{ "setTimeout", .set_timeout },
 });
 
-/// The scripts of the tests' own that a page may load, and what each defines.
+/// The scripts of the tests' own whose functions are known here, and what each
+/// defines. Any other is read as the page's own are.
 const shared_files = std.StaticStringMap([]const struct { []const u8, Native }).initComptime(.{
     .{ "common/reftest-wait.js", &.{ .{ "takeScreenshot", .take_screenshot }, .{ "takeScreenshotDelayed", .take_screenshot_delayed } } },
     .{ "common/rendering-utils.js", &.{.{ "waitForAtLeastOneFrame", .wait_for_at_least_one_frame }} },
+    .{ "resources/testharness.js", &.{ .{ "done", .end_test }, .{ "setup", .set_up_test } } },
+    .{ "resources/testharnessreport.js", &.{} },
+    .{ "resources/check-layout-th.js", &.{.{ "checkLayout", .check_layout }} },
+    .{ "css/css-anchor-position/support/test-common.js", &.{ .{ "checkLayoutForAnchorPos", .check_layout_for_anchor_pos }, .{ "waitUntilNextAnimationFrame", .wait_for_next_frame } } },
 });
 
 /// The names of a window that an element's id does not stand for, since the
@@ -209,6 +231,8 @@ const Microtask = struct { reaction: Promise.Reaction, value: Value };
 const Task = union(enum) {
     call: struct { callee: Value, argument: Value },
     handler: *const Source,
+    /// The picture of an element has loaded.
+    loaded: Dom.Index,
     draw,
 };
 
@@ -250,6 +274,21 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, root: Io.Dir, path: []const
     return null;
 }
 
+/// Runs the scripts of `document` for what they check, which `checks` takes, and
+/// returns what in them is not known, or null. All of it lives in `arena`.
+pub fn runChecks(gpa: Allocator, arena: Allocator, io: Io, root: Io.Dir, path: []const u8, document: *const Document, checks: *Checks) (Allocator.Error || Io.Cancelable)!?[]const u8 {
+    const fonts_ready = try arena.create(Promise);
+    fonts_ready.* = .{};
+    var script: Script = .{ .arena = arena, .gpa = gpa, .io = io, .root = root, .path = path, .dom = try .init(arena, document), .fonts_ready = fonts_ready, .checks = checks };
+    defer script.freeStages();
+    script.runAll(document) catch |err| return switch (err) {
+        error.Unread => script.why,
+        error.Finished => null,
+        else => |e| e,
+    };
+    return "no script";
+}
+
 fn freeStages(script: *Script) void {
     for (script.stages.items) |*stage| stage.document.deinit(script.gpa);
 }
@@ -258,7 +297,8 @@ fn freeStages(script: *Script) void {
 fn runAll(script: *Script, document: *const Document) Error!void {
     try script.gather(document);
     if (script.sources.items.len == 0) return;
-    try script.check(document);
+    // What a page of checks never comes to takes none of them away.
+    if (script.checks == null) try script.check(document);
     script.dom.parsed_len = 0;
     while (true) try script.turn();
 }
@@ -279,7 +319,7 @@ fn gather(script: *Script, document: *const Document) Error!void {
         }
         for (document.attributesOf(node)) |attribute| {
             const name = attribute.name.of(document.bytes);
-            if (!isHandler(name)) continue;
+            if (!isHandler(name) or !runsAlone(name, document.attribute(node, "autofocus") != null)) continue;
             const text = attribute.value.of(document.bytes);
             if (!std.ascii.eqlIgnoreCase(name, "onload")) return script.fail("{s}", .{name});
             if (node == 0 or document.isHtml(node, "body")) {
@@ -300,7 +340,14 @@ fn gather(script: *Script, document: *const Document) Error!void {
                 for (functions) |function| try script.declare(&script.globals, function[0], .{ .native = function[1] });
                 continue;
             }
-            return script.fail("{s}", .{file});
+            if (script.checks != null and Checks.provides(file)) continue;
+            const text = script.root.readFileAlloc(script.io, file, script.arena, .limited(1 << 20)) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Canceled => return error.Canceled,
+                else => return script.fail("{s}", .{file}),
+            };
+            try script.addSource(text, .script, document.end(node));
+            continue;
         }
         var children = document.children(node);
         while (children.next()) |child| if (document.kind(child) == .text) try source.appendSlice(script.arena, document.text(child));
@@ -314,6 +361,21 @@ pub fn isHandler(name: []const u8) bool {
     return for (name) |c| {
         if (!std.ascii.isAlphabetic(c)) break false;
     } else true;
+}
+
+/// Whether the handler `name` may run in a page that no one touches, as every
+/// one may but those of a pointer, a key, a drop and a form. `takes_focus`
+/// says that its element does by itself.
+pub fn runsAlone(name: []const u8, takes_focus: bool) bool {
+    const waiting = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+        .{"onclick"},     .{"ondblclick"}, .{"onauxclick"},   .{"oncontextmenu"}, .{"onmousedown"}, .{"onmouseup"},   .{"onmousemove"},
+        .{"onmouseover"}, .{"onmouseout"}, .{"onmouseenter"}, .{"onmouseleave"},  .{"onwheel"},     .{"onkeydown"},   .{"onkeyup"},
+        .{"onkeypress"},  .{"ondrag"},     .{"ondragstart"},  .{"ondragend"},     .{"ondragenter"}, .{"ondragleave"}, .{"ondragover"},
+        .{"ondrop"},      .{"onchange"},   .{"oninput"},      .{"onsubmit"},      .{"onreset"},     .{"onselect"},    .{"oncopy"},
+        .{"oncut"},       .{"onpaste"},
+    });
+    if (waiting.has(name)) return false;
+    return takes_focus or !(std.ascii.eqlIgnoreCase(name, "onfocus") or std.ascii.eqlIgnoreCase(name, "onblur"));
 }
 
 fn isJavaScript(kind: []const u8) bool {
@@ -396,6 +458,7 @@ fn parseOn(script: *Script) Error!void {
         try script.endStage();
         try script.announce(.ready);
         for (script.element_handlers.items) |handler| try script.tasks.pushBack(script.arena, .{ .handler = handler });
+        for (script.loading.items) |node| try script.tasks.pushBack(script.arena, .{ .loaded = node });
         return;
     }
     const source = &script.sources.items[script.next_source];
@@ -421,6 +484,12 @@ fn perform(script: *Script, task: Task) Error!void {
         .handler => |source| {
             const scope = try script.open(&script.globals, true);
             _ = try script.runStatements(scope, source.syntax.statements);
+        },
+        .loaded => |node| {
+            _ = script.loading.orderedRemove(std.mem.findScalar(Dom.Index, script.loading.items, node).?);
+            const callee = script.picture_handlers.get(node) orelse return;
+            try script.expectPicture(node);
+            _ = try script.callValue(callee, &.{.undefined});
         },
         .draw => {
             try script.endStage();
@@ -509,9 +578,19 @@ pub fn scroll(script: *Script, wanted: Scroll) Error!void {
     if (!script.dom.isInPage(wanted.node)) return;
     try script.endStage();
     const stage = &script.stages.items[script.stages.items.len - 1];
+    if (stage.checks.items.len != 0) return script.fail("scrolls what it has compared", .{});
     var timed = wanted;
     timed.time = script.now;
     try stage.scrolls.append(script.arena, timed);
+}
+
+/// Compares the positions of what `selector` picks once the page is laid out as
+/// it is now.
+fn checkLayout(script: *Script, arguments: []const Value) Error!void {
+    const selector = argumentAt(arguments, 0);
+    if (selector != .string) return script.fail("checkLayout({t})", .{selector});
+    try script.endStage();
+    try script.stages.items[script.stages.items.len - 1].checks.append(script.arena, try script.arena.dupe(u8, selector.string));
 }
 
 // Promises.
@@ -771,11 +850,16 @@ fn evaluate(script: *Script, scope: *Scope, expression: Syntax.Expression) Error
             const value = try script.evaluate(scope, operand.*);
             return if (value == .unknown) .unknown else .{ .number = -try script.numberOf(value) };
         },
+        .void => |operand| {
+            _ = try script.evaluate(scope, operand.*);
+            return .undefined;
+        },
+        .spread => unreachable, // `evaluateList` keeps those.
         .await => |operand| return script.wait(try script.evaluate(scope, operand.*)),
         .condition => |condition| return script.evaluate(scope, if (try script.isTrue(try script.evaluate(scope, condition.condition))) condition.then else condition.otherwise),
         .array => |items| {
             const array = try script.makeArray(&.{});
-            for (items) |item| try array.append(script.arena, try script.evaluate(scope, item));
+            array.* = try script.evaluateList(scope, items);
             return .{ .array = array };
         },
         .object => |fields| {
@@ -786,6 +870,23 @@ fn evaluate(script: *Script, scope: *Scope, expression: Syntax.Expression) Error
         },
         .function => |function| return script.close(scope, function),
     }
+}
+
+/// The values of `expressions`, with those of each list that one spreads in
+/// its place.
+fn evaluateList(script: *Script, scope: *Scope, expressions: []const Syntax.Expression) Error!std.ArrayList(Value) {
+    var values: std.ArrayList(Value) = .empty;
+    try values.ensureTotalCapacityPrecise(script.arena, expressions.len);
+    for (expressions) |expression| {
+        if (expression != .spread) {
+            try values.append(script.arena, try script.evaluate(scope, expression));
+            continue;
+        }
+        const list = try script.evaluate(scope, expression.spread.*);
+        var i: usize = 0;
+        while (try script.itemAt(list, i)) |item| : (i += 1) try values.append(script.arena, item);
+    }
+    return values;
 }
 
 fn close(script: *Script, scope: *Scope, function: *const Syntax.Function) Allocator.Error!Value {
@@ -837,6 +938,28 @@ fn write(script: *Script, scope: *Scope, target: Target, value: Value) Error!voi
     }
 }
 
+/// Notes that the picture of `node` loads, which it does once however often
+/// the script names another before that.
+pub fn startLoading(script: *Script, node: Dom.Index) Allocator.Error!void {
+    if (std.mem.findScalar(Dom.Index, script.loading.items, node) != null) return;
+    try script.loading.append(script.arena, node);
+    if (script.phase != .parsing) try script.tasks.pushBack(script.arena, .{ .loaded = node });
+}
+
+/// Fails where the picture of `node` is none that the harness has, since a
+/// browser then runs another handler.
+fn expectPicture(script: *Script, node: Dom.Index) Error!void {
+    const src = script.dom.attribute(node, "src") orelse return script.fail("onload of no picture", .{});
+    if (std.ascii.startsWithIgnoreCase(src, "data:")) return;
+    const end = std.mem.findAny(u8, src, "?#") orelse src.len;
+    const base = Io.Dir.path.dirnamePosix(script.path) orelse "";
+    const file = if (std.mem.cutPrefix(u8, src[0..end], "/")) |rooted| rooted else try Io.Dir.path.resolveAllocPosix(script.arena, &.{ base, src[0..end] });
+    script.root.access(script.io, file, .{}) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => return script.fail("onload of {s}", .{file}),
+    };
+}
+
 fn setOnload(script: *Script, value: Value) Error!void {
     script.onload = switch (value) {
         .null, .undefined => null,
@@ -858,6 +981,7 @@ fn lookup(script: *Script, scope: *Scope, name: []const u8) Error!Value {
     if (globalOf(name)) |value| return value;
     if (window_names.has(name)) return script.fail("{s}", .{name});
     if (members.elementById(script, name)) |node| return .{ .node = node };
+    if (script.checks != null) if (Checks.functions.get(name)) |function| return .{ .check = function };
     return script.fail("{s}", .{name});
 }
 
@@ -873,6 +997,7 @@ fn get(script: *Script, object: Value, name: []const u8) Error!Value {
 }
 
 fn getAt(script: *Script, object: Value, at: Value) Error!Value {
+    if (object == .object and at == .string) return object.object.get(at.string) orelse .undefined;
     if (at != .number) return script.fail("{t}[{t}]", .{ object, at });
     const index = at.number;
     if (index < 0 or @floor(index) != index or index > 1e6) return script.fail("{t}[{d}]", .{ object, index });
@@ -897,8 +1022,8 @@ fn evaluateCall(script: *Script, scope: *Scope, call: *const Syntax.Expression.C
         },
         else => try script.evaluate(scope, call.callee),
     };
-    const arguments = try script.arena.alloc(Value, call.arguments.len);
-    for (arguments, call.arguments) |*argument, expression| argument.* = try script.evaluate(scope, expression);
+    const evaluated = try script.evaluateList(scope, call.arguments);
+    const arguments = evaluated.items;
     if (object) |of| switch (of) {
         .promise => |promise| return script.callPromise(promise, name, arguments),
         .window, .object => {},
@@ -978,6 +1103,7 @@ pub fn callValue(script: *Script, callee: Value, arguments: []const Value) Error
             return .undefined;
         },
         .native => |native| return script.callNative(native, arguments),
+        .check => |function| return script.checks.?.call(script, function, arguments),
         else => return script.fail("a call of {t}", .{callee}),
     }
 }
@@ -1030,11 +1156,34 @@ fn callNative(script: *Script, native: Native, arguments: []const Value) Error!V
         },
         .get_computed_style => return if (first == .node) .computed else script.fail("getComputedStyle({t})", .{first}),
         .add_event_listener => return script.listen(arguments),
+        .check_layout => {
+            try script.checkLayout(arguments);
+            return .undefined;
+        },
+        .check_layout_for_anchor_pos => {
+            try script.checkLayout(arguments);
+            const promise = try script.makePromise();
+            try script.settle(promise, .undefined);
+            return .{ .promise = promise };
+        },
+        // The harness looks at every comparison, also at one after this.
+        .end_test => return .undefined,
+        .set_up_test => {
+            const is_known = first == .object and for (first.object.keys()) |name| {
+                if (!std.mem.eql(u8, name, "explicit_done")) break false;
+            } else true;
+            return if (is_known) .undefined else script.fail("setup", .{});
+        },
+        .wait_for_next_frame => {
+            const promise = try script.makePromise();
+            try script.frame_callbacks.append(script.arena, .{ .resolver = promise });
+            return .{ .promise = promise };
+        },
         .scroll_window => return script.fail("scrolls the window", .{}),
     }
 }
 
-fn expectFunction(script: *Script, value: Value) Error!void {
+pub fn expectFunction(script: *Script, value: Value) Error!void {
     switch (value) {
         .closure, .native, .resolver, .next_frame => {},
         else => return script.fail("a callback of {t}", .{value}),
@@ -1129,11 +1278,16 @@ fn runStatement(script: *Script, scope: *Scope, statement: Syntax.Statement) Err
             }
         },
         .each => |each| {
-            const list = try script.evaluate(scope, each.list);
+            const over = try script.evaluate(scope, each.list);
+            const list: Value = if (each.is_names) .{ .array = try script.namesOf(over) } else over;
             var i: usize = 0;
             while (try script.itemAt(list, i)) |item| : (i += 1) {
                 const around = try script.open(scope, false);
-                try script.declare(if (each.is_var) functionOf(scope) else around, each.name, item);
+                switch (each.holder) {
+                    .round => try script.declare(around, each.name, item),
+                    .function => try script.declare(functionOf(scope), each.name, item),
+                    .outside => try script.write(scope, .{ .name = each.name }, item),
+                }
                 switch (try script.runStatement(around, each.body)) {
                     .next, .@"continue" => {},
                     .@"break" => break,
@@ -1147,6 +1301,19 @@ fn runStatement(script: *Script, scope: *Scope, statement: Syntax.Statement) Err
         .@"continue" => return .@"continue",
     }
     return .next;
+}
+
+/// The names of what `value`, an object of the script's own, holds, as a loop
+/// comes to them (ECMAScript §14.7.5.9).
+fn namesOf(script: *Script, value: Value) Error!*std.ArrayList(Value) {
+    if (value != .object) return script.fail("the names in {t}", .{value});
+    const names = try script.makeArray(&.{});
+    for (value.object.keys()) |name| {
+        // Those that are numbers come first, in their order.
+        if (name.len != 0 and std.ascii.isDigit(name[0])) return script.fail("the order of {s}", .{name});
+        try names.append(script.arena, .{ .string = name });
+    }
+    return names;
 }
 
 fn functionOf(scope: *Scope) *Scope {

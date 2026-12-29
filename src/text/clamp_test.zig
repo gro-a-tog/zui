@@ -273,6 +273,28 @@ test "the lines of a box contained in size are none of the clamp around it (css-
     try testing.expectEqual(36, rectOf(&window, 0).h);
 }
 
+test "a rule for the pointer that makes a formatting context of a box takes its lines out of the clamp around it, and one that makes none puts them back (css-overflow-4 §max-lines)" {
+    const items = &[_]Item{ .{ .block = "c" }, .{ .bare = "p" }, .{ .text = "1\n2\n3\n4\n5" }, .close, .close };
+    inline for ([_]struct { []const u8, []const u8 }{
+        .{ "overflow: hidden", "overflow: clip" },
+        .{ "overflow: scroll", "overflow: visible" },
+        .{ "display: flow-root", "display: block" },
+        .{ "float: left", "float: none" },
+        .{ "contain: size; height: 80px", "contain: none; height: auto" },
+    }) |case| inline for ([_]bool{ false, true }) |is_swapped| {
+        const own, const pointed = if (is_swapped) .{ case[1], case[0] } else case;
+        errdefer std.debug.print("{s}, and under the pointer {s}\n", .{ own, pointed });
+        var window = try open(items, ".c { line-clamp: 3 } .p { " ++ own ++ " } .p:hover { " ++ pointed ++ " }");
+        defer window.deinit();
+        for ([_]?bool{ null, true, false, true }) |is_over| {
+            if (is_over) |over| try window.dispatch(if (over) .{ .pointer_move = .{ .x = 5, .y = 5 } } else .pointer_leave);
+            try window.frame();
+            const height: f32 = if (is_swapped != (is_over orelse false)) 48 else 80;
+            try testing.expectEqual(height, rectOf(&window, 1).h);
+        }
+    };
+}
+
 test "a clamp balances the lines before the point that it finds in lines not balanced (css-overflow-4 §5.3)" {
     // Unbalanced, the lines are "aa bb cc dd", "ee ff gg hh" and "ii", and
     // balanced they are three of three words.

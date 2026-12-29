@@ -167,20 +167,34 @@ def hold(path):
     return file
 
 
-def claim(binary):
+def claim(binary, is_first=False):
     """The locks under which one builds `binary`: its own, so that nobody
     builds it twice, and one of the BUILDS places. None while another builds
-    it, no place is free or memory is short."""
+    it, no place is free or memory is short, or while a caller that
+    `is_first` asks again and again for a place of its own."""
     binary.parent.mkdir(parents=True, exist_ok=True)
     lock = hold(binary.with_name(f".lock-{binary.name}"))
     if lock is None:
         return None
-    if unpromised() >= GIGABYTES:
+    line = binary.with_name(".first")
+    if is_first:
+        line.touch()
+    if (is_first or not is_recent(line)) and unpromised() >= GIGABYTES:
         for i in range(BUILDS):
             if place := hold(binary.with_name(f".place-{i}")):
+                if is_first:
+                    line.unlink(missing_ok=True)
                 return lock, place
     lock.close()
     return None
+
+
+def is_recent(path):
+    """Whether the file was touched in the last five seconds."""
+    try:
+        return time.time() - path.stat().st_mtime < 5
+    except FileNotFoundError:
+        return False
 
 
 def build(commit, patch=None, video=False):

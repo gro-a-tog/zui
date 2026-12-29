@@ -211,7 +211,13 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8, chang
         switch (outcome) {
             .pass => try out.writeAll("pass\t"),
             .fail => |failure| try out.print("fail\t{s} {t} {s}: {f}", .{ failure.left, failure.relation, failure.right, failure.difference }),
-            .misplaced => |misplaced| try out.print("fail\t{d} of {d} positions differ, first {s}", .{ misplaced.failed, misplaced.count, sanitized(misplaced.first()) }),
+            .misplaced => |misplaced| try out.print("{s}\t{d} of {d} positions differ{s}, first {s}", .{
+                if (misplaced.is_stale) "stale" else "fail",
+                misplaced.failed,
+                misplaced.count,
+                if (misplaced.is_stale) " after a change and none in a new window" else "",
+                sanitized(misplaced.first()),
+            }),
             .stale => |stale| try out.print("stale\t{s} differs from a new window: {f}, {s} its references, a new window {s} them", .{ stale.path, stale.difference, verb(stale.is_match), verb(stale.is_new_match) }),
             .not_run => |blocker| try out.print("{t}\t{s}", .{ blocker.reason, sanitized(blocker.detail) }),
         }
@@ -271,7 +277,7 @@ fn draw(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []cons
         defer gpa.free(first.picture.pixels);
         try writePicture(gpa, io, out_path, ".before", first.picture);
     }
-    if (page.selectors == null) return;
+    if (!page.is_positions) return;
     const outcome = try renderer.runTest(path, null);
     defer outcome.deinit(gpa);
     var buffer: [4096]u8 = undefined;

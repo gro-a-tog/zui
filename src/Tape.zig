@@ -3441,14 +3441,21 @@ fn isBaseRightToLeft(tape: *const Tape) bool {
 }
 
 noinline fn isHandedRightToLeft(tape: *const Tape, node: u32) bool {
+    const direction = tape.directionAround(node) orelse return tape.isBaseRightToLeft();
+    return direction == .right_to_left;
+}
+
+/// The direction that the nearest element of the tape from `node` out gives
+/// its text, or null where `node` has the one that the slot hands the view.
+pub fn directionAround(tape: *const Tape, node: u32) ?text.bidi.Direction {
     const parents = tape.nodes.items(.parent);
     const records = tape.inherited.items;
     var at = node;
     while (true) : (at = parents[at]) {
         if (std.sort.binarySearch(Inherited, records, at, orderInherited)) |found| {
-            if (records[found].direction) |direction| return direction == .right_to_left;
+            if (records[found].direction) |direction| return direction;
         }
-        if (at == 0) return tape.isBaseRightToLeft();
+        if (at == 0) return null;
     }
 }
 

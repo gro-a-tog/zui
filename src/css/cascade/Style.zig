@@ -554,6 +554,7 @@ pub const Columns = struct {
             .column_height = c.column_height,
             .column_wrap = c.column_wrap,
             .row_gap = if (style.columns.isNormal(row_gap)) .{ .px = c.column_em } else row_gap,
+            .em = c.column_em,
             .column_span = c.column_span,
             .break_before = c.break_before,
             .break_after = c.break_after,
@@ -2616,19 +2617,20 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
                 .grid_auto_flow = .{ .flow = template.flow, .is_dense = template.is_dense },
                 .grid_lanes_direction = .{ .direction = lanes.direction, .is_fill_reversed = lanes.is_fill_reversed, .is_track_reversed = lanes.is_track_reversed },
                 .grid_lanes_pack = if (lanes.is_dense) .dense else .normal,
-                .fit_tolerance = if (template.lanes == null) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = distanceOf(lanes.tolerance) },
+                .fit_tolerance = if (template.lanes == null) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = lanes.tolerance.toDistance().distance },
             });
             result.justify_items = template.justify_items;
             result.grid_align_items = template.align_items;
             result.grid_justify_content = template.justify_content;
             result.grid_align_content = template.align_content;
-            result.row_gap = distanceOf(template.row_gap);
-            result.column_gap = distanceOf(template.column_gap);
-            const calculations: [2]?*const style.Calculation = .{ calculationOf(template.row_gap), calculationOf(template.column_gap) };
-            if (calculations[0] != null or calculations[1] != null) {
+            const row_gap = template.row_gap.toDistance();
+            const column_gap = template.column_gap.toDistance();
+            result.row_gap = row_gap.distance;
+            result.column_gap = column_gap.distance;
+            if (row_gap.calculation != null or column_gap.calculation != null) {
                 var lengths: style.Lengths = if (result.lengths) |found| found.* else .{};
-                lengths.calculations.row_gap = calculations[0];
-                lengths.calculations.column_gap = calculations[1];
+                lengths.calculations.row_gap = row_gap.calculation;
+                lengths.calculations.column_gap = column_gap.calculation;
                 try result.setLengths(arena, lengths);
             }
         }
@@ -2705,22 +2707,6 @@ fn inlineAlignOf(vertical_align: style.VerticalAlign) inline_layout.VerticalAlig
         .top => .top,
         .bottom => .bottom,
     };
-}
-
-/// A grid's gutter as a gap of a style: a length or a share. One of zero is
-/// the negative zero that tells it from `normal`.
-fn distanceOf(length: grid.Length) style.Distance {
-    return switch (length) {
-        .fixed => |pixels| .pixels(if (pixels == 0) -0.0 else pixels),
-        .percent => |fraction| .share(fraction),
-        .mixed => |mixed| if (mixed.calculation) |calculation| calculation.standIn() else .{ .px = mixed.px, .percent = mixed.percent },
-        .auto, .min_content, .max_content, .fit_content => .{},
-    };
-}
-
-/// What gives `length` in place of a fraction, or null.
-fn calculationOf(length: grid.Length) ?*const style.Calculation {
-    return if (length == .mixed) length.mixed.calculation else null;
 }
 
 /// The value of `property`, a property of the text's spacing group, of its
@@ -2854,7 +2840,7 @@ inline fn getLength(s: *const Style, comptime property: Property) Value {
 }
 
 /// The gap `property`, with what gives it in place of its length.
-fn gapOf(s: *const Style, comptime property: Property) style.paint.AnyDistance {
+pub fn gapOf(s: *const Style, comptime property: Property) style.paint.AnyDistance {
     return .{ .distance = @field(s, @tagName(property)), .calculation = if (s.lengths) |lengths| @field(lengths.calculations, @tagName(property)) else null };
 }
 

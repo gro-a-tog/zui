@@ -164,6 +164,9 @@ pub const Hover = struct {
     /// Which of `restyles` the rule gives.
     restyle: u8,
     state: State = .hover,
+    /// Whether a transition takes the elements there and back, for
+    /// `transition_ms`.
+    is_moving: bool = false,
 
     /// The pseudo-class that the rule asks for.
     pub const State = enum { hover, active };
@@ -186,7 +189,7 @@ pub const Hover = struct {
         for (hovers, is_held) |hover, is_one| if (is_one) {
             try w.writeByte(' ');
             try nameElement(document, hover.node, w);
-            try w.print("{s} ({t}, {s})", .{ if (hover.state == .active) ":active" else "", hover.relation, restyles[hover.restyle] });
+            try w.print("{s} ({t}, {s}{s})", .{ if (hover.state == .active) ":active" else "", hover.relation, restyles[hover.restyle], if (hover.is_moving) " over time" else "" });
         };
     }
 
@@ -254,6 +257,9 @@ pub fn marksIn(arena: Allocator, core: anytype, count: usize) Allocator.Error!Ma
 const mark = "zui-mark";
 const held = "zui-held";
 
+/// How many milliseconds a transition of `Hover.is_moving` takes.
+pub const transition_ms = 100;
+
 /// The attribute of an element whose rule asks for a press, which its box then
 /// has to take.
 pub const pressed = "zui-pressed";
@@ -268,7 +274,7 @@ pub fn hoversOf(arena: Allocator, document: *const Document, seed: u64, limit: u
     for (body + 1..document.end(body)) |i| {
         const node: Document.Index = @intCast(i);
         if (document.kind(node) != .element or isUnseen(document.name(node))) continue;
-        const hover: Hover = .{ .node = node, .relation = r.enumValue(Hover.Relation), .restyle = r.uintLessThan(u8, restyles.len), .state = r.enumValue(Hover.State) };
+        const hover: Hover = .{ .node = node, .relation = r.enumValue(Hover.Relation), .restyle = r.uintLessThan(u8, restyles.len), .state = r.enumValue(Hover.State), .is_moving = r.boolean() };
         // The root of a page paints the background of its body, which a program
         // has no word for, so only the declaration of a page moves it.
         if (hover.relation == .around and document.parent(node) == body and std.mem.startsWith(u8, restyles[hover.restyle], "background")) continue;
@@ -288,6 +294,10 @@ pub fn withHovers(arena: Allocator, gpa: Allocator, document: *const Document, h
         try dom.setAttribute(hover.node, mark, try arena.print("{d}", .{number}));
         if (is_held[number]) try dom.setAttribute(hover.node, held, "");
         if (hover.state == .active) try dom.setAttribute(hover.node, pressed, "");
+        if (hover.is_moving) {
+            hover.select(number, "", &rules.writer) catch return error.OutOfMemory;
+            rules.writer.print(" {{ transition: all {d}ms linear }}\n", .{transition_ms}) catch return error.OutOfMemory;
+        }
         for ([_][]const u8{ switch (hover.state) {
             .hover => ":hover",
             .active => ":active",
@@ -313,6 +323,9 @@ pub const Fault = struct {
     is_cut: bool,
     /// Whether the change was undone.
     is_undone: bool,
+    /// Whether a transition was half way, where the window drew what moved and
+    /// `renewed` is the same window drawn whole.
+    is_underway: bool = false,
     difference: fuzzy.Difference,
     /// The window that took the change and a new one, where they were asked
     /// for.
@@ -321,7 +334,7 @@ pub const Fault = struct {
 
     pub fn format(fault: Fault, w: *Io.Writer) Io.Writer.Error!void {
         const place = if (fault.is_cut) "in views, " else "";
-        try w.print("{s}{s} {s}: {f}", .{ place, fault.what, if (fault.is_undone) "undone" else "made", fault.difference });
+        try w.print("{s}{s} {s}{s}: {f}", .{ place, fault.what, if (fault.is_undone) "undone" else "made", if (fault.is_underway) " half way" else "", fault.difference });
     }
 };
 
@@ -457,7 +470,7 @@ test "a rule holds where the pointer would be, and each names its element" {
     try testing.expectEqual(2, (try hoversOf(arena, &page, 1, 9)).len);
     try testing.expectEqual(1, (try hoversOf(arena, &page, 1, 1)).len);
     const hovers = [_]Hover{
-        .{ .node = page.find("p").?, .relation = .after, .restyle = 0 },
+        .{ .node = page.find("p").?, .relation = .after, .restyle = 0, .is_moving = true },
         .{ .node = page.find("b").?, .relation = .around, .restyle = 1, .state = .active },
     };
     const after = try withHovers(arena, arena, &page, &hovers, &.{ false, true });
@@ -467,6 +480,7 @@ test "a rule holds where the pointer would be, and each names its element" {
     try testing.expectEqual(null, after.attribute(after.find("p").?, pressed));
     try testing.expectEqualStrings("", after.attribute(after.find("b").?, pressed).?);
     try testing.expectEqualStrings(
+        \\[zui-mark="0"] + * { transition: all 100ms linear }
         \\[zui-mark="0"]:hover + * { color: teal !important }
         \\[zui-mark="0"][zui-held] + * { color: teal !important }
         \\:has(> [zui-mark="1"]:active) { font-size: 150% !important }
