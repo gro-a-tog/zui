@@ -3084,7 +3084,8 @@ fn paintStacked(
                 // A copy cuts what it holds as the clip does.
                 if (curves) try curveRun(scene, gpa, tape, out, out_index, step.index);
                 out.stacking.sources.appendAssumeCapacity(step.index);
-                break :drawn null;
+                // What it holds shows inside it, wherever layout put that.
+                break :drawn rect;
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];

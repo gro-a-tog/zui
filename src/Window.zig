@@ -4646,6 +4646,57 @@ test "the look of a box handed on inside another is painted over its own record"
     }
 }
 
+/// A scroll container around a tall box and one after it, in a view of its own
+/// or in the window's.
+const AfterTall = struct {
+    const Shown = struct { is_view: bool, position: style.Position, is_shown: *const bool };
+
+    pub const Props = Shown;
+
+    pub fn render(_: *AfterTall, ui: *Ui, props: Shown) !void {
+        const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(around);
+        const given: Boxes.Given = .{ .position = props.position, .is_shown = props.is_shown.* };
+        if (props.is_view) _ = ui.mount(Boxes, given, .{}) else Boxes.declareIn(ui, given);
+    }
+
+    const Boxes = struct {
+        const Given = struct { position: style.Position, is_shown: bool };
+
+        pub const Props = Given;
+
+        pub fn render(_: *Boxes, ui: *Ui, props: Given) !void {
+            declareIn(ui, props);
+        }
+
+        fn declareIn(ui: *Ui, props: Given) void {
+            const scroller = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .display = .block, .scroll = .vertical });
+            defer ui.close(scroller);
+            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 200 } }));
+            ui.close(ui.open(.{ .display = if (props.is_shown) .block else .none, .position = props.position, .inset = &.{ .bottom = .{ .fixed = 0 } }, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080) }));
+        }
+    };
+};
+
+test "a positioned box that goes damages where it stuck or a scroll put it, in a view of its own too" {
+    for ([_]bool{ false, true }) |is_view| for ([_]style.Position{ .sticky, .relative }) |position| {
+        errdefer std.debug.print("{t}{s}\n", .{ position, if (is_view) " in a view" else "" });
+        var is_shown = true;
+        var window: TestWindow = try .init(testing.allocator, testing.io, AfterTall, .{ .is_view = is_view, .position = position, .is_shown = &is_shown }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+        defer window.deinit();
+        try window.frame();
+        if (position == .relative) {
+            try window.dispatch(.{ .scroll = .{ .position = .{ .x = 50, .y = 25 }, .delta = .{ .y = 170 } } });
+            try window.frame();
+        }
+        window.core.scene.damage.clear();
+        is_shown = false;
+        window.invalidate();
+        try window.frame();
+        try testing.expect(window.core.scene.damage.holds(.{ .y = 30, .w = 100, .h = 20 }));
+    };
+}
+
 test "a view that goes damages what it showed" {
     const Shelf = struct {
         pub const Props = struct { shows: *const bool };
