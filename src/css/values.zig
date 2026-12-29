@@ -694,16 +694,32 @@ pub fn weightedSum(base: LengthPercentage, parts: []const Weighted, buffer: *[ma
         buffer[len + 1] = .{ .tag = .value, .value = .init(part.weight, .number), .next = @fromBackingInt(@intCast(len + 2)) };
         last = len;
         len += 2;
-        const start: u8 = @intCast(len);
-        for (part.nodes, buffer[len..][0..part.nodes.len]) |node, *to| {
-            to.* = node;
-            for ([_]*Index{ &to.first, &to.next }) |link| {
-                if (link.* != .none) link.* = @fromBackingInt(@backingInt(link.*) + start);
-            }
-        }
+        moveTree(part.nodes, buffer, len);
         len += part.nodes.len;
     }
     return buffer[0..len];
+}
+
+/// The tree in `buffer` of what `nodes`, a tree as `beforeLayout` keeps one,
+/// comes to, or of zero where that is less, or null where that takes more nodes
+/// than a tree has.
+pub fn notNegative(nodes: []const Node, buffer: *[max_nodes]Node) ?[]const Node {
+    if (nodes.len + 2 > buffer.len) return null;
+    buffer[0] = .{ .tag = .max, .first = @fromBackingInt(1) };
+    buffer[1] = .{ .tag = .value, .value = .init(0, .px), .next = @fromBackingInt(2) };
+    moveTree(nodes, buffer, 2);
+    return buffer[0 .. nodes.len + 2];
+}
+
+/// Copies the tree of `nodes` into `buffer` from `start` on.
+fn moveTree(nodes: []const Node, buffer: *[max_nodes]Node, start: usize) void {
+    const by: u8 = @intCast(start);
+    for (nodes, buffer[start..][0..nodes.len]) |node, *to| {
+        to.* = node;
+        for ([_]*Index{ &to.first, &to.next }) |link| {
+            if (link.* != .none) link.* = @fromBackingInt(@backingInt(link.*) + by);
+        }
+    }
 }
 
 /// The tree of `nodes`, as `beforeLayout` keeps one, with the length that

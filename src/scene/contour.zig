@@ -333,7 +333,7 @@ pub const Side = union(enum) {
                 .radii = @splat(if (oval.radii.w == 0 or oval.radii.h == 0) zero2 else .{ oval.radii.w, oval.radii.h }),
                 .shapes = @splat(Contour.round),
             },
-            .polygon, .path => rounded: {
+            .polygon, .path, .calculated_polygon, .calculated_path => rounded: {
                 const rect, const radii = figure.plain() orelse return .{ .figure = .{ .figure = figure, .form = .{ .edge = by } } };
                 break :rounded .init(rect, .{}, radii);
             },

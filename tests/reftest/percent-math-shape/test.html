@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="200x420 520x420">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Basic shapes whose lengths a function of a length and a percentage gives
+   (css-shapes-1 §3, css-values-4 §10.9). The narrow page takes one argument,
+   and the wide page the other. */
+.page { display: block; width: 100%; padding: 10px; }
+.shown { height: 60px; margin-bottom: 8px; background-color: #2563eb; }
+.inset { clip-path: inset(10px min(25%, 60px) 0 max(10%, 30px) round min(10%, 20px)); }
+.placed { clip-path: xywh(min(20%, 50px) 5px min(50%, 150px) 40px round 6px); }
+.circle { clip-path: circle(min(40%, 28px) at right min(30%, 100px) top 50%); }
+.ellipse { clip-path: ellipse(min(40%, 120px) 24px); }
+.polygon { clip-path: polygon(0 0, min(90%, 240px) 0, max(50%, 60px) 100%, 0 100%); }
+.drawn { clip-path: shape(from 0 min(20%, 20px), hline to min(60%, 180px), curve to 100% 100% with min(80%, 220px) 0, hline to 0, close); }
+</style>
+<div class="page">
+  <div class="shown inset"></div>
+  <div class="shown placed"></div>
+  <div class="shown circle"></div>
+  <div class="shown ellipse"></div>
+  <div class="shown polygon"></div>
+  <div class="shown drawn"></div>
+</div>

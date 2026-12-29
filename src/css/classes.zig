@@ -2768,7 +2768,7 @@ const Builder = struct {
                 return true;
             }
             if (eql(u8, property, owner ++ "-position")) {
-                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.AnyPosition, Values.layerPosition) orelse return false, at);
+                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.AnyPosition, Values.anyPosition) orelse return false, at);
                 if (comptime std.mem.eql(u8, owner, "background")) resetPositionAxes(entry, at);
                 return true;
             }
@@ -7104,7 +7104,7 @@ const Values = struct {
                     said = true;
                 }
                 if (v.isKeyword("at")) {
-                    const center = v.layerPosition() orelse return null;
+                    const center = v.anyPosition() orelse return null;
                     radial.center = center.distances();
                     calculated.center = .{ center.x.calculation, center.y.calculation };
                     said = true;
@@ -7127,7 +7127,7 @@ const Values = struct {
                     said = true;
                 }
                 if (v.isKeyword("at")) {
-                    const center = v.layerPosition() orelse return null;
+                    const center = v.anyPosition() orelse return null;
                     conic.center = center.distances();
                     calculated.center = .{ center.x.calculation, center.y.calculation };
                     said = true;
@@ -7508,8 +7508,8 @@ const Values = struct {
         return (v.placeIn(false) orelse return null).distances();
     }
 
-    /// A place of a layer's image, as `background-position` gives one.
-    fn layerPosition(v: *Values) ?style.paint.AnyPosition {
+    /// What `position` reads, or one that math functions give.
+    fn anyPosition(v: *Values) ?style.paint.AnyPosition {
         return v.placeIn(true);
     }
 
@@ -7568,7 +7568,7 @@ const Values = struct {
                 if (named.edge == .center) return null;
                 const offset = parts[i].distance;
                 i += 1;
-                named.distance = if (named.edge == .far) v.layerFromFarEdge(offset) orelse return null else offset;
+                named.distance = if (named.edge == .far) v.fromFarEdge(style.paint.AnyDistance, offset) orelse return null else offset;
             }
             places[count] = named;
             count += 1;
@@ -7711,12 +7711,7 @@ const Values = struct {
         const is_far = !is_near and v.isKeyword(far);
         if (!v.isAtDistance()) return if (is_far) .share(1) else if (is_near) .{} else null;
         const offset = v.anyDistance() orelse return null;
-        return if (is_far) v.layerFromFarEdge(offset) else offset;
-    }
-
-    /// The distance from the other edge of a box of a place `offset` from one.
-    fn fromFarEdge(offset: style.Distance) style.Distance {
-        return .{ .px = -offset.px, .percent = 1 - offset.percent };
+        return if (is_far) v.fromFarEdge(style.paint.AnyDistance, offset) else offset;
     }
 
     /// The sum of `terms`, one of which a function gives, or null where no
@@ -7728,10 +7723,25 @@ const Values = struct {
         return .{ .calculation = v.builder.keepOne(style.Calculation, .{ .nodes = kept }) orelse return null };
     }
 
-    /// `fromFarEdge` for a layer, or null where no tree holds it.
-    fn layerFromFarEdge(v: *Values, offset: style.paint.AnyDistance) ?style.paint.AnyDistance {
-        if (offset.calculation == null) return .{ .distance = fromFarEdge(offset.distance) };
-        return v.weighed(&.{ .{ .of = .share(1) }, .{ .of = offset, .weight = -1 } });
+    /// The sum of two lengths of the type `Length`, a `Distance` or an
+    /// `AnyDistance`, each times its weight, or null where no tree holds it.
+    fn sumIn(v: *Values, comptime Length: type, terms: [2]Length, weights: [2]f32) ?Length {
+        var sum: style.Distance = .{};
+        var weighted: [2]style.Calculation.Term = undefined;
+        for (&weighted, terms, weights) |*to, term, weight| {
+            const any: style.paint.AnyDistance = if (Length == style.Distance) .{ .distance = term } else term;
+            sum.px += weight * any.distance.px;
+            sum.percent += weight * any.distance.percent;
+            to.* = .{ .of = any, .weight = weight };
+        }
+        if (Length == style.Distance) return sum;
+        if (terms[0].calculation == null and terms[1].calculation == null) return .{ .distance = sum };
+        return v.weighed(&weighted);
+    }
+
+    /// The distance from the other edge of a box of a place `offset` from one.
+    fn fromFarEdge(v: *Values, comptime Length: type, offset: Length) ?Length {
+        return v.sumIn(Length, .{ .share(1), offset }, .{ 1, -1 });
     }
 
     /// A place of a picture in its box, as `object-position` gives one.
@@ -7915,7 +7925,7 @@ const Values = struct {
                     if (layer_image != null) return null;
                     layer_image = v.borderSource() orelse return null;
                 } else if (v.isAtPositionPart()) {
-                    place = v.layerPosition() orelse return null;
+                    place = v.anyPosition() orelse return null;
                     if (v.isDelim('/')) size = v.layerSize() orelse return null;
                 } else if (v.isAtRepeat()) {
                     tiling = v.repeats() orelse return null;
@@ -8029,7 +8039,12 @@ const Values = struct {
     fn viewBox(v: *Values) ??*const style.Shape {
         if (v.isKeyword("none")) return @as(?*const style.Shape, null);
         const shape = v.basicShape(.all) orelse return null;
-        if (shape != .inset or !v.isEnd()) return null;
+        const is_inset = switch (shape) {
+            .inset => true,
+            .calculated => |calculated| calculated.* == .inset,
+            .circle, .ellipse, .polygon, .path => false,
+        };
+        if (!is_inset or !v.isEnd()) return null;
         return v.builder.keepOne(style.Shape, shape) orelse null;
     }
 
@@ -8063,39 +8078,71 @@ const Values = struct {
 
     /// One basic shape of css-shapes-1, whose lists `Builder` keeps. A path
     /// that takes no fill rule is that of `offset-path`.
-    fn basicShape(v: *Values, takes: enum { all, no_path_rule }) ?style.Shape {
+    fn basicShape(v: *Values, takes: ShapeSyntax) ?style.Shape {
+        const start = v.index;
+        const context = v.context;
+        if (v.shapeOf(style.Shape, takes)) |shape| return shape;
+        // One with a function in it reads as this kind alone, so that every
+        // other is held and drawn without its trees.
+        v.index = start;
+        v.context = context;
+        const shape = v.shapeOf(style.Shape.Calculated, takes) orelse return null;
+        return .{ .calculated = v.builder.keepOne(style.Shape.Calculated, shape) orelse return null };
+    }
+
+    const ShapeSyntax = enum { all, no_path_rule };
+
+    /// `basicShape` as `Kind`, `style.Shape` or `style.Shape.Calculated`.
+    fn shapeOf(v: *Values, comptime Kind: type, takes: ShapeSyntax) ?Kind {
+        const Length = LengthOf(Kind);
         const token = v.next() orelse return null;
         if (token.tag != .function) return null;
         const name = v.textOf(token);
-        const shape: style.Shape = if (tokenizer.eqlKeyword(name, "inset("))
-            .{ .inset = v.insetShape() orelse return null }
+        const shape: Kind = if (tokenizer.eqlKeyword(name, "inset("))
+            .{ .inset = v.insetShape(Kind) orelse return null }
         else if (tokenizer.eqlKeyword(name, "rect("))
-            .{ .inset = v.rectangle() orelse return null }
+            .{ .inset = v.rectangle(Kind) orelse return null }
         else if (tokenizer.eqlKeyword(name, "xywh("))
-            .{ .inset = v.placedRectangle() orelse return null }
+            .{ .inset = v.placedRectangle(Kind) orelse return null }
         else if (tokenizer.eqlKeyword(name, "circle(")) circle: {
-            const radius = if (v.isAtKeyword("at") or v.isAt(.r_paren)) .closest_side else v.shapeRadius() orelse return null;
-            break :circle .{ .circle = .{ .radius = radius, .center = if (v.isKeyword("at")) v.position() orelse return null else null } };
+            const radius = if (v.isAtKeyword("at") or v.isAt(.r_paren)) .closest_side else v.shapeRadius(Length) orelse return null;
+            break :circle .{ .circle = .{ .radius = radius, .center = if (v.isKeyword("at")) v.placeOfShape(Kind) orelse return null else null } };
         } else if (tokenizer.eqlKeyword(name, "ellipse(")) ellipse: {
             const has_radii = !v.isAtKeyword("at") and !v.isAt(.r_paren);
-            const x: style.shape.Radius = if (has_radii) v.shapeRadius() orelse return null else .closest_side;
-            const y = if (has_radii and !v.isAtKeyword("at") and !v.isAt(.r_paren)) v.shapeRadius() orelse return null else x;
-            break :ellipse .{ .ellipse = .{ .x = x, .y = y, .center = if (v.isKeyword("at")) v.position() orelse return null else null } };
+            const x: style.shape.RadiusOf(Length) = if (has_radii) v.shapeRadius(Length) orelse return null else .closest_side;
+            const y = if (has_radii and !v.isAtKeyword("at") and !v.isAt(.r_paren)) v.shapeRadius(Length) orelse return null else x;
+            break :ellipse .{ .ellipse = .{ .x = x, .y = y, .center = if (v.isKeyword("at")) v.placeOfShape(Kind) orelse return null else null } };
         } else if (tokenizer.eqlKeyword(name, "polygon("))
-            .{ .polygon = v.polygon() orelse return null }
-        else if (tokenizer.eqlKeyword(name, "path("))
+            .{ .polygon = v.polygon(Kind) orelse return null }
+        else if (Kind == style.Shape and tokenizer.eqlKeyword(name, "path("))
             .{ .path = v.pathString(takes == .all) orelse return null }
         else if (tokenizer.eqlKeyword(name, "shape("))
-            .{ .path = v.shapeCommands() orelse return null }
+            .{ .path = v.shapeCommands(Kind) orelse return null }
         else
             return null;
         return if (v.isClose()) shape else null;
     }
 
-    fn insetShape(v: *Values) ?style.Shape.Inset {
-        var sides: [4]style.Distance = undefined;
+    /// The type of the lengths of `Kind`.
+    fn LengthOf(comptime Kind: type) type {
+        return if (Kind == style.Shape) style.Distance else style.paint.AnyDistance;
+    }
+
+    /// A length of a shape.
+    fn lengthOfShape(v: *Values, comptime Length: type) ?Length {
+        return if (Length == style.Distance) v.lengthPercentage() else v.anyDistance();
+    }
+
+    /// The place that `at` or a command gives a shape of `Kind`.
+    fn placeOfShape(v: *Values, comptime Kind: type) ?Kind.Place {
+        return if (Kind == style.Shape) v.position() else v.anyPosition();
+    }
+
+    fn insetShape(v: *Values, comptime Kind: type) ?Kind.Inset {
+        const Length = LengthOf(Kind);
+        var sides: [4]Length = undefined;
         var len: usize = 0;
-        while (len < 4 and v.isAtDistance()) : (len += 1) sides[len] = v.lengthPercentage() orelse return null;
+        while (len < 4 and v.isAtDistance()) : (len += 1) sides[len] = v.lengthOfShape(Length) orelse return null;
         if (len == 0) return null;
         const right = if (len > 1) sides[1] else sides[0];
         return .{
@@ -8103,49 +8150,59 @@ const Values = struct {
             .right = right,
             .bottom = if (len > 2) sides[2] else sides[0],
             .left = if (len > 3) sides[3] else right,
-            .radii = v.roundedCorners() orelse return null,
+            .radii = v.roundedCorners(Kind) orelse return null,
         };
     }
 
     /// The four edges of `rect()`, from the top edge of the box and from its
     /// left one.
-    fn rectangle(v: *Values) ?style.Shape.Inset {
-        var edges: [4]?style.Distance = undefined;
-        for (&edges) |*edge| edge.* = if (v.isKeyword("auto")) null else v.lengthPercentage() orelse return null;
+    fn rectangle(v: *Values, comptime Kind: type) ?Kind.Inset {
+        const Length = LengthOf(Kind);
+        var edges: [4]?Length = undefined;
+        for (&edges) |*edge| edge.* = if (v.isKeyword("auto")) null else v.lengthOfShape(Length) orelse return null;
         return .{
             .top = edges[0] orelse .{},
-            .right = if (edges[1]) |right| fromFarEdge(right) else .{},
-            .bottom = if (edges[2]) |bottom| fromFarEdge(bottom) else .{},
+            .right = if (edges[1]) |right| v.fromFarEdge(Length, right) orelse return null else .{},
+            .bottom = if (edges[2]) |bottom| v.fromFarEdge(Length, bottom) orelse return null else .{},
             .left = edges[3] orelse .{},
-            .radii = v.roundedCorners() orelse return null,
+            .radii = v.roundedCorners(Kind) orelse return null,
         };
     }
 
     /// The corner and the size of `xywh()`.
-    fn placedRectangle(v: *Values) ?style.Shape.Inset {
-        const left = v.lengthPercentage() orelse return null;
-        const top = v.lengthPercentage() orelse return null;
-        const width = v.padding() orelse return null;
-        const height = v.padding() orelse return null;
+    fn placedRectangle(v: *Values, comptime Kind: type) ?Kind.Inset {
+        const Length = LengthOf(Kind);
+        const left = v.lengthOfShape(Length) orelse return null;
+        const top = v.lengthOfShape(Length) orelse return null;
+        const width = v.extentOfShape(Length) orelse return null;
+        const height = v.extentOfShape(Length) orelse return null;
         return .{
             .top = top,
-            .right = fromFarEdge(sumOf(left, width)),
-            .bottom = fromFarEdge(sumOf(top, height)),
+            .right = v.fromFarEdge(Length, v.sumIn(Length, .{ left, width }, .{ 1, 1 }) orelse return null) orelse return null,
+            .bottom = v.fromFarEdge(Length, v.sumIn(Length, .{ top, height }, .{ 1, 1 }) orelse return null) orelse return null,
             .left = left,
-            .radii = v.roundedCorners() orelse return null,
+            .radii = v.roundedCorners(Kind) orelse return null,
         };
     }
 
-    fn sumOf(a: style.Distance, b: style.Distance) style.Distance {
-        return .{ .px = a.px + b.px, .percent = a.percent + b.percent };
+    /// A length of a shape that is not negative. What a function gives is zero
+    /// where it comes to less.
+    fn extentOfShape(v: *Values, comptime Length: type) ?Length {
+        if (Length == style.Distance) return v.padding();
+        const found = v.calculation() orelse return .{ .distance = v.padding() orelse return null };
+        var buffer: [css_values.max_nodes]css_values.Node = undefined;
+        const nodes = css_values.notNegative(found.nodes, &buffer) orelse return null;
+        return .{ .calculation = v.builder.keepOne(style.Calculation, .{ .nodes = v.builder.keep(css_values.Node, nodes) orelse return null }) orelse return null };
     }
 
     /// `round` and the radii after it as `border-radius` gives them, or square
     /// corners where a rectangle names none.
-    fn roundedCorners(v: *Values) ?[4]style.Shape.CornerRadius {
-        var radii: [4]style.Shape.CornerRadius = @splat(.{});
+    fn roundedCorners(v: *Values, comptime Kind: type) ?[4]Kind.CornerRadius {
+        var radii: [4]Kind.CornerRadius = @splat(.{});
         if (!v.isKeyword("round")) return radii;
-        for (&radii, v.cornerRadii() orelse return null) |*to, from| {
+        const read = v.cornerRadii() orelse return null;
+        if (Kind != style.Shape) return read;
+        for (&radii, read) |*to, from| {
             if (from.x.calculation != null or from.y.calculation != null) return null;
             to.* = .{ .x = from.x.distance, .y = from.y.distance };
         }
@@ -8158,24 +8215,24 @@ const Values = struct {
         return v.maybeKeyword(style.shape.FillRule, &.{ .{ "nonzero", .nonzero }, .{ "evenodd", .even_odd } });
     }
 
-    fn polygon(v: *Values) ?style.Shape.Polygon {
+    fn polygon(v: *Values, comptime Kind: type) ?Kind.Polygon {
         const rule = v.fillRule();
         const is_round = v.isKeyword("round");
         const round = if (is_round) v.length() orelse return null else 0;
         if ((rule != null or is_round) and !v.isComma()) return null;
-        var buffer: [most_parts]style.paint.Position = undefined;
-        var points = v.listOf(style.paint.Position, &buffer) orelse return null;
+        var buffer: [most_parts]Kind.Place = undefined;
+        var points = v.listOf(Kind.Place, &buffer) orelse return null;
         while (true) {
-            points.appendBounded(v.twoDistances() orelse return null) catch return null;
+            points.appendBounded(v.twoDistances(Kind) orelse return null) catch return null;
             if (!v.isComma()) break;
         }
-        return .{ .points = v.finished(style.paint.Position, points) orelse return null, .rule = rule orelse .nonzero, .round = .pixels(round) };
+        return .{ .points = v.finished(Kind.Place, points) orelse return null, .rule = rule orelse .nonzero, .round = .pixels(round) };
     }
 
     /// Two distances, across and down.
-    fn twoDistances(v: *Values) ?style.paint.Position {
-        const x = v.lengthPercentage() orelse return null;
-        return .{ .x = x, .y = v.lengthPercentage() orelse return null };
+    fn twoDistances(v: *Values, comptime Kind: type) ?Kind.Place {
+        const x = v.lengthOfShape(LengthOf(Kind)) orelse return null;
+        return .{ .x = x, .y = v.lengthOfShape(LengthOf(Kind)) orelse return null };
     }
 
     /// How many points or commands a shape that the compiler reads has room
@@ -8225,24 +8282,25 @@ const Values = struct {
 
     /// What `shape()` holds: a fill rule, where it starts, and its commands
     /// (css-shapes-1 §shape-function).
-    fn shapeCommands(v: *Values) ?style.Shape.Path {
+    fn shapeCommands(v: *Values, comptime Kind: type) ?Kind.Path {
         const rule = v.fillRule() orelse .nonzero;
         if (!v.isKeyword("from")) return null;
-        const start = v.position() orelse return null;
-        var buffer: [most_parts]style.Shape.Command = undefined;
-        var pen: path_data.Pen = .{ .commands = v.listOf(style.Shape.Command, &buffer) orelse return null };
+        const start = v.placeOfShape(Kind) orelse return null;
+        var buffer: [most_parts]Kind.Command = undefined;
+        var pen: path_data.PenOf(Kind) = .{ .commands = v.listOf(Kind.Command, &buffer) orelse return null };
         pen.move(start);
         if (!v.isComma()) return null;
         while (true) {
             if (pen.commands.items.len == pen.commands.capacity) return null;
-            v.shapeCommand(&pen) orelse return null;
+            v.shapeCommand(Kind, &pen) orelse return null;
             if (!v.isComma()) break;
         }
-        return .{ .commands = v.finished(style.Shape.Command, pen.commands) orelse return null, .rule = rule };
+        return .{ .commands = v.finished(Kind.Command, pen.commands) orelse return null, .rule = rule };
     }
 
     /// Reads one command of `shape()` and puts it down with `pen`.
-    fn shapeCommand(v: *Values, pen: *path_data.Pen) ?void {
+    fn shapeCommand(v: *Values, comptime Kind: type, pen: *path_data.PenOf(Kind)) ?void {
+        const Length = LengthOf(Kind);
         const Name = enum { move, line, hline, vline, curve, smooth, arc, close };
         const name = v.keyword(Name, &.{
             .{ "move", .move },   .{ "line", .line },     .{ "hline", .hline }, .{ "vline", .vline },
@@ -8253,45 +8311,56 @@ const Values = struct {
         if (!is_by and !v.isKeyword("to")) return null;
         const from = pen.at;
         if (name == .hline or name == .vline) {
-            const distance = v.lineEnd(name == .hline, is_by) orelse return null;
+            const distance = v.lineEnd(Length, name == .hline, is_by) orelse return null;
             var to = from;
             const along = if (name == .hline) &to.x else &to.y;
-            along.* = if (is_by) sumOf(along.*, distance) else distance;
+            along.* = if (is_by) v.sumIn(Length, .{ along.*, distance }, .{ 1, 1 }) orelse return null else distance;
             return pen.line(to);
         }
-        const to = if (is_by) movedBy(from, v.twoDistances() orelse return null) else v.position() orelse return null;
+        const to = (if (is_by) v.movedBy(Kind, from, v.twoDistances(Kind) orelse return null) else v.placeOfShape(Kind)) orelse return null;
         switch (name) {
             .move => pen.move(to),
             .line => pen.line(to),
             .curve => {
                 if (!v.isKeyword("with")) return null;
-                const first = v.controlPoint(is_by, from, to) orelse return null;
+                const first = v.controlPoint(Kind, is_by, from, to) orelse return null;
                 if (!v.isDelim('/')) return pen.quad(first, to);
-                pen.cubic(first, v.controlPoint(is_by, from, to) orelse return null, to);
+                pen.cubic(first, v.controlPoint(Kind, is_by, from, to) orelse return null, to);
             },
             .smooth => {
-                if (!v.isKeyword("with")) return pen.quad(pen.reflected(.quad), to);
-                const second = v.controlPoint(is_by, from, to) orelse return null;
-                pen.cubic(pen.reflected(.cubic), second, to);
+                if (!v.isKeyword("with")) return pen.quad(v.reflected(Kind, from, pen.lastControl(.quad)) orelse return null, to);
+                const second = v.controlPoint(Kind, is_by, from, to) orelse return null;
+                pen.cubic(v.reflected(Kind, from, pen.lastControl(.cubic)) orelse return null, second, to);
             },
-            .arc => pen.arc(v.shapeArc(to) orelse return null),
+            .arc => pen.arc(v.shapeArc(Kind, to) orelse return null),
             .hline, .vline, .close => unreachable,
         }
     }
 
-    fn movedBy(from: style.paint.Position, by: style.paint.Position) style.paint.Position {
-        return .{ .x = sumOf(from.x, by.x), .y = sumOf(from.y, by.y) };
+    fn movedBy(v: *Values, comptime Kind: type, from: Kind.Place, by: Kind.Place) ?Kind.Place {
+        return v.placeBetween(Kind, from, by, .{ 1, 1 });
+    }
+
+    /// `control` mirrored about `at`, the pen, or the pen where it is null.
+    fn reflected(v: *Values, comptime Kind: type, at: Kind.Place, control: ?Kind.Place) ?Kind.Place {
+        return v.placeBetween(Kind, at, control orelse return at, .{ 2, -1 });
+    }
+
+    /// The sum of two places, each times its weight.
+    fn placeBetween(v: *Values, comptime Kind: type, a: Kind.Place, b: Kind.Place, weights: [2]f32) ?Kind.Place {
+        const Length = LengthOf(Kind);
+        return .{ .x = v.sumIn(Length, .{ a.x, b.x }, weights) orelse return null, .y = v.sumIn(Length, .{ a.y, b.y }, weights) orelse return null };
     }
 
     /// Where `hline` or `vline` goes: a distance, or the name of a place on
     /// its axis.
-    fn lineEnd(v: *Values, is_across: bool, is_by: bool) ?style.Distance {
-        if (v.isAtDistance()) return v.lengthPercentage();
+    fn lineEnd(v: *Values, comptime Length: type, is_across: bool, is_by: bool) ?Length {
+        if (v.isAtDistance()) return v.lengthOfShape(Length);
         if (is_by) return null;
-        return if (is_across) v.keyword(style.Distance, &.{
+        return if (is_across) v.keyword(Length, &.{
             .{ "left", .share(0) },    .{ "center", .share(0.5) }, .{ "right", .share(1) },
             .{ "x-start", .share(0) }, .{ "x-end", .share(1) },
-        }) else v.keyword(style.Distance, &.{
+        }) else v.keyword(Length, &.{
             .{ "top", .share(0) },     .{ "center", .share(0.5) }, .{ "bottom", .share(1) },
             .{ "y-start", .share(0) }, .{ "y-end", .share(1) },
         });
@@ -8300,13 +8369,13 @@ const Values = struct {
     /// A control point of a curve between `start` and `end`: a place of the
     /// box, or two distances from an end or from the corner of the box, which
     /// a curve `is_by` counts from its start where they say no other.
-    fn controlPoint(v: *Values, is_by: bool, start: style.paint.Position, end: style.paint.Position) ?style.paint.Position {
+    fn controlPoint(v: *Values, comptime Kind: type, is_by: bool, start: Kind.Place, end: Kind.Place) ?Kind.Place {
         const is_pair = v.isAtDistance();
-        const given = if (is_by) v.twoDistances() orelse return null else v.position() orelse return null;
-        if (!v.isKeyword("from")) return if (is_by) movedBy(start, given) else given;
+        const given = (if (is_by) v.twoDistances(Kind) else v.placeOfShape(Kind)) orelse return null;
+        if (!v.isKeyword("from")) return if (is_by) v.movedBy(Kind, start, given) else given;
         if (!is_pair) return null;
         const Origin = enum { start, end, origin };
-        return movedBy(switch (v.keyword(Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null) {
+        return v.movedBy(Kind, switch (v.keyword(Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null) {
             .start => start,
             .end => end,
             .origin => .top_left,
@@ -8315,17 +8384,18 @@ const Values = struct {
 
     /// What follows the end of an arc: `of` and its radii, and its sweep, its
     /// size and its turn, in any order.
-    fn shapeArc(v: *Values, to: style.paint.Position) ?style.Shape.Command.Arc {
-        var radii: ?style.Shape.CornerRadius = null;
+    fn shapeArc(v: *Values, comptime Kind: type, to: Kind.Place) ?Kind.Command.Arc {
+        const Length = LengthOf(Kind);
+        var radii: ?Kind.CornerRadius = null;
         var is_shared = false;
         var is_clockwise: ?bool = null;
         var is_large: ?bool = null;
         var degrees: ?f32 = null;
         while (!v.isAtDelimOrClose()) {
             if (radii == null and v.isKeyword("of")) {
-                const x = v.lengthPercentage() orelse return null;
+                const x = v.lengthOfShape(Length) orelse return null;
                 is_shared = !v.isAtDistance();
-                radii = .{ .x = x, .y = if (is_shared) x else v.lengthPercentage() orelse return null };
+                radii = .{ .x = x, .y = if (is_shared) x else v.lengthOfShape(Length) orelse return null };
             } else if (degrees == null and v.isKeyword("rotate")) {
                 degrees = v.angle() orelse return null;
             } else if (is_clockwise == null and (v.isAtKeyword("cw") or v.isAtKeyword("ccw"))) {
@@ -8491,12 +8561,13 @@ const Values = struct {
     }
 
     /// A radius of a circle or an ellipse of a shape.
-    fn shapeRadius(v: *Values) ?style.shape.Radius {
+    fn shapeRadius(v: *Values, comptime Length: type) ?style.shape.RadiusOf(Length) {
         if (v.isKeyword("closest-side")) return .closest_side;
         if (v.isKeyword("farthest-side")) return .farthest_side;
         if (v.isKeyword("closest-corner")) return .closest_corner;
         if (v.isKeyword("farthest-corner")) return .farthest_corner;
-        return .{ .length = v.padding() orelse return null };
+        if (Length == style.Distance) return .{ .length = v.padding() orelse return null };
+        return .{ .length = v.cornerLength() orelse return null };
     }
 
     const BackgroundParts = struct {
@@ -8549,7 +8620,7 @@ const Values = struct {
                     if (layer_image != null) return null;
                     layer_image = v.image() orelse return null;
                 } else if (v.isAtPositionPart()) {
-                    place = v.layerPosition() orelse return null;
+                    place = v.anyPosition() orelse return null;
                     if (v.isDelim('/')) size = v.layerSize() orelse return null;
                 } else if (v.isAtRepeat()) {
                     tiling = v.repeats() orelse return null;

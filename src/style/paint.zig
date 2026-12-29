@@ -195,6 +195,10 @@ pub const Distance = struct {
     pub fn resolve(distance: Distance, basis: f32) f32 {
         return distance.px + distance.percent * basis;
     }
+
+    pub fn isNothing(distance: Distance) bool {
+        return distance.px == 0 and distance.percent == 0;
+    }
 };
 
 /// A point of a box: from its left edge and from its top edge, as CSS's
@@ -227,6 +231,10 @@ pub const AnyDistance = struct {
         const calculation = any.calculation orelse return any.distance.resolve(basis);
         return calculation.resolve(basis, 0);
     }
+
+    pub fn isNothing(any: AnyDistance) bool {
+        return any.calculation == null and any.distance.isNothing();
+    }
 };
 
 /// A `Position`, or one that math functions give a side of. That of a
@@ -239,6 +247,10 @@ pub const AnyPosition = struct {
     pub const center: AnyPosition = .{};
     pub const top_left: AnyPosition = .{ .x = .{}, .y = .{} };
 
+    pub fn of(position: Position) AnyPosition {
+        return .{ .x = .{ .distance = position.x }, .y = .{ .distance = position.y } };
+    }
+
     pub fn isCalculated(position: AnyPosition) bool {
         return position.x.calculation != null or position.y.calculation != null;
     }
@@ -246,6 +258,11 @@ pub const AnyPosition = struct {
     /// The place that its distances give, for one that no function gives.
     pub fn distances(position: AnyPosition) Position {
         return .{ .x = position.x.distance, .y = position.y.distance };
+    }
+
+    /// The place in a box of `size`, in pixels.
+    pub fn in(position: AnyPosition, size: geometry.Size) Position {
+        return .{ .x = .pixels(position.x.resolve(size.w)), .y = .pixels(position.y.resolve(size.h)) };
     }
 };
 

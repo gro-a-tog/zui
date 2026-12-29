@@ -1,0 +1,96 @@
+//! Copies and compares values together with what they point at. `eql` is
+//! `std.meta.eql` that follows pointers.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+/// `value` with everything it points at copied into `arena`.
+pub fn dupe(arena: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    const T = @TypeOf(value);
+    if (comptime !hasPointer(T)) return value;
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            var copy: T = undefined;
+            inline for (info.field_names) |name| @field(copy, name) = try dupe(arena, @field(value, name));
+            return copy;
+        },
+        .@"union" => switch (value) {
+            inline else => |held, tag| return @unionInit(T, @tagName(tag), try dupe(arena, held)),
+        },
+        .array => {
+            var copy: T = undefined;
+            for (&copy, value) |*to, from| to.* = try dupe(arena, from);
+            return copy;
+        },
+        .optional => return if (value) |held| try dupe(arena, held) else null,
+        .pointer => |info| {
+            if (info.size == .one) {
+                const copy = try arena.create(info.child);
+                copy.* = try dupe(arena, value.*);
+                return copy;
+            }
+            const copy = try arena.alloc(info.child, value.len);
+            for (copy, value) |*to, from| to.* = try dupe(arena, from);
+            return copy;
+        },
+        else => comptime unreachable,
+    }
+}
+
+/// Whether `a` and `b` hold the same, wherever what they point at lies.
+pub fn eql(a: anytype, b: @TypeOf(a)) bool {
+    const T = @TypeOf(a);
+    if (comptime !hasPointer(T)) return std.meta.eql(a, b);
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            inline for (info.field_names) |name| if (!eql(@field(a, name), @field(b, name))) return false;
+            return true;
+        },
+        .@"union" => {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            return switch (a) {
+                inline else => |held, tag| eql(held, @field(b, @tagName(tag))),
+            };
+        },
+        .array => return for (a, b) |x, y| {
+            if (!eql(x, y)) break false;
+        } else true,
+        .optional => {
+            const x = a orelse return b == null;
+            return eql(x, b orelse return false);
+        },
+        .pointer => |info| {
+            if (info.size == .one) return a == b or eql(a.*, b.*);
+            if (a.len != b.len) return false;
+            return for (a, b) |x, y| {
+                if (!eql(x, y)) break false;
+            } else true;
+        },
+        else => comptime unreachable,
+    }
+}
+
+fn hasPointer(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .pointer => true,
+        .optional => |info| hasPointer(info.child),
+        .array => |info| hasPointer(info.child),
+        inline .@"struct", .@"union" => |info| for (info.field_types) |Field| {
+            if (hasPointer(Field)) break true;
+        } else false,
+        else => false,
+    };
+}
+
+test "a copy holds what the value points at, and equals it until something there differs" {
+    const Held = struct { list: []const f32, one: ?*const union(enum) { none, number: f32 } };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var numbers = [_]f32{ 1, 2 };
+    const held: Held = .{ .list = &numbers, .one = &.{ .number = 3 } };
+    const copy = try dupe(arena.allocator(), held);
+    try std.testing.expect(eql(held, copy) and copy.list.ptr != held.list.ptr and copy.one != held.one);
+    numbers[1] = 4;
+    try std.testing.expect(!eql(held, copy) and copy.list[1] == 2);
+    try std.testing.expect(!eql(copy, Held{ .list = copy.list, .one = null }) and !eql(copy, Held{ .list = copy.list[0..1], .one = copy.one }));
+}

@@ -265,3 +265,46 @@ test "the radii of a border's corners" {
         .{ "overflow: hidden; background: linear-gradient(#c00, #00c); border-radius: *", .{ "min(30%, 40px)", "30%", "40px" } },
     });
 }
+
+test "the lengths of a basic shape" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{ "shown", "red" }, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 80%; * }
+    , &.{
+        .{ "clip-path: inset(* 10px)", .{ "min(20%, 2em)", "20%", "20px" } },
+        .{ "clip-path: inset(5px * 0 0 round 10px)", .{ "max(20%, 40px)", "40px", "20%" } },
+        .{ "clip-path: inset(0 round *)", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "clip-path: rect(5px * 90% 3px)", .{ "min(50%, 100px)", "50%", "100px" } },
+        .{ "clip-path: xywh(* 5px 50% 50%)", .{ "min(20%, 40px)", "20%", "40px" } },
+        .{ "clip-path: xywh(10px 5px * 50%)", .{ "min(50% - 50px, 60px)", "0px", "60px" } },
+        .{ "clip-path: circle(*)", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "clip-path: circle(30px at right * top 40%) padding-box", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "clip-path: ellipse(* 20px)", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "clip-path: polygon(round 4px, 0 0, * 10%, 50% 90%)", .{ "min(90%, 120px)", "90%", "120px" } },
+        .{ "clip-path: shape(from * 5px, line to 90% 20%, line to 40% 90%, close)", .{ "min(20%, 40px)", "20%", "40px" } },
+        .{ "clip-path: shape(from 10px 10px, hline by *, vline to 80%, close)", .{ "min(50%, 100px)", "50%", "100px" } },
+        .{ "clip-path: shape(from 10% 10%, curve by * 40% with 10px 30%, smooth to 20% 90%, close)", .{ "min(60%, 90px)", "60%", "90px" } },
+        .{ "clip-path: shape(from 10% 50%, arc to 40% 50% of *, close)", .{ "min(45%, 60px)", "45%", "60px" } },
+        .{ "border: 6px solid #0c0; border-shape: circle(*) inset(20%)", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "width: 20px; height: 10px; offset-distance: 30%; offset-path: inset(*)", .{ "min(20%, 30px)", "20%", "30px" } },
+        .{ "width: 20px; height: 10px; offset-distance: 30%; offset-position: 50% 40%; offset-path: circle(*)", .{ "min(20%, 30px)", "20%", "30px" } },
+        .{ "width: 20px; height: 10px; offset-distance: 60%; offset-path: shape(from * 10px, line to 90% 90%)", .{ "min(20%, 30px)", "20%", "30px" } },
+    });
+}
+
+test "a shape that math functions measure gives a float its shape, and a picture its view" {
+    const beside: Element = .{ .box = .{ .classes = classes(&.{ "page", "ground" }) }, .children = &.{box(&.{"float"}, &.{})}, .text = "beside" };
+    try expectTurns(&beside, page_sheet ++
+        \\.ground { display: block }
+        \\.float { float: left; width: 50%; height: 40px; * }
+    , &.{
+        .{ "shape-outside: inset(0 * 0 0)", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "shape-outside: polygon(0 0, * 0, * 100%, 0 100%) border-box", .{ "min(50%, 5em)", "50%", "50px" } },
+    });
+
+    const app = comptime compiled_classes.sheet(".part { object-view-box: inset(0 min(50%, 20px) 0 0) }");
+    const view = app.classes[0].longhands.object_view_box.?.?;
+    try testing.expectEqual(geometry.Rect{ .w = 15, .h = 10 }, view.viewOf(.{ .w = 30, .h = 10 }));
+    try testing.expectEqual(geometry.Rect{ .w = 80, .h = 10 }, view.viewOf(.{ .w = 100, .h = 10 }));
+}
