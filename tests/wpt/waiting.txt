@@ -123,3 +123,7 @@ css/css-fonts/standard-font-family-20.html
 
 # Contradicts css-lists-3 §3.4 as every browser reads it: its list holds an item with nothing inside, whose outside marker makes a line, and its reference has no line for it. WebKitGTK, Chrome and Firefox all fail it.
 css/css-display/run-in/run-in-listitem-between-001.xht
+
+# Contradict css/CSS2/floats/floats-wrap-bfc-with-margin-001.html and -002.tentative.html, which at least two of WebKitGTK, Chrome and Firefox pass: there a negative margin gives a box that starts a block formatting context no room beside a float, and one whose margin makes it wider than that room goes below the float. These two want the box beside the float, reaching out of its container by the margin. CSS 2.2 §9.5 leaves open when a box goes below a float. WebKitGTK, Chrome and Firefox fail both on wpt.fyi.
+css/CSS2/floats/floats-wrap-bfc-with-margin-006.tentative.html
+css/CSS2/floats/floats-wrap-bfc-with-margin-007.tentative.html

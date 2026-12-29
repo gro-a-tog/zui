@@ -3740,32 +3740,29 @@ fn Pass(
             while (true) {
                 const areas = floats.current();
                 const band = css_float.roomForBox(areas, y, y + height, left, right);
-                // A float of no width holds a negative margin only where
-                // another narrows the band, as browsers have it.
                 const is_narrow = band.left > left or band.right < right;
-                const is_left = band.left > left or (is_narrow and own.margin_left < 0 and css_float.isHeld(areas, .left, y, y + height, left));
-                const is_right = band.right < right or (is_narrow and own.margin_right < 0 and css_float.isHeld(areas, .right, y, y + height, right));
                 var x = left + own.margin_left;
                 var w = own.width;
                 if (is_narrow) {
                     // A margin is from the edge of the content box, and the
-                    // floats may stand in it.
-                    const inner_left = left + (declared.margin_left orelse 0);
-                    const inner_right = right - (declared.margin_right orelse 0);
-                    const start = if (is_left) @max(band.left, inner_left) else inner_left;
-                    const end = if (is_right) @min(band.right, inner_right) else inner_right;
+                    // floats may stand in it. Beside one a negative margin
+                    // gives no room, as browsers have it.
+                    const before = declared.margin_left orelse 0;
+                    const after = declared.margin_right orelse 0;
+                    const start = @max(band.left, left + before);
+                    const end = @min(band.right, right - after);
                     if (is_shrunk) _ = try pass.measure(.horizontal, c, pass.columns.end[c], pass.context);
                     var inside = if (is_shrunk) try pass.declaredAcross(c, @max(end - start, 0), is_table) else declared;
                     if (inside.margin_left != null) inside.margin_left = 0;
                     if (inside.margin_right != null) inside.margin_right = 0;
+                    // No `auto` width is less than what its negative margins
+                    // add to a box with no room (CSS 2.2 §10.3.3).
+                    if (inside.width == null) inside.least = @max(inside.least, @min(-(before + after), inside.most));
                     if (pass.stretchesAcross(c)) pass.stretchBeside(c, &inside, end - start);
                     const used = try pass.usedAcross(n, c, end - start, inside);
                     // The margin on the side it does not start from keeps no
                     // room: only the border box stands clear of the floats.
-                    const room = if (is_reversed)
-                        end - (if (is_left) band.left else @min(left, inner_left))
-                    else
-                        (if (is_right) band.right else @max(right, inner_right)) - start;
+                    const room = if (is_reversed) end - band.left else band.right - start;
                     if (used.width > room + css_float.tolerance) {
                         y = css_float.belowForBox(areas, y, y + height) orelse return y;
                         height = 0;
