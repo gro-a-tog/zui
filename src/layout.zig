@@ -28,6 +28,7 @@ const css_position = @import("layout/position.zig");
 const css_ratio = @import("layout/ratio.zig");
 const css_regions = @import("layout/regions.zig");
 const css_table = @import("layout/table.zig");
+const scroll_origin = @import("layout/scroll_origin.zig");
 const inline_layout = @import("layout/inline.zig");
 const leaf_callback = @import("layout/leaf_callback.zig");
 const Extreme = inline_layout.Extreme;
@@ -3032,7 +3033,9 @@ fn Pass(
             const flexbox = columns.rareLayoutOf(n);
             if (flexbox.display == .table_cell) return 0;
             const padding = columns.layout[n].padding;
-            return css_alignment.ofBlocks(flexbox.align_content).offset(columns.rect[n].h - padding.top - padding.bottom - content);
+            const free = columns.rect[n].h - padding.top - padding.bottom - content;
+            const scrolls = columns.layout[n].scroll != .none or flexbox.context == .scroll_container;
+            return (if (scrolls) css_alignment.ofScrolledBlocks(flexbox.align_content) else css_alignment.ofBlocks(flexbox.align_content)).offset(free);
         }
 
         /// Moves the lines of each text whose `align-content` moves them,
@@ -6295,7 +6298,9 @@ fn Pass(
         noinline fn markEdges(pass: Self, n: usize, parts: GridParts) void {
             const edges = &pass.scratch.grid_edges;
             if (edges.is_asked) pass.noteLanes(parts, null);
-            edges.mark(pass.columns.gridOf(n).?.edges, parts.layout, parts.template, parts.items, null);
+            const own = pass.columns.gridOf(n).?.edges;
+            edges.mark(own, parts.layout, parts.template, parts.items, null);
+            if (pass.scratch.scrolls != null and own < edges.edges.items.len) edges.edges.items[own].tracks = scroll_origin.tracksPast(parts.layout);
             for (parts.nodes, parts.items, 0..) |node, *item, index| {
                 if (item.subgrid == null) continue;
                 if (edges.is_asked) pass.noteLanes(parts, index);

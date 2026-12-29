@@ -20,7 +20,13 @@ pub const GridEdges = struct {
     edges: std.ArrayList(Edge) = .empty,
 
     /// The items that give a grid container its first and its last baseline.
-    pub const Edge = struct { first: Item = .{}, last: Item = .{} };
+    pub const Edge = struct {
+        first: Item = .{},
+        last: Item = .{},
+        /// How far its tracks reach past its content box, on a tape with
+        /// `LayoutScratch.scrolls`.
+        tracks: geometry.Edges = .{},
+    };
 
     /// The place of an item among the children in flow of its container, and
     /// whether the item's first baseline is the one it gives, or its last.
@@ -57,10 +63,9 @@ pub const GridEdges = struct {
         if (index >= edges.edges.items.len) return;
         const first = layout.baselineItem(template, items, subgrid, true) orelse return;
         const last = layout.baselineItem(template, items, subgrid, false) orelse return;
-        edges.edges.items[index] = .{
-            .first = .{ .place = layout.placeOf(first.index, subgrid), .takes_first = first.takes_first },
-            .last = .{ .place = layout.placeOf(last.index, subgrid), .takes_first = last.takes_first },
-        };
+        const edge = &edges.edges.items[index];
+        edge.first = .{ .place = layout.placeOf(first.index, subgrid), .takes_first = first.takes_first };
+        edge.last = .{ .place = layout.placeOf(last.index, subgrid), .takes_first = last.takes_first };
     }
 };
 

@@ -24,6 +24,7 @@ const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const css_clamp = @import("layout/clamp.zig");
 const css_flows = @import("layout/flows.zig");
+const scroll_origin = @import("layout/scroll_origin.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
@@ -2256,6 +2257,10 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the writing modes, or null for a tape that never
     /// had a vertical one.
     flows: ?*css_flows.Scratch = null,
+    /// What layout keeps for the scroll containers whose content starts
+    /// elsewhere than at the left and the top, or null for a tape that never
+    /// had one.
+    scrolls: ?*scroll_origin.Scratch = null,
     /// What has `Window.layoutStandingIn` lay the tape out.
     apart: Apart = .none,
     /// What layout and paint keep for the containers of columns, or null for a
@@ -2419,8 +2424,8 @@ pub const LayoutScratch = struct {
         has_shape_image: bool = false,
         /// Whether `mode` or that of an element of the tape is vertical.
         has_modes: bool = false,
-        /// Whether the last layout moved the offsets of scroll containers to
-        /// where their vertical modes start, as `scroll_origin` says.
+        /// Whether a scroll container of the tape may start elsewhere than at
+        /// the left and the top, as `scroll_origin` says.
         has_origins: bool = false,
         /// Whether a clip of the tape ever kept room for a bar beside its
         /// content.
@@ -2517,6 +2522,10 @@ pub const LayoutScratch = struct {
         if (scratch.gaps) |gaps| {
             gaps.deinit(gpa);
             gpa.destroy(gaps);
+        }
+        if (scratch.scrolls) |scrolls| {
+            scrolls.deinit(gpa);
+            gpa.destroy(scrolls);
         }
         scratch.* = undefined;
     }

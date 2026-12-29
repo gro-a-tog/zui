@@ -1705,6 +1705,7 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
         if (rare_layouts[0].flex.grow > 0 or rare_layouts[0].flex.shrink > 0) dirty.takes_height = true;
         markFractions(dirty, tape, &rare_layouts[0]);
     }
+    if (tape.clips.items.len != 0 or tape.layout_scratch.?.scrolls != null) scroll_origin.mark(tape);
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
@@ -1746,6 +1747,8 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         field.turnSizes(core, index, false);
         try flows.enter(tape, core.gpa, frame, index == root, core.scene.viewport);
     }
+    const has_origins = apart.has_origins or (has_modes and tape.clips.items.len != 0);
+    if (has_origins) try scroll_origin.gather(tape);
     const settled_size = settled: {
         errdefer if (has_modes) flows.restore(tape);
         // The views around this one ask only for its settled size, so that a
@@ -1766,12 +1769,12 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
             .w = if (std.math.isFinite(space.w)) space.w else settled_size.w,
             .h = if (std.math.isFinite(space.h)) space.h else settled_size.h,
         }, scale);
-        core.shiftScrolls(tape);
-    } else if (apart.has_origins) {
-        @branchHint(.unlikely);
-        scroll_origin.forget(tape);
-        core.shiftScrolls(tape);
+    } else if (has_origins) {
+        scroll_origin.measure(tape, scale);
+        scroll_origin.settle(tape, scale);
+        try flows.renewStickies(tape);
     }
+    if (has_origins) core.shiftScrolls(tape);
     const size = if (index == root) frame.sizeOf(settled_size) else settled_size;
     views.items(.dirty)[index].layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
@@ -1799,7 +1802,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
 /// Tells the motion of each scroll container of `tape` how far the last layout
 /// moved its offset, as `scroll_origin` says.
 fn shiftScrolls(core: *Self, tape: *const Tape) void {
-    for (tape.layout_scratch.?.flows.?.scrolls.origins.items) |origin| {
+    for (tape.layout_scratch.?.scrolls.?.origins.items) |origin| {
         if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
     }
 }

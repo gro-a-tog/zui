@@ -2210,6 +2210,14 @@ pub fn scrollOffset(ui: *Ui, node: Node) geometry.Point {
     return located.tape.clips.items[located.clip].offset;
 }
 
+/// The offset at which scroll container `node` shows the start of what it
+/// holds, by the last layout: zero where that is at the left and the top.
+pub fn scrollStart(ui: *const Ui, node: Node) geometry.Point {
+    if (ui.err != null) return .{};
+    const located = ui.locateClip(node) orelse return .{};
+    return scrolling.startOf(located.tape, located.tape.clips.items[located.clip].key);
+}
+
 /// Moves scroll container `node` so that the point `offset` of its content
 /// shows at its top-left corner, as far as the content reaches. A sheet's
 /// `scroll-behavior: smooth` makes it glide, as `scrollToWith` says.

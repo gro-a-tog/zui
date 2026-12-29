@@ -553,7 +553,7 @@ pub fn Renderer(comptime Backend: type) type {
                             if (clip.scroll == .none) continue;
                             // CSSOM View counts from where the content starts, and
                             // zui from its top left corner.
-                            const start: zui.geometry.Point = if (core.views.items(.tape)[0].layout_scratch.?.flows) |flows| flows.scrolls.startOf(clip.key) else .{};
+                            const start: zui.geometry.Point = zui.scroll.startOf(&core.views.items(.tape)[0], clip.key);
                             var offset = clip.offset;
                             if (item.x) |x| offset.x = if (item.is_relative) offset.x + x else start.x + x;
                             if (item.y) |y| offset.y = if (item.is_relative) offset.y + y else start.y + y;

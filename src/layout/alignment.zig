@@ -140,6 +140,16 @@ pub fn ofBlocks(alignment: style.AlignContent) Shares {
     };
 }
 
+/// `ofBlocks` for a scroll container, which scrolls to content that starts
+/// above it, so that only `safe` keeps the start at the top (css-align-3 §5.3).
+pub fn ofScrolledBlocks(alignment: style.AlignContent) Shares {
+    return switch (alignment) {
+        .center_auto => .unsafe(0.5),
+        .end_auto, .flow_end_auto => .unsafe(1),
+        else => ofBlocks(alignment),
+    };
+}
+
 /// CSS's `align-self` as a grid reads it.
 pub fn inGrid(alignment: style.AlignSelf) grid.SelfAlignment {
     return switch (alignment) {

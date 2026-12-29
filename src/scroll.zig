@@ -17,6 +17,7 @@ const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
 const Point = geometry.Point;
 
+pub const startOf = @import("layout/scroll_origin.zig").startOf;
 pub const Curve = @import("scroll/Curve.zig");
 pub const snap = @import("scroll/snap.zig");
 pub const Velocity = @import("scroll/Velocity.zig");
@@ -246,9 +247,10 @@ const Box = struct {
         x: snap.Align,
         y: snap.Align,
 
-        /// `alignment` in a container of `mode`.
-        fn of(alignment: SnapAlign, mode: style.WritingMode) Alignment {
-            const is_reversed = flows.isReversed(mode, false, .horizontal_tb);
+        /// `alignment` in a container of `mode` that reads right to left where
+        /// `is_rtl`.
+        fn of(alignment: SnapAlign, mode: style.WritingMode, is_rtl: bool) Alignment {
+            const is_reversed = flows.isReversed(mode, is_rtl, .horizontal_tb);
             const x, const y = if (mode.isVertical()) .{ alignment.block, alignment.in_line } else .{ alignment.in_line, alignment.block };
             return .{ .x = if (is_reversed[0]) x.reversed() else x, .y = if (is_reversed[1]) y.reversed() else y };
         }
@@ -794,6 +796,7 @@ fn gather(core: *Core, container: Container) Allocator.Error!void {
     const views = core.views.slice();
     const own = &views.items(.tape)[container.view];
     const mode = own.modeOf(own.clips.items[container.clip].node);
+    const is_rtl = own.isRightToLeft(own.clips.items[container.clip].node);
     for (store.styled.keys(), store.styled.values()) |key, styled| {
         const alignment = styled.properties.scroll_snap_align;
         if (alignment.in_line == .none and alignment.block == .none) continue;
@@ -806,7 +809,7 @@ fn gather(core: *Core, container: Container) Allocator.Error!void {
         rect.y -= properties.scroll_margin_top;
         rect.w += properties.scroll_margin_left + properties.scroll_margin_right;
         rect.h += properties.scroll_margin_top + properties.scroll_margin_bottom;
-        try store.areas.append(core.gpa, .{ .key = key, .rect = rect, .alignment = .of(alignment, mode), .stop = properties.scroll_snap_stop });
+        try store.areas.append(core.gpa, .{ .key = key, .rect = rect, .alignment = .of(alignment, mode, is_rtl), .stop = properties.scroll_snap_stop });
     }
 }
 
