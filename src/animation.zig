@@ -4336,7 +4336,7 @@ pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) Recolored {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
                 is_lost = is_lost or run.end_record == 0 or run.end_record & Tape.Text.held_flag != 0;
-                changed = looks.recolor(records, run.first_record, run.end_record, run.color, looks.alphaOf(tape, n)) or changed;
+                changed = looks.recolorText(tape, records, n, run.color, looks.alphaOf(tape, n)) or changed;
                 if (casts) changed = text_shadow.recolor(tape, records, @intCast(n), run.color, looks.alphaOf(tape, n)) or changed;
             },
             .icon => {

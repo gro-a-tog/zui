@@ -16,6 +16,7 @@ const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
+const typographic = @import("text/typographic.zig");
 const Core = @import("Window.zig");
 
 /// What the pointer and the keyboard are doing to one element.
@@ -312,7 +313,7 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
                 const color = lookColor(core, tape, n, run.color_source, node, state) orelse run.color;
-                changed = recolor(segment.records.items, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                changed = recolorText(tape, segment.records.items, n, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -468,7 +469,7 @@ fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
                 const run = tape.texts.items[payload];
                 if (run.color_source != 0) continue;
                 const color = lookColor(core, tape, n, 0, 0, stateOf(core, nodes.items(.key)[0])) orelse around orelse run.color;
-                changed = recolor(segment.records.items, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                changed = recolorText(tape, segment.records.items, n, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -490,7 +491,8 @@ fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
 /// with a look as `apply` rewrites it, as paint fades them. Returns false,
 /// and changes nothing, where paint left no note of where the records are:
 /// a tape with planes, a mounted view, an element with a decor of its own,
-/// or one that draws and has no look whose target holds its record.
+/// one that draws and has no look whose target holds its record, or a first
+/// line or first letter with a box.
 pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[index];
@@ -501,6 +503,9 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const end = nodes.items(.end)[node];
+    if (tape.paragraphScratch()) |paragraphs| for (paragraphs.firsts.items) |firsts| {
+        if (firsts.node >= node and firsts.node < end and firsts.hasBox()) return false;
+    };
     for (node + 1..end) |at| switch (kinds[at]) {
         .slot => return false,
         .text, .icon => {},
@@ -531,7 +536,7 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
             .text => {
                 const run = tape.texts.items[payload];
                 const color = lookColor(core, tape, n, run.color_source, none, .{}) orelse run.color;
-                changed = recolor(records, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                changed = recolorText(tape, records, n, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -618,6 +623,16 @@ pub fn recolor(records: []scene.Record, first: u32, end: u32, color: Color, alph
         changed = true;
     }
     return changed;
+}
+
+/// `recolor` for the glyphs of text `n` of `tape`, of which a styled first
+/// line or first letter keeps a color of its own.
+pub inline fn recolorText(tape: *const Tape, records: []scene.Record, n: usize, color: Color, alpha: f32) bool {
+    if (tape.paragraphScratch()) |paragraphs| {
+        if (paragraphs.firsts.items.len != 0) return typographic.recolorRun(tape, records, @intCast(n), color, alpha);
+    }
+    const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
+    return recolor(records, run.first_record, run.end_record, color, alpha);
 }
 
 const testing = std.testing;

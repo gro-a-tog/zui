@@ -231,6 +231,56 @@ test "a box that moves back over a transition stays over the next one until it i
     }
 }
 
+test "a first line and a first letter keep the colors of their own while the pointer comes and goes over text whose color a transition follows (css-pseudo-4 §2)" {
+    const gpa = testing.allocator;
+    for ([_][]const u8{
+        ".inner::first-letter { color: teal }",
+        ".inner::first-letter { color: teal; float: left }",
+        ".inner::first-letter { opacity: 0.5 }",
+        ".inner::first-letter { color: teal; background-color: yellow }",
+        ".inner::first-line { color: teal }",
+        ".inner::first-line { color: teal } .inner::first-letter { color: blue; opacity: 0.5 }",
+        ".inner::first-line { background-color: yellow }",
+        ".inner { text-emphasis: dot } .inner::first-letter { color: teal }",
+        ".inner { white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .inner::first-line { color: teal }",
+    }) |firsts| for ([_][]const u8{ "color: red", "opacity: 0.5", "text-align: right", "color: red; opacity: 0.5" }) |moved| {
+        errdefer std.debug.print("{s} over {s}\n", .{ moved, firsts });
+        const sheet = try gpa.print(".box, .inner {{ width: 60px; height: 100px }} .inner {{ transition: all 1s linear }} .box:hover + .inner {{ {s} }} .inner:hover > .box {{ color: red }} {s}", .{ moved, firsts });
+        defer gpa.free(sheet);
+        var window: TestWindow = try .init(gpa, testing.io, Prose, .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        var renewed: TestWindow = try .init(gpa, testing.io, Prose, .{}, .{ .sheet = sheet });
+        defer renewed.deinit();
+        try renewed.frame();
+        var now: i96 = 0;
+        for ([_]?geometry.Point{ .{ .x = 30, .y = 50 }, .{ .x = 30, .y = 150 }, null }, 0..) |point, i| {
+            errdefer std.debug.print("after move {d}\n", .{i});
+            try window.dispatch(if (point) |at| .{ .pointer_move = at } else .pointer_leave);
+            try window.frame();
+            for (0..3) |_| {
+                now += 500;
+                try stepTo(&window, now);
+            }
+            if (i != 0) try change_examples.expectSameRecords(&renewed, &window);
+        }
+    };
+}
+
+/// A box of the class `box` before a paragraph of the class `inner`.
+const Prose = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Prose, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .classes = classesOf(&.{"box"}) }));
+        const inner = ui.openParagraph(.{ .classes = classesOf(&.{"inner"}) }, .{});
+        defer ui.closeParagraph(inner);
+        ui.write("some words", .{});
+    }
+};
+
 /// A box of the class `box` before one of the class `inner` around a text.
 const Beside = struct {
     pub const Props = struct {};
@@ -649,5 +699,45 @@ test "each transformed element knows the one around it while a rule for the poin
         // Each asks which planes are around the text.
         for ([_]bool{ true, false }) |is_pressed| try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 25, .y = 50 }, .button = .left, .pressed = is_pressed } });
         try window.frame();
+    }
+}
+
+/// A box, and a box after it that a margin pulls back over it, in a view of its
+/// own where `has_view` says so.
+const Pulled = struct {
+    pub const Props = struct { is_held: bool, has_view: bool };
+
+    pub fn render(_: *Pulled, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"});
+        ui.close(ui.open(.{ .id = .named("box"), .classes = classes }));
+        if (props.has_view) _ = ui.mount(Next, .{}, .{}) else ui.close(ui.open(.{ .classes = classesOf(&.{"next"}) }));
+    }
+
+    const Next = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Next, ui: *Ui, _: Next.Props) !void {
+            ui.close(ui.open(.{ .classes = classesOf(&.{"next"}) }));
+        }
+    };
+};
+
+test "a view that a rule for the pointer puts over or under what is beside it is drawn again (CSS 2.2 Appendix E)" {
+    const plain = ".box { width: 120px; height: 40px; background-color: teal } .next { width: 100px; height: 60px; margin-top: -40px; background-color: red } ";
+    for ([_][]const u8{ "position: relative", "isolation: isolate", "opacity: 0.99" }) |hovered| {
+        errdefer std.debug.print("{s}\n", .{hovered});
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, "{s}.box, .next {{ display: block }} .box:hover {{ {s} }}", .{ plain, hovered });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Pulled, .{ .is_held = false, .has_view = true }, .{ .has_damage = true, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for ([_]bool{ true, false }) |is_over| {
+            window.core.scene.damage.clear();
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = 110, .y = 20 } } else .pointer_leave);
+            try window.frame();
+            try testing.expect(window.core.scene.damage.holds(.{ .x = 0, .y = 0, .w = 100, .h = 40 }));
+        }
     }
 }

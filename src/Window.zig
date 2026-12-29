@@ -1035,8 +1035,8 @@ noinline fn damageChanged(core: *Self) void {
     }
 }
 
-/// Sets aside the records and clips that segment `index` was drawn with,
-/// before a paint writes new ones, for `compose` to compare them. A segment
+/// Sets aside the records, clips and children that segment `index` was drawn
+/// with, before a paint writes new ones, for `compose` to compare them. A segment
 /// painted again before a compose, or after a paint that failed, keeps what
 /// it set aside the first time, which is what was drawn.
 fn keepDrawn(core: *Self, index: u32) void {
@@ -1045,6 +1045,7 @@ fn keepDrawn(core: *Self, index: u32) void {
     if (drawn.state == .painted) return;
     std.mem.swap(@TypeOf(segment.records), &segment.records, &drawn.records);
     std.mem.swap(@TypeOf(segment.clips), &segment.clips, &drawn.clips);
+    if (segment.children.items.len + drawn.children.items.len != 0) std.mem.swap(@TypeOf(segment.children), &segment.children, &drawn.children);
     drawn.state = .painted;
 }
 
@@ -1058,6 +1059,7 @@ fn notePainted(core: *Self, system: anytype, tape: *const Tape, index: u32) Allo
     if (tape.texts.items.len != 0 and system.overhang != 0) holdInk(&core.scene, index, system.overhang);
     try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
     try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
+    try drawn.children.ensureTotalCapacityPrecise(core.gpa, segment.children.capacity);
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
 }
 
@@ -2262,8 +2264,9 @@ fn destroyView(core: *Self, index: u32) void {
         core.scene.damageRect(drawn.covered);
         drawn.records.clearRetainingCapacity();
         drawn.clips.clearRetainingCapacity();
+        drawn.children.clearRetainingCapacity();
         drawn.origins.clearRetainingCapacity();
-        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips, .origins = drawn.origins };
+        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips, .children = drawn.children, .origins = drawn.origins };
     }
     core.free_views.appendAssumeCapacity(index);
 }
@@ -4738,6 +4741,52 @@ test "a transformed box that goes damages where it stuck" {
     window.invalidate();
     try window.frame();
     try testing.expect(window.core.scene.damage.holds(.{ .x = 50, .y = 10, .w = 20, .h = 20 }));
+}
+
+/// Views at one place, each over those before it, in an order that the frames
+/// give.
+const Piled = struct {
+    pub const Props = struct { order: *const []const u8 };
+
+    pub fn render(_: *Piled, ui: *Ui, props: Props) !void {
+        const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(around);
+        for (props.order.*) |at| _ = ui.mount(PiledSheet, .{ .shade = at }, .{ .id = .index(at), .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } });
+    }
+};
+
+/// A view around one that shows `shade`.
+const PiledSheet = struct {
+    pub const Props = struct { shade: u8 };
+
+    pub fn render(_: *PiledSheet, ui: *Ui, props: Props) !void {
+        const around = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } });
+        defer ui.close(around);
+        _ = ui.mount(PiledShade, props, .{});
+    }
+};
+
+const PiledShade = struct {
+    pub const Props = PiledSheet.Props;
+
+    pub fn render(_: *PiledShade, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(props.shade) }));
+    }
+};
+
+test "views that change places damage what they show, and those that keep their order show nothing new" {
+    var order: []const u8 = &.{ 1, 2, 3 };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Piled, .{ .order = &order }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    for ([_]struct { []const u8, bool }{ .{ &.{ 1, 2, 3 }, false }, .{ &.{ 1, 3, 2 }, true }, .{ &.{ 2, 1, 3 }, true }, .{ &.{ 2, 1, 3 }, false } }) |step| {
+        order, const is_changed = step;
+        errdefer std.debug.print("{any}\n", .{order});
+        window.core.scene.damage.clear();
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(is_changed, window.core.scene.damage.holds(.{ .x = 0, .y = 0, .w = 20, .h = 20 }));
+    }
 }
 
 test "a view that goes damages what it showed" {
