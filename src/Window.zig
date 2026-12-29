@@ -667,7 +667,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // looks.
     const has_damage = core.scene.has_damage;
     const patched = if (has_damage) core.pending.records_patched else 0;
-    if (has_damage) core.damageLooks(patched);
+    if (patched != 0) core.damageLooks(patched);
     if (!core.hasWork() and !core.scene.extras.composesLooks()) {
         // Looks alone changed some records. Every placement stands, no
         // selection shows some of them in other colors, and no copy holds them.
@@ -710,7 +710,8 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     focus.afterPaint(core);
     // And so may the frame, which moved elements under the pointer.
     if (has_damage) {
-        core.damageLooks(core.pending.records_patched - patched);
+        const refreshed = core.pending.records_patched - patched;
+        if (refreshed != 0) core.damageLooks(refreshed);
         try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], true);
     } else {
         try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], false);
@@ -842,7 +843,7 @@ fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).E
 /// what this changed. A second caller of `update` would keep LLVM from
 /// inlining it into the frame, so this calls the parts that have several.
 noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    if (core.scene.has_damage) core.damageLooks(core.pending.records_patched);
+    if (core.scene.has_damage and core.pending.records_patched != 0) core.damageLooks(core.pending.records_patched);
     core.is_stale = true;
     if (core.views.items(.dirty)[root].render) try core.render();
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
@@ -963,23 +964,22 @@ const Relit = struct {
     }
 };
 
-/// Adds to the damage the records that looks rewrote, `patched` of them,
-/// which are of the elements in `relit` and of the texts that a look colors
-/// inside them. When those elements' segments moved on `patched` generations
-/// past their paints and no view inside takes a color, only those records
-/// changed, and otherwise the segments are damaged whole.
+/// Adds to the damage the records that looks rewrote, `patched` of them, which
+/// is at least one. They are of the elements in `relit` and of the texts that a
+/// look colors inside them. When those elements' segments moved on `patched`
+/// generations past their paints and no view inside takes a color, only those
+/// records changed, and otherwise the segments are damaged whole.
 fn damageLooks(core: *Self, patched: u32) void {
-    if (patched == 0) return;
-    if (core.relit.has_tints) core.damageTints();
     defer core.relit.refs_len = 0;
+    if (core.relit.has_tints) core.damageTints();
+    const refs = core.relit.refs() orelse return core.damageChanged();
     const segments = core.scene.segments.items;
     const drawn = core.scene.drawn.items;
     const views = core.views.slice();
-    const refs = core.relit.refs();
     var touched: [Relit.capacity]u32 = undefined;
     var touched_len: usize = 0;
     var changes: u32 = 0;
-    for (refs orelse &.{}) |ref| {
+    for (refs) |ref| {
         const at = Pointer.locate(core, ref) orelse continue;
         const index = views.items(.segment)[at.view];
         if (std.mem.findScalar(u32, touched[0..touched_len], index) != null) continue;
@@ -987,18 +987,8 @@ fn damageLooks(core: *Self, patched: u32) void {
         touched_len += 1;
         changes +%= segments[index].generation -% drawn[index].generation -% drawn[index].paints;
     }
-    if (refs == null or changes != patched) {
-        // A paint sets aside records that the looks have already rewritten,
-        // so `compose` would find no difference in them. It damages a lift
-        // painted since the last one whole, by its generation.
-        for (segments, drawn) |segment, *was| {
-            if (segment.generation == was.generation or was.paints != 0 or was.state == .painted) continue;
-            core.scene.damageRect(was.covered);
-            was.generation = segment.generation;
-        }
-        return;
-    }
-    for (refs.?) |ref| {
+    if (changes != patched) return core.damageChanged();
+    for (refs) |ref| {
         const at = Pointer.locate(core, ref) orelse continue;
         const target = views.items(.tape)[at.view].targets.items[at.target];
         const index = views.items(.segment)[at.view];
@@ -1019,6 +1009,19 @@ fn damageLooks(core: *Self, patched: u32) void {
     // `compose` still compares it, and so does one that a plane draws.
     for (touched[0..touched_len]) |index| {
         if (drawn[index].state == .held) core.scene.damageMounted(index) else drawn[index].generation = segments[index].generation -% drawn[index].paints;
+    }
+}
+
+/// Damages whole each segment whose records looks changed since it was drawn.
+/// Out of line, as `damageLooks` knows the records of most looks.
+noinline fn damageChanged(core: *Self) void {
+    // A paint sets aside records that the looks have already rewritten, so
+    // `compose` would find no difference in them. It damages a lift painted
+    // since the last one whole, by its generation.
+    for (core.scene.segments.items, core.scene.drawn.items) |segment, *was| {
+        if (segment.generation == was.generation or was.paints != 0 or was.state == .painted) continue;
+        core.scene.damageRect(was.covered);
+        was.generation = segment.generation;
     }
 }
 
