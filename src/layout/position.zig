@@ -83,6 +83,9 @@ pub const Scratch = struct {
     /// Written by layout: whether an outside marker stands out of flow, in an
     /// item that is no paragraph.
     has_marker: bool = false,
+    /// Written by layout: whether no element of the tape contains a `fixed` one,
+    /// which then leaves every clip around it.
+    has_uncontained: bool = false,
     /// Written by layout: the sticky elements, in declaration order.
     stickies: std.ArrayList(Sticky) = .empty,
     /// Scratch of layout: a part of the tape laid out on its own, the
@@ -107,6 +110,8 @@ pub const Scratch = struct {
     /// Written by paint: whether that or a clip path keeps the pointer from
     /// some of an element.
     cuts_pointer: bool = false,
+    /// Written by `plan`: whether a step of it is a `group_open`.
+    has_apart: bool = false,
     /// Scratch of paint: the stacked elements in declaration order, their
     /// indices sorted by stacking context and level, and a stack that the
     /// walks push to and pop from.
@@ -721,7 +726,10 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
     }
     // The window's viewport is the initial containing block of a nested
     // view's `fixed` element, which the root places against the window.
-    if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    if (position == .fixed) {
+        scratch.has_uncontained = true;
+        if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    }
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
@@ -882,7 +890,7 @@ fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Sl
 
 /// `containingBlock` of an `absolute` or `fixed` element in a tape with
 /// columns.
-noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
+noinline fn blockPastSpans(scratch: *Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
     const nodes = tape.nodes.slice();
     if (containerPastSpans(scratch, tape, n, position)) |at| {
         if (blockOverLines(tape, at, space.scale)) |block| return block;
@@ -891,7 +899,10 @@ noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, p
         if (tape.grids.items.len == 0) return padding_box;
         return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, inside(rect, nodes.items(.layout)[at].padding), space.scale);
     }
-    if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    if (position == .fixed) {
+        scratch.has_uncontained = true;
+        if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    }
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
@@ -1193,6 +1204,7 @@ pub fn run(
     scratch.around = none;
     scratch.outs.clearRetainingCapacity();
     scratch.has_marker = false;
+    scratch.has_uncontained = false;
     scratch.shifts.clearRetainingCapacity();
     try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
     indexRecords(scratch, tape);
@@ -3094,6 +3106,9 @@ pub const Stacked = struct {
     /// The `sticky` of an element with no sticky offset that may paint inside
     /// a float that a `line-clamp` cuts.
     const maybe_cut = none - 1;
+    /// The `proxy` of a stacking context of the tape's own that an element out of
+    /// flow inside it may leave a clip around, which `Planner.member` looks for.
+    const maybe_apart = none - 1;
 
     node: u32,
     /// Its level: its `z-index`, or 0 for `auto`.
@@ -3109,7 +3124,7 @@ pub const Stacked = struct {
     /// Its index in `Scratch.stickies`, `none`, or `maybe_cut`.
     sticky: u32 = none,
     /// For what a mounted view hands, its index in `Scratch.proxies`, and
-    /// `none` for an element of the tape's own.
+    /// `none` or `maybe_apart` for an element of the tape's own.
     proxy: u32 = none,
     /// Whether the view hands it to the view around it, which paints it in
     /// its own stacking context, and the view's own passes over it.
@@ -3330,6 +3345,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     scratch.stacked.clearRetainingCapacity();
     scratch.has_cuts = false;
     scratch.cuts_pointer = false;
+    scratch.has_apart = false;
     const records = scratch.records.items;
     const decors = tape.decors.items;
     const proxies = scratch.proxies.items;
@@ -3343,6 +3359,9 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     var decor_node = nodeAt(decors, 0);
     var proxy_node = nodeAt(proxies, 0);
     var transform_node = nodeAt(transforms, 0);
+    // An element with no position that is a stacking context, which contains no
+    // element out of flow and may hold some.
+    var has_static_context = false;
     while (true) {
         const n = @min(@min(record_node, decor_node), transform_node);
         if (proxy_node < n) {
@@ -3383,7 +3402,10 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // so do a filter, a clip path, a mask and a blend mode.
         const is_leveled = z_index != null and (position != .static or isItem(tape, n));
         const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded or is_transformed;
-        if (position == .static and !is_context) continue;
+        if (position == .static) {
+            if (!is_context) continue;
+            has_static_context = true;
+        }
         scratch.member.items[n] = @intCast(scratch.stacked.items.len);
         scratch.stacked.appendAssumeCapacity(.{
             .node = n,
@@ -3446,7 +3468,10 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .splits_clips = is_layered and tape.clips.items.len != 0 and tape.layout_scratch.?.may_overlap and hasOverlap(tape), .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
+    const has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0;
+    if (has_clips and (has_static_context or scratch.has_uncontained or scratch.has_containers)) markMaybeApart(scratch);
+
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = has_clips, .has_order = has_order, .has_clamp = has_clamp, .layers = if (is_layered) .of(tape) else undefined, .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -3508,6 +3533,16 @@ noinline fn markFollowers(scratch: *Scratch) void {
 noinline fn markMaybeCut(scratch: *Scratch) void {
     for (scratch.stacked.items) |*stacked| {
         if (stacked.sticky == none) stacked.sticky = Stacked.maybe_cut;
+    }
+}
+
+/// Marks each stacking context of the tape's own that an element out of flow
+/// inside it may leave a clip around. One that the view hands on copies every
+/// clip around it, and one with a run of its own moves all that it holds.
+noinline fn markMaybeApart(scratch: *Scratch) void {
+    if (scratch.outs.items.len == 0) return;
+    for (scratch.stacked.items) |*stacked| {
+        if (stacked.is_context and stacked.sticky == none and stacked.proxy == none and !stacked.is_lifted) stacked.proxy = Stacked.maybe_apart;
     }
 }
 
@@ -3671,13 +3706,8 @@ const Planner = struct {
     has_order: bool,
     /// Whether a block of the tape has a `line-clamp`.
     has_clamp: bool,
-    /// Whether a table of the tape has columns that come after its cells.
-    has_late_columns: bool,
-    /// Whether a paragraph of the tape has a block-level box among its runs.
-    has_line_blocks: bool,
-    /// Whether a block that clips paints its background and its content apart,
-    /// as a negative margin may pull the next block between the two.
-    splits_clips: bool,
+    /// What the walk in layers looks for, `undefined` unless `is_layered`.
+    layers: Layers,
     /// Whether the elements in flow paint in layers or in the order their
     /// `order` gives, or an outline goes over them.
     is_rare: bool,
@@ -3686,6 +3716,25 @@ const Planner = struct {
     /// Where the stacked elements of the root's stacking context start in
     /// `Scratch.order`, or `none` when there are none.
     root_members: u32,
+
+    const Layers = struct {
+        /// Whether a table of the tape has columns that come after its cells.
+        has_late_columns: bool,
+        /// Whether a paragraph of the tape has a block-level box among its runs.
+        has_line_blocks: bool,
+        /// Whether a block that clips paints its background and its content
+        /// apart, as a negative margin may pull the next block between the two.
+        splits_clips: bool,
+
+        /// Those of `tape`. Out of line, as most tapes paint in tree order.
+        noinline fn of(tape: *const Tape) Layers {
+            return .{
+                .has_late_columns = hasLateColumns(tape),
+                .has_line_blocks = hasLineBlocks(tape),
+                .splits_clips = tape.clips.items.len != 0 and tape.layout_scratch.?.may_overlap and hasOverlap(tape),
+            };
+        }
+    };
 
     fn step(planner: *Planner, kind: Step.Kind, index: u32) Allocator.Error!void {
         try planner.scratch.steps.append(planner.scratch.gpa, .{ .kind = kind, .index = index });
@@ -3743,10 +3792,10 @@ const Planner = struct {
     fn member(planner: *Planner, comptime has_cuts: bool, index: u32, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
-        if (stacked.proxy != none) return planner.proxy(has_cuts, stacked, around, alpha);
-        if (!has_cuts and planner.has_clips and stacked.is_context and stacked.sticky == none and around != none) {
-            if (planner.baseOf(stacked.node, around)) |base| return planner.apart(stacked.node, around, base, alpha);
-        }
+        if (stacked.proxy != none) return if (stacked.proxy == Stacked.maybe_apart)
+            planner.memberApart(has_cuts, index, around, alpha)
+        else
+            planner.proxy(has_cuts, stacked, around, alpha);
         // A tape with no clip has none to copy, and the walk finds the
         // containing block of each element out of flow.
         var opened: u32 = if (has_cuts or planner.has_clips) try planner.copyClips(has_cuts, stacked.node, around, false) else 0;
@@ -3767,6 +3816,14 @@ const Planner = struct {
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
     }
 
+    /// `member` for a stacking context that is `maybe_apart`.
+    noinline fn memberApart(planner: *Planner, comptime has_cuts: bool, index: u32, around: u32, alpha: f32) Allocator.Error!void {
+        const stacked = &planner.scratch.stacked.items[index];
+        if (!has_cuts) if (planner.baseOf(stacked.node, around)) |base| return planner.apart(stacked.node, around, base, alpha);
+        stacked.proxy = none;
+        return planner.member(has_cuts, index, around, alpha);
+    }
+
     /// The nearest element around stacking context `n`, or `around`, whose clip
     /// applies to all that `n` paints, where an element out of flow inside `n`
     /// leaves a clip nearer than that, or null where none does.
@@ -3777,9 +3834,10 @@ const Planner = struct {
         var base = n;
         for (scratch.stacked.items[scratch.member.items[n] + 1 ..]) |*held| {
             if (held.node >= end) break;
+            const is_own = held.proxy == none or held.proxy == Stacked.maybe_apart;
             const container = switch (held.position) {
-                .absolute => if (held.proxy != none) continue else containerAround(scratch, planner.tape, held.node, .absolute),
-                .fixed => if (held.proxy != none) null else containerAround(scratch, planner.tape, held.node, .fixed),
+                .absolute => if (is_own) containerAround(scratch, planner.tape, held.node, .absolute) else continue,
+                .fixed => if (is_own) containerAround(scratch, planner.tape, held.node, .fixed) else null,
                 .static, .relative, .sticky, .anchored => continue,
             };
             base = @min(base, @max(container orelse around, around));
@@ -3798,6 +3856,7 @@ const Planner = struct {
         const scratch = planner.scratch;
         const alpha = outer * opacityOf(planner.tape, n);
         var held: u32 = if (base != around) try planner.copyClips(false, base, around, true) else 0;
+        scratch.has_apart = true;
         try scratch.steps.append(scratch.gpa, .{ .kind = .group_open, .index = n, .alpha = alpha });
         const stacked = scratch.stacked.items;
         const order = scratch.order.items;
@@ -4103,7 +4162,7 @@ const Planner = struct {
             scratch.floats.shrinkRetainingCapacity(mark);
             return planner.inlineContent(n, alpha);
         }
-        const is_inline_box = planner.has_line_blocks and isInlineBox(tape, n);
+        const is_inline_box = planner.layers.has_line_blocks and isInlineBox(tape, n);
         if (is_inline_box) {
             try planner.paragraphBackgrounds(n, alpha);
         } else {
@@ -4178,7 +4237,7 @@ const Planner = struct {
         const kinds = nodes.items(.kind);
         var c = n + 1;
         while (c < ends[n]) : (c = ends[c]) {
-            if (planner.has_late_columns and try planner.lateColumns(c, alpha)) continue;
+            if (planner.layers.has_late_columns and try planner.lateColumns(c, alpha)) continue;
             if (planner.isSkipped(c)) continue;
             if (isFloating(tape, c)) {
                 try scratch.floats.append(scratch.gpa, c);
@@ -4196,7 +4255,7 @@ const Planner = struct {
     /// between its background and its content.
     fn blockBackground(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
         if (planner.scratch.clip_of.items[c] != none) {
-            return if (planner.splits_clips) planner.clippedBackground(c, alpha) else planner.whole(c, alpha);
+            return if (planner.layers.splits_clips) planner.clippedBackground(c, alpha) else planner.whole(c, alpha);
         }
         try planner.own(c, alpha);
         try planner.backgroundsIn(c, alpha);
@@ -4295,7 +4354,7 @@ const Planner = struct {
     fn blockContent(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
         const clip = planner.scratch.clip_of.items[c];
         if (clip == none) return planner.contentIn(c, alpha);
-        if (!planner.splits_clips) return;
+        if (!planner.layers.splits_clips) return;
         try planner.step(.copy, clip);
         try planner.contentIn(c, alpha);
         try planner.step(.close, 0);

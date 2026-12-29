@@ -2281,6 +2281,14 @@ pub const LayoutScratch = struct {
     /// Written by layout: `has_content_limit` or `has_height_share`, which a
     /// flex container asks in one test.
     has_late_limit: bool = false,
+    /// Written by layout: whether an element measured in this layout has a
+    /// minimum or a maximum height that is a share of its containing block's,
+    /// which a block container holds its children to only on a tape that has one.
+    has_height_share: bool = false,
+    /// Written by layout: whether `block.entries` holds an entry for each
+    /// element of the tape being laid out, which it does once the tape has a
+    /// block container.
+    has_block_entries: bool = false,
     /// Written by layout: whether an element of the tape aligns itself by a
     /// baseline, for which a column looks only on a tape that has one.
     has_baseline_item: bool = false,
@@ -2294,10 +2302,6 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether a slot held its content as its least width
     /// while a row prepared its items.
     has_held_slot: bool = false,
-    /// Written by layout: whether an element measured in this layout has a
-    /// minimum or a maximum height that is a share of its containing block's,
-    /// which a block container holds its children to only on a tape that has one.
-    has_height_share: bool = false,
     /// Whether a rare layout record is of a picture whose `Lengths` sets
     /// `is_width_natural` or `is_height_share`, for which `runHeld` of
     /// layout.zig looks only on a tape that has one.
@@ -2325,10 +2329,6 @@ pub const LayoutScratch = struct {
     /// Written by layout: what each column that wraps and each of its items
     /// has across before its edges move to device pixels, by its element.
     wrapped: std.ArrayList(Wrapped) = .empty,
-    /// Written by layout: whether `block.entries` holds an entry for each
-    /// element of the tape being laid out, which it does once the tape has a
-    /// block container.
-    has_block_entries: bool = false,
     /// Written by layout: each element's parent. Past the layout that wrote
     /// it, it names memory the tape may have moved.
     parents: []const u32 = &.{},
@@ -2351,9 +2351,6 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether the space it laid a root out in left the root
     /// narrower than its content.
     is_root_held: bool = false,
-    /// Written by layout: whether an element of the last layout has an
-    /// `order`, which paint follows too.
-    is_ordered: bool = false,
     /// Whether an element of the tape was ever a table or a part of one, for
     /// which layout and paint look only on a tape that has had one.
     has_tables: bool = false,
@@ -2369,6 +2366,9 @@ pub const LayoutScratch = struct {
     /// its right or below it, as `scene/scrollable_overflow.zig` finds it when
     /// a scroll container first asks. Null since the last layout.
     end_margin: ?f32 = null,
+    /// Written by layout: whether an element of the last layout has an
+    /// `order`, which paint follows too.
+    is_ordered: bool = false,
     /// Whether the last layout met a container that is no flex container, such
     /// as a block container. Only such a one has blocks to stand over one
     /// another.

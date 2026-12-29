@@ -2163,8 +2163,8 @@ fn paintFloated(
 }
 
 /// `paint` for a tape in the order of CSS 2.2 Appendix E whose clips round no
-/// edge. The walk that cuts by curves also takes the steps of a table, so
-/// that the plain one asks nothing about them.
+/// edge. The walk that cuts by curves also takes the steps of a table and of a
+/// group apart, so that the plain one asks nothing about them.
 inline fn paintOrdered(
     scene: *Scene,
     gpa: Allocator,
@@ -2176,6 +2176,21 @@ inline fn paintOrdered(
 ) @TypeOf(system.*).Error!void {
     if (position.hasTableSteps(tape)) return paintStacked(false, true, false, scene, gpa, system, frame, tape, index, segments);
     return paintStacked(false, false, false, scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape whose plan opens a group before its element, which the
+/// plain walk hands on. Out of line, as few tapes have one.
+noinline fn paintApart(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    late_outlines.release(tape.positionScratch().?, tape);
+    return paintStacked(false, true, false, scene, gpa, system, frame, tape, index, segments);
 }
 
 /// `paint` for a tape that `paintMarked` marked, in the order of CSS 2.2
@@ -2863,6 +2878,7 @@ fn paintStacked(
     if (tape.hasOutline()) try late_outlines.hold(scratch, tape);
     defer if (scratch.outlines.items.len != 0) late_outlines.release(scratch, tape);
     try position.plan(scratch, tape);
+    if (!curves and scratch.has_apart) return paintApart(scene, gpa, system, frame, tape, index, segments);
     if (curves and tape.layout_scratch.?.gaps != null) try gap_rules.addSteps(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);
     if (broken) tape.columnScratch().?.cut.copies.clearRetainingCapacity();
@@ -2945,7 +2961,7 @@ fn paintStacked(
         var step = steps[at];
         at += 1;
         const first_run = if (curves) out.clips.items.len else {};
-        while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
+        while (open_groups != 0 and groups[open_groups - 1].endsAt(curves, tape, scratch, step)) {
             open_groups -= 1;
             if (planes) if (groups[open_groups].is_held) {
                 _ = try groups[open_groups].close(scene, gpa, system, tape, held, spatial.segment);
@@ -2965,23 +2981,24 @@ fn paintStacked(
             step.alpha = if (around > 0) step.alpha / around else 0;
         }
         // The decor of an element that paints of its own, looked for once.
-        const found = if (step.kind == .own or step.kind == .group_open) tape.decorOf(step.index) orelse Tape.Decor.none else Tape.Decor.none;
-        if (found != Tape.Decor.none and open_groups < groups.len and opensGroup(tape, found) and !isWhole(groups[0..open_groups], step.index)) {
+        const is_opening = curves and step.kind == .group_open;
+        const found = if (step.kind == .own or is_opening) tape.decorOf(step.index) orelse Tape.Decor.none else Tape.Decor.none;
+        if (found != Tape.Decor.none and open_groups < groups.len and !(curves and isWhole(groups[0..open_groups], step.index)) and opensGroup(tape, found)) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
-            groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held, .is_whole = step.kind == .group_open, .alpha = steps[at - 1].alpha };
+            groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held, .is_whole = is_opening, .alpha = steps[at - 1].alpha };
             if (curves and !is_held) groups[open_groups].run = try openFilterRun(scene, gpa, tape, out, out_index, found);
             open_groups += 1;
             step.alpha = 1;
         }
-        if (curves and isolating.len != 0 and (step.kind == .own or step.kind == .group_open) and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null and !isWhole(groups[0..open_groups], step.index)) {
+        if (curves and isolating.len != 0 and (step.kind == .own or is_opening) and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null and !isWhole(groups[0..open_groups], step.index)) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             const open = try openIsolated(scene, gpa, into, into_index, nodes.items(.rect)[step.index]);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
-            groups[open_groups] = .{ .node = step.index, .open = open, .depth = @intCast(scratch.pending.items.len), .is_held = is_held, .is_whole = step.kind == .group_open, .alpha = if (open_groups != 0) groups[open_groups - 1].alpha else 1 };
+            groups[open_groups] = .{ .node = step.index, .open = open, .depth = @intCast(scratch.pending.items.len), .is_held = is_held, .is_whole = is_opening, .alpha = if (open_groups != 0) groups[open_groups - 1].alpha else 1 };
             open_groups += 1;
         }
         if (is_held) {
@@ -3115,7 +3132,7 @@ fn paintStacked(
             .plane_close => unreachable,
             .cell, .borders => if (curves) try paintTableStep(gpa, tape, out, &scratch.pending, step) else unreachable,
             .rules => if (curves) try gap_rules.paint(gpa, tape, out, step.index, step.alpha, scene.scale) else unreachable,
-            .group_open, .group_close => null,
+            .group_open, .group_close => if (curves) null else unreachable,
             .outline => try late_outlines.paint(scene, gpa, tape, out, if (curves) out_index else null, scratch.outlines.items[step.index], step.alpha),
         };
         if (drawn) |rect| {
@@ -3454,13 +3471,15 @@ const StackedGroup = struct {
     /// Whether the group's stacking context ends before `step`: a step
     /// that paints an element outside the group's element, opens a run for
     /// one, closes a run that was open before the group, starts the top
-    /// layer, or starts or ends what the view hands on.
-    fn endsAt(group: StackedGroup, tape: *const Tape, scratch: *const position.Scratch, step: position.Step) bool {
+    /// layer, or starts or ends what the view hands on. `curves` is as
+    /// `paintStacked` has it.
+    fn endsAt(group: StackedGroup, comptime curves: bool, tape: *const Tape, scratch: *const position.Scratch, step: position.Step) bool {
         const node = group.node;
-        if (group.is_whole) return step.kind == .group_close and step.index <= node;
+        if (curves and group.is_whole) return step.kind == .group_close and step.index <= node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
-            .own, .floor, .cut, .cell, .borders, .rules, .group_open => step.index,
+            .own, .floor, .cut, .cell, .borders, .rules => step.index,
+            .group_open => if (curves) step.index else unreachable,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .outline => scratch.outlines.items[step.index].node,
@@ -3473,7 +3492,7 @@ const StackedGroup = struct {
             .plane_open => tape.declaredTransforms()[step.index].node,
             // A plane that closes ends the groups that opened in it.
             .plane_close => return group.is_held and node >= tape.declaredTransforms()[step.index].node,
-            .group_close => return step.index <= node,
+            .group_close => return if (curves) step.index <= node else unreachable,
         };
         return element < node or element >= end;
     }

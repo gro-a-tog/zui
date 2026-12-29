@@ -4935,25 +4935,33 @@ pub const Scratch = struct {
         return null;
     }
 
+    /// The last of `declared` that element `n` is inside, or null, where `n` is
+    /// past the end of the last one before it. A paragraph around `n` is around
+    /// each that ended before it since, so what holds both comes next, which
+    /// passes over every sibling at once.
+    noinline fn paragraphPast(tape: *const Tape, declared: []const Tape.Paragraph, n: u32) ?usize {
+        const ends = tape.nodes.items(.end);
+        const parents = tape.nodes.items(.parent);
+        var p = declared.len;
+        while (p != 0) {
+            p -= 1;
+            var around = declared[p].node;
+            if (n < ends[around]) return p;
+            while (n >= ends[around]) around = parents[around];
+            p = std.sort.upperBound(Tape.Paragraph, declared[0..p], around, orderNode);
+        }
+        return null;
+    }
+
     /// The fragments of element `n` of `tape`, an inline box of a paragraph
     /// the tape declares, as the paragraph's last layout cut them, or null
     /// for any other element.
     pub fn fragmentsOf(scratch: *const Scratch, tape: *const Tape, n: u32) ?Fragments {
         const declared = scratch.declared.items;
-        const ends = tape.nodes.items(.end);
-        const parents = tape.nodes.items(.parent);
-        // The paragraph declared last before `n` that `n` is inside. A
-        // paragraph around `n` is around each that ended before it since, so
-        // what holds both comes next, which passes over every sibling at once.
         var p = std.sort.lowerBound(Tape.Paragraph, declared, n, orderNode);
-        while (true) {
-            if (p == 0) return null;
-            p -= 1;
-            var around = declared[p].node;
-            if (n < ends[around]) break;
-            while (n >= ends[around]) around = parents[around];
-            p = std.sort.upperBound(Tape.Paragraph, declared[0..p], around, orderNode);
-        }
+        if (p == 0) return null;
+        p -= 1;
+        if (n >= tape.nodes.items(.end)[declared[p].node]) p = paragraphPast(tape, declared[0 .. p + 1], n) orelse return null;
         const paragraph = declared[p].node;
         if (n == paragraph + 1) return null;
         const kept = &scratch.kept.items[p];
