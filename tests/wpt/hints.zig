@@ -38,7 +38,7 @@ const hints = [_]Hint{
     .{ .elements = &.{"table"}, .attribute = "height", .kind = .dimension, .property = "height" },
     .{ .elements = cells, .attribute = "width", .kind = .nonzero_dimension, .property = "width" },
     .{ .elements = cells, .attribute = "height", .kind = .nonzero_dimension, .property = "height" },
-    .{ .elements = &.{"col"}, .attribute = "width", .kind = .dimension, .property = "width" },
+    .{ .elements = &.{ "colgroup", "col" }, .attribute = "width", .kind = .dimension, .property = "width" },
     .{ .elements = pictures ++ &[_][]const u8{"video"}, .attribute = "width", .kind = .dimension, .property = "width" },
     .{ .elements = pictures ++ &[_][]const u8{"video"}, .attribute = "height", .kind = .dimension, .property = "height" },
     .{ .elements = pictures, .attribute = "hspace", .kind = .dimension, .property = "margin-inline" },

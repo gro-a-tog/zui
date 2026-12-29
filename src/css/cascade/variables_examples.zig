@@ -366,7 +366,7 @@ test "the window tells its text stack the families, features and palettes that a
     try testing.expectEqual(30, resolver.named.?.mixes.items[0].parts[0].percentage);
 }
 
-test "a list of families that a var() names costs the first frame no layout more than one written out" {
+test "a list of families that a var() or an env() names costs the first frame no layout more than one written out" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .classes = classes(&.{"a"}) }, .text = "a" },
         .{ .box = .{ .classes = classes(&.{"b"}) }, .text = "b" },
@@ -374,6 +374,7 @@ test "a list of families that a var() names costs the first frame no layout more
     for ([_][]const u8{
         ".a { font-family: Lato, serif } .b { font: 10px Lato }",
         ":root { --family: Lato } .a { font-family: var(--family), serif } .b { font: 10px var(--family) }",
+        ".a { font-family: env(none, Lato, serif) } .b { font: 10px env(none, Lato) }",
     }) |sheet| {
         var window: Core.Window(FallbackBackend) = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &root }, .{ .sheet = sheet });
         defer window.deinit();

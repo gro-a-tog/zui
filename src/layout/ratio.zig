@@ -49,28 +49,32 @@ pub const Limits = struct {
 /// `limits` of the automatic width of a box with a ratio, with those of its
 /// height sent through the ratio ("Size transfers"): a minimum height as a
 /// minimum width no larger than its maximum width, and a maximum height as a
-/// maximum width no smaller than its minimum width. A share is of `basis`,
-/// and sends nothing where that is null.
+/// maximum width no smaller than its minimum width. Neither is less than the
+/// padding the box has down. A share is of `basis`, and sends nothing where
+/// that is null.
 pub fn transferLimits(flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, padding: geometry.Edges, basis: ?f32, limits: Limits) Limits {
-    const extra = layout.boxExtra(flexbox, padding.top + padding.bottom);
+    const sides = padding.top + padding.bottom;
+    const extra = layout.boxExtra(flexbox, sides);
     const least = layout.resolveLimit(.vertical, .min_height, flexbox, lengths, extra, basis, 0);
     const most = layout.resolveLimit(.vertical, .max_height, flexbox, lengths, extra, basis, std.math.inf(f32));
     return .{
-        .least = if (least > 0) @max(limits.least, @min(widthOf(flexbox, lengths, padding, least), limits.most)) else limits.least,
-        .most = if (std.math.isFinite(most)) @min(limits.most, @max(widthOf(flexbox, lengths, padding, most), limits.least)) else limits.most,
+        .least = if (least > 0) @max(limits.least, @min(widthOf(flexbox, lengths, padding, @max(least, sides)), limits.most)) else limits.least,
+        .most = if (std.math.isFinite(most)) @min(limits.most, @max(widthOf(flexbox, lengths, padding, @max(most, sides)), limits.least)) else limits.most,
     };
 }
 
 /// The limits that the height of a flex item takes from those of its width
-/// through its ratio (css-flexbox-1 §4.5). A share is of `basis`.
+/// through its ratio (css-flexbox-1 §4.5), which are no less than the padding
+/// it has across. A share is of `basis`.
 pub fn heightLimits(flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, padding: geometry.Edges, basis: ?f32) Limits {
-    const extra = layout.boxExtra(flexbox, padding.left + padding.right);
+    const sides = padding.left + padding.right;
+    const extra = layout.boxExtra(flexbox, sides);
     const inf = std.math.inf(f32);
     const least = layout.resolveLimit(.horizontal, .min_width, flexbox, lengths, extra, basis, 0);
     const most = layout.resolveLimit(.horizontal, .max_width, flexbox, lengths, extra, basis, inf);
     return .{
-        .least = if (least > 0) heightOf(flexbox, lengths, padding, least) else 0,
-        .most = if (std.math.isFinite(most)) heightOf(flexbox, lengths, padding, most) else inf,
+        .least = if (least > 0) heightOf(flexbox, lengths, padding, @max(least, sides)) else 0,
+        .most = if (std.math.isFinite(most)) heightOf(flexbox, lengths, padding, @max(most, sides)) else inf,
     };
 }
 

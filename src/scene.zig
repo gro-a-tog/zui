@@ -47,7 +47,7 @@ const css_flows = @import("layout/flows.zig");
 const logical = @import("css/logical.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
-const scrollable_overflow = @import("scene/scrollable_overflow.zig");
+pub const scrollable_overflow = @import("scene/scrollable_overflow.zig");
 const emphasis = @import("scene/emphasis.zig");
 const gap_rules = @import("scene/gap_rules.zig");
 const marks = @import("text/emphasis.zig");
@@ -1300,17 +1300,29 @@ pub const Stacking = struct {
         /// runs before it, `around`, are where they are now, and the origin of
         /// each sticky element around it is in `runs`.
         fn originAt(sticky: *const StickyRun, placed: Point, around: []const StickyRun, runs: []const Segment.Clip) Point {
+            if (sticky.sticky.outer != position.none) return sticky.originInside(placed, around, runs);
+            return sticky.sticky.offset(sticky.port, placed, sticky.scale);
+        }
+
+        /// `originAt` of an element with a sticky one around it. Out of line, as
+        /// few have one.
+        noinline fn originInside(sticky: *const StickyRun, placed: Point, around: []const StickyRun, runs: []const Segment.Clip) Point {
             var scroll = placed;
+            // What moves the element inside its containing block.
+            var moved: Point = .{};
+            var is_inside = true;
             var outer = sticky.sticky.outer;
             var i = around.len;
             while (outer != position.none and i > 0) {
                 i -= 1;
                 if (around[i].sticky.node != outer) continue;
-                const moved = runs[around[i].run].origin;
-                scroll = .{ .x = scroll.x - moved.x, .y = scroll.y - moved.y };
+                if (outer == sticky.sticky.block_outer) is_inside = false;
+                const origin = runs[around[i].run].origin;
+                scroll = .{ .x = scroll.x - origin.x, .y = scroll.y - origin.y };
+                if (is_inside) moved = .{ .x = moved.x + origin.x, .y = moved.y + origin.y };
                 outer = around[i].sticky.outer;
             }
-            return sticky.sticky.offset(sticky.port, scroll, sticky.scale);
+            return sticky.sticky.movedBy(moved).offset(sticky.port, scroll, sticky.scale);
         }
 
         /// How far the run may move what it holds, up and to the left and down

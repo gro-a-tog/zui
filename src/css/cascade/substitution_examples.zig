@@ -129,6 +129,22 @@ test "a value takes the other branch of its if() when a media() test flips, in t
     };
 }
 
+test "an env() gives its length in a sheet that keeps no other text, in what a body declares, and in a sheet read again" {
+    var state: State = .{};
+    var window = try open(&state, ".box { width: calc(7px + env(safe-area-inset-top)); height: var(--own, 1px) }");
+    defer window.deinit();
+    try testing.expectEqual(fixed(7), widthOf(&window, 0));
+    try testing.expectEqual(fixed(1), computed(&window, .index(0)).height);
+    state.own = "calc(8px + env(safe-area-inset-left, 1px))";
+    try change(&window);
+    try testing.expectEqual(fixed(8), computed(&window, .index(0)).height);
+    for ([_][]const u8{ ".page { --w: env(safe-area-inset-top) } .box { width: calc(9px + var(--w)) }", "@property --w { syntax: \"<length>\"; inherits: true; initial-value: 3px } .page { --w: env(safe-area-inset-top) } .box { width: calc(9px + var(--w)) }" }) |sheet| {
+        try window.setSheet(sheet, null);
+        try window.frame();
+        try testing.expectEqual(fixed(9), widthOf(&window, 0));
+    }
+}
+
 test "attr() reads each element, though they share their custom properties" {
     var state: State = .{};
     var window = try open(&state, ".page { --pad: 2px } .box { width: calc(attr(data-w type(<length>)) + var(--pad)) }");
