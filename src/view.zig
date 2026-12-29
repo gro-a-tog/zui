@@ -171,7 +171,7 @@ pub const Watches = bitpack struct(u8) {
     focus: bool = false,
     /// It called `Ui.scrollOffset`.
     scroll: bool = false,
-    /// It called `Ui.isDragging`.
+    /// It called `Ui.isDragging` or `Ui.isDragOver`.
     drag: bool = false,
     /// It called `Ui.wasFocused` or `Ui.wasBlurred`, so a move of the focus
     /// onto or off an element of the view runs the body in an event pass.

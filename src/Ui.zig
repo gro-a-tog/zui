@@ -1901,7 +1901,7 @@ pub fn popOut(ui: *Ui, node: Node) void {
 /// may have changed.
 pub fn isDragOver(ui: *Ui, node: Node, comptime T: type) bool {
     if (ui.err != null) return false;
-    ui.watch(.{ .hover = true });
+    ui.watch(.{ .drag = true });
     return ui.core.pointer.isDragOver(ui.keyOf(node), Pointer.kindOf(T));
 }
 

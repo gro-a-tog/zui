@@ -432,8 +432,8 @@ fn findDropTarget(core: *Core) void {
     const over_text: ?Tape.Key = if (next != null and pointer.payload.kind == .text) next.?.element else null;
     field.showDrop(core, over_text, pointer.position orelse .{});
     if (std.meta.eql(next, pointer.drop_target)) return;
-    if (pointer.drop_target) |left| core.wakeWatching(left.view, .{ .hover = true });
-    if (next) |reached| core.wakeWatching(reached.view, .{ .hover = true });
+    if (pointer.drop_target) |left| core.wakeWatching(left.view, .{ .drag = true });
+    if (next) |reached| core.wakeWatching(reached.view, .{ .drag = true });
     pointer.drop_target = next;
 }
 
@@ -2736,6 +2736,20 @@ test "a drag that carries a value drops it on the droppable element under the po
     try testing.expectEqual(1, log.ends);
     try testing.expect(!log.over_bin);
     try testing.expectEqual(Payload.Kind.none, driver.window.core.pointer.payload.kind);
+}
+
+test "the pointer runs no body that asks about a drag while none is under way" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Shelf.Log = .{};
+    const driver = try openShelf(&harness, &log);
+    try driver.moveTo(.{ .x = 5, .y = 5 });
+    const runs = log.runs;
+    try driver.moveTo(.{ .x = 80, .y = 20 });
+    try driver.moveTo(.{ .x = 100, .y = 40 });
+    try driver.moveTo(.{ .x = 200, .y = 40 });
+    try driver.moveTo(.{ .x = 5, .y = 5 });
+    try testing.expectEqual(runs, log.runs);
 }
 
 test "a drop lands on the innermost droppable element, and one that takes another type hears none" {
