@@ -1548,3 +1548,27 @@ test "an element with a motion and no look is drawn again alone, whatever starts
     try expectDamage(.{}, plain ++ ".moved { width: 10px; height: 60px; opacity: 0.4; transition: opacity 1s linear } .page:hover .moved { opacity: 1 }", 3);
     try expectDamage(.{}, plain ++ ".moved { background-color: #000000; animation: turn 1s linear } @keyframes turn { to { background-color: #ffffff } }", 1);
 }
+
+test "a side of an inset or a margin that turns from auto or to it flips half way where the transition allows it, and the other sides move (css-transitions-2 §transition-behavior)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { position: relative; width: 200px; height: 100px }
+        \\.inner { position: absolute; width: 40px; height: 10px; left: auto; top: 10px; transition: inset 1s linear allow-discrete }
+        \\.on .inner { left: 60px; top: 30px }
+    );
+    defer dial.window.deinit();
+    try dial.turn(true);
+    for ([_]struct { i96, f32, f32 }{ .{ 0, 0, 10 }, .{ 250, 0, 15 }, .{ 750, 60, 25 }, .{ 1000, 60, 30 } }) |at| {
+        errdefer std.debug.print("on, {d} ms\n", .{at[0]});
+        try dial.step(at[0]);
+        const rect = examples.rect(&dial.window, .named("inner"));
+        try testing.expectEqual(.{ at[1], at[2] }, .{ rect.x, rect.y });
+    }
+    try dial.turn(false);
+    for ([_]struct { i96, f32, f32 }{ .{ 1250, 60, 25 }, .{ 1750, 0, 15 }, .{ 2000, 0, 10 } }) |at| {
+        errdefer std.debug.print("off, {d} ms\n", .{at[0]});
+        try dial.step(at[0]);
+        const rect = examples.rect(&dial.window, .named("inner"));
+        try testing.expectEqual(.{ at[1], at[2] }, .{ rect.x, rect.y });
+    }
+}

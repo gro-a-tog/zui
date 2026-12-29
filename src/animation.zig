@@ -452,10 +452,10 @@ pub const Moving = struct {
     /// take-in, so that it moved nothing, and leaves it with no
     /// before-change style.
     is_hidden: bool = false,
-    /// What it showed before a value that does not interpolate, which it shows
-    /// for the first half of `running`, as `transition-behavior:
-    /// allow-discrete` asks (css-transitions-2 §transition-behavior). Null for
-    /// a transition that interpolates.
+    /// What it showed before a value that does not interpolate, or one with a
+    /// side that does not, which it shows for the first half of `running`, as
+    /// `transition-behavior: allow-discrete` asks (css-transitions-2
+    /// §transition-behavior). Null for a transition that interpolates.
     flips: ?Shown = null,
     /// Of a clip path, a border shape or lengths that functions give, what
     /// holds the two that `running` goes between, whose first number says how
@@ -511,7 +511,10 @@ pub const Moving = struct {
 
     /// `during` for a value that no numbers hold, `fraction` of its way.
     noinline fn duringHeld(moving: *const Moving, fraction: f32) Shown {
-        if (moving.flips) |from| return if (fraction < 0.5) from else moving.target;
+        if (moving.flips) |from| {
+            if (from.isInterpolable(moving.target)) return betweenSides(from, moving.target, fraction);
+            return if (fraction < 0.5) from else moving.target;
+        }
         if (moving.stored) |stored| return switch (stored.ends) {
             .clips => |clips| stored.between(moving.target.class == .border, clips[0], clips[1], fraction),
             .lengths => |ends| .ofLengths(stored.lengths.?.between(ends[0], ends[1], fraction, moving.target.autos)),
@@ -2588,7 +2591,7 @@ fn sendOn(table: *Table, moving: *Moving, after: Shown, now: Io.Timestamp, allow
             css.Transition.init(numbers(1, .{from}).vector, after.vector, now, moving.timing, moving.delay);
         return;
     }
-    if (allows.discrete and !moving.target.isInterpolable(after)) {
+    if (allows.discrete and (moving.target.autos != after.autos or !moving.target.isInterpolable(after))) {
         const shown = moving.at(now);
         const is_there = shown.eql(after);
         moving.flips = if (moving.lists) |lists| shadowsShown(lists.keep(.from, shown.items().slice())) else shown;
