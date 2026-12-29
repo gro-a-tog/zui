@@ -3778,6 +3778,15 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     try styles.setMotions(core, row, node, moves);
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
+    // A text shadow inherits, so a change of the element's reaches the
+    // views inside it.
+    const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
+    if (has_new_shadows and hasViewInside(core, element)) {
+        // The whole restyle finds them as it left them, so the view is marked
+        // here.
+        try inherit.mark(core, row, .paint);
+        return styles.restyleView(core, row);
+    }
     // Only a rule that sets a margin, a flex field, a containment or
     // another field of a record can change the element's records, or the
     // loss of the last such rule, and a generated box's `content`, which
@@ -3806,7 +3815,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             if (has_new_pointer_events) core.is_stale = true;
             shown.handed.pointer_events = next_records.handed.pointer_events;
             has_new_records = !next_records.eql(&shown);
-            const has_new_direction = next_records.handed.direction != current.handed.direction;
+            // A new direction reaches what is inside the element, views
+            // mounted there among them. The whole restyle takes the records
+            // for what the element declared, so they are not written here.
+            if (next_records.handed.direction != current.handed.direction) return styles.restyleView(core, row);
             // What is inside an element that comes or goes has a new
             // before-change style (css-transitions-2
             // §defining-before-change-style).
@@ -3815,27 +3827,13 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
                 try styles.restoreMotions(core, row, null);
             }
             try Style.writeRecords(tape, gpa, node, &next_records, &current);
-            // A new direction reaches what is inside the element, views
-            // mounted there among them.
-            if (has_new_direction) return styles.restyleView(core, row);
             if ((has_new_visibility or has_new_pointer_events) and styles.hasMotions(core)) try styles.noteHanded(core, element);
         }
     }
 
-    // A text shadow inherits, so a change of the element's reaches the
-    // views inside it.
-    const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
     if (styles.rules.sets.contains(.scrollbar_color)) try scrollbar.noteStyled(core, row, node, styled.computed.rare(.scrollbars).scrollbar_color);
     if (styles.rules.features.intersectWith(comptime .initMany(&.{ .scrolling, .timelines })).count() != 0) try styles.noteScrolling(core, element, applicable, &subject, &styled.computed);
-    if (has_new_shadows) {
-        // The whole restyle finds them as it left them, so the view is marked
-        // here.
-        if (hasViewInside(core, element)) {
-            try inherit.mark(core, row, .paint);
-            return styles.restyleView(core, row);
-        }
-        try styles.noteHanded(core, element);
-    }
+    if (has_new_shadows) try styles.noteHanded(core, element);
 
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
     if (has_new_shadows or has_new_visibility) change = change.max(.paint);

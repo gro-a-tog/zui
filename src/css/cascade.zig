@@ -26,6 +26,7 @@ test {
     _ = @import("cascade/attached.zig");
     _ = @import("cascade/attribute_examples.zig");
     _ = @import("cascade/change_examples.zig");
+    _ = @import("cascade/pointer_examples.zig");
     _ = @import("cascade/color_examples.zig");
     _ = @import("cascade/alignment_examples.zig");
     _ = @import("cascade/baseline_examples.zig");

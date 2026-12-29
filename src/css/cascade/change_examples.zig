@@ -44,7 +44,7 @@ fn expectRenewed(sheet: []const u8, declare: *const fn (ui: *Ui, is_changed: boo
     }
 }
 
-fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
+pub fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
     const gpa = testing.allocator;
     const expected = try renewed.renderer.records(gpa);
     defer gpa.free(expected);
