@@ -324,7 +324,8 @@ test "rows that come or go together damage the rectangle around them" {
 test "a scroll container that goes in the frame that scrolls it damages what it showed before" {
     var states: [Kind.len]State = @splat(.gone);
     states[@backingInt(Kind.scrolled)] = .plain;
-    const sheet = looks ++ apart ++ ".scrolled { background: none !important }";
+    // The scroll puts the gap between the two boxes where the upper one showed.
+    const sheet = looks ++ apart ++ ".scrolled { background: none !important; flex-direction: column } .second { margin-top: 4px }";
     var window = try open(&states, sheet);
     defer window.deinit();
     try window.dispatch(.{ .scroll = .{ .position = .{ .x = 2 * cell + 10, .y = 20 }, .delta = .{ .y = 34 } } });
