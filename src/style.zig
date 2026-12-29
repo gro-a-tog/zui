@@ -559,14 +559,28 @@ pub const AlignContent = enum(u5) {
 };
 
 /// Whether children that do not fit along the direction start a new line:
-/// CSS's `flex-wrap`.
-pub const FlexWrap = enum(u2) {
+/// CSS's `flex-wrap`. The second bit says that the lines follow each other
+/// from the end across the direction, and the third that the children are
+/// spread over them, so that each leaves alike as much room (css-flexbox-2
+/// §9.3.1).
+pub const FlexWrap = enum(u3) {
     /// Every child stays on one line.
-    nowrap,
-    /// Lines follow each other from the start across the direction.
-    wrap,
-    /// Lines follow each other from the end across the direction.
-    wrap_reverse,
+    nowrap = 0b000,
+    /// Each line takes as many children as fit, and the lines follow each
+    /// other from the start across the direction.
+    wrap = 0b001,
+    wrap_reverse = 0b011,
+    balance = 0b101,
+    balance_reverse = 0b111,
+
+    /// Whether the lines follow each other from the end.
+    pub inline fn isReversed(wrap: FlexWrap) bool {
+        return @backingInt(wrap) & 0b010 != 0;
+    }
+
+    pub inline fn isBalanced(wrap: FlexWrap) bool {
+        return @backingInt(wrap) & 0b100 != 0;
+    }
 };
 
 /// What a fixed or percent size, a minimum and a maximum measure: CSS's
@@ -1093,6 +1107,16 @@ pub const Scroll = enum(u2) {
     /// Whether it moves its children left and right.
     pub inline fn isHorizontal(scroll: Scroll) bool {
         return (@backingInt(scroll) & @backingInt(Scroll.horizontal)) != 0;
+    }
+
+    /// The axes of either.
+    pub fn with(scroll: Scroll, other: Scroll) Scroll {
+        return @fromBackingInt(@backingInt(scroll) | @backingInt(other));
+    }
+
+    /// The axes of `scroll` that `other` lacks.
+    pub fn without(scroll: Scroll, other: Scroll) Scroll {
+        return @fromBackingInt(@backingInt(scroll) & ~@backingInt(other));
     }
 };
 

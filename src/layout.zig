@@ -28,7 +28,9 @@ const css_position = @import("layout/position.zig");
 const css_ratio = @import("layout/ratio.zig");
 const css_regions = @import("layout/regions.zig");
 const css_table = @import("layout/table.zig");
+const scroll_origin = @import("layout/scroll_origin.zig");
 const inline_layout = @import("layout/inline.zig");
+const line_balance = @import("layout/line_balance.zig");
 const leaf_callback = @import("layout/leaf_callback.zig");
 const Extreme = inline_layout.Extreme;
 const phantom = @import("layout/phantom.zig");
@@ -1150,6 +1152,12 @@ const Columns = struct {
         return if (std.math.isFinite(height)) @max(height - padding, 0) else null;
     }
 
+    /// The fewest lines that flex container `n` balances its items over
+    /// (css-flexbox-2 §5.3).
+    fn leastLines(columns: Columns, n: usize) u32 {
+        return @intCast(@max(columns.lengthsOf(columns.rareLayoutOf(n)).columns.flex_line_count, 1));
+    }
+
     /// Whether the containing block of element `c` has a definite height
     /// (css-sizing-3 §2.1), as what is around it declares, which is known
     /// once that block is laid out. Out of line, as only a share of a
@@ -1920,7 +1928,7 @@ fn mainWay(comptime can_turn: bool, axis: Axis, flexbox: *const Tape.RareLayout)
 /// `axis`, runs to the left or up: `wrap-reverse` turns it around, and so
 /// does a right-to-left direction in a column (css-flexbox-1 §5).
 fn isCrossMirrored(axis: Axis, flexbox: *const Tape.RareLayout) bool {
-    return (flexbox.wrap == .wrap_reverse) != (axis == .horizontal and flexbox.is_rtl);
+    return flexbox.wrap.isReversed() != (axis == .horizontal and flexbox.is_rtl);
 }
 
 /// Where item `item` of a container with the record `flexbox` goes across it
@@ -1929,7 +1937,7 @@ fn isCrossMirrored(axis: Axis, flexbox: *const Tape.RareLayout) bool {
 noinline fn crossOffset(axis: Axis, alignment: style.AlignCross, flexbox: *const Tape.RareLayout, item: *const Tape.RareLayout, free: f32) f32 {
     const is_self_leftward = axis == .horizontal and item.is_rtl;
     return css_alignment.ofCross(alignment, .{
-        .is_reversed = flexbox.wrap == .wrap_reverse,
+        .is_reversed = flexbox.wrap.isReversed(),
         .is_self_reversed = is_self_leftward != isCrossMirrored(axis, flexbox),
     }).offset(free);
 }
@@ -2513,9 +2521,13 @@ fn Pass(
         /// Out of line, as few containers wrap.
         noinline fn wrappedContent(pass: *const Self, comptime axis: Axis, n: usize, basis: ?f32) Error!?f32 {
             const columns = pass.columns;
-            if (columns.layout[n].direction == .row) return if (axis == .vertical) pass.linesContent(.vertical, n, basis) else null;
+            const is_balanced = columns.rareLayoutOf(n).wrap.isBalanced();
+            if (columns.layout[n].direction == .row) {
+                if (axis == .vertical) return pass.linesContent(.vertical, n, basis);
+                return if (is_balanced and columns.leastLines(n) > 1) try pass.balancedContent(.horizontal, n, basis) else null;
+            }
             if (!columns.isFlexColumn(n)) return null;
-            if (axis == .vertical) return try pass.longestLine(n, basis);
+            if (axis == .vertical) return if (is_balanced) try pass.balancedContent(.vertical, n, basis) else try pass.longestLine(n, basis);
             if (columns.layout[n].width != .fit) return null;
             const padding = columns.layout[n].padding;
             return @max(columns.rect[n].w - padding.left - padding.right, 0);
@@ -2561,7 +2573,9 @@ fn Pass(
         /// of line, as few columns wrap.
         noinline fn columnsContent(pass: Self, n: usize) Error!f32 {
             const columns = pass.columns;
-            const inner = columns.lineRoom(pass.scratch, n) orelse return pass.acrossContent(.horizontal, n, null);
+            const room = columns.lineRoom(pass.scratch, n);
+            const is_balanced = columns.rareLayoutOf(n).wrap.isBalanced();
+            if (room == null and (!is_balanced or columns.leastLines(n) < 2)) return pass.acrossContent(.horizontal, n, null);
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 columns.rect[c].x = 0;
@@ -2572,7 +2586,7 @@ fn Pass(
                 columns.rect[c].w = exact;
                 _ = try pass.measure(.vertical, c, columns.end[c], pass.context);
             }
-            try pass.breakColumn(n, inner);
+            try pass.breakColumn(n, room orelse try pass.whole.balancedContent(.vertical, n, pass.marginBasis(.vertical, n, null)));
             const width = pass.linesContent(.horizontal, n, null);
             // The pass down across starts from what the pass going up left.
             c = n + 1;
@@ -2590,7 +2604,9 @@ fn Pass(
             const columns = pass.columns;
             const basis = pass.marginBasis(.vertical, n, null);
             const gap = pass.mainGap(n, inner);
+            const is_balanced = columns.rareLayoutOf(n).wrap.isBalanced();
             var items: Items = .init(columns, n);
+            if (is_balanced) try pass.whole.balanceColumn(n, items, gap, inner, basis);
             var first = items;
             var index: f32 = 0;
             var count: u32 = 0;
@@ -2599,8 +2615,8 @@ fn Pass(
             while (true) {
                 const at = items;
                 const c = items.next() orelse break;
-                const outer = try pass.lineHeight(n, c, inner, basis);
-                if (count > 0 and used + gap + outer > inner + wrap.tolerance) {
+                const outer = if (is_balanced) columns.rect[c].h + pass.margins(.vertical, c, basis) else try pass.lineHeight(n, c, inner, basis);
+                if (count > 0 and if (is_balanced) columns.rect[c].x != index else used + gap + outer > inner + wrap.tolerance) {
                     try pass.widenRatios(first, count, inner - used, grow);
                     first = at;
                     index += 1;
@@ -2613,6 +2629,20 @@ fn Pass(
                 columns.rect[c].x = index;
             }
             try pass.widenRatios(first, count, inner - used, grow);
+        }
+
+        /// `balanceLines` of `items`, those of column `n`, for `breakColumn`, by
+        /// the heights that `lineHeight` leaves in them.
+        noinline fn balanceColumn(pass: *const Self, n: usize, items: Items, gap: f32, inner: f32, basis: ?f32) Error!void {
+            const balance = try pass.balanceOf();
+            const mark = balance.sizes.items.len;
+            defer balance.sizes.shrinkRetainingCapacity(mark);
+            var each = items;
+            while (each.next()) |c| {
+                const outer = try pass.lineHeight(n, c, inner, basis);
+                try balance.sizes.append(pass.scratch.gpa, @max(outer, 0));
+            }
+            pass.setLines(.horizontal, items, try pass.divideLines(n, balance.sizes.items[mark..], gap, inner));
         }
 
         /// The hypothetical height of item `c` of column `n` with its
@@ -3089,7 +3119,9 @@ fn Pass(
             const flexbox = columns.rareLayoutOf(n);
             if (flexbox.display == .table_cell) return 0;
             const padding = columns.layout[n].padding;
-            return css_alignment.ofBlocks(flexbox.align_content).offset(columns.rect[n].h - padding.top - padding.bottom - content);
+            const free = columns.rect[n].h - padding.top - padding.bottom - content;
+            const scrolls = columns.layout[n].scroll != .none or flexbox.context == .scroll_container;
+            return (if (scrolls) css_alignment.ofScrolledBlocks(flexbox.align_content) else css_alignment.ofBlocks(flexbox.align_content)).offset(free);
         }
 
         /// Moves the lines of each text whose `align-content` moves them,
@@ -4178,7 +4210,7 @@ fn Pass(
             const edge = pass.sharedEdge(axis, c, size, is_first);
             // `wrap-reverse` turns the cross axis around without the item, and
             // so what it aligns to.
-            const is_turned = pass.columns.rareLayoutOf(pass.scratch.parents[c]).wrap == .wrap_reverse;
+            const is_turned = pass.columns.rareLayoutOf(pass.scratch.parents[c]).wrap.isReversed();
             return .{
                 .is_at_start = (edge.is_high != is_turned) == mirror,
                 .reach = if (is_turned) size - edge.reach else edge.reach,
@@ -4480,7 +4512,7 @@ fn Pass(
             const line = if (flexbox.wrap == .nowrap)
                 ColumnLine{ .first = .init(columns, n), .count = std.math.maxInt(u32) }
             else
-                pass.columnLine(n, inner, gap, basis, is_first != (flexbox.wrap == .wrap_reverse));
+                pass.columnLine(n, inner, gap, basis, is_first != flexbox.wrap.isReversed());
             var items = line.first;
             var edge = n + 1;
             var count: u32 = 0;
@@ -4521,6 +4553,7 @@ fn Pass(
         /// high, in the order of its items, or its last, as `breakColumn`
         /// breaks them.
         fn columnLine(pass: Self, n: usize, inner: f32, gap: f32, basis: ?f32, takes_first: bool) ColumnLine {
+            if (pass.columns.rareLayoutOf(n).wrap.isBalanced()) return pass.whole.balancedLine(n, inner, gap, basis, takes_first);
             var items: Items = .init(pass.columns, n);
             var line: ColumnLine = .{ .first = items, .count = 0 };
             var used: f32 = 0;
@@ -4535,6 +4568,29 @@ fn Pass(
                 used = if (line.count == 0) outer else used + gap + outer;
                 line.count += 1;
             }
+        }
+
+        /// `columnLine` of column `n`, whose lines balance. Memory that runs
+        /// out fails the next division, since a baseline cannot fail.
+        noinline fn balancedLine(pass: *const Self, n: usize, inner: f32, gap: f32, basis: ?f32, takes_first: bool) ColumnLine {
+            const columns = pass.columns;
+            const items: Items = .init(columns, n);
+            const whole: ColumnLine = .{ .first = items, .count = std.math.maxInt(u32) };
+            const balance = pass.balanceOf() catch return whole;
+            const mark = balance.sizes.items.len;
+            defer balance.sizes.shrinkRetainingCapacity(mark);
+            var each = items;
+            while (each.next()) |c| balance.sizes.append(pass.scratch.gpa, @max(columns.rect[c].h + pass.margins(.vertical, c, basis), 0)) catch {
+                balance.has_failed = true;
+                return whole;
+            };
+            const ends = balance.divideOrFailLater(pass.scratch.gpa, balance.sizes.items[mark..], gap, inner, columns.leastLines(n));
+            if (ends.len < 2) return whole;
+            if (takes_first) return .{ .first = items, .count = ends[0] };
+            each = items;
+            const first = ends[ends.len - 2];
+            for (0..first) |_| _ = each.next();
+            return .{ .first = each, .count = ends[ends.len - 1] - first };
         }
 
         /// A line of a row, from the side of the row that its lines start
@@ -5246,6 +5302,13 @@ fn Pass(
                 @branchHint(.unlikely);
                 is_held = !try pass.whole.loosenLines(items, gap, inner, basis) or pass.scratch.has_held_slot;
             }
+            // Past this, a child asks whether its line holds it nonetheless.
+            var room = inner + 1e-3;
+            if (is_multi and flexbox.wrap.isBalanced()) {
+                @branchHint(.unlikely);
+                try pass.whole.balanceLines(axis, n, items, gap, inner, basis);
+                room = -std.math.inf(f32);
+            }
             var line = items;
             var index: f32 = 0;
             while (true) : (index += 1) {
@@ -5261,7 +5324,7 @@ fn Pass(
                     // line, unless it is the first of its own. The tolerance
                     // keeps a sum of fractions from pushing out a child that
                     // fits exactly.
-                    if (is_multi and count > 0 and added > inner + 1e-3 and !pass.whole.isEndless(axis, n)) break;
+                    if (is_multi and count > 0 and added > room and !pass.whole.isHeldOnLine(axis, n, c, index)) break;
                     used = added;
                     count += 1;
                     if (is_multi) {
@@ -5276,6 +5339,83 @@ fn Pass(
                 line = after;
             }
             if (is_multi and axis == .vertical) try pass.alignColumns(n);
+        }
+
+        /// Leaves the line of each of `items`, those of `n`, in its position
+        /// across, as `line_balance` divides them in a content box `inner` long
+        /// by the hypothetical sizes that `prepare` left (css-flexbox-2 §9.3).
+        /// Out of line, as few containers balance their lines.
+        noinline fn balanceLines(pass: *const Self, comptime axis: Axis, n: usize, items: Items, gap: f32, inner: f32, basis: ?f32) Error!void {
+            const balance = try pass.balanceOf();
+            const mark = balance.sizes.items.len;
+            defer balance.sizes.shrinkRetainingCapacity(mark);
+            var each = items;
+            while (each.next()) |c| try balance.sizes.append(pass.scratch.gpa, @max(pass.hypothetical(axis, c, inner) + pass.margins(axis, c, basis), 0));
+            const room = if (pass.isEndless(axis, n)) std.math.inf(f32) else inner;
+            pass.setLines(comptime axis.other(), items, try pass.divideLines(n, balance.sizes.items[mark..], gap, room));
+        }
+
+        /// Leaves the line of each of `items` in its position along `axis`,
+        /// where `ends` has the item that follows each line.
+        fn setLines(pass: *const Self, comptime axis: Axis, items: Items, ends: []const u32) void {
+            var each = items;
+            var first: u32 = 0;
+            for (ends, 0..) |end, line| {
+                for (first..end) |_| axis.position(&pass.columns.rect[each.next().?]).* = @floatFromInt(line);
+                first = end;
+            }
+        }
+
+        /// The item that follows each line of `n`, whose lines balance, where
+        /// its items are of `sizes` in a content box `room` long.
+        fn divideLines(pass: *const Self, n: usize, sizes: []const f32, gap: f32, room: f32) Error![]const u32 {
+            const least = pass.columns.leastLines(n);
+            // Lines that have no end are as long as `balancedContent` has them.
+            const held = if (std.math.isFinite(room)) room else line_balance.leastRoom(sizes, gap, least);
+            return pass.scratch.line_balance.?.divide(pass.scratch.gpa, sizes, gap, held, least);
+        }
+
+        /// What layout keeps for the containers whose lines balance, which it
+        /// makes for the first of them.
+        fn balanceOf(pass: *const Self) Allocator.Error!*line_balance.Scratch {
+            const scratch = pass.scratch;
+            return scratch.line_balance orelse {
+                const made = try scratch.gpa.create(line_balance.Scratch);
+                made.* = .{};
+                scratch.line_balance = made;
+                return made;
+            };
+        }
+
+        /// The size along `axis`, its direction, of the content of `n`, whose
+        /// lines balance: its longest line where its items take as few lines as
+        /// it asks for, or as many as its maximum makes of them, in a column
+        /// (css-flexbox-1 §9.9.1).
+        noinline fn balancedContent(pass: *const Self, comptime axis: Axis, n: usize, basis: ?f32) Error!f32 {
+            const columns = pass.columns;
+            const balance = try pass.balanceOf();
+            const mark = balance.sizes.items.len;
+            defer balance.sizes.shrinkRetainingCapacity(mark);
+            var items: Items = .init(columns, n);
+            while (items.next()) |c| {
+                const outer = try pass.mainContribution(axis, c, basis);
+                try balance.sizes.append(pass.scratch.gpa, @max(outer, 0));
+            }
+            const sizes = balance.sizes.items[mark..];
+            const gap = atLeast(columns.layout[n].gap, 0);
+            const whole = line_balance.leastRoom(sizes, gap, columns.leastLines(n));
+            if (axis == .horizontal or columns.definiteHeight(pass.scratch, n) != null) return whole;
+            const room = columns.lineRoom(pass.scratch, n) orelse return whole;
+            return if (whole <= room) whole else line_balance.longestOf(try pass.divideLines(n, sizes, gap, room), sizes, gap);
+        }
+
+        /// Whether child `c` of `n` is on line `index` though it is past the
+        /// room there: where the lines of `n` balance, which `balanceLines`
+        /// divided, and where they have no end.
+        fn isHeldOnLine(pass: *const Self, comptime axis: Axis, n: usize, c: usize, index: f32) bool {
+            const columns = pass.columns;
+            if (columns.rareLayoutOf(n).wrap.isBalanced()) return (comptime axis.other()).position(&columns.rect[c]).* == index;
+            return pass.isEndless(axis, n);
         }
 
         /// Whether the lines of flex container `n` have no end, as those of a
@@ -6376,7 +6516,7 @@ fn Pass(
             var items: Items = .init(pass.columns, n);
             while (pass.nextLine(axis, n, &items, basis, inner, mirror)) |line| {
                 const size = line.total() + lines.stretch;
-                try pass.scratch.gaps.?.noteLine(pass.scratch.gpa, own.lengths, at, size, line.count, if (own.wrap == .wrap_reverse) inner else null);
+                try pass.scratch.gaps.?.noteLine(pass.scratch.gpa, own.lengths, at, size, line.count, if (own.wrap.isReversed()) inner else null);
                 at += size + lines.between;
             }
         }
@@ -6460,7 +6600,9 @@ fn Pass(
         noinline fn markEdges(pass: Self, n: usize, parts: GridParts) void {
             const edges = &pass.scratch.grid_edges;
             if (edges.is_asked) pass.noteLanes(parts, null);
-            edges.mark(pass.columns.gridOf(n).?.edges, parts.layout, parts.template, parts.items, null);
+            const own = pass.columns.gridOf(n).?.edges;
+            edges.mark(own, parts.layout, parts.template, parts.items, null);
+            if (pass.scratch.scrolls() != null and own < edges.edges.items.len) edges.edges.items[own].tracks = scroll_origin.tracksPast(parts.layout);
             for (parts.nodes, parts.items, 0..) |node, *item, index| {
                 if (item.subgrid == null) continue;
                 if (edges.is_asked) pass.noteLanes(parts, index);
@@ -7177,15 +7319,27 @@ fn Pass(
             if (exact.items.len < columns.end.len) try exact.resize(pass.scratch.gpa, columns.end.len);
             exact.items[n].start = start;
             exact.items[n].inner = inner;
+            const room = pass.itemRoom(n, inner);
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 const rect = &columns.rect[c];
                 // Each item fits the container, whatever its line leaves
                 // it (§9.4 step 7).
-                rect.w = try pass.fitColumn(c, inner - pass.margins(.horizontal, c, basis), pass.crossSize(.horizontal, n, c, inner), inner);
+                const around = pass.margins(.horizontal, c, basis);
+                const measured = pass.crossSize(.horizontal, n, c, inner);
+                rect.w = if (columns.layout[c].width == .fit_content) try pass.fitAcross(c, inner, around, measured) else try pass.fitColumn(c, room - around, measured, inner);
                 rect.x = start + columns.marginOn(columns.rareLayoutOf(c), .left, basis, 0);
                 exact.items[c].width = rect.w;
             }
+        }
+
+        /// How much of `inner`, the width of the content box of column `n`, an
+        /// item may fill: all of it, or its part where the lines share it out
+        /// between them (css-flexbox-2 §5.3).
+        fn itemRoom(pass: *const Self, n: usize, inner: f32) f32 {
+            const columns = pass.columns;
+            if (columns.rareLayoutOf(n).wrap == .nowrap) return inner;
+            return line_balance.sharedRoom(inner, columns.leastLines(n), pass.lineGap(n, inner));
         }
 
         /// Sizes and places the lines of `n`, which wraps, across its
@@ -7228,7 +7382,7 @@ fn Pass(
                 stretch = free / @as(f32, @floatFromInt(lines));
                 free = 0;
             }
-            const spread = spreadLines(flexbox.align_content, free, lines, .{ .is_reversed = flexbox.wrap == .wrap_reverse });
+            const spread = spreadLines(flexbox.align_content, free, lines, .{ .is_reversed = flexbox.wrap.isReversed() });
             return .{ .start = spread.offset, .stretch = stretch, .between = line_gap + spread.between };
         }
 
@@ -7434,7 +7588,7 @@ fn Pass(
             const limit = columns.layout[c].width.fit_content;
             if (isFixedLimit(limit)) return measured;
             const flexbox = columns.rareLayoutOf(c);
-            const width = try pass.fitContentWidth(c, limit, inner, inner - around);
+            const width = try pass.fitContentWidth(c, limit, inner, pass.itemRoom(pass.scratch.parents[c], inner) - around);
             return columns.clampLimits(.horizontal, flexbox, pass.paddingAcross(c), inner, width);
         }
 

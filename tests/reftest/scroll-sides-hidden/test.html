@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* Boxes of `overflow: hidden`, which no person scrolls and a script does, and
+   one of `overflow: clip`, which nothing scrolls (css-overflow-3 §3.1). */
+.page { display: flex; flex-flow: row wrap; gap: 20px; padding: 20px; width: 400px }
+.port { display: flex; flex: none; width: 100px; height: 100px; overflow: hidden; background: #e2e8f0 }
+.down { flex-direction: column }
+.up { flex-direction: column-reverse }
+.left { flex-direction: row; direction: rtl }
+.middle { flex-direction: column; justify-content: center }
+.fixed { flex-direction: column; overflow: clip }
+.mixed { flex-direction: column; overflow: hidden auto; scrollbar-width: none }
+.item { display: block; flex: none; width: 70px; height: 40px }
+.mixed .item { width: 130px }
+.a { background: #dc2626 } .b { background: #f59e0b } .c { background: #16a34a } .d { background: linear-gradient(to right, #2563eb, #a5f3fc) }
+</style>
+<div class="page">
+  <div class="port down" data-at="50"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port up" data-at="-50"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port left" data-at="-50"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port middle" data-at="20"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port fixed" data-at="50"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port mixed" data-at="25"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+</div>
+<script>
+for (const port of document.querySelectorAll(".port")) port.scrollTo(Number(port.dataset.at), Number(port.dataset.at));
+</script>

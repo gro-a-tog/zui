@@ -661,6 +661,8 @@ const Arguments = struct {
     /// A counter style: a name, or `symbols()` and its arguments.
     fn style(args: *Arguments, counter_styles: *const lists.Registry) ?lists.Style {
         const token = args.peek() orelse return null;
+        // `none` is no name of a style (css-counter-styles-3 §typedef-counter-style-name).
+        if (token.tag == .ident and tokenizer.eqlKeyword(token.loc.slice(args.source), "none")) return null;
         const found = counter_styles.styleOf(args.source, token) orelse return null;
         args.at += 1;
         if (token.tag == .function) args.at = (closeOf(args.tokens, args.at) orelse return null) + 1;

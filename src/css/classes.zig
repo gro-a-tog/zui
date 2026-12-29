@@ -885,6 +885,7 @@ pub const Longhands = struct {
     orphans: ??i32 = null,
     widows: ??i32 = null,
     box_decoration_break: ?style.columns.Decoration = null,
+    flex_line_count: ?i32 = null,
     /// What the lines beside a float wrap around, as css-shapes-1 has it,
     /// null for `none`. No field of the box holds them alone: the cascade
     /// writes them beside the element's lengths.
@@ -940,7 +941,7 @@ pub const Longhands = struct {
     /// The longhands of columns and breaks, which no class composes.
     pub const of_columns = [_]Name{
         .column_width, .column_count, .column_em,    .column_fill, .column_span, .column_height,        .column_wrap,
-        .break_before, .break_after,  .break_inside, .orphans,     .widows,      .box_decoration_break,
+        .break_before, .break_after,  .break_inside, .orphans,     .widows,      .box_decoration_break, .flex_line_count,
     };
 
     /// The lists of a background past its images, which a class composes
@@ -2524,14 +2525,11 @@ const Builder = struct {
                     }
                     const start = values.index;
                     if (name != .@"column-width" and count == 0) {
-                        if (values.integer()) |found| {
-                            if (found > 0) {
-                                count = found;
-                                continue;
-                            }
-                            // The 0 of `columns` is a length.
-                            if (found < 0 or name == .@"column-count") return false;
+                        if (values.positiveInteger()) |found| {
+                            count = found;
+                            continue;
                         }
+                        // The 0 of `columns` is a length.
                         values.index = start;
                     }
                     if (name == .@"column-count" or width != null) return false;
@@ -2566,10 +2564,13 @@ const Builder = struct {
             .@"break-inside", .@"page-break-inside" => setLonghand(entry, .break_inside, values.keyword(style.columns.Inside, &.{
                 .{ "auto", .auto }, .{ "avoid", .avoid }, .{ "avoid-column", .avoid }, .{ "avoid-page", .other }, .{ "avoid-region", .other },
             }) orelse return false, at),
-            .orphans, .widows => {
-                const count = values.integer() orelse return false;
-                if (count < 1) return false;
-                if (name == .orphans) setLonghand(entry, .orphans, count, at) else setLonghand(entry, .widows, count, at);
+            .orphans, .widows, .@"flex-line-count" => {
+                const count = values.positiveInteger() orelse return false;
+                switch (name) {
+                    .orphans => setLonghand(entry, .orphans, count, at),
+                    .widows => setLonghand(entry, .widows, count, at),
+                    else => setLonghand(entry, .flex_line_count, count, at),
+                }
             },
             .@"box-decoration-break" => setLonghand(entry, .box_decoration_break, values.keyword(style.columns.Decoration, &.{
                 .{ "slice", .slice }, .{ "clone", .clone },
@@ -3137,7 +3138,7 @@ const Builder = struct {
     fn applyScrolling(entry: *Entry, property: []const u8, values: *Values) ?bool {
         const at = values.declaration;
         const name = std.meta.stringToEnum(Scrolling, property) orelse return null;
-        const overscroll = [_]struct { []const u8, scrolling.Overscroll }{ .{ "auto", .auto }, .{ "contain", .contain }, .{ "none", .none } };
+        const overscroll = [_]struct { []const u8, scrolling.Overscroll }{ .{ "auto", .auto }, .{ "contain", .contain }, .{ "none", .none }, .{ "chain", .chain } };
         switch (name) {
             .@"scroll-behavior" => setLonghand(entry, .scroll_behavior, values.keyword(scrolling.Behavior, &.{
                 .{ "auto", .auto }, .{ "smooth", .smooth },
@@ -3503,8 +3504,13 @@ const Builder = struct {
         }
         values.index = families_at;
         values.end = end;
-        const family = values.fontFamily() orelse return false;
-        if (!values.isEnd()) return false;
+        const read_family = values.fontFamily();
+        if (read_family == null or !values.isEnd()) {
+            // No element makes a value of it, whatever its size waits for.
+            values.context = false;
+            return false;
+        }
+        const family = read_family.?;
         const weight: ?text.Font.Weight = switch (parts.weight) {
             .weight => |weight| weight,
             .bolder, .lighter => null,
@@ -3567,23 +3573,24 @@ const Builder = struct {
             .@"flex-wrap" => box.wrap = values.flexWrap() orelse return false,
             .@"flex-flow" => {
                 // A shorthand gives what it leaves out its initial value.
-                var flow: FlexDirection = .{ .direction = .row, .reverse = false };
-                var wrap: style.FlexWrap = .nowrap;
-                var parts: u2 = 0;
-                while (!values.isEnd()) : (parts += 1) {
-                    if (parts == 2) return false;
+                var flow: ?FlexDirection = null;
+                var wrap: ?style.FlexWrap = null;
+                while (!values.isEnd()) {
                     const start = values.index;
                     if (values.flexDirection()) |read| {
+                        if (flow != null) return false;
                         flow = read;
                         continue;
                     }
+                    if (wrap != null) return false;
                     values.index = start;
                     wrap = values.flexWrap() orelse return false;
                 }
-                if (parts == 0) return false;
-                box.direction = flow.direction;
-                box.reverse = flow.reverse;
-                box.wrap = wrap;
+                if (flow == null and wrap == null) return false;
+                const way: FlexDirection = flow orelse .{ .direction = .row, .reverse = false };
+                box.direction = way.direction;
+                box.reverse = way.reverse;
+                box.wrap = wrap orelse .nowrap;
             },
             .order => box.order = values.integer() orelse return false,
             .@"flex-grow", .@"flex-shrink" => {
@@ -3651,7 +3658,13 @@ const Builder = struct {
             },
             .@"place-content" => {
                 const first = values.alignment() orelse return false;
-                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const second = if (!values.isEnd())
+                    values.alignment() orelse return false
+                else if (first.keyword == .baseline or first.keyword == .last_baseline)
+                    // `justify-content` has no baseline (css-align-3 §place-content).
+                    Alignment{ .keyword = .start }
+                else
+                    first;
                 const block = alignContent(first) orelse return false;
                 const inline_axis = justifyContent(second) orelse return false;
                 box.align_content = block.flex;
@@ -4677,8 +4690,8 @@ const Scrolling = enum {
     }
 };
 
-/// The properties of columns and breaks, by their names in CSS, as `Layout`
-/// names those of layout. css-break-3 §3.4 keeps the `page-break-*` names
+/// The properties of columns, breaks and the lines of a flex container, by
+/// their names in CSS, as `Layout` names those of layout. css-break-3 §3.4 keeps the `page-break-*` names
 /// as shorthands of the others.
 const Columnar = enum {
     @"column-width",
@@ -4697,6 +4710,7 @@ const Columnar = enum {
     orphans,
     widows,
     @"box-decoration-break",
+    @"flex-line-count",
 
     /// The longhands the property sets, as `longhandsOf` reads them.
     fn longhands(name: Columnar) []const Longhands.Name {
@@ -4714,6 +4728,7 @@ const Columnar = enum {
             .orphans => &.{.orphans},
             .widows => &.{.widows},
             .@"box-decoration-break" => &.{.box_decoration_break},
+            .@"flex-line-count" => &.{.flex_line_count},
         };
     }
 };
@@ -5414,13 +5429,38 @@ const CalcSize = struct {
     fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
         if (size.calculation) |found| return size.over(b, found.of_content);
         if (size.keyword != null and size.scale != 0) {
-            const is_size = std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
-            if (is_size) return if (size.isOverStretch()) .calculated(&.stretch) else .{ .length = size.keyword.? };
+            if (size.isKeyword()) return if (size.isOverStretch()) .calculated(&.stretch) else .{ .length = size.keyword.? };
             const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
                 .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
             })) orelse return null;
             return size.over(b, nodes);
         }
+        return size.known(style.Sizing);
+    }
+
+    /// The basis of a flex item it gives, or null for a calculation over the
+    /// item's own size, which layout takes for no basis.
+    fn basis(size: CalcSize) ?style.Mixed(style.Basis) {
+        const keyword = size.keyword orelse return size.known(style.Basis);
+        if (size.calculation != null) return null;
+        if (size.scale == 0) return size.known(style.Basis);
+        if (!size.isKeyword()) return null;
+        return .{ .length = switch (keyword) {
+            .fit => .auto,
+            .min_content => .min_content,
+            .max_content => .max_content,
+            .fit_content => |limit| if (limit.px == std.math.inf(f32)) .fit_content else return null,
+            .grow, .fixed, .percent => return null,
+        } };
+    }
+
+    /// Whether it is the size that `keyword` lays out at, and no more.
+    fn isKeyword(size: CalcSize) bool {
+        return std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
+    }
+
+    /// `sum` as a `Length`.
+    fn known(size: CalcSize, comptime Length: type) style.Mixed(Length) {
         if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
         return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
     }
@@ -5570,6 +5610,19 @@ const Values = struct {
                 if (option.image != .url) break false;
             } else true;
         }
+        return false;
+    }
+
+    /// Whether the next token starts a `light-dark()` of urls alone, which it
+    /// then reads past (css-color-5 §light-dark).
+    fn isUrlPair(v: *Values) bool {
+        const start = v.index;
+        if (v.opens("light-dark(")) {
+            v.index += 1;
+            const has_light = v.isUrl() or v.isUrlSet();
+            if (has_light and v.isComma() and (v.isUrl() or v.isUrlSet()) and v.isClose()) return true;
+        }
+        v.index = start;
         return false;
     }
 
@@ -6219,7 +6272,10 @@ const Values = struct {
         var nodes: [css_values.max_nodes]css_values.Node = undefined;
         var table: css_values.Table = .{ .nodes = &nodes };
         const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
-        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse return null;
+        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse {
+            v.context = v.context or v.font == null;
+            return null;
+        };
         v.index = @intCast(reader.index);
         return v.builder.keepOne(style.Calculation, .{ .of_content = lasting });
     }
@@ -6272,14 +6328,16 @@ const Values = struct {
         var nodes: [css_values.max_nodes]css_values.Node = undefined;
         var table: css_values.Table = .{ .nodes = &nodes };
         const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
-        const sum: css_values.LengthPercentage = switch (value) {
+        const sum: ?css_values.LengthPercentage = switch (value) {
             .numeric => |numeric| if (numeric.unit == .percent)
                 .{ .length = 0, .fraction = numeric.value / 100 }
+            else if (value.resolve(&.{}, .{ .font = v.font }, .length_percentage)) |known|
+                .{ .length = known.value, .fraction = 0 }
             else
-                .{ .length = (value.resolve(&.{}, .{ .font = v.font }, .length_percentage) orelse return null).value, .fraction = 0 },
-            .calc => value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null,
+                null,
+            .calc => value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }),
         };
-        v.index = @intCast(reader.index);
+        if (sum == null) v.context = v.context or v.font == null else v.index = @intCast(reader.index);
         return sum;
     }
 
@@ -6509,7 +6567,7 @@ const Values = struct {
     /// The shape that a value of `cursor` ends with, to which each image
     /// before it falls, since no platform of zui's shows one (css-ui-4 §cursor).
     fn cursor(v: *Values) ?style.Cursor {
-        while (v.isUrl() or v.isUrlSet()) {
+        while (v.isUrl() or v.isUrlSet() or v.isUrlPair()) {
             if (!v.isAt(.comma)) for (0..2) |_| {
                 _ = v.next() orelse return null;
                 _ = v.numericOf(.number, null) orelse return null;
@@ -6898,11 +6956,12 @@ const Values = struct {
         if (v.isKeyword("auto")) return .{};
         const over = v.maybeKeyword(Over, &.{
             .{ "text", .text }, .{ "ideographic", .text }, .{ "ideographic-ink", .text }, .{ "cap", .cap }, .{ "ex", .ex },
-        }) orelse return null;
+        });
         const under = v.maybeKeyword(Under, &.{
             .{ "text", .text }, .{ "ideographic", .text }, .{ "ideographic-ink", .text }, .{ "alphabetic", .alphabetic },
-        }) orelse return if (over == .text) .{} else null;
-        return .{ .over = over, .under = under };
+        });
+        if (over == null and under == null) return null;
+        return .{ .over = over orelse .text, .under = under orelse .text };
     }
 
     /// A value of `white-space`: one of its five keywords as css-text-4 §4.2
@@ -9176,8 +9235,15 @@ const Values = struct {
         });
     }
 
+    /// A value of `flex-wrap`, whose `balance` stands before or after `wrap` or
+    /// `wrap-reverse`, or alone for the first (css-flexbox-2 §5.2).
     fn flexWrap(v: *Values) ?style.FlexWrap {
-        return v.keyword(style.FlexWrap, &.{ .{ "nowrap", .nowrap }, .{ "wrap", .wrap }, .{ "wrap-reverse", .wrap_reverse } });
+        const keywords = [_]struct { []const u8, style.FlexWrap }{ .{ "nowrap", .nowrap }, .{ "wrap", .wrap }, .{ "wrap-reverse", .wrap_reverse }, .{ "balance", .balance } };
+        const first = v.keyword(style.FlexWrap, &keywords) orelse return null;
+        if (first == .nowrap) return first;
+        const second = v.maybeKeyword(style.FlexWrap, &keywords) orelse return first;
+        if (second == .nowrap or first.isBalanced() == second.isBalanced()) return null;
+        return if (first.isReversed() or second.isReversed()) .balance_reverse else .balance;
     }
 
     /// An integer, or a math function that rounds to one. One past the range
@@ -9185,6 +9251,14 @@ const Values = struct {
     fn integer(v: *Values) ?i32 {
         _ = v.next() orelse return null;
         const numeric = v.numericOf(.{ .numbers = true, .integer = true }, null) orelse return null;
+        return std.math.lossyCast(i32, numeric.value);
+    }
+
+    /// An integer from 1 on, which a math function under it comes to
+    /// (css-values-4 §calc-range).
+    fn positiveInteger(v: *Values) ?i32 {
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.{ .numbers = true, .integer = true, .min = 1 }, null) orelse return null;
         return std.math.lossyCast(i32, numeric.value);
     }
 
@@ -9198,6 +9272,11 @@ const Values = struct {
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
         const token = v.peek() orelse return null;
         if (token.tag == .function and css_anchor.holdsFunction(v.all()[v.index..v.end], v.sheet.source)) return null;
+        if (v.opens("calc-size(")) {
+            v.index += 1;
+            const size = v.calcSize() orelse return null;
+            return size.basis();
+        }
         return v.resolvedSize(style.Basis);
     }
 
@@ -11112,6 +11191,7 @@ test "flex-direction, flex-wrap and flex-flow set the direction, its reverse and
     const app = comptime sheet(
         \\.a { flex-direction: row-reverse } .b { flex-direction: column } .c { flex-wrap: wrap-reverse }
         \\.d { flex-flow: column wrap } .e { flex-flow: wrap } .f { flex-flow: row-reverse nowrap } .g { flex-flow: wrap row wrap }
+        \\.h { flex-wrap: balance } .i { flex-flow: wrap-reverse balance column } .j { flex-wrap: nowrap balance } .k { flex-flow: wrap row balance }
     );
     try expectSome(style.Direction, .row, app.class("a").box.direction);
     try expectSome(bool, true, app.class("a").box.reverse);
@@ -11123,7 +11203,10 @@ test "flex-direction, flex-wrap and flex-flow set the direction, its reverse and
     try expectSome(style.Direction, .row, app.class("e").box.direction);
     try expectSome(style.FlexWrap, .nowrap, app.class("f").box.wrap);
     try expectSome(bool, true, app.class("f").box.reverse);
-    try expectReasons(app, &.{.value});
+    try expectSome(style.FlexWrap, .balance, app.class("h").box.wrap);
+    try expectSome(style.FlexWrap, .balance_reverse, app.class("i").box.wrap);
+    try expectSome(style.Direction, .column, app.class("i").box.direction);
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 test "order and the alignment of one item, of the lines and of the content" {
@@ -11567,14 +11650,15 @@ test "a grid's longhands wait for a class that makes a grid" {
 test "columns takes a count and a width in either order, and its 0 is a width (css-multicol-1 §3.3)" {
     const app = comptime sheet(
         \\.a { columns: 3 100px } .b { columns: 100px 3 } .c { columns: 0 } .d { columns: auto }
-        \\.e { column-count: 0 } .f { columns: -1 }
+        \\.e { columns: calc(0) } .f { column-count: 0 } .g { columns: -1 }
     );
     const Case = struct { ?f32, i32 };
-    for ([_]Case{ .{ 100, 3 }, .{ 100, 3 }, .{ 0, 0 }, .{ null, 0 } }, app.classes[0..4]) |expected, class| {
+    // A math function comes to the least count (css-values-4 §calc-range).
+    for ([_]Case{ .{ 100, 3 }, .{ 100, 3 }, .{ 0, 0 }, .{ null, 0 }, .{ null, 1 } }, app.classes[0..5]) |expected, class| {
         try std.testing.expectEqual(expected, .{ class.longhands.column_width.?, class.longhands.column_count.? });
     }
-    // The first four wait for a class that makes a block.
-    try expectReasons(app, &.{ .context, .context, .context, .context, .value, .value });
+    // The first five wait for a class that makes a block.
+    try expectReasons(app, &.{ .context, .context, .context, .context, .context, .value, .value });
 }
 
 test "transform composes its functions into the box's matrix" {

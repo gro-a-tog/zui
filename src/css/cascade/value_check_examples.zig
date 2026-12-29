@@ -134,8 +134,9 @@ test "a cursor is one shape of css-ui-4, to which its images fall (§cursor)" {
         .{ "cursor: url(a.png), alias", "cursor: alias" },
         .{ "cursor: url(\"a.png\") 1 calc(2 + 0), url(b.png) 3 -4, move", "cursor: move" },
         .{ "cursor: image-set(\"a.png\" 1x) 1 2, grab", "cursor: grab" },
+        .{ "cursor: light-dark(url(a.png), image-set(\"b.png\" 1x)) 1 2, move", "cursor: move" },
     });
-    try expectRefused(&.{ "cursor: url(a.png)", "cursor: url(a.png) 1, move", "cursor: url(a.png) 1px 2px, move", "cursor: url(a.png) move", "cursor: move, url(a.png)", "cursor: hand" });
+    try expectRefused(&.{ "cursor: url(a.png)", "cursor: url(a.png) 1, move", "cursor: url(a.png) 1px 2px, move", "cursor: url(a.png) move", "cursor: move, url(a.png)", "cursor: hand", "cursor: light-dark(url(a.png), move)", "cursor: light-dark(url(a.png)), move" });
 }
 
 test "the names of counters, the points of linear() and the limits of hyphens" {
@@ -303,4 +304,31 @@ test "a color takes the sign of a length, and what is between two" {
     });
     try expectTaken(&.{ "color: rgb(sign(1em) 0 0)", "width: calc(progress(50%, 0px, 100px) * 10px)", "box-shadow: 0 0 1px alpha(from red / 0.5)" });
     try expectRefused(&.{ "color: alpha(from red)", "color: rgb(1em 0 0)", "opacity: progress(1em, 0, 1)" });
+}
+
+test "a shorthand gives what it leaves out (css-inline-3 §text-box-edge, css-align-3 §place-content)" {
+    try expectSame(&.{
+        .{ "text-box: cap", "text-box: trim-both cap text" },
+        .{ "text-box: trim-end alphabetic", "text-box: trim-end text alphabetic" },
+        .{ "place-content: first baseline", "place-content: first baseline start" },
+        .{ "place-content: center", "place-content: center center" },
+    });
+    try expectRefused(&.{ "text-box: text cap", "text-box: alphabetic text", "text-box-edge: auto text" });
+}
+
+test "a value that breaks its grammar is none, whatever a part of it waits for" {
+    try expectTaken(&.{ "font: larger / 2 fantasy", "font: 100% serif", "content: counter(a, disc)" });
+    try expectRefused(&.{ "font: 100% larger / 2 fantasy", "font: larger", "font: 100% inherit", "content: counter(a, none)", "content: counters(a, '', none)" });
+}
+
+test "a calc-size() takes the lengths of a font and is a basis of flex (css-sizing-4 §7)" {
+    try expectSame(&.{
+        .{ "font-size: 10px; width: calc-size(any, 2em)", "font-size: 10px; width: calc-size(any, 20px)" },
+        .{ "font-size: 10px; width: calc-size(auto, size + 2em)", "font-size: 10px; width: calc-size(auto, size + 20px)" },
+        .{ "font-size: 10px; height: calc-size(auto, max(size, 2em))", "font-size: 10px; height: calc-size(auto, max(size, 20px))" },
+        .{ "flex-basis: calc-size(any, 50px)", "flex-basis: 50px" },
+        .{ "flex-basis: calc-size(max-content, size)", "flex-basis: max-content" },
+        .{ "flex: 1 calc-size(10%, size)", "flex: 1 10%" },
+    });
+    try expectRefused(&.{ "width: calc-size(any, size)", "flex-basis: calc-size(any, 2deg)" });
 }
