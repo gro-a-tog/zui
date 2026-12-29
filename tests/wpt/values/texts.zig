@@ -101,6 +101,11 @@ const aliases = [_]Alias{
     // css-box-4 §float and css-page-floats-3 §float-property.
     .{ .properties = &.{ "float", "clear" }, .word = "inline-start", .meant = "left" },
     .{ .properties = &.{ "float", "clear" }, .word = "inline-end", .meant = "right" },
+    // css-values-5 §position.
+    .{ .properties = &.{"background-position-"}, .word = "x-start", .meant = "left" },
+    .{ .properties = &.{"background-position-"}, .word = "x-end", .meant = "right" },
+    .{ .properties = &.{"background-position-"}, .word = "y-start", .meant = "top" },
+    .{ .properties = &.{"background-position-"}, .word = "y-end", .meant = "bottom" },
     // css-masking-1 §typedef-geometry-box: of an element with a box of CSS.
     .{ .properties = &.{ "clip-path", "mask", "offset-path" }, .word = "stroke-box", .meant = "border-box" },
     .{ .properties = &.{ "clip-path", "mask", "offset-path" }, .word = "view-box", .meant = "border-box" },
@@ -358,6 +363,8 @@ test meaningOf {
         .{ "color", "red", "blue", true },
         .{ "float", "inline-start", "left", true },
         .{ "float", "inline-start", "right", false },
+        .{ "background-position-x", "x-end", "right", true },
+        .{ "background-position-y", "y-end", "top", false },
         .{ "text-align", "inline-start", "left", false },
         .{ "align-self", "unsafe center", "Center", true },
         .{ "align-self", "safe center", "center", false },
