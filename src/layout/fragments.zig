@@ -1522,7 +1522,13 @@ const Walk = struct {
         if (walk.layouts[n].scroll != .none or walk.isTurned(n)) return true;
         const record = walk.recordOf(n) orelse return walk.hasPicture(n);
         if (record.contain.size == .size or record.context == .scroll_container) return true;
-        return record.display.isAtomicInline() or walk.hasPicture(n);
+        return walk.isAtomic(n, record) or walk.hasPicture(n);
+    }
+
+    /// Whether `n` is an atomic inline in a line of text. Anywhere else a box
+    /// with such a display is a block (CSS 2.2 §9.7, css-display-3 §2.7).
+    fn isAtomic(walk: *const Walk, n: u32, record: *const Tape.RareLayout) bool {
+        return record.display.isAtomicInline() and record.float == .none and !walk.isOut(n) and walk.paragraphAround(n) != null;
     }
 
     fn isGrid(walk: *const Walk, n: u32) bool {
@@ -6127,6 +6133,23 @@ test "a box out of flow breaks across the columns that its containing block is i
         &.{ .{ 0, 30, 100, 20 }, .{ 100, 0, 100, 20 } },
         &.{ .{ 5, 40, 50, 10 }, .{ 105, 0, 50, 50 }, .{ 205, 0, 50, 40 } },
     }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{ .high(30), around }));
+}
+
+test "an inline display keeps no box whole that is a block for where it stands, CSS 2.2 §9.7" {
+    const around: style.Box = .{ .display = .block, .position = .relative, .height = .{ .fixed = 100 } };
+    for ([_]style.Display{ .block, .inline_block, .inline_flex }) |display| {
+        const out: Tree = .{ .box = .{ .display = display, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } }, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
+        const float: Tree = .{ .box = .{ .display = display, .float = .left, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
+        const item: Tree = .{ .box = .{ .display = display, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
+        for ([_]Tree{
+            .{ .box = around, .of = &.{out} },
+            .{ .box = around, .of = &.{float} },
+            .{ .box = .{ .display = .flex, .height = .{ .fixed = 100 } }, .of = &.{item} },
+        }) |tree| try expectCut(&.{
+            &.{ .{ 0, 0, 100, 50 }, .{ 100, 0, 100, 50 } },
+            &.{ .{ 0, 0, 50, 50 }, .{ 100, 0, 50, 50 } },
+        }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{tree}));
+    }
 }
 
 test "a box out of flow whose containing block is around the columns stands whole where the flow reached" {
