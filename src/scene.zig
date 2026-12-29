@@ -8359,7 +8359,7 @@ fn isGrouping(tape: *const Tape, node: u32) bool {
 /// The elements of `tape` whose `display` is `none` and that are inside no
 /// other such element, by its last layout, which keeps the list only for a
 /// tape with a rare layout record.
-fn hiddenOf(tape: *const Tape) []const u32 {
+pub fn hiddenOf(tape: *const Tape) []const u32 {
     const scratch = tape.layout_scratch orelse return &.{};
     if (tape.rare_layouts.items.len == 0) return &.{};
     return scratch.block.hidden.items;

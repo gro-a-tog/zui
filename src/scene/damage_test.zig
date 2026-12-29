@@ -103,6 +103,18 @@ test "an effect that comes, goes or changes damages all that it changed of the v
     }
 }
 
+test "a view that is hidden damages what it showed" {
+    const sheet =
+        \\.around { width: 50px; height: 20px }
+        \\.wide { width: 100px; height: 40px; background: green }
+        \\
+    ;
+    inline for (.{ ".changed { display: none }", ".changed { visibility: hidden }", ".changed { content-visibility: hidden }" }) |change| {
+        errdefer std.debug.print("{s}\n", .{change});
+        try expectPicture(Around("wide"), sheet ++ change);
+    }
+}
+
 /// A box with the change's class that holds a view with a view in it, whose
 /// own class changes with it.
 const Nested = struct {
@@ -143,4 +155,56 @@ test "a view inside a view in a plane damages all that it draws past the plane" 
     ;
     try expectPicture(Nested, sheet);
     try expectPicture(Nested, sheet ++ ".outer { overflow: auto; width: 60px }");
+}
+
+test "a view inside a hidden view damages what it showed and shows what changed meanwhile" {
+    const sheet =
+        \\.outer { width: 10px; height: 10px }
+        \\.wide { width: 100px; height: 40px; background: green }
+        \\.red { background: red }
+        \\
+    ;
+    inline for (.{
+        ".changed { display: none }",
+        ".around { transform: translateX(20px); will-change: transform } .changed { display: none }",
+        ".outer { opacity: 0.5 } .changed { display: none }",
+        ".outer { position: relative } .wide { position: relative; z-index: 1 } .changed { display: none }",
+        ".around { display: none } .changed { display: block }",
+    }) |change| {
+        errdefer std.debug.print("{s}\n", .{change});
+        try expectPicture(Nested, sheet ++ change);
+    }
+}
+
+/// A box that a class clamps after the change, with lines in it and a view
+/// after them.
+const Clamped = struct {
+    pub const Props = struct { is_changed: *const bool };
+
+    pub fn render(_: *Clamped, ui: *Ui, props: Props) !void {
+        const block = ui.open(.{ .classes = if (props.is_changed.*) classesOf(&.{ "block", "changed" }) else classesOf(&.{"block"}) });
+        defer ui.close(block);
+        for (0..3) |_| {
+            const line = ui.openParagraph(.{ .classes = classesOf(&.{"block"}) }, .{});
+            defer ui.closeParagraph(line);
+            ui.write("a", .{});
+        }
+        _ = ui.mount(Inner, .{}, .{ .classes = classesOf(&.{"block"}) });
+    }
+
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
+            ui.close(ui.open(.{ .classes = classesOf(&.{ "block", "inside" }) }));
+        }
+    };
+};
+
+test "a view after the point where a block is clamped damages what it showed (css-overflow-4 §5.3)" {
+    try expectPicture(Clamped,
+        \\.block { display: block; font-size: 10px; line-height: 12px }
+        \\.changed { line-clamp: auto; max-height: 24px }
+        \\.inside { width: 50px; height: 20px; background: green }
+    );
 }

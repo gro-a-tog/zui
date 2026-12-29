@@ -55,6 +55,7 @@ const dropSpatial = @import("scene.zig").dropSpatial;
 const holdInk = @import("scene.zig").holdInk;
 const moveScenePlane = @import("scene.zig").movePlane;
 const shownComposed = @import("scene.zig").shownComposed;
+const hiddenOf = @import("scene.zig").hiddenOf;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
@@ -1038,6 +1039,45 @@ fn notePainted(core: *Self, system: anytype, tape: *const Tape, index: u32) Allo
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
 }
 
+/// Adds to the damage what each view in a slot of view `index` that `hidden`
+/// holds showed, since no `compose` reaches one to say that it went. `hidden`
+/// is the elements whose `display` is `none`, with none inside another.
+noinline fn damageHidden(core: *Self, views: *const Rows.Slice, index: u32, hidden: []const u32) void {
+    const ends = views.items(.tape)[index].nodes.items(.end);
+    const slots = views.items(.slot);
+    for (views.items(.children)[index].items) |child| {
+        const after = std.sort.upperBound(u32, hidden, slots[child], orderElement);
+        if (after != 0 and slots[child] < ends[hidden[after - 1]]) core.damageGone(views, child);
+    }
+}
+
+fn orderElement(node: u32, hidden: u32) std.math.Order {
+    return std.math.order(node, hidden);
+}
+
+/// Adds to the damage what view `index` and the views inside it showed, and
+/// forgets it, so that they damage where they show once a `compose` places
+/// them again.
+fn damageGone(core: *Self, views: *const Rows.Slice, index: u32) void {
+    const segment = views.items(.segment)[index];
+    const drawn = &core.scene.drawn.items[segment];
+    // Nothing in a view shows that had no part of the window to draw in. One
+    // that a plane drew has no placement, and covers what the plane did.
+    const clip = drawn.placement.clip;
+    if ((clip.w <= 0 or clip.h <= 0) and (drawn.covered.w <= 0 or drawn.covered.h <= 0)) return;
+    forgetShown(&core.scene, segment);
+    if (segment < core.scene.lifted.items.len) for (core.scene.lifted.items[segment].segments.items) |lifted| forgetShown(&core.scene, lifted);
+    for (views.items(.children)[index].items) |child| core.damageGone(views, child);
+}
+
+fn forgetShown(drawing: *Scene, segment: u32) void {
+    if (segment >= drawing.drawn.items.len) return;
+    const drawn = &drawing.drawn.items[segment];
+    drawing.damageRect(drawn.covered);
+    drawn.covered = .{};
+    drawn.placement = .{ .clip = .{} };
+}
+
 /// Runs the bodies of the marked views from the root down, restyles them
 /// from the window's sheet, and restyles with no body the views whose slots
 /// hand them another group. A restyle may mark a view that read its group,
@@ -1906,7 +1946,11 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const segment = segments[index];
         if (core.scene.has_damage) core.keepDrawn(segment);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
-        if (core.scene.has_damage) try core.notePainted(system, tape, segment);
+        if (core.scene.has_damage) {
+            try core.notePainted(system, tape, segment);
+            const hidden = hiddenOf(tape);
+            if (hidden.len != 0) core.damageHidden(&views, index, hidden);
+        }
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
