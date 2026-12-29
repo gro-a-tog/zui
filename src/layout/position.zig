@@ -1731,6 +1731,17 @@ fn offPixel(x: f32, scale: f32) f32 {
     return if (@abs(off) * scale <= wrap.tolerance) 0 else off;
 }
 
+/// `offPixel` of both coordinates of `point`, for about the cost of one.
+fn offPixels(point: Point, scale: f32) Point {
+    const Pair = @Vector(2, f32);
+    const at: Pair = .{ point.x, point.y };
+    const scales: Pair = @splat(scale);
+    const off = at - @floor(at * scales + @as(Pair, @splat(0.5))) / scales;
+    const is_on = @abs(off) * scales <= @as(Pair, @splat(wrap.tolerance));
+    const x, const y = @select(f32, is_on, @as(Pair, @splat(0)), off);
+    return .{ .x = x, .y = y };
+}
+
 /// The least width of the root of the part that `layOutPart` laid out last
 /// in `space`, as `layout.leastWidth` finds it.
 fn leastWidthOfPart(
@@ -2242,7 +2253,7 @@ fn placeOut(
     else
         placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
     // A marker holds one text alone, which starts at its corner.
-    const corner: Point = .{ .x = offPixel(x - (margin_left orelse 0), space.scale), .y = offPixel(y - (margin_top orelse 0), space.scale) };
+    const corner = offPixels(.{ .x = x - (margin_left orelse 0), .y = y - (margin_top orelse 0) }, space.scale);
     if (is_marker) {
         if (comptime layout.keepsCorners(@TypeOf(context))) layout.leafCorner(context, @fromBackingInt(n + 1)).* = .fromParts(.{ @floatCast(corner.x * space.scale), @floatCast(corner.y * space.scale) });
     } else if (@max(@abs(corner.x - from.corner.x), @abs(corner.y - from.corner.y)) * space.scale > wrap.tolerance) {
@@ -2250,7 +2261,7 @@ fn placeOut(
         _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
         placed = scratch.part.nodes.items(.rect)[0];
     }
-    scratch.exact.items[scratch.index.items[n]] = .{ .off = .{ .x = offPixel(x, space.scale), .y = offPixel(y, space.scale) }, .width = exact.w, .height = exact.h };
+    scratch.exact.items[scratch.index.items[n]] = .{ .off = offPixels(.{ .x = x, .y = y }, space.scale), .width = exact.w, .height = exact.h };
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     if (against == .boxes or against == .grids or (is_top and !scratch.is_cut)) try moveRelative(comptime leaf_callback.isNested(@TypeOf(context)), scratch, tape, n, nodes.items(.end)[n], space);
 }
@@ -2489,7 +2500,7 @@ pub fn cornerOffOf(tape: *const Tape, n: u32) Point {
     const space = scratch.space;
     const has_areas = tape.grids.items.len != 0 or hasRareBlock(scratch, tape);
     const rect = if (has_areas) leafRect(.grids, scratch, tape, nodes, n, space) else leafRect(.boxes, scratch, tape, nodes, n, space);
-    return .{ .x = offPixel(rect.x, space.scale), .y = offPixel(rect.y, space.scale) };
+    return offPixels(.{ .x = rect.x, .y = rect.y }, space.scale);
 }
 
 /// Where `placeLeaf` places element `n`, before its edges move to device
