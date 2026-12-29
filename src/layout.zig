@@ -674,6 +674,7 @@ fn runAs(
         scratch.has_block_entries = false;
         scratch.parents = nodes.items(.parent);
         scratch.room_height = space.height;
+        scratch.room_width = space.width;
         if (has_share) resetPadding(tape, if (scratch.containing) |around| around.edges else space.width);
     }
     if (gridded) {
@@ -1308,14 +1309,29 @@ const Columns = struct {
     }
 
     /// The width of the content box of the block that `c` is in where the
-    /// block declares a length, which is known before the pass going down.
+    /// block declares a length, or fills one around it that does, which is
+    /// known before the pass going down.
     fn declaredWidthAround(columns: Columns, scratch: *const Tape.LayoutScratch, c: usize) ?f32 {
-        if (c == 0) return null;
-        const n = scratch.parents[c];
-        const layout = &columns.layout[n];
-        if (layout.width != .fixed or !columns.isBlock(n)) return null;
-        const padding = layout.padding.left + layout.padding.right;
-        return @max(layout.width.fixed + boxExtra(columns.rareLayoutOf(n), padding) - padding, 0);
+        if (c == 0) {
+            const width = if (scratch.containing) |around| around.size.w else scratch.room_width;
+            return if (std.math.isFinite(width)) width else null;
+        }
+        var taken: f32 = 0;
+        var at = c;
+        while (at != 0) {
+            const n = scratch.parents[at];
+            if (!columns.isBlock(n)) return null;
+            const layout = &columns.layout[n];
+            const flexbox = columns.rareLayoutOf(n);
+            const padding = layout.padding.left + layout.padding.right;
+            if (layout.width == .fixed) return @max(layout.width.fixed + boxExtra(flexbox, padding) - padding - taken, 0);
+            const is_auto = std.meta.eql(layout.width, style.Sizing.auto) or layout.width == .grow;
+            if (!is_auto or !scratch.block.entries.items[n].is_in_flow or flexbox.margin.left == .percent or flexbox.margin.right == .percent) return null;
+            if (flexbox.min_width != .auto or flexbox.max_width != .auto or flexbox.isDerived()) return null;
+            taken += padding + columns.marginOn(flexbox, .left, null, 0) + columns.marginOn(flexbox, .right, null, 0);
+            at = n;
+        }
+        return null;
     }
 
     /// The height of the border box of element `c` where the flex row it is
@@ -8708,6 +8724,7 @@ fn leastOf(
         scratch.is_ordered = scratch.is_ordered or has_order;
         scratch.parents = nodes.items(.parent);
         scratch.room_height = space.height;
+        scratch.room_width = space.width;
     }
     if (gridded) {
         const index = &scratch.grid_index;
@@ -13241,6 +13258,27 @@ test "an automatic repeat counts tracks in the limits of a grid whose size is it
     try std.testing.expectEqual(150, rects[@backingInt(least)].w);
     // The first float has no height, so the second stands under it.
     try std.testing.expectEqual(geometry.Rect{ .w = 100, .h = 100 }, rects[@backingInt(ratio)]);
+}
+
+test "an automatic repeat counts tracks in a limit that is a share of the block around it, of what that block fills, or of the room (css-grid-2 §7.2.3.2)" {
+    const template: css_grid.Template = .{ .columns = &.{.{ .repeat = .{ .count = .auto_fill, .parts = &.{.{ .track = .fixed(50) }} } }} };
+    const grid: style.Box = .{ .float = .left, .min_width = .{ .percent = 0.6 }, .grid = &template };
+    const around: [2][]const style.Box = .{
+        &.{ .{ .display = .block, .width = .{ .fixed = 200 } }, .{ .display = .block, .padding = .{ .left = 20 }, .margin = .{ .right = .{ .fixed = 10 } } } },
+        &.{},
+    };
+    for (around) |boxes| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        var parent: ?Tape.Node = null;
+        for (boxes) |box| parent = try appendGridded(&tape, .box, parent, box);
+        const node = try appendGridded(&tape, .box, parent, grid);
+        for (0..2) |_| {
+            _ = try run(Allocator.Error, &tape, .{ .width = 170, .height = 600 }, {}, noLeaf);
+            // 60% of 170 holds two tracks and a part of a third.
+            try std.testing.expectEqual(150, tape.nodes.items(.rect)[@backingInt(node)].w);
+        }
+    }
 }
 
 test "a grid item's fit-content(L) takes its own limit, and a share of its padding is of its area (css-sizing-3 §3.2, css-grid-2 §5.2)" {

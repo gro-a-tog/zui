@@ -2338,6 +2338,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: the height of the space being laid out in, which a
     /// share of the first element's containing block is of.
     room_height: f32 = std.math.inf(f32),
+    /// `room_height` for the width, which a limit of a grid that repeats its
+    /// tracks may be a share of.
+    room_width: f32 = std.math.inf(f32),
     /// Written by the positioned layout: what the shares of the root are of while
     /// it is an element out of flow (CSS 2.2 §10.1), or null where that is the
     /// space. Not in `layout.Space`, which every view's layout fills.
