@@ -205,6 +205,10 @@ inherits_inset: bool = false,
 hands_down: bool = false,
 /// The properties that hold a color which a rule may inherit so.
 handed_colors: std.EnumSet(Style.Property) = .empty,
+/// Whether a keyframe or a starting style holds a CSS-wide keyword.
+has_words: bool = false,
+/// Whether one may take an inherited value that no group hands down.
+hands_through: bool = false,
 /// Whether `hands_down` holds in a sheet with a value that reads the
 /// element's color, or a custom property that may.
 hands_own_color: bool = false,
@@ -621,6 +625,9 @@ pub const Need = enum {
     /// The element's place among its siblings, for `sibling-index()` and
     /// `sibling-count()`.
     siblings,
+    /// What the element and its parent computed, for a CSS-wide keyword in a
+    /// keyframe.
+    defaults,
 };
 
 pub const Needs = std.EnumSet(Need);
@@ -681,6 +688,16 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
     return needs;
 }
 
+/// Has `rules.handed_colors` hold `property` where it holds a color.
+fn handColor(rules: *Rules, property: Style.Property) void {
+    switch (property) {
+        .color, .background, .backgrounds, .gradient, .shadow, .more_shadows, .outline_color, .border_color => rules.handed_colors.insert(property),
+        // A look sets the color of the four sides at once.
+        .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => rules.handed_colors.setUnion(.initMany(&.{ property, .border_color })),
+        else => {},
+    }
+}
+
 /// What the values of the keyframe `rule` need of the element that runs it.
 /// A keyframe holds a text shadow in `currentcolor` as it is, and
 /// `CustomMotions` computes the custom properties.
@@ -693,6 +710,9 @@ pub fn needsOfKeyframe(sheet: *const Sheet, rule: Sheet.Rule) Needs {
         if (std.ascii.eqlIgnoreCase(name, "text-shadow")) needs.remove(.color);
         const takes_ink = std.ascii.eqlIgnoreCase(name, "box-shadow") or std.ascii.eqlIgnoreCase(name, "outline") or std.ascii.eqlIgnoreCase(name, "outline-color");
         if (takes_ink and isUncolored(sheet.tokens[d.value.start..d.value.end], sheet.source)) needs.insert(.color);
+        for (sheet.tokens[d.value.start..d.value.end]) |token| {
+            if (token.tag == .ident and Style.Value.keyword(token.loc.slice(sheet.source)) != null) needs.insert(.defaults);
+        }
         all.setUnion(needs);
     }
     return all;
@@ -988,12 +1008,14 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     for (rules.applications) |application| {
         if (!rules.takesFromParent(application)) continue;
         rules.hands_down = true;
-        switch (application.property) {
-            .background, .backgrounds, .gradient, .shadow, .more_shadows, .outline_color, .border_color => |property| rules.handed_colors.insert(property),
-            // A look sets the color of the four sides at once.
-            .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => |property| rules.handed_colors.setUnion(.initMany(&.{ property, .border_color })),
-            else => {},
-        }
+        handColor(rules, application.property);
+    }
+    var worded = builder.worded.iterator();
+    while (worded.next()) |property| {
+        rules.has_words = true;
+        rules.hands_down = true;
+        if (property == .visibility or property == .text_shadow or property == .pointer_events) rules.hands_through = true;
+        handColor(rules, property);
     }
     if (rules.hands_down) rules.hands_own_color = for (rules.contextual) |contextual| {
         if (contextual.needs.contains(.color) or contextual.needs.contains(.customs)) break true;
@@ -1249,6 +1271,9 @@ pub const Feature = enum {
     /// A rule gives its elements' timelines names, which the window keeps for
     /// an animation to follow.
     timelines,
+    /// A keyframe or a starting style holds a value that waits for its element,
+    /// as `Motions.waits` says. `Styles` adds it, as it adds `font_sizes`.
+    waiting_motions,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1288,7 +1313,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .float_shape_motions, .gap_rule_motions, .moved_inherited => false,
+        .font_sizes, .float_shape_motions, .gap_rule_motions, .moved_inherited, .waiting_motions => false,
         .timelines => for (rules.sheet.declarations) |declaration| {
             if (timelines.isNaming(declaration.property)) break true;
         } else false,
@@ -2285,6 +2310,9 @@ const Builder = struct {
     is_live: []bool = &.{},
     /// For each rule, whether it is inside `@starting-style`.
     starting: std.bit_set.Dynamic = .{},
+    /// The properties that a CSS-wide keyword in a keyframe or in a starting
+    /// style may take from the element or from the one around it.
+    worded: std.EnumSet(Style.Property) = .empty,
     layer_nodes: []u32 = &.{},
     layers: []u32 = &.{},
     wide: Wide = .{},
@@ -2767,6 +2795,7 @@ const Builder = struct {
         for (sheet.rules) |rule| {
             if (rule.kind != .keyframe) continue;
             b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
+            for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| b.noteWords(d);
             try b.addKeyframeSteps(rule);
         }
         for (sheet.rules, 0..) |rule, r| {
@@ -2842,13 +2871,26 @@ const Builder = struct {
         return if (hyphenation.isValid(which, value, b.sheet.source)) .custom else .value;
     }
 
+    /// Notes what a CSS-wide keyword among the tokens of `d`, a declaration of a
+    /// keyframe or of a starting style, may take the values of.
+    fn noteWords(b: *Builder, d: Sheet.Declaration) void {
+        const name = d.property.text() orelse return;
+        for (b.sheet.tokens[d.value.start..d.value.end]) |token| {
+            if (token.tag != .ident or Style.Value.keyword(token.loc.slice(b.sheet.source)) == null) continue;
+            b.worded.setUnion(if (std.mem.eql(u8, name, "all")) .full else .initMany(Style.propertiesOf(name)));
+        }
+    }
+
     /// What the declaration `d` of rule `r` does, writing it to `text` as
     /// a class of its own when `css.compile` reads its value.
     fn plan(b: *Builder, r: u32, d: Sheet.Declaration, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!Plan {
         // A nested_declarations rule applies where the style rule around it
         // does.
         if (!b.is_live[r]) return .{ .skip = .condition };
-        if (b.starting.isSet(r)) return .{ .skip = .starting };
+        if (b.starting.isSet(r)) {
+            b.noteWords(d);
+            return .{ .skip = .starting };
+        }
         if (b.sheet.rules[r].at == .position_try) if (anchors.skipOfPositionTry(d)) |reason| return .{ .skip = reason };
         if (d.property == .custom) return .{ .skip = .custom };
         if (isColorScheme(d)) {
