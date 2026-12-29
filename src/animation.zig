@@ -4365,12 +4365,12 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
 
 /// What an element paints: its columns, with the looks of `target` in
 /// `state` over each field that no transition or animation moves.
-const Painted = struct { paint: Tape.Paint, decor: Tape.Decor };
+const Painted = struct { paint: Tape.Paint, decor: looks.DecorLook };
 
 fn paintOf(core: *const Core, tape: *const Tape, node: u32, target: Tape.Target, state: looks.State) Painted {
     const table = &core.scene.animations;
     const own = tape.nodes.items(.paint)[node];
-    const own_decor: Tape.Decor = if (tape.decorOf(node)) |index| tape.decors.items[index] else .{ .node = node, .shadow = null, .gradient = null, .opacity = 1 };
+    const own_decor: looks.DecorLook = .of(tape, node);
     // An element with no look paints what its columns hold.
     if (!target.flags.hasAny(.{ .hover = true, .active = true, .focus = true })) return .{ .paint = own, .decor = own_decor };
     var paint = looks.resolve(own, target, state);
@@ -4602,8 +4602,7 @@ fn lookOver(table: *const Table, tape: *const Tape, node: u32, target: Tape.Targ
 noinline fn lookOverShadow(table: *const Table, tape: *const Tape, node: u32, target: Tape.Target, state: looks.State, declared: Shown) Shown {
     if (declared.is_none) return declared;
     const items = declared.items();
-    const decor: Tape.Decor = .{ .node = node, .shadow = items.slice()[0].toShadow(), .gradient = null, .opacity = 1 };
-    const looked = shadowShown(looks.resolveDecor(decor, target, state).shadow);
+    const looked = shadowShown(looks.resolveDecor(.{ .shadow = items.slice()[0].toShadow() }, target, state).shadow);
     if (declared.held.list == null) return looked;
     const list = listsOf(table, tape.nodes.items(.key)[node], .shadow).?.keep(.looked, items.slice());
     list.items[0] = looked.items().slice()[0];

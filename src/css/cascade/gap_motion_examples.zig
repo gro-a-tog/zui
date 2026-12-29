@@ -273,6 +273,8 @@ test "a gap that a hover changes moves from what the element has, and a gap of n
                 try stepTo(&window, @as(i96, @intCast(quarter)) * 250);
                 try testing.expectEqual(0, window.core.stats.views_rendered);
                 try testing.expectApproxEqAbs(wanted, examples.rect(&window, .index(1)).x, 0.01);
+                // The gap between the lines, which are 20 pixels high, is the same.
+                try testing.expectApproxEqAbs(wanted - 10, Boxes.lastOf(&window)[1], 0.01);
             }
         }
     }

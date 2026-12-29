@@ -15,6 +15,9 @@ const textColor = examples.textColor;
 const Rules = @import("Rules.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
+const style = @import("../../style.zig");
+const Tape = @import("../../Tape.zig");
+const TestWindow = @import("../../testing.zig").Window;
 
 /// Whether `@supports` takes `declaration`.
 fn isSupported(declaration: []const u8) !bool {
@@ -59,6 +62,12 @@ fn expectSame(pairs: []const [2][]const u8) !void {
             try testing.expect(Style.eqlProperty(&a, &b, property));
         }
     }
+}
+
+/// The layers of the background that the element named `id` draws.
+fn layersOf(window: *const TestWindow, id: Tape.Id) []const style.Background {
+    const tape = &window.core.views.items(.tape)[0];
+    return tape.decors.items[tape.decorOf(examples.find(window, id)).?].effect.backgrounds;
 }
 
 test "@supports takes a declaration that another part of zui than the cascade reads (css-conditional-3 §support-definition)" {
@@ -197,6 +206,44 @@ test "flex reads auto as the basis beside its factors (css-flexbox-1 §flex-prop
 test "three values place a background and nothing else (css-backgrounds-3 §background-position)" {
     try expectTaken(&.{ "background-position: left 10px top", "background: url(a.png) right 10px bottom", "object-position: left 10px top 5px" });
     try expectRefused(&.{ "object-position: left 10px top", "background-image: radial-gradient(at left 10px top, red, blue)", "clip-path: circle(at left 10px top)" });
+}
+
+test "a background goes from where its axis starts in the flow of its element (css-backgrounds-4 §background-position-longhands)" {
+    try expectRefused(&.{ "background-position-x: x-start center", "background-position-x: 10px x-start", "background-position-x: x-start x-end", "background-position-x: y-start", "background-position-y: x-end", "background-position-y: y-end top" });
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "", "background-position-x: x-start 1px", "background-position-x: left 1px" },
+        .{ "", "background-position-x: 0.5em, x-start, x-end", "background-position-x: 0.5em, left, right" },
+        .{ "", "background-position-y: Y-End 1em", "background-position-y: bottom 1em" },
+        .{ "direction: rtl", "background-position-x: x-start", "background-position-x: right" },
+        .{ "direction: rtl", "background-position-x: x-end 10px, x-start 1em", "background-position-x: left 10px, right 1em" },
+        .{ "direction: rtl", "background-position-y: y-start 1px", "background-position-y: top 1px" },
+        .{ "writing-mode: vertical-rl", "background-position-x: x-start; background-position-y: y-start 1px", "background-position-x: right; background-position-y: top 1px" },
+        .{ "writing-mode: vertical-lr; direction: rtl", "background-position-x: x-start 1px; background-position-y: y-start 5%", "background-position-x: left 1px; background-position-y: bottom 5%" },
+        .{ "writing-mode: sideways-lr", "background-position-y: y-start", "background-position-y: bottom" },
+        .{ "--side: x-end; direction: rtl", "background-position-x: var(--side) 10%", "background-position-x: left 10%" },
+        .{ "direction: rtl", "background-position-x: x-start !important; background-position-x: 1px", "background-position-x: right" },
+    };
+    const pair: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{ "flow", "a" }) } },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{ "flow", "b" }) } },
+    } };
+    inline for (cases) |case| {
+        errdefer std.debug.print("apart: {s}; {s}\n", .{ case[0], case[1] });
+        var window = try open(&pair, ".flow { background-image: linear-gradient(red, blue), linear-gradient(red, blue), linear-gradient(red, blue); " ++ case[0] ++ " } .a { " ++ case[1] ++ " } .b { " ++ case[2] ++ " }");
+        defer window.deinit();
+        const layers = layersOf(&window, .named("a"));
+        try testing.expectEqual(3, layers.len);
+        for (layers, layersOf(&window, .named("b"))) |a, b| try testing.expectEqual(b.position, a.position);
+    }
+    // The direction that an element inherits is its own.
+    const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"rtl"}) }, .children = &.{
+        .{ .box = .{ .id = .named("rtl"), .classes = classes(&.{"start"}) } },
+        .{ .box = .{ .id = .named("ltr"), .classes = classes(&.{ "start", "ltr" }) } },
+    } }} };
+    var window = try open(&root, ".rtl { direction: rtl } .ltr { direction: ltr } .start { background-image: linear-gradient(red, blue); background-size: 9px 9px; background-position-x: x-start }");
+    defer window.deinit();
+    try testing.expectEqual(1, layersOf(&window, .named("rtl"))[0].position.x.percent);
+    try testing.expectEqual(0, layersOf(&window, .named("ltr"))[0].position.x.percent);
 }
 
 test "a radial gradient names its shape and its size once (css-images-3 §radial-gradients)" {

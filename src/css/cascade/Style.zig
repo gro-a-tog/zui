@@ -2604,7 +2604,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
             result.row_gap.percent = flexbox.gap_percent;
             result.column_gap.percent = flexbox.gap_percent;
         }
-        if (flexbox.line_gap != 0 or flexbox.line_gap_percent != 0) {
+        if (!std.math.isPositiveZero(flexbox.line_gap) or flexbox.line_gap_percent != 0) {
             const along = if (s.direction == .row) result.column_gap else result.row_gap;
             result.setGaps(along, .{ .px = flexbox.line_gap, .percent = flexbox.line_gap_percent });
         }
