@@ -1741,22 +1741,29 @@ const Walk = struct {
         defer walk.ui.close(opened);
         var child = start;
         while (child < end) : (child = walk.document.end(child)) {
-            if (walk.isPart(child)) walk.block(child);
+            if (walk.isPart(child) or walk.isBoxless(child)) walk.block(child);
         }
     }
 
     /// Where the parts of a table end that start with `start` and have only
-    /// white space between them, at `stop` at the latest.
+    /// white space and elements without a box between them, at `stop` at the
+    /// latest.
     fn partsEnd(walk: *const Walk, start: Document.Index, stop: Document.Index) Document.Index {
         const document = walk.document;
         var end = start;
         var child = start;
         while (child < stop) : (child = document.end(child)) {
             if (document.kind(child) == .text and isSpace(document.text(child))) continue;
+            if (walk.isBoxless(child)) continue;
             if (!walk.isPart(child)) break;
             end = document.end(child);
         }
         return end;
+    }
+
+    /// Whether `node` is an element whose `display` is `none`.
+    fn isBoxless(walk: *const Walk, node: Document.Index) bool {
+        return walk.document.kind(node) == .element and walk.plan.displays[node].outer == .none;
     }
 
     fn isPart(walk: *const Walk, node: Document.Index) bool {
