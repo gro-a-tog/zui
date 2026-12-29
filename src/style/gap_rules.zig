@@ -153,16 +153,6 @@ pub const Widths = struct {
     }
 };
 
-/// Mixes two colors, for `List.between`, of which a null one is `ink`.
-pub const Colors = struct {
-    ink: Color,
-
-    pub fn mix(colors: Colors, a: ?Color, b: ?Color, t: f32) ?Color {
-        if (a == null and b == null) return null;
-        return motion.interpolate.lerp(Color, a orelse colors.ink, b orelse colors.ink, t);
-    }
-};
-
 /// Where the lines of a gap start and end (§3.2).
 pub const Break = enum(u8) {
     /// One line from one end of the gap to the other.
@@ -256,17 +246,6 @@ test "two lists move into each other by the least length both divide, css-gaps-1
         const list: List(f32) = try .between(arena.allocator(), &a, &b, 0.5, Widths{});
         try testing.expectEqualDeep(wanted, list);
     }
-}
-
-test "a color that is the text's moves from it" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const red: Color = .rgb(0xff0000);
-    const ink: List(?Color) = .{ .leading = &.{null} };
-    const named: List(?Color) = .{ .leading = &.{red} };
-    const colors: Colors = .{ .ink = red };
-    try testing.expectEqualDeep(named, try List(?Color).between(arena.allocator(), &ink, &named, 0.5, colors));
-    try testing.expectEqualDeep(ink, try List(?Color).between(arena.allocator(), &ink, &ink, 0.5, colors));
 }
 
 test "a line joins those it meets at a junction and not at a cap, css-gaps-1 §3.3" {

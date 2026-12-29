@@ -141,9 +141,12 @@ fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, k
     const kept = animation.keptTape(core, element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
-    const groups = styles.views.items[element.view].groups.items;
+    const view = &styles.views.items[element.view];
+    const groups = view.groups.items;
     if (groups.len != tape.nodes.len or animation.isHidden(tape, node)) return null;
-    return core.groups.get(groups[node]).size;
+    const size = core.groups.get(groups[node]).size;
+    // The groups hold sizes that the zoom of that restyle multiplied.
+    return if (node < view.zooms.items.len) size / view.zooms.items[node] else size;
 }
 
 /// Forgets the groups of view `row`, whose body ran since its restyle, where
@@ -179,16 +182,18 @@ fn isAt(moved: ?Io.Timestamp, now: Io.Timestamp) bool {
 }
 
 /// The size in pixels that `animations`, those of the element of `up` whose
-/// key is `key`, show at `now` over its own `size`, or null while none applies
-/// one.
+/// key is `key`, show at `now`, each over those before it and the first over its
+/// own `size`, or null while none applies one.
 fn animatedSize(styles: *Styles, up: *Styles.Parent, key: Tape.Key, animations: []const Motions.CustomAnimation, size: f32, now: Io.Timestamp) Allocator.Error!?f32 {
     var shown: ?f32 = null;
     for (animations) |*item| {
         const at = styles.custom_motions.progressOf(key, item, now) orelse continue;
-        var stops: CustomMotions.Stops(f32) = .{ .own = size, .easing = item.easing };
+        const under = shown orelse size;
+        var stops: CustomMotions.Stops(f32) = .{ .own = under, .easing = item.easing };
         for (item.steps) |frame| {
             if (frame.property != .font_size) continue;
-            stops.add(&frame, try sizeOf(styles, up, frame.value, size) orelse continue);
+            const value = try sizeOf(styles, up, frame.value, size) orelse continue;
+            stops.add(&frame, if ((frame.composition orelse item.composition) == .replace) value else under + value);
         }
         const interval = stops.between(at) orelse continue;
         // An easing may overshoot, and a size is not negative (css-fonts-4

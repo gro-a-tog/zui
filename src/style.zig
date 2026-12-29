@@ -1759,11 +1759,15 @@ pub const Keyframe = struct {
     /// `animation-timing-function` inside a keyframe, or null for the
     /// animation's own.
     easing: ?motion.Easing = null,
+    /// How its values go with those under them, as `animation-composition`
+    /// inside a keyframe, or null for the animation's own.
+    composition: ?Animation.Composition = null,
     transform: ?Transforms = null,
-    /// The functions of the transform in their order, where `transform`
-    /// cannot hold them or those of another keyframe, which it then stands
-    /// for as the identity.
+    /// The functions of the transform in their order, where a sheet gives them.
     functions: ?[]const TransformFunction = null,
+    /// Whether it moves by those functions, since `transform` cannot hold them
+    /// or those of another keyframe.
+    is_listed: bool = false,
     background: ?Color = null,
     border_color: ?Color = null,
     radius: ?geometry.Corners = null,

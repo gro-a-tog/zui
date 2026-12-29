@@ -1548,3 +1548,44 @@ test "an element with a motion and no look is drawn again alone, whatever starts
     try expectDamage(.{}, plain ++ ".moved { width: 10px; height: 60px; opacity: 0.4; transition: opacity 1s linear } .page:hover .moved { opacity: 1 }", 3);
     try expectDamage(.{}, plain ++ ".moved { background-color: #000000; animation: turn 1s linear } @keyframes turn { to { background-color: #ffffff } }", 1);
 }
+
+test "a side of an inset or a margin that turns from auto or to it flips half way where the transition allows it, and the other sides move (css-transitions-2 §transition-behavior)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { position: relative; width: 200px; height: 100px }
+        \\.inner { position: absolute; width: 40px; height: 10px; left: auto; top: 10px; transition: inset 1s linear allow-discrete }
+        \\.on .inner { left: 60px; top: 30px }
+    );
+    defer dial.window.deinit();
+    try dial.turn(true);
+    for ([_]struct { i96, f32, f32 }{ .{ 0, 0, 10 }, .{ 250, 0, 15 }, .{ 750, 60, 25 }, .{ 1000, 60, 30 } }) |at| {
+        errdefer std.debug.print("on, {d} ms\n", .{at[0]});
+        try dial.step(at[0]);
+        const rect = examples.rect(&dial.window, .named("inner"));
+        try testing.expectEqual(.{ at[1], at[2] }, .{ rect.x, rect.y });
+    }
+    try dial.turn(false);
+    for ([_]struct { i96, f32, f32 }{ .{ 1250, 60, 25 }, .{ 1750, 0, 15 }, .{ 2000, 0, 10 } }) |at| {
+        errdefer std.debug.print("off, {d} ms\n", .{at[0]});
+        try dial.step(at[0]);
+        const rect = examples.rect(&dial.window, .named("inner"));
+        try testing.expectEqual(.{ at[1], at[2] }, .{ rect.x, rect.y });
+    }
+}
+
+test "the width of a border or an outline that moves is a whole number of device pixels, and none is thinner than one (css-values-4 §snap-a-length-as-a-border-width)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\@keyframes grow { from { border-width: 0 1px 3px 5px; outline-width: 1px } to { border-width: 1px 2px 4px 10px; outline-width: 4px } }
+        \\.card { width: 80px; height: 40px; border: 1px solid #000000; outline: 1px solid #ff0000; animation: grow 1s linear -0.5s paused }
+    );
+    defer dial.window.deinit();
+    for ([_]f32{ 1, 2 }, [_]geometry.Edges{ .{ .top = 1, .right = 1, .bottom = 3, .left = 7 }, .{ .top = 0.5, .right = 1.5, .bottom = 3.5, .left = 7.5 } }, [_]f32{ 2, 2.5 }) |scale, widths, outline| {
+        try dial.window.dispatch(.{ .resize = .{ .size = dial.window.core.scene.viewport, .scale = scale } });
+        try dial.window.frame();
+        const tape = &dial.window.core.views.items(.tape)[Core.root];
+        const node = examples.find(&dial.window, .named("card"));
+        try testing.expectEqual(widths, tape.nodes.items(.paint)[node].border_widths);
+        try testing.expectEqual(outline, tape.decors.items[tape.decorOf(node).?].effect.outline.?.width);
+    }
+}

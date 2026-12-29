@@ -361,6 +361,21 @@ test "a font size that reads a custom property in a transition goes along with i
     try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
 }
 
+test "a transition that comes with a change of the size starts from what zoom multiplied once" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { zoom: 2; font-size: 10px; width: 10em }
+        \\.inner { width: 1em; height: 10px }
+        \\.on { font-size: 20px; transition: font-size 1s linear }
+    );
+    defer dial.window.deinit();
+    dial.window.core.allowKeep(0);
+    try dial.turn(true);
+    try dial.expect(20, 200, 20);
+    try dial.step(500);
+    try dial.expect(30, 300, 30);
+}
+
 test "zoom multiplies the size under way, and the root's moves what rem measures" {
     var dial: Dial = .{};
     try dial.init(
@@ -373,6 +388,27 @@ test "zoom multiplies the size under way, and the root's moves what rem measures
     try dial.turn(true);
     try dial.step(500);
     try dial.expect(30, 300, 60);
+}
+
+test "a font size of a keyframe adds to the one under it, and an animation goes over those before it (css-animations-2 §animation-composition)" {
+    for ([_]struct { []const u8, []const u8, f32 }{
+        .{ "from { font-size: 20px } to { font-size: 40px }", "animation-composition: add", 40 },
+        .{ "from { font-size: 20px } to { font-size: 40px; animation-composition: accumulate }", "", 35 },
+        .{ "from { font-size: 20px; animation-composition: replace } to { font-size: 40px }", "animation-composition: add", 35 },
+        .{ "to { font-size: 40px }", "animation: base 1s linear -0.5s paused, grow 1s linear -0.5s paused", 35 },
+    }) |case| {
+        errdefer std.debug.print("{s} | {s}\n", .{ case[0], case[1] });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer,
+            \\@keyframes base {{ from, to {{ font-size: 30px }} }}
+            \\@keyframes grow {{ {s} }}
+            \\.card {{ font-size: 10px; width: 1em; animation: grow 1s linear -0.5s paused; {s} }}
+            \\.inner {{ width: 1em }}
+        , .{ case[0], case[1] }));
+        defer dial.window.deinit();
+        try dial.expect(case[2], case[2], case[2]);
+    }
 }
 
 test "a font size of a keyframe that is a CSS-wide keyword takes what the keyword names (css-cascade-5 §defaulting-keywords)" {

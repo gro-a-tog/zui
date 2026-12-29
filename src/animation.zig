@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const line_snap = @import("css/cascade/line_snap.zig");
 const Rules = @import("css/cascade/Rules.zig");
 const geometry = @import("geometry.zig");
 const grid = @import("layout/grid.zig");
@@ -463,10 +464,10 @@ pub const Moving = struct {
     /// take-in, so that it moved nothing, and leaves it with no
     /// before-change style.
     is_hidden: bool = false,
-    /// What it showed before a value that does not interpolate, which it shows
-    /// for the first half of `running`, as `transition-behavior:
-    /// allow-discrete` asks (css-transitions-2 §transition-behavior). Null for
-    /// a transition that interpolates.
+    /// What it showed before a value that does not interpolate, or one with a
+    /// side that does not, which it shows for the first half of `running`, as
+    /// `transition-behavior: allow-discrete` asks (css-transitions-2
+    /// §transition-behavior). Null for a transition that interpolates.
     flips: ?Shown = null,
     /// Of a clip path, a border shape or lengths that functions give, what
     /// holds the two that `running` goes between, whose first number says how
@@ -522,7 +523,10 @@ pub const Moving = struct {
 
     /// `during` for a value that no numbers hold, `fraction` of its way.
     noinline fn duringHeld(moving: *const Moving, fraction: f32) Shown {
-        if (moving.flips) |from| return if (fraction < 0.5) from else moving.target;
+        if (moving.flips) |from| {
+            if (from.isInterpolable(moving.target)) return betweenSides(from, moving.target, fraction);
+            return if (fraction < 0.5) from else moving.target;
+        }
         if (moving.stored) |stored| return switch (stored.ends) {
             .clips => |clips| stored.between(moving.target.class == .border, clips[0], clips[1], fraction),
             .lengths => |ends| .ofLengths(stored.lengths.?.between(ends[0], ends[1], fraction, moving.target.autos)),
@@ -611,8 +615,11 @@ pub const Keyframed = struct {
     /// The element's own value of each property, by property, which a
     /// keyframe that the keyframes leave out at 0 or at 1 takes.
     base: [property_count]Shown,
-    /// How each keyframe's value goes with the element's own.
+    /// How the value of a keyframe that says nothing of it goes with the
+    /// element's own.
     composition: style.Animation.Composition = .replace,
+    /// The functions of the element's own transform, where a sheet gives them.
+    functions: ?*const style.TransformList = null,
     /// The element's plane, as the last paint numbered them, for an
     /// animation of its transform.
     plane: u32 = std.math.maxInt(u32),
@@ -640,6 +647,11 @@ pub const Keyframed = struct {
         keyframed.sets = keyframes.properties();
         keyframed.split = keyframes.split();
         keyframed.is_inherited = keyframed.sets.intersectWith(inherited).count() != 0;
+    }
+
+    /// How the values of `frame`, one of its keyframes, go with those under them.
+    inline fn compositionOf(keyframed: *const Keyframed, frame: *const style.Keyframe) style.Animation.Composition {
+        return frame.composition orelse keyframed.composition;
     }
 
     /// How far it has run at `now`, its pauses left out.
@@ -772,6 +784,9 @@ pub const Table = struct {
     /// The window's clock, as `Window.runTimers` last set it, which paint
     /// samples a running transition at.
     now: Io.Timestamp align(8) = .zero,
+    /// The device pixels in a logical one, to which the width of a line snaps
+    /// as it moves.
+    scale: f32 = 1,
     /// The views that declared a transition or an animation since the last
     /// take-in, by row, which `takeDeclared` takes in.
     declared: std.ArrayList(u32) = .empty,
@@ -1758,6 +1773,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.easing = item.easing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
+        keyframed.functions = functions;
         keyframed.has_views = keyframed.sets.contains(.color) and text_color.hasViews(core, row, node);
         table.hands_color = table.hands_color or keyframed.has_views;
         if (item.timeline) |attachment| {
@@ -2123,10 +2139,13 @@ noinline fn keepShadows(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Ke
         var at = animated;
         while (at) |item| : (at = item.next) {
             var len: usize = 0;
-            for (item.keyframes.frames) |*frame| len = @max(len, frameShadows(frame, property));
+            for (item.keyframes.frames) |*frame| {
+                const own_len = frameShadows(frame, property);
+                len = @max(len, own_len);
+                adds = adds or (own_len != 0 and (frame.composition orelse item.composition) == .add);
+            }
             most += len;
             longest = @max(longest, len);
-            adds = adds or (len != 0 and item.composition == .add);
         }
         if ((if (adds) most else longest) <= 1 and listsOf(table, key, property) == null) continue;
         try ensureStored(table, gpa, key, property);
@@ -2618,7 +2637,7 @@ fn sendOn(table: *Table, moving: *Moving, after: Shown, now: Io.Timestamp, allow
             css.Transition.init(numbers(1, .{from}).vector, after.vector, now, moving.timing, moving.delay);
         return;
     }
-    if (allows.discrete and !moving.target.isInterpolable(after)) {
+    if (allows.discrete and (moving.target.autos != after.autos or !moving.target.isInterpolable(after))) {
         const shown = moving.at(now);
         const is_there = shown.eql(after);
         moving.flips = if (moving.lists) |lists| shadowsShown(lists.keep(.from, shown.items().slice())) else shown;
@@ -3097,8 +3116,8 @@ noinline fn keyframeSides(keyframed: *const Keyframed, stored: ?*Stored, tape: *
                 continue;
             }
             var under: f32 = 0;
-            if (keyframed.composition != .replace and own.autos & bit == 0 and own.moves(n)) for (frames, is_auto, weights) |frame, stands, weight| {
-                if (frame != null and !stands) under += weight;
+            if (own.autos & bit == 0 and own.moves(n)) for (frames, is_auto, weights) |frame, stands, weight| {
+                if (!stands and keyframed.compositionOf(frame orelse continue) != .replace) under += weight;
             };
             shown.list.items[n] = shown.sums.add(&.{ .{ .of = ends[0].items[n], .weight = weights[0] }, .{ .of = ends[1].items[n], .weight = weights[1] }, .{ .of = own.items[n], .weight = under } });
         }
@@ -3143,9 +3162,11 @@ fn shadowBetween(from: Shown, to: Shown) Shown.Class {
 /// `base` where `frame` is null. `list` takes its lengths where a function gives
 /// one.
 inline fn frameValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tape, property: Property, frame: ?*const style.Keyframe, base: Shown, list: *length_lists.List) Shown {
-    const value = encodeKeyframe(frame orelse return base, property, tape, keyframed.node, list);
-    if (keyframed.composition == .replace) return value;
-    return if (Shown.movesByLength(property, base, value)) composeLengths(stored.?.lengths.?, property, base, value) else compose(property, base, value, keyframed.composition);
+    const own = frame orelse return base;
+    const value = encodeKeyframe(own, property, tape, keyframed.node, list);
+    const composition = keyframed.compositionOf(own);
+    if (composition == .replace) return value;
+    return if (Shown.movesByLength(property, base, value)) composeLengths(stored.?.lengths.?, property, base, value) else compose(property, base, value, composition);
 }
 
 /// `shown` with the lengths that it holds in `stored`.
@@ -3158,11 +3179,10 @@ fn lasting(stored: ?*Stored, shown: Shown) Shown {
 fn frameList(keyframed: *const Keyframed, out: *shadows.List, tape: *const Tape, property: Property, frame: ?*const style.Keyframe, base: *const Shown) []const shadows.Item {
     out.clearRetainingCapacity();
     const own = base.items();
-    if (frame == null or keyframed.composition == .add) out.appendSliceAssumeCapacity(own.slice());
-    if (frame) |found| {
-        appendFrame(out, found, property, tape, keyframed.node);
-        if (keyframed.composition == .accumulate) shadows.accumulate(out, own.slice());
-    }
+    const composition: style.Animation.Composition = if (frame) |found| keyframed.compositionOf(found) else .add;
+    if (composition == .add) out.appendSliceAssumeCapacity(own.slice());
+    if (frame) |found| appendFrame(out, found, property, tape, keyframed.node);
+    if (composition == .accumulate) shadows.accumulate(out, own.slice());
     return out.items;
 }
 
@@ -3250,33 +3270,6 @@ fn composeTurns(first: Vector, second: Vector) Shown {
     return numbers(4, .{ axis.x, axis.y, axis.z, 2 * std.math.atan2(length, w) * 180 / std.math.pi });
 }
 
-/// A transform at a keyframe: the functions it lists, or, for the element's
-/// own transform, a matrix.
-const Turn = union(enum) {
-    functions: style.Transforms,
-    /// Functions that no `Transforms` holds, or that stand beside such.
-    list: []const style.TransformFunction,
-    matrix: Mat4,
-
-    fn toMatrix(turn: Turn, size: geometry.Size) Mat4 {
-        return switch (turn) {
-            .functions => |functions| functions.matrix(),
-            .list => |list| style.transform_function.matrixOf(list, size),
-            .matrix => |matrix| matrix,
-        };
-    }
-
-    /// The functions of a list, none for those of a `Transforms`, which
-    /// beside a list is the identity, or null for a matrix.
-    fn listOf(turn: Turn) ?[]const style.TransformFunction {
-        return switch (turn) {
-            .functions => &.{},
-            .list => |list| list,
-            .matrix => null,
-        };
-    }
-};
-
 /// `transforms` with its translation in fractions of the border box added
 /// to its translation in pixels, for a box of `size`.
 fn inBox(transforms: style.Transforms, size: geometry.Size) style.Transforms {
@@ -3288,59 +3281,97 @@ fn inBox(transforms: style.Transforms, size: geometry.Size) style.Transforms {
 }
 
 /// The transform that `keyframed` gives at `at` to an element whose reference
-/// box is of `size`, over `under`. Two lists of functions move function by
-/// function, and a list and a matrix as css-transforms-2 interpolates
-/// matrices.
+/// box is of `size`, over `under`.
 fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, under: Mat4) Mat4 {
     var stops: [max_stops]css.Stop = undefined;
-    var values: [max_stops]Turn = undefined;
+    var frames: [max_stops]?*const style.Keyframe = undefined;
     var len: usize = 0;
-    const own = under;
-    const base: Turn = if (std.meta.eql(own, Mat4.identity)) .{ .functions = .identity } else .{ .matrix = own };
     for (keyframed.keyframes.frames) |*frame| {
-        const functions = frame.transform orelse continue;
+        if (frame.transform == null) continue;
         if (len == 0 and frame.offset > 0) {
             stops[0] = .{ .offset = 0, .easing = keyframed.easing };
-            values[0] = base;
+            frames[0] = null;
             len = 1;
         }
         if (len == max_stops - 1) break;
         stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
-        const turn: Turn = if (frame.functions) |list| .{ .list = list } else .{ .functions = inBox(functions, size) };
-        // A keyframe that adds goes after the element's own transform
-        // (css-transforms-2 §combining-transform-lists). zui accumulates a
-        // matrix as it adds one.
-        values[len] = if (keyframed.composition == .replace or base == .functions) turn else .{ .matrix = own.times(turn.toMatrix(size)) };
+        frames[len] = frame;
         len += 1;
     }
-    if (len == 0) return own;
+    if (len == 0) return under;
     if (stops[len - 1].offset < 1) {
         stops[len] = .{ .offset = 1, .easing = keyframed.easing };
-        values[len] = base;
+        frames[len] = null;
         len += 1;
     }
-    if (len == 1) return values[0].toMatrix(size);
-    const interval = css.between(stops[0..len], at);
-    const from = values[interval.first];
-    const to = values[interval.second];
+    const interval: css.Interval = if (len == 1) .{ .first = 0, .second = 0, .fraction = 0 } else css.between(stops[0..len], at);
+    const ends = [2]?*const style.Keyframe{ frames[interval.first], frames[interval.second] };
     const t = interval.fraction;
-    if (from == .functions and to == .functions) {
-        const a = from.functions;
-        const b = to.functions;
-        const lerp = motion.interpolate.lerp;
-        return (style.Transforms{
-            .translate = lerp(space.Vec3, a.translate, b.translate, t),
-            .rotate = lerp(space.Vec3, a.rotate, b.rotate, t),
-            .scale = lerp(space.Vec3, a.scale, b.scale, t),
-        }).matrix();
+    const has_own = !std.meta.eql(under, Mat4.identity) or (if (keyframed.functions) |list| list.functions.len != 0 else false);
+    if (has_own) for (ends) |end| {
+        const frame = end orelse return transformOver(keyframed, &ends, t, size, under);
+        if (keyframed.compositionOf(frame) != .replace) return transformOver(keyframed, &ends, t, size, under);
+    };
+    var lists: [2][]const style.TransformFunction = undefined;
+    var numbers_of: [2]style.Transforms = undefined;
+    var is_listed = false;
+    for (ends, &lists, &numbers_of) |end, *list, *transforms| {
+        list.* = &.{};
+        transforms.* = .identity;
+        const frame = end orelse continue;
+        if (frame.is_listed) list.* = frame.functions.? else transforms.* = inBox(frame.transform.?, size);
+        is_listed = is_listed or frame.is_listed;
     }
-    if (from == .list or to == .list) if (from.listOf()) |a| if (to.listOf()) |b| return (style.transform_function.Between{ .from = a, .to = b, .size = size }).at(t);
-    const matrix = motion.matrix;
-    const start = from.toMatrix(size);
-    const end = to.toMatrix(size);
-    const a = matrix.decompose(start) orelse return if (t < 0.5) start else end;
-    const b = matrix.decompose(end) orelse return if (t < 0.5) start else end;
-    return matrix.recompose(matrix.interpolate(a, b, t));
+    // The frames of one animation all move by lists or all by numbers.
+    if (is_listed) return (style.transform_function.Between{ .from = lists[0], .to = lists[1], .size = size }).at(t);
+    const lerp = motion.interpolate.lerp;
+    return (style.Transforms{
+        .translate = lerp(space.Vec3, numbers_of[0].translate, numbers_of[1].translate, t),
+        .rotate = lerp(space.Vec3, numbers_of[0].rotate, numbers_of[1].rotate, t),
+        .scale = lerp(space.Vec3, numbers_of[0].scale, numbers_of[1].scale, t),
+    }).matrix();
+}
+
+/// `keyframeTransform` where one of `ends` is the element's own transform,
+/// which null stands for, or goes over `under` (css-transforms-2
+/// §combining-transform-lists). A transform of no known functions counts as one
+/// matrix. Out of line, as few keyframes leave an end out or compose.
+noinline fn transformOver(keyframed: *const Keyframed, ends: *const [2]?*const style.Keyframe, t: f32, size: geometry.Size, under: Mat4) Mat4 {
+    const TransformFunction = style.TransformFunction;
+    const matrixOf = style.transform_function.matrixOf;
+    const whole = [1]TransformFunction{.{ .matrix = under }};
+    const own: []const TransformFunction = if (keyframed.functions) |list| (if (isListOf(list, under, size)) list.functions else &whole) else &whole;
+    var buffers: [2][2 * Running.Functions.max_len]TransformFunction = undefined;
+    var lists: [2][]const TransformFunction = undefined;
+    for (ends, &buffers, &lists) |end, *buffer, *list| {
+        const frame = end orelse {
+            list.* = own;
+            continue;
+        };
+        const single = [1]TransformFunction{.{ .matrix = if (frame.functions == null) inBox(frame.transform.?, size).matrix() else undefined }};
+        const value = frame.functions orelse &single;
+        const composition = keyframed.compositionOf(frame);
+        const longest = if (composition == .add) own.len + value.len else @max(own.len, value.len);
+        if (longest > buffer.len) {
+            const matrix = matrixOf(value, size);
+            buffer[0] = .{ .matrix = if (composition == .replace) matrix else under.times(matrix) };
+            list.* = buffer[0..1];
+        } else switch (composition) {
+            .replace => {
+                @memcpy(buffer[0..value.len], value);
+                list.* = buffer[0..value.len];
+            },
+            .add => {
+                @memcpy(buffer[0..own.len], own);
+                @memcpy(buffer[own.len..][0..value.len], value);
+                list.* = buffer[0..longest];
+            },
+            .accumulate => list.* = (style.transform_function.Between{ .from = own, .to = value, .size = size }).accumulate(buffer),
+        }
+    }
+    const between: style.transform_function.Between = .{ .from = lists[0], .to = lists[1], .size = size };
+    // A matrix that cannot be decomposed has the whole transform flip half way.
+    return if (between.isContinuous()) between.at(t) else matrixOf(lists[@intFromBool(t >= 0.5)], size);
 }
 
 /// The transform of the element with `key`, whose own is `own` and whose
@@ -3481,15 +3512,15 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
             // the element moves with no transition.
             if (declared.sized != null) {
                 transform.target = target;
-                if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, transform.pre.times(target));
+                if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared));
             }
             continue;
         }
         change(table, transform, target, functions, declared_transition.*, size);
         table.follow(found.index);
         // A change that starts no transition jumps, and the paint drew the
-        // plane where it was.
-        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, transform.pre.times(target));
+        // plane where it was. An animation's value wins over both.
+        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared));
     }
     if (table.heldOf(index).transforms != found_count) sweep(table, index, stamp);
     count(table);
@@ -6328,7 +6359,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         inline .row_gap, .column_gap => |gap| writeGap(table, tape, node, gap, shown),
         .border_widths => {
             const padding = minus(layout.padding, paint.border_widths);
-            paint.border_widths = edgesOf(v);
+            paint.border_widths = line_snap.snappedEdges(edgesOf(v), table.scale);
             layout.padding = plus(paint.border_widths, padding);
         },
         .color => if (shown.class != .discrete) {
@@ -6449,7 +6480,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                 .outline_color => if (shown.class == .discrete) return false else {
                     outline.color = colorOf(v, 0);
                 },
-                .outline_width => outline.width = @max(v[0], 0),
+                .outline_width => outline.width = line_snap.snapped(@max(v[0], 0), table.scale),
                 .outline_offset => outline.offset = v[0],
                 .outline_style => outline.style = @fromBackingInt(@intFromFloat(v[0])),
                 else => unreachable,
@@ -6486,6 +6517,8 @@ fn colorShown(color: Color) Shown {
     return .{ .vector = vector };
 }
 
+/// Writes `color` from `at` on, for `colorOf` to read, in gamma-encoded sRGB
+/// with its alpha multiplied in.
 pub fn writeColor(vector: *Vector, comptime at: usize, color: Color) void {
     const alpha = @as(f32, @floatFromInt(color.a)) / 255;
     vector[at] = @as(f32, @floatFromInt(color.r)) / 255 * alpha;
@@ -6501,6 +6534,15 @@ pub fn colorOf(vector: Vector, comptime at: usize) Color {
     const a: u8 = @intFromFloat(@round(alpha * 255));
     if (a == 0) return .transparent;
     return .{ .r = level(vector[at] / alpha), .g = level(vector[at + 1] / alpha), .b = level(vector[at + 2] / alpha), .a = a };
+}
+
+/// The color `t` of the way from `a` to `b`, mixed as `writeColor` says.
+pub fn mixColors(a: Color, b: Color, t: f32) Color {
+    var from: Vector = @splat(0);
+    var to: Vector = @splat(0);
+    writeColor(&from, 0, a);
+    writeColor(&to, 0, b);
+    return colorOf(from + (to - from) * @as(Vector, @splat(t)), 0);
 }
 
 fn level(channel: f32) u8 {

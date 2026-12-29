@@ -20,6 +20,7 @@ const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const font_sizes = @import("font_sizes.zig");
+const line_snap = @import("line_snap.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const zooming = @import("zoom.zig");
@@ -218,7 +219,11 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         if (styled.computed.display == .none) animated = Stepped.gap_rules;
         try transit(styles, core, up, step, own, animated, &shown);
     } else styles.custom_motions.dropGapRules(core.gpa, element);
-    if (!Style.eqlDeep(shown, own.*)) try styled.computed.setRare(up.arena, .gap_rules, shown);
+    if (Style.eqlDeep(shown, own.*)) return;
+    inline for (.{ "column_rule_width", "row_rule_width" }) |name| {
+        @field(shown, name) = try line_snap.snappedList(up.arena, @field(shown, name), core.scene.scale);
+    }
+    try styled.computed.setRare(up.arena, .gap_rules, shown);
 }
 
 /// Gives `shown` each property that the transitions of `step` move, as it is
@@ -331,14 +336,25 @@ fn isMovable(a: Value, b: Value) bool {
     };
 }
 
+/// Mixes two colors, for `style.gap_rules.List.between`, of which a null one
+/// is `ink`.
+const Colors = struct {
+    ink: Color,
+
+    pub fn mix(colors: Colors, a: ?Color, b: ?Color, t: f32) ?Color {
+        if (a == null and b == null) return null;
+        return animation.mixColors(a orelse colors.ink, b orelse colors.ink, t);
+    }
+};
+
 /// The value `t` of the way from `a` to `b`, which `isMovable` says move into
 /// each other, with its list or its function in `arena`. A line of no color is drawn in `ink`.
 fn between(arena: Allocator, ink: Color, a: Value, b: Value, t: f32) Allocator.Error!Value {
     return switch (a) {
         .rule_widths => |from| .{ .rule_widths = try .between(arena, &from, &b.rule_widths, t, style.gap_rules.Widths{}) },
-        .rule_colors => |from| .{ .rule_colors = try .between(arena, &from, &b.rule_colors, t, style.gap_rules.Colors{ .ink = ink }) },
+        .rule_colors => |from| .{ .rule_colors = try .between(arena, &from, &b.rule_colors, t, Colors{ .ink = ink }) },
         .rule_inset => |from| .{ .rule_inset = .{ .distance = try style.Calculation.between(arena, from.distance, b.rule_inset.distance, t) } },
-        .color => |from| .{ .color = motion.interpolate.lerp(Color, from, b.color, t) },
+        .color => |from| .{ .color = animation.mixColors(from, b.color, t) },
         else => unreachable,
     };
 }
