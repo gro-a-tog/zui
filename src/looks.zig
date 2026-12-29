@@ -137,7 +137,9 @@ pub inline fn resolveDeclared(box: style.Box) style.Box {
 pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const views = core.columns;
     const tape = &views.items(.tape)[at.view];
-    const target = tape.targets.items[at.target];
+    // Read where it lies: LLVM spills the fields of a copy, whose three looks
+    // are more than the registers hold.
+    const target = &tape.targets.items[at.target];
     const segment = &core.scene.segments.items[views.items(.segment)[at.view]];
     // This holds for `no_record`, which an element with no look keeps, as
     // does one whose record a plane or what its view hands holds, which
@@ -151,13 +153,11 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const tinted = target.flags.tints and tintInside(core, at.view, target.node, state);
     if (target.flags.animates or animation.movesLook(&core.scene.animations, tape.nodes.items(.key)[target.node])) return animation.restate(core, at, state) or tinted;
     const nodes = tape.nodes.slice();
-    const paint = resolve(nodes.items(.paint)[target.node], target, state);
+    const paint = resolve(nodes.items(.paint)[target.node], target.*, state);
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
     const base = if (tape.decorOf(target.node)) |index| tape.decors.items[index] else none;
-    const decor = resolveDecor(base, target, state);
-    // The target in the tape, since the address of `target` would have LLVM
-    // store all of it.
-    if (repaintParts(tape, segment, &tape.targets.items[at.target], target.record, paint, decor.shadow, decor.gradient)) |changed| return changed or tinted;
+    const decor = resolveDecor(base, target.*, state);
+    if (repaintParts(tape, segment, target, target.record, paint, decor.shadow, decor.gradient)) |changed| return changed or tinted;
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
 }
 
