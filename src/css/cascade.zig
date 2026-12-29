@@ -76,6 +76,7 @@ test {
     _ = @import("cascade/scheme_examples.zig");
     _ = @import("cascade/selector_examples.zig");
     _ = @import("cascade/shadow_motion_examples.zig");
+    _ = @import("cascade/text_fit_examples.zig");
     _ = @import("cascade/text_spacing_examples.zig");
     _ = @import("cascade/typographic_examples.zig");
     _ = @import("cascade/side_examples.zig");

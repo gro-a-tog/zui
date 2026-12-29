@@ -4338,7 +4338,7 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     if (shown.decor.shadow) |shadow| {
         if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, shown.decor.shadow, shown.decor.gradient) != null) return true;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return true;
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
         own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)), .fades = fades };
@@ -4384,7 +4384,7 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     const target = tape.targets.items[found];
     const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
     const segment = &core.scene.segments.items[held];
-    if (looks.repaintParts(tape, segment, &tape.targets.items[found], record, shown.paint, shown.decor.shadow, shown.decor.gradient)) |is_changed| {
+    if (looks.repaintParts(tape, segment, &tape.targets.items[found], record, shown.paint, &shown.decor)) |is_changed| {
         if (is_changed) scene.damageHeld(&core.scene, index, held, null);
         return if (shown.decor.shadow == null) is_changed else null;
     }
@@ -4580,7 +4580,7 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     if (target.record == Tape.Target.no_record) return (repaintHeld(core, at.view, at.target) orelse false) or recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, shown.decor.shadow, shown.decor.gradient)) |changed| return changed or recolored;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor)) |changed| return changed or recolored;
     return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
 }
 
