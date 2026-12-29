@@ -4988,8 +4988,8 @@ fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
     const end = sideOf(pair.end[prefix.len..std.mem.findScalarLast(u8, pair.end, '-').?]).?;
     const at = values.declaration;
     if (std.mem.endsWith(u8, pair.start, "-width")) {
-        const first = values.length() orelse return false;
-        const second = if (values.isEnd()) first else values.length() orelse return false;
+        const first = values.lineWidth() orelse return false;
+        const second = if (values.isEnd()) first else values.lineWidth() orelse return false;
         var widths = entry.class.box.border.widths orelse geometry.Edges{};
         start.set(&widths, first);
         end.set(&widths, second);

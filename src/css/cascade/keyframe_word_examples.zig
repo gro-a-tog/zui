@@ -1,4 +1,5 @@
-//! The CSS-wide keywords in keyframes and in starting styles. A keyframe is of
+//! The CSS-wide keywords in keyframes and in starting styles, and the values there
+//! that need the element, such as `2em` and `var()`. A keyframe is of
 //! the animation origin and a starting style of the author's, so the two differ
 //! in what `revert-layer` rolls back to (css-cascade-5 §revert-layer).
 
@@ -74,7 +75,7 @@ const rows = [_]Row{
     .{ .name = "border", .own = "8px solid #0a141e", .around = "40px solid #c86432", .initial = "medium none currentcolor", .to = "100px solid #64c8fa" },
     .{ .name = "outline", .own = "8px solid #0a141e", .around = "40px dotted #c86432", .initial = "medium none currentcolor", .to = "100px solid #64c8fa" },
     .{ .name = "background", .own = "#0a141e", .around = "#c86432", .initial = "none", .to = "#64c8fa" },
-    .{ .name = "border-inline-width", .own = "8px", .around = "40px", .initial = "3px", .to = "100px", .beside = "border-style: solid" },
+    .{ .name = "border-inline-width", .own = "8px", .around = "40px", .initial = "medium", .to = "100px", .beside = "border-style: solid" },
     .{ .name = "border-end-start-radius", .own = "8px", .around = "10%", .initial = "0px", .to = "100px" },
     .{ .name = "padding-inline-start", .own = "8px", .around = "40px", .initial = "0px", .to = "100px" },
     .{ .name = "font-size", .own = "8px", .around = "40px", .initial = "medium", .to = "100px", .is_inherited = true },
@@ -125,11 +126,14 @@ fn momentOf(window: *const TestWindow) !u64 {
     figure.hashValue(&hasher, try Style.declared(arena.allocator(), &window.core.views.items(.tape)[0], examples.find(window, .named("shown"))));
     for (window.core.styles.?.views.items[0].motions.items) |motion| {
         var from: style.Keyframe = if (motion.animation) |animated| animated.keyframes.frames[0] else if (motion.starting) |starting| starting.values else continue;
-        // A keyword gives a transform as a matrix, which what shows holds.
+        // A keyword gives a transform as a matrix, so what shows is compared.
         from.transform = null;
         from.functions = null;
         figure.hashValue(&hasher, from);
     }
+    for (window.core.scene.spatial.items) |spatial| for (spatial.planes.items) |plane| {
+        for (std.mem.bytesAsSlice(f32, std.mem.asBytes(&plane.transform))) |cell| figure.hashValue(&hasher, @as(i32, @round(cell * 100)));
+    };
     return hasher.final();
 }
 
@@ -138,22 +142,20 @@ fn momentOf(window: *const TestWindow) !u64 {
 fn expectWords(words: []const Word, is_start: bool) !void {
     var failed: usize = 0;
     for (&rows) |*row| for (words) |word| {
-        var moments: [2]u64 = undefined;
-        // A starting style takes no color by the name of another.
-        const written = try std.mem.replaceOwned(u8, testing.allocator, word.valueOf(row, is_start), "currentcolor", if (is_start) "#102030" else "currentcolor");
-        defer testing.allocator.free(written);
-        for (&moments, [_][]const u8{ @tagName(word), if (is_start and std.mem.eql(u8, written, "canvastext")) "#000000" else written }) |*moment, from| {
-            const sheet = try sheetOf(row, from, is_start);
-            defer testing.allocator.free(sheet);
-            var window = try examples.open(&page, sheet);
-            defer window.deinit();
-            moment.* = try momentOf(&window);
-        }
-        if (moments[0] == moments[1]) continue;
+        if (try startOf(row, @tagName(word), is_start) == try startOf(row, word.valueOf(row, is_start), is_start)) continue;
         std.debug.print("{s}: {t} is not {s}\n", .{ row.name, word, word.valueOf(row, is_start) });
         failed += 1;
     };
     try testing.expectEqual(0, failed);
+}
+
+/// `momentOf` an element whose motion of the property of `row` starts from `from`.
+fn startOf(row: *const Row, from: []const u8, is_start: bool) !u64 {
+    const sheet = try sheetOf(row, from, is_start);
+    defer testing.allocator.free(sheet);
+    var window = try examples.open(&page, sheet);
+    defer window.deinit();
+    return momentOf(&window);
 }
 
 test "a CSS-wide keyword in a keyframe gives each property what it stands for (css-cascade-5 §defaulting-keywords)" {
@@ -162,6 +164,30 @@ test "a CSS-wide keyword in a keyframe gives each property what it stands for (c
 
 test "a CSS-wide keyword in @starting-style gives each property what it stands for (css-cascade-5 §defaulting-keywords)" {
     try expectWords(std.enums.values(Word), true);
+}
+
+test "a value that needs the element gives a keyframe and @starting-style what it computes to (css-transitions-2 §defining-before-change-style)" {
+    const beside = "color: #102030; font-size: 20px; --length: 40px; --color: #0a141e";
+    const Read = struct { name: []const u8, value: []const u8, written: []const u8 };
+    for ([_]Read{
+        .{ .name = "transform", .value = "translateX(2em)", .written = "translateX(40px)" },
+        .{ .name = "transform", .value = "translateX(8px); transform: translateX(var(--length))", .written = "translateX(40px)" },
+        .{ .name = "transform", .value = "translateX(8px); transform: translateX(2em) 2em", .written = "translateX(8px)" },
+        .{ .name = "background-color", .value = "light-dark(var(--color), red)", .written = "#0a141e" },
+        .{ .name = "background-color", .value = "currentcolor", .written = "#102030" },
+        .{ .name = "border-color", .value = "var(--color)", .written = "#0a141e" },
+        .{ .name = "border-inline-width", .value = "thin medium", .written = "1px 3px" },
+        .{ .name = "box-shadow", .value = "1px 2px", .written = "#102030 1px 2px" },
+        .{ .name = "text-shadow", .value = "1px 2px 1em currentcolor", .written = "#102030 1px 2px 20px" },
+        .{ .name = "outline", .value = "1em solid", .written = "20px solid #102030" },
+        .{ .name = "width", .value = "calc(100% - 1em)", .written = "calc(100% - 20px)" },
+        .{ .name = "clip-path", .value = "inset(1em)", .written = "inset(20px)" },
+    }) |read| for ([_]bool{ false, true }) |is_start| {
+        errdefer std.debug.print("{s}: {s}, in a starting style: {}\n", .{ read.name, read.value, is_start });
+        const row: Row = .{ .name = read.name, .own = "initial", .around = "initial", .initial = "", .to = "initial", .beside = beside };
+        try testing.expectEqual(try startOf(&row, read.written, is_start), try startOf(&row, read.value, is_start));
+        try testing.expect(try startOf(&row, "initial", is_start) != try startOf(&row, read.value, is_start));
+    };
 }
 
 const page: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{.{ .box = .{ .id = .named("shown"), .classes = classes(&.{"shown"}) }, .text = "a" }} };
@@ -191,6 +217,9 @@ const keyframe_cases = [_]Case{
     .{ "@keyframes move { from { padding: 12px; padding-left: inherit; padding-top: revert-layer } to { padding: 100px } }", .{ 31, 55 } },
     .{ "@keyframes move { from { padding-left: inherit; padding: 12px } to { padding: 100px } }", .{ 34, 34 } },
     .{ "@keyframes move { from { padding: var(--none, inherit) } to { padding: 100px } }", .{ 55, 55 } },
+    .{ "@keyframes move { from { padding: 12px; padding: var(--none) } to { padding: 100px } }", .{ 25, 25 } },
+    .{ "@keyframes move { from { padding: 12px; padding-top: var(--p) } to { padding: 100px } } .shown { --p: {a{b:c}} }", .{ 25, 34 } },
+    .{ "@keyframes move { from { padding: 40px; animation-timing-function: var(--none) } to { padding: 100px } }", .{ 55, 55 } },
     .{ "@keyframes move { from { all: inherit; padding-top: 0 } to { padding: 100px } }", .{ 25, 55 } },
     .{ "@keyframes move { from { padding: 12px; all: initial } to { padding: 100px } }", .{ 25, 25 } },
     .{ "@keyframes move { from { padding: inherit !important } to { padding: 100px } }", .{ 31, 31 } },
@@ -212,6 +241,22 @@ const starting_cases = [_]Case{
     .{ "@starting-style { .shown { padding-inline-end: inherit; padding-inline-start: 0 } } .shown { direction: rtl }", .{ 100, 55 } },
     .{ "@starting-style { .shown { padding: inherit } } .shown { zoom: 2 }", .{ 110, 110 } },
     .{ ".shown { @starting-style { padding: unset } }", .{ 25, 25 } },
+    .{ "@starting-style { .shown { padding: 2em } } .shown { font-size: 20px }", .{ 55, 55 } },
+    .{ "@starting-style { .shown { padding: 12px; padding-left: calc(1em + 20px) } } .shown { font-size: 20px }", .{ 34, 55 } },
+    .{ "@starting-style { .shown { padding: 40px; padding: 2em foo } }", .{ 55, 55 } },
+    .{ "@starting-style { .shown { padding: calc(40px * sibling-index()) } }", .{ 55, 55 } },
+    .{ "@starting-style { .shown { padding: var(--p) } } .around { --p: 40px }", .{ 55, 55 } },
+    .{ "@starting-style { .shown { padding: var(--p) } } .shown { --p: 2em; font-size: 20px }", .{ 55, 55 } },
+    .{ "@starting-style { .shown { padding: var(--p) !important; padding: 12px } } .shown { --p: 40px }", .{ 55, 55 } },
+    .{ "@starting-style { .shown { padding: 12px; padding-inline-end: var(--p) } } .shown { direction: rtl; --p: 40px }", .{ 34, 55 } },
+    .{ "@starting-style { .shown { padding: 12px; padding: var(--none) } }", .{ 25, 25 } },
+    .{ "@starting-style { .shown { padding: 12px; padding: var(--p) } } .shown { --p: red }", .{ 25, 25 } },
+    .{ "@starting-style { .shown { padding: 12px; padding-top: var(--p); padding-left: 40px } } .shown { --p: }", .{ 25, 55 } },
+    .{ "@starting-style { .shown { padding: var(--p); padding-left: var(--q) } } .shown { --p: {a{b:c}}; --q: 40px }", .{ 25, 55 } },
+    .{ "@starting-style { .shown { padding: var(--none, inherit) } }", .{ 55, 55 } },
+    .{ "@starting-style { .shown { padding: 40px } } .shown { zoom: 2 }", .{ 110, 110 } },
+    .{ "@starting-style { .shown { padding: 12px; padding-left: 2em } } .shown { zoom: 2; font-size: 20px }", .{ 68, 110 } },
+    .{ "@starting-style { .shown { padding: var(--p) } } .shown { zoom: 2; --p: 40px }", .{ 110, 110 } },
 };
 
 test "a CSS-wide keyword in a keyframe and in @starting-style takes the sides, the layer, the flow and the zoom of a declaration (css-cascade-5 §defaulting-keywords)" {
@@ -280,7 +325,7 @@ fn followedBy(root: *const Element, name: []const u8, from: []const u8, rule: []
     return hasher.final();
 }
 
-test "inherit in a keyframe and in @starting-style follows a parent whose padding changes alone (css-cascade-5 §inheriting)" {
+test "inherit in a keyframe, and inherit and var() in @starting-style follow a parent that changes alone (css-cascade-5 §inheriting)" {
     var window = try examples.open(&page,
         \\.around { padding: 40px; width: 300px; height: 300px } .around:hover { padding: 80px }
         \\.shown { animation: move 4s linear -1s paused }
@@ -293,13 +338,19 @@ test "inherit in a keyframe and in @starting-style follows a parent whose paddin
         \\@starting-style { .shown { padding: inherit } }
     );
     defer starting.deinit();
+    var custom = try examples.open(&page,
+        \\.around { --p: 40px; width: 300px; height: 300px } .around:hover { --p: 80px }
+        \\.shown { display: none; padding: 100px; transition: padding 4000s linear -1000s } .around:hover .shown { display: flex }
+        \\@starting-style { .shown { padding: var(--p) } }
+    );
+    defer custom.deinit();
     for ([_]f32{ 1500, 50, 1500, 50 }, [_]f32{ 55, 85, 55, 85 }, 0..) |x, wanted, i| {
-        for ([_]*TestWindow{ &window, &starting }) |each| {
+        for ([_]*TestWindow{ &window, &starting, &custom }) |each| {
             try each.dispatch(.{ .pointer_move = .{ .x = x, .y = 50 } });
             try each.frame();
         }
         try testing.expectEqual([2]f32{ wanted, wanted }, paddingOf(&window, .named("shown")));
-        if (i % 2 == 1) try testing.expectEqual([2]f32{ wanted, wanted }, paddingOf(&starting, .named("shown")));
+        if (i % 2 == 1) for ([_]*const TestWindow{ &starting, &custom }) |each| try testing.expectEqual([2]f32{ wanted, wanted }, paddingOf(each, .named("shown")));
     }
 }
 

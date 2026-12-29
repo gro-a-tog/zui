@@ -3965,11 +3965,10 @@ noinline fn readMoves(styles: *Styles, core: *const Core, element: tree.Element,
         if (shown.line_height > 0) up.line_height.? /= zoom;
     }
     var inside = up;
-    const has_words = styles.rules.has_words;
-    if (has_words and styles.rules.has_zoom) zooming.enter(&inside);
+    if (styles.rules.has_zoom) zooming.enter(&inside);
     const running: keyframe_words.Element = .{ .styles = styles, .up = &inside, .entries = entries, .own = computed, .zoom = zoom };
-    const own_animated = if (animated) |list| try styles.own_keyframes.resolve(core.gpa, styles, &up, list, zoom, flow, if (has_words) &running else null) else null;
-    const own_starting = if (starting) |values| try styles.own_keyframes.resolveStarting(core.gpa, &running, values) else null;
+    const own_animated = if (animated) |list| try styles.own_keyframes.resolve(core.gpa, styles, &up, list, zoom, flow, &running) else null;
+    const own_starting = if (starting) |values| try styles.own_keyframes.resolveStarting(core.gpa, &up, &running, values) else null;
     if (up.failure) |err| return err;
     return .{ own_animated, own_starting };
 }

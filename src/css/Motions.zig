@@ -16,6 +16,7 @@ const properties = @import("properties.zig");
 const Customs = @import("cascade/Customs.zig");
 const keyframe_words = @import("cascade/keyframe_words.zig");
 const OwnMotions = @import("cascade/OwnMotions.zig");
+const Resolver = @import("cascade/Resolver.zig");
 const Rules = @import("cascade/Rules.zig");
 const Style = @import("cascade/Style.zig");
 const zooming = @import("cascade/zoom.zig");
@@ -274,10 +275,12 @@ pub const StartingRead = struct {
     /// Its index in `Sheet.declarations`.
     declaration: u32,
     important: bool,
-    /// What it sets, as a keyframe holds it.
+    /// What it sets, as a keyframe holds it, or a stand-in where it waits.
     values: style.Keyframe,
-    /// The keyword that it sets, in whose place `values` holds a stand-in.
-    word: ?keyframe_words.Word = null,
+    /// The place of its layer.
+    layer: u32,
+    /// Whether its value needs the element.
+    waits: bool,
     /// Whether its sides are those of the initial flow, which the element's own
     /// turns.
     is_flowed: bool = false,
@@ -553,7 +556,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .stepping = stepping,
         .follows_flow = builder.follows_flow,
         .waits = waiting_rules.len != 0 or for (startings) |read| {
-            if (read.word != null) break true;
+            if (read.waits) break true;
         } else false,
         .waiting_rules = waiting_rules,
         .gated = gated,
@@ -1387,7 +1390,7 @@ noinline fn startingOf(motions: *const Motions, arena: Allocator, place: u32, wo
     for (rare.starting, 0..) |winner, slot| {
         if (winner == none) continue;
         const read = &motions.startings[winner];
-        if (read.word != null) starting.place = place;
+        if (read.waits) starting.place = place;
         const given = words.getPtr(winner);
         const from = given orelse &read.values;
         switch (placeAt(slot)) {
@@ -1411,12 +1414,35 @@ noinline fn startingOf(motions: *const Motions, arena: Allocator, place: u32, wo
     return starting;
 }
 
+/// The declarations of `@starting-style` that `rares` has at `place` and that
+/// need the element, each once.
+pub const WaitingStarts = struct {
+    motions: *const Motions,
+    winners: *const StartingWinners,
+    slot: usize = 0,
+
+    pub fn next(it: *WaitingStarts) ?u32 {
+        while (it.slot < it.winners.len) {
+            const winner = it.winners[it.slot];
+            defer it.slot += 1;
+            if (winner == none or !it.motions.startings[winner].waits) continue;
+            if (std.mem.findScalar(u32, it.winners[0..it.slot], winner) == null) return winner;
+        }
+        return null;
+    }
+};
+
+pub fn waitingStarts(motions: *const Motions, place: u32) WaitingStarts {
+    return .{ .motions = motions, .winners = &motions.rares.keys()[place].starting };
+}
+
 /// What the declarations of `@starting-style` that `rares` has at `place` give
-/// `element`, in `arena`.
-pub fn readStartingOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.ArenaAllocator, place: u32, element: *const keyframe_words.Element) Allocator.Error!*const animation.Starting {
+/// `element`, in `arena`. `source` holds a rule for each of `waitingStarts`.
+pub fn readStartingOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.ArenaAllocator, place: u32, element: *const keyframe_words.Element, source: [:0]const u8) Allocator.Error!*const animation.Starting {
     const rules = &element.styles.rules;
-    const rare = &motions.rares.keys()[place];
-    var builder: Builder = .{ .gpa = gpa, .points = motions.points, .sheet = &rules.sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.*, .flow = rare.flow, .element = element };
+    var sheet = try Sheet.parseRecovering(gpa, source);
+    defer sheet.deinit(gpa);
+    var builder: Builder = .{ .gpa = gpa, .points = motions.points, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.*, .current = element.ink(), .flow = motions.rares.keys()[place].flow, .element = element };
     defer {
         arena.* = builder.arena;
         builder.arena = .init(gpa);
@@ -1428,15 +1454,14 @@ pub fn readStartingOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.
     defer targets.deinit(gpa);
     var words: std.array_hash_map.Auto(u32, style.Keyframe) = .empty;
     defer words.deinit(gpa);
-    for (rare.starting) |winner| {
-        if (winner == none) continue;
-        const read = &motions.startings[winner];
-        const word = read.word orelse continue;
-        const found = try words.getOrPut(gpa, winner);
-        if (found.found_existing) continue;
-        found.value_ptr.* = .{ .offset = 0 };
-        builder.layer = word.layer;
-        try builder.readKeyframeValue(found.value_ptr, @intCast(found.index), rules.sheet.declarations[read.declaration], &text.writer, &targets);
+    var waiting = motions.waitingStarts(place);
+    var rule = sheet.topLevel();
+    while (waiting.next()) |winner| {
+        const index: u32 = @intCast(words.count());
+        try words.put(gpa, winner, .{ .offset = 0 });
+        const own = sheet.rules[rule.next() orelse break].declarations;
+        builder.layer = motions.startings[winner].layer;
+        for (sheet.declarations[own.start..own.end]) |d| try builder.readKeyframeValue(&words.values()[index], index, d, &text, &targets);
     }
     try builder.fillValues(&text, targets.items, words.values());
     const kept = builder.arena.allocator();
@@ -2141,7 +2166,7 @@ const Builder = struct {
                     // invalid here.
                     if (d.important) continue;
                     is_flowed = is_flowed or isFlowRelative(d);
-                    try b.readKeyframeValue(&frame, @intCast(read.items.len), d, &text.writer, &targets);
+                    try b.readKeyframeValue(&frame, @intCast(read.items.len), d, &text, &targets);
                 }
                 try read.append(b.gpa, frame);
             }
@@ -2289,13 +2314,21 @@ const Builder = struct {
         /// The sides and the corners of them that the declaration names.
         sides: Side.Set,
         class: u32,
-        word: ?keyframe_words.Word = null,
+        name: []const u8,
+        layer: ?u32,
+        /// The CSS-wide keyword that it is, or that stands for one with a `var()`
+        /// until an element is known.
+        word: ?Style.Value,
+        /// Whether it waits for an element.
+        waits: bool,
     };
 
     /// Reads declaration `d` of a keyframe into `frame`, the read keyframe
     /// at `index`, or notes it for `fillValues` to read with `css.compile`.
-    fn readKeyframeValue(b: *Builder, frame: *style.Keyframe, index: u32, d: Sheet.Declaration, text: *std.Io.Writer, targets: *std.ArrayList(Target)) Allocator.Error!void {
+    fn readKeyframeValue(b: *Builder, frame: *style.Keyframe, index: u32, d: Sheet.Declaration, text: *std.Io.Writer.Allocating, targets: *std.ArrayList(Target)) Allocator.Error!void {
         const sheet = b.sheet;
+        const tokens = sheet.tokens[d.value.start..d.value.end];
+        const needs: Rules.Needs = if (b.element == null) Rules.needsOfMoved(sheet, d) else .empty;
         const name = sheet.propertyName(d);
         var cursor: Cursor = .{ .sheet = sheet, .at = d.value.start, .end = d.value.end };
         if (std.ascii.eqlIgnoreCase(name, "animation-timing-function")) {
@@ -2303,15 +2336,16 @@ const Builder = struct {
             if (try easingOf(b.gpa, b.points, cursor, part)) |easing| frame.easing = easing;
             return;
         }
-        const word = Customs.keywordOf(sheet.tokens[d.value.start..d.value.end], sheet.source);
+        const word: ?Style.Value = Customs.keywordOf(tokens, sheet.source) orelse if (needs.contains(.customs)) .unset else null;
         if (word == null and std.ascii.eqlIgnoreCase(name, "transform")) {
             for (targets.items) |*target| if (target.frame == index) target.properties.remove(.transform);
             var functions: std.ArrayList(style.TransformFunction) = .empty;
             defer functions.deinit(b.gpa);
-            if (!try readFunctions(b.gpa, b.arena.allocator(), &cursor, &functions)) return;
-            frame.transform = if (Sum.of(functions.items)) |sum| sum.transforms else .identity;
-            frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
-            return;
+            if (try readFunctions(b.gpa, b.arena.allocator(), &cursor, &functions)) {
+                frame.transform = if (Sum.of(functions.items)) |sum| sum.transforms else .identity;
+                frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
+                return;
+            }
         }
         const known = d.property.text() orelse return;
         const flow: logical.Flow = if (logical.followsOf(known) == null) .initial else b.flow;
@@ -2322,13 +2356,20 @@ const Builder = struct {
         var sides: Side.Set = if (is_all) .full else .empty;
         for (Style.propertiesOf(known)) |property| sides.setUnion(sidesOf(Style.flowed(property, flow)));
         const class: u32 = @intCast(targets.items.len);
-        text.print(".k{d} {{ ", .{class}) catch return error.OutOfMemory;
+        const start = text.written().len;
+        const out = &text.writer;
+        out.print(".k{d} {{ ", .{class}) catch return error.OutOfMemory;
         // A shadow and an outline that name no color take the element's.
         if (b.current) |c| if (set.contains(.shadow) or set.contains(.outline_color)) {
-            text.print("color: #{x:0>2}{x:0>2}{x:0>2}{x:0>2}; ", .{ c.r, c.g, c.b, c.a }) catch return error.OutOfMemory;
+            out.print("color: #{x:0>2}{x:0>2}{x:0>2}{x:0>2}; ", .{ c.r, c.g, c.b, c.a }) catch return error.OutOfMemory;
         };
-        text.print("{s}: {s} }}\n", .{ name, sheet.rangeText(d.value) }) catch return error.OutOfMemory;
-        try targets.append(b.gpa, .{ .frame = index, .properties = set, .sides = sides, .class = class, .word = if (word) |value| .{ .name = known, .value = value, .layer = b.layer } else null });
+        out.print("{s}: ", .{name}) catch return error.OutOfMemory;
+        const is_waiting = word == null and needs.count() != 0;
+        if (is_waiting) {
+            if (!(Resolver.writeSample(out, sheet.source, tokens) catch return error.OutOfMemory)) return text.shrinkRetainingCapacity(start);
+        } else out.writeAll(sheet.rangeText(d.value)) catch return error.OutOfMemory;
+        out.writeAll(" }\n") catch return error.OutOfMemory;
+        try targets.append(b.gpa, .{ .frame = index, .properties = set, .sides = sides, .class = class, .name = known, .layer = b.layer, .word = word, .waits = is_waiting });
     }
 
     /// Reads the values `targets` note with `css.compile`, and writes each
@@ -2351,8 +2392,17 @@ const Builder = struct {
         for (targets) |target| {
             if (target.class >= compiled.classes.len) continue;
             const compiled_class = &compiled.classes[target.class];
-            const given: keyframe_words.Given = if (target.word) |word|
-                if (b.element) |element| try element.read(word, b.flow) else try .standIn(arena)
+            const own = parsed.rules[target.class].declarations;
+            const is_valid = for (compiled.unmapped) |unmapped| {
+                if (unmapped.declaration >= own.start and unmapped.declaration < own.end and unmapped.reason == .value) break false;
+            } else true;
+            // A starting style reaches an element with no value that is not valid
+            // but by a `var()` (css-variables-1 §invalid-at-computed-value-time).
+            const word: ?Style.Value = target.word orelse if (b.element != null and target.layer != null and !is_valid) .unset else null;
+            const given: keyframe_words.Given = if (word) |value|
+                if (b.element) |element| try element.read(.{ .name = target.name, .value = value, .layer = target.layer }, b.flow) else try .standIn(arena)
+            else if (target.waits and is_valid)
+                try .standIn(arena)
             else
                 .{ .box = compiled_class.class.box, .color = compiled_class.class.text.color, .longhands = compiled_class.longhands };
             const box = given.box;
@@ -2522,10 +2572,10 @@ const Builder = struct {
             if (!b.starting_rules.isSet(r) or !b.index.hasDeclarations(@intCast(r))) continue;
             const start: u32 = @intCast(b.startings.items.len);
             b.layer = b.layers[r];
-            try b.readStartingRun(rule.declarations, &text.writer, &targets, &frames);
+            try b.readStartingRun(rule.declarations, &text, &targets, &frames);
             var inside = sheet.children(@intCast(r));
             while (inside.next()) |child| {
-                if (sheet.rules[child].kind == .nested_declarations) try b.readStartingRun(sheet.rules[child].declarations, &text.writer, &targets, &frames);
+                if (sheet.rules[child].kind == .nested_declarations) try b.readStartingRun(sheet.rules[child].declarations, &text, &targets, &frames);
             }
             b.starting_runs[r] = .{ .start = start, .end = @intCast(b.startings.items.len) };
         }
@@ -2533,20 +2583,19 @@ const Builder = struct {
         for (b.startings.items, frames.items) |*read, frame| read.values = frame;
     }
 
-    fn readStartingRun(b: *Builder, range: Sheet.Range, text: *std.Io.Writer, targets: *std.ArrayList(Target), frames: *std.ArrayList(style.Keyframe)) Allocator.Error!void {
+    fn readStartingRun(b: *Builder, range: Sheet.Range, text: *std.Io.Writer.Allocating, targets: *std.ArrayList(Target), frames: *std.ArrayList(style.Keyframe)) Allocator.Error!void {
         for (range.start..range.end) |d| {
             // What `Rules` skips for another reason applies nowhere.
             const found = std.sort.binarySearch(Rules.Skipped, b.skipped, @as(u32, @intCast(d)), orderSkipped) orelse continue;
             if (b.skipped[found].reason != .starting) continue;
             const declaration = b.sheet.declarations[d];
             var frame: style.Keyframe = .{ .offset = 0 };
-            const before = targets.items.len;
             try b.readKeyframeValue(&frame, @intCast(frames.items.len), declaration, text, targets);
             const is_flowed = isFlowRelative(declaration);
             b.follows_flow = b.follows_flow or is_flowed;
-            const word = if (targets.items.len != before) targets.items[before].word else null;
             try frames.append(b.gpa, frame);
-            try b.startings.append(b.gpa, .{ .declaration = @intCast(d), .important = declaration.important, .values = frame, .word = word, .is_flowed = is_flowed });
+            const is_waiting = b.has_zoom or Rules.needsOfMoved(b.sheet, declaration).count() != 0;
+            try b.startings.append(b.gpa, .{ .declaration = @intCast(d), .important = declaration.important, .values = frame, .layer = b.layer.?, .waits = is_waiting, .is_flowed = is_flowed });
         }
     }
 
