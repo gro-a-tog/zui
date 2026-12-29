@@ -3392,7 +3392,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             t += 1;
             transform_node = nodeAt(transforms, t);
         }
-        if (n == 0 or scratch.isHidden(ends, n) or rareLayoutOf(tape, n).display == .contents) continue;
+        if (n == 0) continue;
         const position: style.Position = if (record) |found| found.position else .static;
         const z_index: ?i32 = if (record) |found| found.z_index else null;
         // css-position-3 section 4: a level makes a positioned element a
@@ -3402,10 +3402,11 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // so do a filter, a clip path, a mask and a blend mode.
         const is_leveled = z_index != null and (position != .static or isItem(tape, n));
         const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded or is_transformed;
-        if (position == .static) {
-            if (!is_context) continue;
-            has_static_context = true;
-        }
+        // Most elements with a decor have no position and are no stacking context,
+        // so only the rest have their layout looked up.
+        if (position == .static and !is_context) continue;
+        if (scratch.isHidden(ends, n) or rareLayoutOf(tape, n).display == .contents) continue;
+        if (position == .static) has_static_context = true;
         scratch.member.items[n] = @intCast(scratch.stacked.items.len);
         scratch.stacked.appendAssumeCapacity(.{
             .node = n,
