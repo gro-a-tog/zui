@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Color = @import("../../geometry.zig").Color;
 const style = @import("../../style.zig");
+const logical = @import("../logical.zig");
 const Styles = @import("Styles.zig");
 const Rules = @import("Rules.zig");
 const OwnKeyframes = @This();
@@ -28,7 +29,7 @@ const Key = struct {
     /// The animation the sheet gives them.
     animation: *const style.Animation,
     /// A hash of its keyframes' rules, as written out, and of the element's
-    /// zoom and color.
+    /// zoom, flow and color.
     digest: u64,
 };
 
@@ -71,9 +72,9 @@ pub fn freeForgotten(kept: *OwnKeyframes, gpa: Allocator) void {
 
 /// `animation`, a list that `styles.motions` built, or where some of its
 /// keyframes need the element, a list whose keyframes hold what they compute
-/// to for the element of `parent`, whose zoom is `zoom`. It lives until `reset` or the second
-/// `forget`.
-pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *Styles.Parent, animation: *const style.Animation, zoom: f32) Allocator.Error!*const style.Animation {
+/// to for the element of `parent`, whose zoom is `zoom` and whose flow is `flow`.
+/// It lives until `reset` or the second `forget`.
+pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *Styles.Parent, animation: *const style.Animation, zoom: f32, flow: logical.Flow) Allocator.Error!*const style.Animation {
     const motions = &styles.motions;
     kept.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
@@ -86,7 +87,7 @@ pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *St
     }
     if (out.written().len == 0) return animation;
     const color = if (styles.rules.keyframe_needs.contains(.color)) parent.own_color else null;
-    var hasher: std.hash.Wyhash = .init(@as(u32, @bitCast(zoom)));
+    var hasher: std.hash.Wyhash = .init((@as(u64, @as(u8, @bitCast(flow))) << 32) | @as(u32, @bitCast(zoom)));
     if (color) |own| hasher.update(&.{ own.r, own.g, own.b, own.a });
     hasher.update(out.written());
     const key: Key = .{ .animation = animation, .digest = hasher.final() };
@@ -94,7 +95,7 @@ pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *St
     try kept.memo.ensureUnusedCapacity(gpa, 1);
     var arena = kept.arena.promote(gpa);
     defer kept.arena = arena.state;
-    const made = try read(gpa, &arena, styles, animation, color, zoom, out.written());
+    const made = try read(gpa, &arena, styles, animation, color, zoom, flow, out.written());
     kept.memo.putAssumeCapacity(key, made);
     return made;
 }
@@ -127,7 +128,7 @@ fn writeRule(gpa: Allocator, out: *std.Io.Writer.Allocating, styles: *Styles, pa
 
 /// A copy of `animation` whose items that wait run through the keyframes of
 /// `written`, a rule and a NUL for each.
-fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, animation: *const style.Animation, color: ?Color, zoom: f32, written: []const u8) Allocator.Error!*const style.Animation {
+fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, animation: *const style.Animation, color: ?Color, zoom: f32, flow: logical.Flow, written: []const u8) Allocator.Error!*const style.Animation {
     var rest = written;
     var first: ?*style.Animation = null;
     var last: ?*style.Animation = null;
@@ -138,7 +139,7 @@ fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, 
         copy.next = null;
         if (styles.motions.waiting.get(item)) |waiting| {
             const len = std.mem.findScalar(u8, rest, 0).?;
-            copy.keyframes = try styles.motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, color, zoom, waiting.fixed);
+            copy.keyframes = try styles.motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, color, zoom, flow, waiting.fixed);
             rest = rest[len + 1 ..];
         }
         if (last) |previous| previous.next = copy else first = copy;

@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="240x640 560x640">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Keyframes that set some sides or corners of a property alone, or set one
+   twice (css-animations-1 §keyframes), paused at 0.5 and 1.5 seconds of 2,
+   over an element that sets every side: an inset, a margin, a padding, the
+   widths of a border, corners, sides that two keyframes set apart, sides of a
+   flow from the right, a function of one side, and a starting style. */
+@keyframes place { from { left: 40px; top: 2px; } to { left: 80px; top: 10px; } }
+@keyframes shift { from { margin: 4px; margin-left: 16px; } to { margin-left: 64px; margin-top: 12px; } }
+@keyframes fill { from { padding-left: 8px; } to { padding-left: 40px; padding-top: 12px; } }
+@keyframes frame { from { border-left-width: 4px; } from { border-top-width: 0; } to { border-left-width: 20px; border-top-width: 8px; } }
+@keyframes corners { from { border-top-left-radius: 0; } to { border-top-left-radius: 16px; border-bottom-right-radius: 50% 16px; } }
+@keyframes apart { from { left: 8px; } 50% { top: 12px; } to { left: 72px; } }
+@keyframes flow { from { margin-inline-start: 8px; } to { margin-inline-start: 40px; margin-block-end: 8px; } }
+@keyframes share { from { left: min(20%, 80px); } to { left: 40%; bottom: max(2%, 12px); } }
+.page { display: block; width: 100%; padding: 10px; }
+.row { display: block; position: relative; height: 32px; margin-bottom: 2px; background-color: #e5e7eb; }
+.box { width: 50%; height: 32px; background-color: #2563eb; }
+.dot { width: 16px; height: 16px; background-color: #f59e0b; }
+.place { position: absolute; inset: 4px auto auto 6px; height: 20px; animation: place 2s linear paused; }
+.shift { height: 16px; margin: 6px 0 0 8px; animation: shift 2s linear paused; }
+.fill { padding: 4px 6px; animation: fill 2s linear paused; }
+.frame { border: 6px solid #f59e0b; animation: frame 2s linear paused; }
+.corners { border-radius: 4px 8px 12px 16px; animation: corners 2s linear paused; }
+.apart { position: absolute; inset: 4px auto auto 6px; height: 20px; animation: apart 2s linear paused; }
+.flow { direction: rtl; display: flex; flex-direction: row; width: 100%; }
+.flow .dot { margin: 8px 4px; animation: flow 2s linear paused; }
+.share { position: absolute; inset: 4px 12px 8px 6px; width: auto; height: auto; animation: share 2s linear paused; }
+.start { position: absolute; inset: 4px auto auto 6px; height: 20px; transition: all 4000s linear; }
+@starting-style { .start { left: 46px; inset-block-start: 12px; } }
+.q1, .q1 .dot { animation-delay: -500ms; transition-delay: -1000s; }
+.q3, .q3 .dot { animation-delay: -1500ms; transition-delay: -3000s; }
+</style>
+<div class="page">
+  <div class="row"><div class="box place q1"></div></div>
+  <div class="row"><div class="box place q3"></div></div>
+  <div class="row"><div class="box shift q1"></div></div>
+  <div class="row"><div class="box shift q3"></div></div>
+  <div class="row"><div class="box fill q1"><div class="dot"></div></div></div>
+  <div class="row"><div class="box fill q3"><div class="dot"></div></div></div>
+  <div class="row"><div class="box frame q1"></div></div>
+  <div class="row"><div class="box frame q3"></div></div>
+  <div class="row"><div class="box corners q1"></div></div>
+  <div class="row"><div class="box corners q3"></div></div>
+  <div class="row"><div class="box apart q1"></div></div>
+  <div class="row"><div class="box apart q3"></div></div>
+  <div class="row"><div class="box flow q1"><div class="dot"></div></div></div>
+  <div class="row"><div class="box flow q3"><div class="dot"></div></div></div>
+  <div class="row"><div class="box share q1"></div></div>
+  <div class="row"><div class="box share q3"></div></div>
+  <div class="row"><div class="box start q1"></div></div>
+  <div class="row"><div class="box start q3"></div></div>
+</div>

@@ -1663,24 +1663,32 @@ fn compileIn(comptime parsed_sheet: Sheet, comptime outcome: Outcome) Compiled {
 /// draw. The result holds slices of `parsed`, which must outlive it, and
 /// `Compiled.deinit` frees it.
 pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    return compileUsing(gpa, arena_state.allocator(), parsed);
+    return compileFlowing(gpa, parsed, .initial);
 }
 
-/// Compiles as `compile` does with `arena` for what it needs only while it
-/// works, whose room a caller that compiles often can keep.
-pub fn compileUsing(gpa: Allocator, arena: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
+/// `compile` for elements whose writing mode and direction are those of `flow`,
+/// as `Compiled.classFlowing` reads a class.
+pub fn compileFlowing(gpa: Allocator, parsed: *const Sheet, flow: logical.Flow) Allocator.Error!Compiled {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    return compileUsing(gpa, arena_state.allocator(), parsed, flow);
+}
+
+/// Compiles as `compileFlowing` does with `arena` for what it needs only while
+/// it works, whose room a caller that compiles often can keep.
+pub fn compileUsing(gpa: Allocator, arena: Allocator, parsed: *const Sheet, flow: logical.Flow) Allocator.Error!Compiled {
     var data: std.heap.ArenaAllocator = .init(gpa);
     errdefer data.deinit();
     const bounds: Bounds = .of(parsed);
     var builder: Builder = try .init(arena, parsed, bounds, bounds.calc_nodes);
     builder.data = data.allocator();
+    builder.outcome.flow = flow;
     builder.run();
     if (builder.calc_nodes_len > builder.calc_nodes.len) {
         _ = data.reset(.retain_capacity);
         builder = try .init(arena, parsed, bounds, builder.calc_nodes_len);
         builder.data = data.allocator();
+        builder.outcome.flow = flow;
         builder.run();
     }
     if (builder.is_out_of_memory) return error.OutOfMemory;
