@@ -286,6 +286,7 @@ pub fn parse(r: *Reader, context: Context) ?Parsed {
                 .oklab => .{ .absolute = rectangular(r, .oklab) orelse return null },
                 .oklch => .{ .absolute = cylindrical(r, .oklch) orelse return null },
                 .color => .{ .absolute = predefined(r) orelse return null },
+                .alpha => withAlpha(r, context),
                 .color_mix => mix(r, context),
                 .light_dark => lightDark(r, context),
                 .contrast_color => contrastColor(r, context),
@@ -316,6 +317,7 @@ const ColorFunction = enum {
     oklab,
     oklch,
     color,
+    alpha,
     color_mix,
     light_dark,
     contrast_color,
@@ -323,7 +325,7 @@ const ColorFunction = enum {
     /// Whether it takes the relative syntax of css-color-5 §relative-colors.
     fn isRelative(function: ColorFunction) bool {
         return switch (function) {
-            .color_mix, .light_dark, .contrast_color => false,
+            .alpha, .color_mix, .light_dark, .contrast_color => false,
             else => true,
         };
     }
@@ -339,7 +341,7 @@ const ColorFunction = enum {
             .lch => .lch,
             .oklab => .oklab,
             .oklch => .oklch,
-            .color, .color_mix, .light_dark, .contrast_color => null,
+            .color, .alpha, .color_mix, .light_dark, .contrast_color => null,
         };
     }
 };
@@ -793,9 +795,9 @@ fn relative(r: *Reader, function: ColorFunction, context: Context) ?Parsed {
     r.keywords = &keywords;
     defer r.keywords = outer;
     var c: [3]Component = undefined;
-    for (&c, 0..) |*slot, i| slot.* = relativeComponent(r, if (space.hueIndex() == i) .hue else .number_percentage, from.missing) orelse return null;
+    for (&c, 0..) |*slot, i| slot.* = relativeComponent(r, if (space.hueIndex() == i) .hue else .number_percentage, &from.missing) orelse return null;
     const alpha: Component = if (r.isDelim('/'))
-        relativeComponent(r, .number_percentage, from.missing) orelse return null
+        relativeComponent(r, .number_percentage, &from.missing) orelse return null
     else if (from.missing[3]) .none else .{ .number = from.alpha };
     if (!r.isClose()) return null;
     if (known == null) return .context;
@@ -821,14 +823,36 @@ fn channelNames(space: Space) [3][]const u8 {
 
 /// One component of a relative color: a channel keyword alone, or what
 /// `component` reads, in which a math function reads the keywords. `missing`
-/// says which channels of the origin are.
-fn relativeComponent(r: *Reader, accepts: values.Accepts, missing: [4]bool) ?Component {
+/// says which channels of the origin are, in the order of the keywords.
+fn relativeComponent(r: *Reader, accepts: values.Accepts, missing: []const bool) ?Component {
     if (r.peek()) |token| if (token.tag == .ident) for (r.keywords, missing) |keyword, is_missing| {
         if (!tokenizer.eqlKeyword(r.text(token), keyword.name)) continue;
         r.index += 1;
         return if (is_missing) .none else .{ .number = keyword.value };
     };
     return component(r, accepts, true);
+}
+
+/// `alpha()` (css-color-5 §relative-alpha): the origin color in its own space,
+/// with another alpha, in which `alpha` names the origin's.
+fn withAlpha(r: *Reader, context: Context) ?Parsed {
+    if (!r.isKeyword("from")) return null;
+    const origin = parse(r, context) orelse return null;
+    if (!r.isDelim('/')) return null;
+    const known: ?Absolute = switch (origin) {
+        .absolute => |absolute| absolute,
+        .current, .context => null,
+    };
+    var color = known orelse Absolute.init(.srgb, 0, 0, 0, 0);
+    const outer = r.keywords;
+    r.keywords = &.{.{ .name = "alpha", .value = if (color.missing[3]) 0 else color.alpha }};
+    defer r.keywords = outer;
+    const alpha = relativeComponent(r, .number_percentage, color.missing[3..]) orelse return null;
+    if (!r.isClose()) return null;
+    if (known == null) return .context;
+    color.alpha = alphaOf(alpha);
+    color.missing[3] = alpha == .none;
+    return .{ .absolute = color };
 }
 
 /// `light-dark()` (css-color-5 §light-dark): the first color where the
@@ -1794,6 +1818,26 @@ test "relative colors take the origin's channels by keyword (css-color-5 §relat
     const red: Absolute = .fromColor(.rgb(0xff0000));
     try std.testing.expectEqual(Color.rgb(0x00ffff), testParse("rgb(from currentcolor calc(255 - r) calc(255 - g) calc(255 - b))", .{ .current = red }).?.absolute.toColor());
     for ([_][:0]const u8{ "rgb(from red r g)", "rgb(from red r, g, b)", "rgb(from red x g b)", "color(from red lab l a b)", "rgb(from r g b)", "rgb(from red r g b / alpha 1)" }) |source| try expectInvalid(source);
+}
+
+test "alpha() changes nothing of a color but its alpha (css-color-5 §relative-alpha)" {
+    try std.testing.expectEqual(Color.rgba(0xff000080), try testColor("alpha(from red / 0.5)"));
+    try std.testing.expectEqual(Color.rgba(0xff000080), try testColor("ALPHA(FROM red / 50%)"));
+    try std.testing.expectEqual(Color.rgb(0xff0000), try testColor("alpha(from rgb(255 0 0 / 0.3) / 2)"));
+    try std.testing.expectEqual(Color.rgba(0x0a141e40), try testColor("alpha(from rgb(10 20 30 / 0.5) / calc(alpha / 2))"));
+    try std.testing.expectEqual(Color.rgba(0xff0000bf), try testColor("alpha(from alpha(from red / 0.5) / calc(alpha + 0.25))"));
+    try std.testing.expectEqual(Color.rgba(0xff000080), try testColor("rgb(from alpha(from red / 0.5) r g b)"));
+    // It stays in the origin's space, and what is missing there stays missing.
+    const wide = testParse("alpha(from color(display-p3 1 none 0) / 0.5)", .{}).?.absolute;
+    try std.testing.expectEqual(Space.display_p3, wide.space);
+    try std.testing.expectEqual([4]bool{ false, true, false, false }, wide.missing);
+    try std.testing.expectEqual(0.5, wide.alpha);
+    try std.testing.expect(testParse("alpha(from red / none)", .{}).?.absolute.missing[3]);
+    try std.testing.expect(testParse("alpha(from rgb(1 2 3 / none) / alpha)", .{}).?.absolute.missing[3]);
+    try std.testing.expectEqual(0.25, testParse("alpha(from rgb(1 2 3 / none) / calc(alpha + 0.25))", .{}).?.absolute.alpha);
+    try std.testing.expectEqual(Parsed.context, testParse("alpha(from currentcolor / alpha)", .{}).?);
+    try std.testing.expectEqual(Color.rgba(0xff000040), testParse("alpha(from currentcolor / calc(alpha / 4))", .{ .current = .fromColor(.rgb(0xff0000)) }).?.absolute.toColor());
+    for ([_][:0]const u8{ "alpha(red / 0.5)", "alpha(from red)", "alpha(from currentcolor)", "alpha(from red 0.5)", "alpha(from red /)", "alpha(from red r g b / 0.5)", "alpha(from red / r)", "alpha(from red / calc(r * 0.5))", "alpha(from red / alpha alpha)", "alpha(from none / 0.5)", "alpha(from red, blue)" }) |source| try expectInvalid(source);
 }
 
 test "light-dark() picks by the scheme and waits without one" {

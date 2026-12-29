@@ -10272,8 +10272,8 @@ test "cursor names a pointer shape" {
     const app = comptime sheet(".link { cursor: pointer } .split { cursor: col-resize } .odd { cursor: url(hand.png), auto }");
     try std.testing.expectEqual(style.Cursor.pointer, app.class("link").box.cursor.?);
     try std.testing.expectEqual(style.Cursor.col_resize, app.class("split").box.cursor.?);
-    try std.testing.expectEqual(null, app.class("odd").box.cursor);
-    try std.testing.expectEqual(Unmapped.Reason.value, app.unmapped[0].reason);
+    try std.testing.expectEqual(style.Cursor.auto, app.class("odd").box.cursor.?);
+    try std.testing.expectEqual(0, app.unmapped.len);
 }
 
 test "classes compose" {

@@ -871,6 +871,9 @@ pub const Node = struct {
         exp,
         abs,
         sign,
+        progress,
+        /// A `progress()` with `no-clamp`.
+        progress_unclamped,
     };
 };
 
@@ -1050,7 +1053,7 @@ pub const Reader = struct {
 };
 
 /// The math functions, by their names.
-const MathFunction = enum { calc, min, max, clamp, round, mod, rem, sin, cos, tan, asin, acos, atan, atan2, pow, sqrt, hypot, log, exp, abs, sign };
+const MathFunction = enum { calc, min, max, clamp, round, mod, rem, sin, cos, tan, asin, acos, atan, atan2, pow, sqrt, hypot, log, exp, abs, sign, progress };
 
 const math_functions = std.StaticStringMapWithEql(MathFunction, std.static_string_map.eqlAsciiIgnoreCase).initEnum();
 
@@ -1272,6 +1275,14 @@ const Parser = struct {
                 if (!r.isComma()) return null;
                 break :node p.pool.branch(tagOf(which), &.{ a, p.sum() orelse return null }) orelse return null;
             },
+            .progress => node: {
+                const tag: Node.Tag = if (r.isKeyword("no-clamp")) .progress_unclamped else .progress;
+                const at = p.sum() orelse return null;
+                if (!r.isComma()) return null;
+                const start = p.sum() orelse return null;
+                if (!r.isComma()) return null;
+                break :node p.pool.branch(tag, &.{ at, start, p.sum() orelse return null }) orelse return null;
+            },
             .log => node: {
                 const a = p.sum() orelse return null;
                 if (r.isComma()) break :node p.pool.branch(.log, &.{ a, p.sum() orelse return null }) orelse return null;
@@ -1443,13 +1454,17 @@ const Parser = struct {
                 const t = a.add(p.typeOf(p.pool.at(node.first).next, accepts) orelse return null) orelse return null;
                 return Type.of(.deg).consistentWith(t);
             },
-            .pow, .sqrt, .log, .exp, .sign => {
+            .pow, .sqrt, .log, .exp, .sign, .progress, .progress_unclamped => {
                 var t = p.typeOf(node.first, accepts) orelse return null;
                 var child = p.pool.at(node.first).next;
                 while (child != .none) : (child = p.pool.at(child).next) {
                     t = t.add(p.typeOf(child, accepts) orelse return null) orelse return null;
                 }
-                if (node.tag != .sign and !t.isNumber()) return null;
+                if (!t.isNumber()) switch (node.tag) {
+                    .sign => {},
+                    .progress, .progress_unclamped => if (t.single() == null) return null,
+                    else => return null,
+                };
                 return Type.consistentWith(.{}, t);
             },
         }
@@ -1568,7 +1583,7 @@ fn computable(pool: *Pool, root: Index, info: *const Info) bool {
     }
     if (canonical) return true;
     return one_unit and switch (node.tag) {
-        .min, .max, .clamp, .hypot, .abs, .round, .mod, .rem, .sign, .atan2 => true,
+        .min, .max, .clamp, .hypot, .abs, .round, .mod, .rem, .sign, .atan2, .progress, .progress_unclamped => true,
         else => false,
     };
 }
@@ -1851,6 +1866,8 @@ fn compute(pool: *Pool, root: Index, info: *const Info) ?Numeric {
         .exp => @exp(a),
         .abs => @abs(a),
         .sign => if (std.math.isNan(a)) nan else if (a > 0) 1 else if (a < 0) -1 else a,
+        .progress => maximum(0, minimum(progress(a, b, args[2]) orelse 0, 1)),
+        .progress_unclamped => progress(a, b, args[2]) orelse if (a < b) -inf else if (a > b) inf else 0,
         else => unreachable,
     };
     const result_unit: Unit = switch (node.tag) {
@@ -1859,6 +1876,12 @@ fn compute(pool: *Pool, root: Index, info: *const Info) ?Numeric {
         else => .number,
     };
     return .init(if (any_nan) nan else value, result_unit);
+}
+
+/// How far `at` is from `start` to `end`, or null where the two are the same
+/// (css-values-5 §progress).
+fn progress(at: f64, start: f64, end: f64) ?f64 {
+    return if (start == end) null else (at - start) / (end - start);
 }
 
 /// `round(strategy, A, B)` by §round-func and §round-infinities.
@@ -2689,6 +2712,26 @@ test "min(), max() and clamp() follow §comp-func" {
     const context: Context = .{ .viewport = .init(.{ .width = 400, .height = 200 }) };
     try expectResolved(30, .px, "max(10 * (1vw + 1vh) / 2, 12px)", .length, context);
     try expectResolved(12, .px, "clamp(12px, 10 * (1vw + 1vh) / 2, 100px)", .length, .{ .viewport = .init(.{ .width = 100, .height = 100 }) });
+}
+
+test "progress() is how far a value is between two others (css-values-5 §progress)" {
+    try expectNumeric(0.25, .number, "progress(25px, 0px, 100px)", .number);
+    try expectNumeric(0.4, .number, "progress(50em, 10em, 110em)", .number);
+    try expectNumeric(15, .px, "calc(10px + 20px * progress(3, 2, 6))", .length);
+    try expectNumeric(0.5, .number, "progress(abs(5%), 0%, hypot(6%, 8%))", .number_percentage);
+    // It stays between 0 and 1 unless it says otherwise.
+    try expectNumeric(1, .number, "progress(300px, 0px, 100px)", .number);
+    try expectNumeric(0, .number, "progress(-1px, 0px, 100px)", .number);
+    try expectNumeric(3, .number, "progress(no-clamp 300px, 0px, 100px)", .number);
+    try expectNumeric(-0.8, .number, "progress(no-clamp 10em, 50em, 100em)", .number);
+    // From a value to the same one.
+    try expectNumeric(0, .number, "progress(3px, 2px, 2px)", .number);
+    try expectNumeric(0, .number, "progress(no-clamp 2px, 2px, 2px)", .number);
+    try expectNumeric(-std.math.floatMax(f32), .number, "progress(no-clamp 1px, 2px, 2px)", .number);
+    try expectNumeric(std.math.floatMax(f32), .number, "progress(no-clamp 3px, 2px, 2px)", .number);
+    try expectResolved(0.5, .number, "progress(10em, 0px, 20rem)", .number, .{ .font = .{ .size = 16 }, .root = .{ .size = 16 } });
+    try expectResolved(5, .px, "calc(progress(50%, 0px, 100px) * 10px)", .length_percentage, .{ .percent_basis = 100 });
+    for ([_][:0]const u8{ "progress()", "progress(1)", "progress(1, 0)", "progress(0, 1,)", "progress(1, 0, 1, 2)", "progress(no-clamp)", "progress(no-clamp, 1, 0, 1)", "progress(1 no-clamp, 0, 1)", "progress(5, 0deg, 8deg)", "progress(5%, 0px, 10px)", "progress(1px * 1px, 1px * 1px, 1px * 1px)" }) |source| try expectInvalid(source, .number);
 }
 
 test "round(), mod() and rem() follow the examples of §round-func" {

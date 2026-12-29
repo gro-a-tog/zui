@@ -24,6 +24,7 @@ const meaning = @import("meaning.zig");
 const plain = @import("plain.zig");
 const texts = @import("texts.zig");
 const used = @import("used.zig");
+const Contour = zui.style.paint.Contour;
 const Tolerance = meaning.Tolerance;
 
 /// Where a page is read from.
@@ -80,6 +81,8 @@ pub const Copy = struct {
     /// What it shows of the two that the layers of its parents say too.
     visibility: zui.style.Visibility = .visible,
     pointer_events: zui.style.PointerEvents = .auto,
+    /// The radii that paint reads, as `cornersOf` gives them.
+    corners: [4][4]f32 = undefined,
     basis: used.Basis = undefined,
 };
 
@@ -87,13 +90,11 @@ pub const Copy = struct {
 /// Any other stands as the cascade has it.
 const moved_properties: std.EnumSet(Style.Property) = found: {
     @setEvalBranchQuota(200_000);
-    var set: std.EnumSet(Style.Property) = .initMany(&.{ .more_shadows, .row_gap, .column_gap });
+    var set: std.EnumSet(Style.Property) = .empty;
     for (std.enums.values(Style.Property)) |property| {
         const name = @tagName(property);
-        const is_side = for (.{ "margin_", "padding_", "inset_" }) |prefix| {
-            if (std.mem.startsWith(u8, name, prefix)) break true;
-        } else std.mem.startsWith(u8, name, "border_") and std.mem.endsWith(u8, name, "_color");
-        if (is_side or @hasField(zui.style.Animatable, name) or @hasField(css.Motions.Stepped, name)) set.insert(property);
+        const is_named = @hasField(zui.style.Animatable, name) or @hasField(css.Motions.Stepped, name);
+        if (is_named or css.Motions.isMoved(property)) set.insert(property);
     }
     break :found set;
 };
@@ -413,6 +414,7 @@ pub fn Stage(comptime Backend: type) type {
                 if (tape.transforms) |transforms| for (transforms.items) |*transform| {
                     if (transform.node == node) copy.matrix = animation.shownOf(&core.scene.animations, tape, transform);
                 };
+                copy.corners = cornersOf(tape, node);
                 const rect = nodes.items(.rect)[node];
                 const position = copy.computed.get(.position).position;
                 const is_placed = position == .absolute or position == .fixed;
@@ -429,6 +431,26 @@ pub fn Stage(comptime Backend: type) type {
                     .font_size = copy.handed.size,
                 };
             }
+        }
+
+        /// The two radii of each corner of element `node`, in the order of
+        /// `geometry.Corners`, each in a box of a width and a height of 100 and in
+        /// one of 1000, which tell a length from a percentage.
+        fn cornersOf(tape: *const zui.Tape, node: u32) [4][4]f32 {
+            const box = tape.nodes.items(.paint)[node].radius;
+            const own: [4]f32 = .{ box.top_left, box.top_right, box.bottom_right, box.bottom_left };
+            const contour: ?Contour = if (tape.decorOf(node)) |decor| if (tape.decors.items[decor].effect.images) |images| images.contour else null else null;
+            var corners: [4][4]f32 = undefined;
+            for (&corners, own, 0..) |*corner, px, i| {
+                const given: Contour.AnyRadius = if (contour) |shape| shape.radii[i] else .box;
+                corner.* = switch (given) {
+                    .box => @splat(px),
+                    .radius => |radius| .{ radius.x.resolve(100), radius.y.resolve(100), radius.x.resolve(1000), radius.y.resolve(1000) },
+                    .calculated => |radius| .{ radius.x.resolve(100), radius.y.resolve(100), radius.x.resolve(1000), radius.y.resolve(1000) },
+                };
+                for (corner) |*length| length.* = @max(0, length.*);
+            }
+            return corners;
         }
 
         /// The rule of the window's sheet that each `style` attribute became, by
@@ -590,6 +612,11 @@ pub fn Stage(comptime Backend: type) type {
                     for (Style.propertiesOf(property)) |part| switch (part) {
                         .visibility => if (a.visibility != b.visibility) return false,
                         .pointer_events => if (a.pointer_events != b.pointer_events) return false,
+                        .radius => if (!meaning.isNear(a.corners, b.corners, tolerance)) return false,
+                        .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => {
+                            const corner = @backingInt(part) - @backingInt(Style.Property.radius_top_left);
+                            if (!meaning.isNear(a.corners[corner], b.corners[corner], tolerance)) return false;
+                        },
                         else => {
                             const of_a, const of_b = if (moved_properties.contains(part)) .{ &a.shown, &b.shown } else .{ &a.computed, &b.computed };
                             if (try stage.isSameProperty(of_a, of_b, part, tolerance)) continue;
@@ -710,6 +737,7 @@ pub fn Stage(comptime Backend: type) type {
             if (view == .moved) {
                 if (a.visibility != b.visibility) try w.print("{t} not {t} ", .{ a.visibility, b.visibility });
                 if (a.pointer_events != b.pointer_events) try w.print("{t} not {t} ", .{ a.pointer_events, b.pointer_events });
+                if (std.mem.find(u8, property, "radius") != null) return w.print("corners {any} not {any}", .{ a.corners, b.corners });
             }
             var count: usize = 0;
             for (if (view == .moved) Style.propertiesOf(property) else std.enums.values(Style.Property)) |part| {
