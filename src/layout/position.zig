@@ -3604,7 +3604,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     for (scratch.order.items, 0..) |*index, i| index.* = @intCast(i);
     if (has_order and scratch.stacked.items.len > 1) {
         try sortOrdered(scratch, tape);
-    } else {
+    } else if (scratch.stacked.items.len < few_stacked or !placeByLevel(scratch)) {
         std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
     }
     // The length comes from the tape and not from `transforms`: keeping that
@@ -3749,6 +3749,82 @@ fn keepAroundKept(scratch: *Scratch) void {
         const member = &stacked[index];
         if (!member.is_lifted or member.position == .fixed) continue;
         if (if (member.z < 0) i > first else i < last) member.is_lifted = false;
+    }
+}
+
+/// How many stacked elements `placeByLevel` is worth its two passes for, where a
+/// sort of fewer costs less.
+const few_stacked = 32;
+
+/// Puts `order`, which names the stacked elements in declaration order, in the
+/// order of `lessStacked`, by counting how many are at each level and in each
+/// stacking context. Returns false, and changes nothing, where the levels lie
+/// too far apart to count.
+noinline fn placeByLevel(scratch: *Scratch) bool {
+    const stacked = scratch.stacked.items;
+    const order = scratch.order.items;
+    var low = stacked[0].z;
+    var high = low;
+    var has_contexts = false;
+    for (stacked) |*one| {
+        low = @min(low, one.z);
+        high = @max(high, one.z);
+        has_contexts = has_contexts or one.context != 0;
+    }
+    var starts: [64]u32 = undefined;
+    const last: u32 = @bitCast(high -% low);
+    if (last >= starts.len) return false;
+    if (last != 0) {
+        const levels = starts[0 .. last + 1];
+        @memset(levels, 0);
+        for (stacked) |*one| levels[@as(u32, @bitCast(one.z -% low))] += 1;
+        var next: u32 = 0;
+        for (levels) |*start| {
+            const count = start.*;
+            start.* = next;
+            next += count;
+        }
+        for (stacked, 0..) |*one, i| {
+            const start = &levels[@as(u32, @bitCast(one.z -% low))];
+            order[start.*] = @intCast(i);
+            start.* += 1;
+        }
+    }
+    if (has_contexts) placeByContext(scratch);
+    return true;
+}
+
+/// Puts `order` in the order of the stacking contexts, each of which keeps the
+/// order of its members. Leaves the end of each context in its `members`, and
+/// `pending`, which has room for every stacked element, empty.
+noinline fn placeByContext(scratch: *Scratch) void {
+    const stacked = scratch.stacked.items;
+    const member = scratch.member.items;
+    const order = scratch.order.items;
+    const before = scratch.pending.addManyAsSliceAssumeCapacity(order.len);
+    defer scratch.pending.clearRetainingCapacity();
+    @memcpy(before, order);
+    // A context with no member holds `none`, so one with some holds one less.
+    var outside: u32 = 0;
+    for (stacked) |*one| {
+        if (one.context == 0) outside += 1 else if (one.context != none) stacked[member[one.context]].members +%= 1;
+    }
+    for (stacked) |*one| {
+        if (one.members == none) continue;
+        const count = one.members + 1;
+        one.members = outside;
+        outside += count;
+    }
+    var in_root: u32 = 0;
+    for (before) |index| {
+        const start = switch (stacked[index].context) {
+            0 => &in_root,
+            // What belongs to no context of the view comes after all that do.
+            none => &outside,
+            else => |context| &stacked[member[context]].members,
+        };
+        order[start.*] = index;
+        start.* += 1;
     }
 }
 
@@ -5020,6 +5096,41 @@ const Paragraphs = struct {
         }
     }
 };
+
+test "the stacked elements stand in the order that a stable sort gives them, however many there are" {
+    const gpa = std.testing.allocator;
+    var random_state: std.Random.DefaultPrng = .init(0);
+    const random = random_state.random();
+    for (0..200) |round| {
+        var scratch: Scratch = .{ .gpa = gpa };
+        defer scratch.deinit();
+        const len = random.uintAtMost(u32, 100);
+        try scratch.member.resize(gpa, len + 1);
+        @memset(scratch.member.items, none);
+        const far: i32 = if (round % 4 == 0) 1000 else random.intRangeAtMost(i32, 0, 9);
+        for (1..len + 1) |n| {
+            const around = random.uintLessThan(u32, @intCast(n));
+            const is_member = around != 0 and scratch.stacked.items[around - 1].is_context and round % 3 != 0;
+            scratch.member.items[n] = @intCast(n - 1);
+            try scratch.stacked.append(gpa, .{
+                .node = @intCast(n),
+                .z = random.intRangeAtMost(i32, -far, far),
+                .is_context = random.boolean(),
+                .position = .absolute,
+                .context = if (is_member) around else if (random.uintLessThan(u32, 20) == 0) none else 0,
+            });
+        }
+        try scratch.pending.ensureTotalCapacity(gpa, len);
+        try scratch.order.resize(gpa, len);
+        for (scratch.order.items, 0..) |*index, i| index.* = @intCast(i);
+        const sorted = try gpa.dupe(u32, scratch.order.items);
+        defer gpa.free(sorted);
+        std.mem.sort(u32, sorted, @as([]const Stacked, scratch.stacked.items), lessStacked);
+        if (len == 0 or !placeByLevel(&scratch)) continue;
+        try std.testing.expectEqualSlices(u32, sorted, scratch.order.items);
+        try std.testing.expectEqual(0, scratch.pending.items.len);
+    }
+}
 
 test "a paragraph whose line holds only an empty inline box is empty, and one with padding or words is not (CSS 2.2 9.4.2)" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Paragraphs, .{}, small);
