@@ -3,9 +3,11 @@
 
 const std = @import("std");
 const testing = std.testing;
+const Field = @import("../edit.zig").Field;
 const geometry = @import("../geometry.zig");
 const Harness = @import("../testing.zig").Harness;
 const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Point = geometry.Point;
 
@@ -314,4 +316,157 @@ test "a drag beside the text of a view that a mounted view mounts takes that tex
     try testing.expectEqualStrings("first", w.takeCopy(.primary) orelse return error.TestExpectedCopy);
     try drag(w, .{ .x = 30, .y = 50 }, .{ .x = 230, .y = 50 });
     try testing.expectEqualStrings("sec", w.takeCopy(.primary) orelse return error.TestExpectedCopy);
+    // The view around it paints nothing itself.
+    try testing.expectEqual(.text, w.cursor());
+}
+
+test "a press keeps the place it found through a scroll that comes before the next frame, and a click asks for no frame" {
+    // Row 1 stands from 40 to 60, and its words end at 50.
+    const on_words: Point = .{ .x = 11, .y = 50 };
+    const beside_words: Point = .{ .x = 150, .y = 50 };
+    for ([_]Point{ on_words, beside_words }, [_][]const u8{ "ow 1\nrow 2\nr", "row 2\nr" }) |at, expected| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var rows: Talk.Rows = try .init(80);
+        defer rows.deinit();
+        const w = try Talk.open(&harness, &rows);
+        try move(w, at);
+        for ([_]bool{ true, false }) |pressed| {
+            try w.window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = pressed } });
+            try testing.expect(!w.window.core.is_stale);
+        }
+        // Row 3 comes to stand where row 1 did.
+        try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 40 });
+        try w.setModifiers(.{ .shift = true });
+        try button(w, on_words, true);
+        try button(w, on_words, false);
+        try w.setModifiers(.{});
+        try expectCopy(w, expected);
+    }
+}
+
+/// A text over a text field and a button, each 20 tall.
+const Form = struct {
+    pub const Props = struct { model: *Field, text: *std.ArrayList(u8) };
+
+    pub fn render(_: *Form, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.write("words", look);
+        _ = ui.textField(.named("field"), props.model, .{ .text = props.text, .gpa = testing.allocator, .width = .{ .fixed = 100 } });
+        ui.close(ui.open(.{ .id = .named("button"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true }));
+    }
+};
+
+test "a press into a text field ends the selection of the page, and one on a button leaves it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var model: Field = .{};
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    const w = try harness.openWindow(Form, .{ .model = &model, .text = &text }, .{ .size = .{ .w = 200, .h = 100 } });
+    try drag(w, .{ .x = 1, .y = 10 }, .{ .x = 39, .y = 10 });
+    try w.click(.{ .id = .named("button") });
+    try expectCopy(w, "word");
+    const field = (try w.find(.{ .id = .named("field") })).center();
+    try move(w, field);
+    try testing.expect(w.window.core.selection.isActive());
+    try button(w, field, true);
+    try testing.expect(!w.window.core.selection.isActive());
+    try testing.expectEqual(0, w.window.core.scene.inserted.highlight.?.shown.items.len);
+    try button(w, field, false);
+    try testing.expectEqualStrings("", w.window.core.selection.text.items);
+}
+
+/// A paragraph of "words and a link" wrapped at 120 over a text in a view of
+/// its own, one that nothing selects from, one that keeps the arrow, and a
+/// button, each 20 tall.
+const Pointed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pointed, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .{ .fixed = 120 }, .height = .fill });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        ui.write("words and ", look);
+        const picture = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } });
+        ui.close(picture);
+        ui.write(" ", look);
+        const link = ui.open(.{ .display = .@"inline", .clickable = true, .cursor = .pointer });
+        ui.write("link", look);
+        ui.close(link);
+        ui.closeParagraph(p);
+        _ = ui.mount(Inner, .{}, .{ .width = .fill });
+        labeled(ui, .{ .classes = &.{.named("off")} }, "off");
+        labeled(ui, .{ .cursor = .default }, "arrow");
+        labeled(ui, .{ .clickable = true }, "button");
+        const covered = ui.open(.{ .width = .fill, .position = .relative });
+        labeled(ui, .{}, "covered");
+        ui.close(ui.open(.{ .position = .absolute, .inset = &.zero, .clickable = true }));
+        ui.close(covered);
+        // The window draws these two outside the views that declare them.
+        _ = ui.mount(Inner, .{ .classes = &.{.named("raised")} }, .{ .id = .index(1), .width = .fill });
+        _ = ui.mount(Inner, .{ .classes = &.{.named("turned")} }, .{ .id = .index(2), .width = .fill });
+    }
+
+    const Inner = struct {
+        pub const Props = struct { classes: []const Tape.Class = &.{} };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            const around = ui.open(.{ .width = .fill });
+            defer ui.close(around);
+            labeled(ui, .{ .classes = props.classes }, "inner");
+        }
+    };
+
+    fn labeled(ui: *Ui, box: style.Box, bytes: []const u8) void {
+        var wide = box;
+        wide.width = .fill;
+        const opened = ui.open(wide);
+        defer ui.close(opened);
+        ui.write(bytes, look);
+    }
+};
+
+test "the pointer is an I-beam on the lines of a text that a press selects from, and nowhere else (css-ui-4 §6.1.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Pointed, .{}, .{ .size = .{ .w = 200, .h = 200 }, .sheet = ".off { user-select: none } .raised { position: relative; z-index: 1 } .turned { transform: perspective(200px) rotateY(20deg) }" });
+    const Case = struct { at: Point, shape: style.Cursor };
+    const cases = [_]Case{
+        .{ .at = .{ .x = 25, .y = 10 }, .shape = .text },
+        // The picture, and past the end of the first line.
+        .{ .at = .{ .x = 105, .y = 10 }, .shape = .default },
+        .{ .at = .{ .x = 150, .y = 10 }, .shape = .default },
+        .{ .at = .{ .x = 25, .y = 30 }, .shape = .pointer },
+        .{ .at = .{ .x = 75, .y = 30 }, .shape = .default },
+        .{ .at = .{ .x = 25, .y = 50 }, .shape = .text },
+        .{ .at = .{ .x = 75, .y = 50 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 70 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 90 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 110 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 130 }, .shape = .default },
+        .{ .at = .{ .x = 25, .y = 150 }, .shape = .text },
+        .{ .at = .{ .x = 75, .y = 150 }, .shape = .default },
+        .{ .at = .{ .x = 25, .y = 170 }, .shape = .text },
+        .{ .at = .{ .x = 75, .y = 170 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 190 }, .shape = .default },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("at {d} {d}\n", .{ case.at.x, case.at.y });
+        try move(w, case.at);
+        try testing.expectEqual(case.shape, w.cursor());
+        // A press that selects follows what is under it.
+        try button(w, case.at, true);
+        try testing.expectEqual(case.shape, w.cursor());
+        try button(w, case.at, false);
+    }
+    // A press that a button holds selects no text it moves over.
+    try button(w, .{ .x = 15, .y = 110 }, true);
+    try move(w, .{ .x = 25, .y = 10 });
+    try testing.expectEqual(.default, w.cursor());
+    try button(w, .{ .x = 25, .y = 10 }, false);
+    try testing.expectEqual(.text, w.cursor());
+    try w.leave();
+    try testing.expectEqual(.default, w.cursor());
 }

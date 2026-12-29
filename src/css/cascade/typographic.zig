@@ -10,6 +10,7 @@ const Input = @import("../match/Input.zig");
 const Typographic = @import("../match/Typographic.zig");
 const tree = @import("../tree.zig");
 const Customs = @import("Customs.zig");
+const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const geometry = @import("../../geometry.zig");
@@ -298,8 +299,8 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
 
 /// The cascade of the entries in `styles.firsts.entries`, which style
 /// a pseudo-element of `element`, over nothing it declared, inheriting
-/// `around`. The states the entries read go into `follows`, and those that
-/// hold on `element` now apply.
+/// `around`. The states the entries read go into `follows`, and of the
+/// entries those stay whose states hold on `element` now.
 fn cascadeOf(
     styles: *Styles,
     core: *const Core,
@@ -320,6 +321,7 @@ fn cascadeOf(
         entries[applicable] = entry;
         applicable += 1;
     }
+    styles.firsts.entries.shrinkRetainingCapacity(applicable);
     const declared: Style = .{};
     var up: Styles.Parent = .init(styles, core, element, around, customs);
     // `inherit` takes what the element computed, as it is the parent of its
@@ -384,42 +386,131 @@ fn fixedOf(length: style.Length) f32 {
     };
 }
 
-/// What a sheet gives the placeholder or the selection of a text field
-/// with `::placeholder` or `::selection` (css-pseudo-4 §4.1 and §3.1): the
-/// color of its text, and the color behind the selection, each null where
-/// no rule that matches sets it.
-pub const FieldLook = struct {
-    color: ?geometry.Color = null,
-    background: ?geometry.Color = null,
+/// The color that the sheet's `::placeholder` rules give the placeholder of
+/// the text field whose box is `element` (css-pseudo-4 §4.1), or null where
+/// none does.
+pub fn placeholderColorOf(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!?geometry.Color {
+    if (!try matchHighlight(styles, core, element, .placeholder)) return null;
+    const computed = try cascadeHighlight(styles, core, element);
+    return computed.color;
+}
+
+/// What the sheet's `::selection` rules give the selected text of an element
+/// (css-pseudo-4 §3.1).
+pub const SelectionLook = struct {
+    color: Ink = .unset,
+    background: Ink = .unset,
+
+    /// Where a color of a highlight comes from.
+    pub const Ink = union(enum) {
+        /// No rule says.
+        unset,
+        /// A rule hands down what the element around has, which has none.
+        inherit,
+        /// `currentcolor`, the color the text has without the highlight.
+        current,
+        color: geometry.Color,
+
+        /// `ink`, or where it takes what the element around has, `outer`.
+        fn orOuter(ink: Ink, outer: Ink) Ink {
+            return switch (ink) {
+                .unset => outer,
+                .inherit => if (outer == .unset) .inherit else outer,
+                .current, .color => ink,
+            };
+        }
+
+        fn isFound(ink: Ink) bool {
+            return ink == .current or ink == .color;
+        }
+    };
+
+    /// Whether no rule says anything, so that a default stands for both colors
+    /// together (css-pseudo-4 §3.3.1).
+    pub fn isUnset(look: SelectionLook) bool {
+        return look.color == .unset and look.background == .unset;
+    }
 };
 
-/// What the sheet gives the pseudo-element `which`, `.placeholder` or
-/// `.selection`, of the text field whose box is `element`, which its view
-/// has restyled, as `field` asks before it paints. The rules match against
-/// the box and inherit from it.
-pub fn fieldLookOf(styles: *Styles, core: *const Core, element: tree.Element, which: Typographic.Which) Allocator.Error!FieldLook {
-    const index = &styles.rules.index;
-    if (!index.typographic.has(which)) return .{};
-    const scratch = &styles.firsts;
-    scratch.entries.clearRetainingCapacity();
-    try styles.matched.matchPseudo(core.gpa, core, index, element, which, &scratch.entries);
-    _ = styles.keepOpen(core, element, &scratch.entries);
-    if (scratch.entries.items.len == 0) return .{};
-    var sets_color = false;
-    var sets_background = false;
-    for (scratch.entries.items) |entry| {
-        for (styles.rules.applicationsOf(entry)) |application| {
-            sets_color = sets_color or application.property == .color;
-            sets_background = sets_background or application.property == .background;
+/// What the rules that match each element by itself give its selection, kept
+/// while no element changes.
+pub const SelectionLooks = std.hash_map.Auto(tree.Element, SelectionLook);
+
+/// What `::selection` gives the text of `element`: each color from the
+/// innermost element around it whose rules give one, through the views it is
+/// in (css-pseudo-4 §3.5). `kept` spares texts inside one element the same
+/// matching.
+pub fn selectionLookOf(styles: *Styles, core: *const Core, element: tree.Element, kept: ?*SelectionLooks) Allocator.Error!SelectionLook {
+    var look: SelectionLook = .{};
+    if (!styles.rules.index.typographic.has(.selection)) return look;
+    var next: ?tree.Element = element;
+    while (next) |at| : (next = tree.parent(core, at)) {
+        const own = if (kept) |looks| own: {
+            const entry = try looks.getOrPut(core.gpa, at);
+            errdefer looks.removeByPtr(entry.key_ptr);
+            if (!entry.found_existing) entry.value_ptr.* = try ownSelectionLookOf(styles, core, at);
+            break :own entry.value_ptr.*;
+        } else try ownSelectionLookOf(styles, core, at);
+        look.color = look.color.orOuter(own.color);
+        look.background = look.background.orOuter(own.background);
+        if (look.color.isFound() and look.background.isFound()) break;
+    }
+    return look;
+}
+
+/// What the `::selection` rules that match `element` give, and nothing of what
+/// it inherits.
+fn ownSelectionLookOf(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!SelectionLook {
+    if (!try matchHighlight(styles, core, element, .selection)) return .{};
+    const computed = try cascadeHighlight(styles, core, element);
+    return .{
+        .color = inkOf(styles, core, element, .color, computed.color),
+        .background = inkOf(styles, core, element, .background, computed.background),
+    };
+}
+
+/// Where the entries in `styles.firsts.entries`, which style a highlight of
+/// `element`, take `property` from, whose computed value is `computed`.
+fn inkOf(styles: *const Styles, core: *const Core, element: tree.Element, property: Style.Property, computed: ?geometry.Color) SelectionLook.Ink {
+    const rules = &styles.rules;
+    var winner: ?struct { rank: Rules.Rank, value: u32 } = null;
+    for (styles.firsts.entries.items) |entry| {
+        const ranks = rules.ranksAt(entry, &.{ .core = core, .element = element });
+        for (rules.applicationsOf(entry)) |application| {
+            if (application.property != property) continue;
+            const rank = ranks.of(application);
+            if (winner) |best| if (rank.isBelow(best.rank)) continue;
+            winner = .{ .rank = rank, .value = application.value };
         }
     }
-    const kept = if (element.view < styles.views.items.len) &styles.views.items[element.view] else null;
-    const group = if (kept) |view| (if (element.node < view.groups.items.len) view.groups.items[element.node] else .defaults) else .defaults;
-    const customs = if (kept) |view| (if (element.node < view.customs.items.len) view.customs.items[element.node] else .empty) else .empty;
-    var follows: Input.States = .empty;
-    const computed = try cascadeOf(styles, core, element, core.groups.get(group), customs, &follows);
-    return .{
-        .color = if (sets_color) computed.color else null,
-        .background = if (sets_background) computed.background else null,
+    const found = winner orelse return .unset;
+    if (found.value & (Rules.contextual_value | Rules.scaled_value) == 0) switch (rules.values[found.value]) {
+        // The user agent has no rule to go back to.
+        .revert => return .unset,
+        .inherit, .unset => return if (property == .color and rules.isCurrentBackground(found.rank, found.value)) .current else .inherit,
+        else => {},
     };
+    return if (computed) |color| .{ .color = color } else .inherit;
+}
+
+/// Fills `styles.firsts.entries` with the entries that style the
+/// pseudo-element `which` of `element`, which its view has restyled. Returns
+/// whether there are any.
+fn matchHighlight(styles: *Styles, core: *const Core, element: tree.Element, which: Typographic.Which) Allocator.Error!bool {
+    const index = &styles.rules.index;
+    if (!index.typographic.has(which)) return false;
+    const entries = &styles.firsts.entries;
+    entries.clearRetainingCapacity();
+    try styles.matched.matchPseudo(core.gpa, core, index, element, which, entries);
+    _ = styles.keepOpen(core, element, entries);
+    return entries.items.len != 0;
+}
+
+/// The cascade of the entries that `matchHighlight` found, which inherit from
+/// `element`.
+fn cascadeHighlight(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!Style {
+    const group = styles.groupAt(element.view, element.node) orelse .defaults;
+    const customs = if (element.view < styles.views.items.len) styles.views.items[element.view].customs.items else &.{};
+    var follows: Input.States = .empty;
+    return cascadeOf(styles, core, element, core.groups.get(group), if (element.node < customs.len) customs[element.node] else .empty, &follows);
 }

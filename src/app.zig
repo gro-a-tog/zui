@@ -372,7 +372,7 @@ pub fn App(comptime Backend: type) type {
             /// pointer has another one than the platform was last told. A
             /// move or a frame may change it, and neither runs a body for it.
             fn showCursor(window: *Window) void {
-                const shape = window.content.core.pointer.shape;
+                const shape = window.content.cursor();
                 if (shape != window.cursor) {
                     window.cursor = shape;
                     window.platform.setCursor(shape);

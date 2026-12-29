@@ -132,7 +132,7 @@ float: style.Float = .none,
 clear: style.Clear = .none,
 /// The shape of the pointer over the element, which its target and its
 /// element's payload hold.
-cursor: style.Cursor = .default,
+cursor: style.Cursor = .auto,
 /// Where a paragraph puts its lines, which only an element that
 /// `Ui.openParagraph` opened reads, and where an element inside a
 /// paragraph stands on its line.

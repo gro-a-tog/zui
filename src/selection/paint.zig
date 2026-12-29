@@ -145,7 +145,7 @@ pub const Room = struct {
 /// Adds to `highlight` the bytes from `part[0]` up to `part[1]` of `source`,
 /// which shows `bytes` on the rows that `text_element.selectionRows` left.
 pub fn add(core: *Core, system: anytype, highlight: *Highlight, source: Source, bytes: []const u8, part: [2]u32, look: Look) @TypeOf(system.*).Error!void {
-    const views = core.views.slice();
+    const views = core.columns;
     const tape = &views.items(.tape)[source.view];
     const box = tape.nodes.items(.rect)[source.node];
     var painter: Painter = .{
@@ -241,7 +241,8 @@ const Painter = struct {
             while (u < units.len and units[u].element == unit.element) : (u += 1) end = units[u].text_end;
             const held: [2]u32 = .{ @max(part[0], unit.text_start), @min(part[1], end) };
             if (unit.is_atomic) {
-                if (held[0] < held[1]) try painter.picture(n);
+                // It is selected with every picture inside it.
+                if (held[0] < held[1]) for (n..tape.nodes.items(.end)[n]) |inside| try painter.picture(@intCast(inside));
                 continue;
             }
             if (held[0] < held[1]) try painter.text(system, p, n, held, .{ unit.text_start, end });

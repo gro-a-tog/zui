@@ -684,7 +684,7 @@ const button_paint = struct {
 /// props may disable and give a pointer shape, and `next`. Each counts its
 /// clicks in `clicks`, in that order after the card's.
 const Form = struct {
-    pub const Props = struct { runs: *u32, clicks: *[3]u32, disabled: *const bool, cursor: style.Cursor = .default };
+    pub const Props = struct { runs: *u32, clicks: *[3]u32, disabled: *const bool, cursor: style.Cursor = .auto };
 
     pub fn render(_: *Form, ui: *Ui, props: Props) !void {
         props.runs.* += 1;
