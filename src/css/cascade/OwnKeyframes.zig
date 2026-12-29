@@ -11,6 +11,7 @@ const style = @import("../../style.zig");
 const figure = @import("../../style/figure.zig");
 const animations = @import("../../animation.zig");
 const logical = @import("../logical.zig");
+const Sheet = @import("../Sheet.zig");
 const css_values = @import("../values.zig");
 const keyframe_words = @import("keyframe_words.zig");
 const Style = @import("Style.zig");
@@ -110,11 +111,16 @@ pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *St
 }
 
 /// `starting`, which `styles.motions` built, or where some of its values need the
-/// element, what they compute to for `element`, that of `parent`. It lives as long
+/// element, what they compute to for `resting`, that of `around`. It lives as long
 /// as what `resolve` gives.
-pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, parent: *Styles.Parent, element: *const keyframe_words.Element, starting: *const animations.Starting) Allocator.Error!*const animations.Starting {
+pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, around: *const Styles.Parent, resting: *const keyframe_words.Element, starting: *const animations.Starting) Allocator.Error!*const animations.Starting {
     const place = starting.place orelse return starting;
-    const styles = element.styles;
+    const styles = resting.styles;
+    var parent = around.*;
+    var up = resting.up.*;
+    var element = resting.*;
+    element.up = &up;
+    try enterStarting(&parent, &element);
     const motions = &styles.motions;
     kept.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
@@ -124,7 +130,7 @@ pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, parent: *Styles.Pare
     while (waiting.next()) |winner| {
         const read_start = &motions.startings[winner];
         out.writer.writeAll("own { ") catch return error.OutOfMemory;
-        try writeValue(gpa, &out, parent, read_start.declaration, styles.rules.starting_needs, read_start.layer, motions.rares.keys()[place].flow, &hasher, element);
+        try writeValue(gpa, &out, &parent, read_start.declaration, styles.rules.starting_needs, read_start.layer, motions.rares.keys()[place].flow, &hasher, &element);
         out.writer.writeAll("} ") catch return error.OutOfMemory;
     }
     out.writer.writeByte(0) catch return error.OutOfMemory;
@@ -138,9 +144,47 @@ pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, parent: *Styles.Pare
     try kept.memo.ensureUnusedCapacity(gpa, 1);
     var arena = kept.arena.promote(gpa);
     defer kept.arena = arena.state;
-    const made = try motions.readStartingOf(gpa, &arena, place, element, out.written()[0 .. out.written().len - 1 :0]);
+    const made = try motions.readStartingOf(gpa, &arena, place, &element, out.written()[0 .. out.written().len - 1 :0]);
     kept.memo.putAssumeCapacity(key, .{ .starting = made });
     return made;
+}
+
+/// Gives `parent`, that of `element`, and `element.up` the custom properties, the
+/// font size and the color that the element has where the rules inside
+/// `@starting-style` apply as well (css-transitions-2
+/// §defining-before-change-style).
+fn enterStarting(parent: *Styles.Parent, element: *const keyframe_words.Element) Allocator.Error!void {
+    const styles = element.styles;
+    const rules = &styles.rules;
+    const up = element.up;
+    std.mem.swap([]const Sheet.Range, &rules.runs, &rules.starting_runs);
+    std.mem.swap([]const Sheet.Range, &rules.custom_runs, &rules.starting_custom_runs);
+    defer {
+        std.mem.swap([]const Sheet.Range, &rules.runs, &rules.starting_runs);
+        std.mem.swap([]const Sheet.Range, &rules.custom_runs, &rules.starting_custom_runs);
+    }
+    for (element.entries) |entry| {
+        if (!rules.starting_rules.isSet(rules.index.entries[entry].rule) or rules.customsOf(entry).len == 0) continue;
+        const view = &styles.views.items[up.element.view];
+        const around = up.core.views.items(.tape)[up.element.view].nodes.items(.parent)[up.element.node];
+        const outer = if (around == up.element.node) view.handed_customs else view.customs.items[around];
+        up.customs = try styles.computeCustoms(up.core, up.element, element.entries, outer);
+        break;
+    }
+    for ([_]Style.Property{ .font_size, .color }) |property| {
+        const winner = Styles.winnerBelow(rules, element.entries, property, .highest, null, up) orelse continue;
+        const rule = Styles.ruleOf(rules, element.entries, property, winner.rank, up).?;
+        if (!rules.starting_rules.isSet(rule)) continue;
+        const value = Styles.resolveFrom(rules, element.entries, property, winner.rank, winner.value, &Style.initial, up, element.ink()) orelse .inherit;
+        switch (property) {
+            .font_size => up.font_size = if (value == .inherit) up.around.size else value.length,
+            else => up.own_color = if (value == .inherit) up.around.color else value.color,
+        }
+    }
+    if (up.failure) |err| return err;
+    parent.customs = up.customs;
+    parent.font_size = up.font_size;
+    parent.own_color = up.own_color;
 }
 
 /// Writes the `@keyframes` rule `rule` of the sheet with what `parent`'s

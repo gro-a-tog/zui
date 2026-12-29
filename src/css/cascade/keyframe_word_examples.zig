@@ -169,6 +169,7 @@ test "a CSS-wide keyword in @starting-style gives each property what it stands f
 test "a value that needs the element gives a keyframe and @starting-style what it computes to (css-transitions-2 §defining-before-change-style)" {
     const beside = "color: #102030; font-size: 20px; --length: 40px; --color: #0a141e; --bare: 4px solid";
     for (reads) |read| for ([_]bool{ false, true }) |is_start| {
+        if (read.is_start_only and !is_start) continue;
         errdefer std.debug.print("{s}: {s}, in a starting style: {}\n", .{ read.name, read.value, is_start });
         const row: Row = .{ .name = read.name, .own = "initial", .around = read.around, .initial = "", .to = "initial", .beside = beside };
         try testing.expectEqual(try startOf(&row, read.written, is_start), try startOf(&row, read.value, is_start));
@@ -178,7 +179,7 @@ test "a value that needs the element gives a keyframe and @starting-style what i
 
 /// A value that needs the element, and one written out that is the same there.
 /// WebKitGTK takes the two for the same.
-const Read = struct { name: []const u8, value: []const u8, written: []const u8, around: []const u8 = "initial" };
+const Read = struct { name: []const u8, value: []const u8, written: []const u8, around: []const u8 = "initial", is_start_only: bool = false };
 
 const reads = [_]Read{
     .{ .name = "transform", .value = "translateX(2em)", .written = "translateX(40px)" },
@@ -202,6 +203,10 @@ const reads = [_]Read{
     .{ .name = "color", .value = "#0a141e; color: var(--length)", .written = "inherit", .around = "#c86432" },
     .{ .name = "transform", .value = "translateX(8px); transform: var(--color) translateX(4px); rotate: 8deg", .written = "none; rotate: 8deg" },
     .{ .name = "transform", .value = "inherit; transform: 2em", .written = "inherit", .around = "translateX(40px)" },
+    .{ .name = "border-color", .value = "currentcolor; color: #0000ff", .written = "#0000ff; color: #0000ff", .is_start_only = true },
+    .{ .name = "border", .value = "4px solid; color: #0000ff", .written = "4px solid #0000ff; color: #0000ff", .is_start_only = true },
+    .{ .name = "box-shadow", .value = "1px 2px; color: var(--color)", .written = "#0a141e 1px 2px; color: #0a141e", .is_start_only = true },
+    .{ .name = "outline", .value = "1em solid currentcolor; font: 40px serif; color: #0000ff", .written = "40px solid #0000ff; font: 40px serif; color: #0000ff", .is_start_only = true },
 };
 
 const page: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{.{ .box = .{ .id = .named("shown"), .classes = classes(&.{"shown"}) }, .text = "a" }} };
@@ -275,6 +280,23 @@ const starting_cases = [_]Case{
     .{ "@starting-style { .shown { padding: 40px } } .shown { zoom: 2 }", .{ 110, 110 } },
     .{ "@starting-style { .shown { padding: 12px; padding-left: 2em } } .shown { zoom: 2; font-size: 20px }", .{ 68, 110 } },
     .{ "@starting-style { .shown { padding: var(--p) } } .shown { zoom: 2; --p: 40px }", .{ 110, 110 } },
+    .{ ".shown { --p: 80px } @starting-style { .shown { padding: var(--p); --p: 40px } }", .{ 55, 55 } },
+    .{ ".shown.shown { --p: 80px } @starting-style { .shown { --p: 40px; padding: var(--p) } }", .{ 85, 85 } },
+    .{ ".shown.shown { --p: 80px } @starting-style { .shown { --p: 40px !important; padding: var(--p) } }", .{ 55, 55 } },
+    .{ ".shown { --p: 80px } @starting-style { .shown { --p: initial; padding: var(--p, 40px) } }", .{ 55, 55 } },
+    .{ ".shown { --p: 80px } .around { --p: 40px } @starting-style { .shown { --p: inherit; padding: var(--p) } }", .{ 55, 55 } },
+    .{ ".shown { --p: 80px; --q: var(--p) } @starting-style { .shown { --p: 40px; padding: var(--q) } }", .{ 55, 55 } },
+    .{ ".shown { --p: 80px } @layer below { .shown { --p: 40px } } @starting-style { .shown { --p: revert-layer; padding: var(--p) } }", .{ 55, 55 } },
+    .{ ".shown { font-size: 30px } .around { font-size: 10px } @starting-style { .shown { font-size: 2em; padding: 2em } }", .{ 55, 55 } },
+    .{ ".shown.shown { font-size: 20px } @starting-style { .shown { font-size: 10px; padding: 2em } }", .{ 55, 55 } },
+    .{ ".shown { font-size: 20px } @starting-style { .shown { font-size: 10px; --p: 4em; padding: var(--p) } }", .{ 55, 55 } },
+    .{ "@starting-style { .shown { --f: 20px; font-size: var(--f); padding: 2em } }", .{ 55, 55 } },
+    .{ ".shown { font-size: 30px } .around { font-size: 20px } @starting-style { .shown { font-size: inherit; padding: 2em } }", .{ 55, 55 } },
+    .{ ".shown { font-size: 30px } @starting-style { .shown { font: 20px sans-serif; padding: 2em } }", .{ 55, 55 } },
+    .{ ".shown { font-size: 20px } @starting-style { .shown { padding: 2em } } @starting-style { .shown { font-size: 10px } }", .{ 40, 40 } },
+    .{ ".shown { zoom: 2; font-size: 30px } @starting-style { .shown { font-size: 20px; padding: 2em } }", .{ 110, 110 } },
+    .{ ".around { zoom: 2; font-size: 10px } @starting-style { .shown { font-size: 2em; padding: 2em } }", .{ 110, 110 } },
+    .{ "@starting-style { .shown { --p: 40px; font-size: 10px; padding: calc(var(--p) + 2em) } } .shown { --p: 20px; font-size: 20px }", .{ 70, 70 } },
 };
 
 test "a CSS-wide keyword in a keyframe and in @starting-style takes the sides, the layer, the flow and the zoom of a declaration (css-cascade-5 §defaulting-keywords)" {
@@ -361,7 +383,7 @@ fn followedBy(root: *const Element, name: []const u8, beside: []const u8, from: 
     return hasher.final();
 }
 
-test "inherit in a keyframe, and inherit and var() in @starting-style follow a parent that changes alone (css-cascade-5 §inheriting)" {
+test "inherit in a keyframe, and inherit, var() and what a starting style makes of one in @starting-style follow a parent that changes alone (css-cascade-5 §inheriting)" {
     var window = try examples.open(&page,
         \\.around { padding: 40px; width: 300px; height: 300px } .around:hover { padding: 80px }
         \\.shown { animation: move 4s linear -1s paused }
@@ -380,13 +402,19 @@ test "inherit in a keyframe, and inherit and var() in @starting-style follow a p
         \\@starting-style { .shown { padding: var(--p) } }
     );
     defer custom.deinit();
+    var own = try examples.open(&page,
+        \\.around { --p: 40px; width: 300px; height: 300px } .around:hover { --p: 80px }
+        \\.shown { display: none; padding: 100px; transition: padding 4000s linear -1000s } .around:hover .shown { display: flex }
+        \\@starting-style { .shown { --q: var(--p); font-size: calc(var(--q) / 4); padding: 4em } }
+    );
+    defer own.deinit();
     for ([_]f32{ 1500, 50, 1500, 50 }, [_]f32{ 55, 85, 55, 85 }, 0..) |x, wanted, i| {
-        for ([_]*TestWindow{ &window, &starting, &custom }) |each| {
+        for ([_]*TestWindow{ &window, &starting, &custom, &own }) |each| {
             try each.dispatch(.{ .pointer_move = .{ .x = x, .y = 50 } });
             try each.frame();
         }
         try testing.expectEqual([2]f32{ wanted, wanted }, paddingOf(&window, .named("shown")));
-        if (i % 2 == 1) for ([_]*const TestWindow{ &starting, &custom }) |each| try testing.expectEqual([2]f32{ wanted, wanted }, paddingOf(each, .named("shown")));
+        if (i % 2 == 1) for ([_]*const TestWindow{ &starting, &custom, &own }) |each| try testing.expectEqual([2]f32{ wanted, wanted }, paddingOf(each, .named("shown")));
     }
 }
 

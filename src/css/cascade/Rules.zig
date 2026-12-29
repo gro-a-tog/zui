@@ -295,6 +295,11 @@ container_runs: []const Sheet.Range = &.{},
 /// query reads, and for each rule of the sheet, its own.
 custom_applications: []const CustomApplication = &.{},
 custom_runs: []const Sheet.Range = &.{},
+/// `runs` and `custom_runs` for the style that an element's transitions start
+/// from, to which the rules inside `@starting-style` apply as well. Those give it
+/// a font size, a color and custom properties. Empty in a sheet with no such rule.
+starting_runs: []const Sheet.Range = &.{},
+starting_custom_runs: []const Sheet.Range = &.{},
 
 /// What one declaration of a custom property says, in the sheet's tokens.
 pub const CustomApplication = struct {
@@ -935,6 +940,8 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.runs = builder.runs;
     rules.container_runs = builder.container_runs;
     rules.custom_runs = builder.custom_runs;
+    rules.starting_runs = builder.starting_runs;
+    rules.starting_custom_runs = builder.starting_custom_runs;
     rules.applications = try builder.applications.toOwnedSlice(gpa);
     errdefer gpa.free(rules.applications);
     const values = try builder.values.toOwnedSlice(gpa);
@@ -1381,7 +1388,7 @@ fn findTests(rules: *Rules, gpa: Allocator) Allocator.Error!void {
         const d = sheet.declarations[contextual.declaration];
         _ = try findTestsIn(gpa, sheet, d.value, &decider, &found, &nodes);
     }
-    for (rules.custom_runs, 0..) |run, r| {
+    for (if (rules.starting_custom_runs.len != 0) rules.starting_custom_runs else rules.custom_runs, 0..) |run, r| {
         for (rules.custom_applications[run.start..run.end]) |custom| {
             if (!try findTestsIn(gpa, sheet, custom.value, &decider, &found, &nodes)) continue;
             for ([_]*std.bit_set.Dynamic{ &rules.viewport_rules, &rules.scheme_rules, &rules.environment_rules }) |set| set.set(r);
@@ -1950,6 +1957,8 @@ inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.container_runs);
     gpa.free(rules.custom_applications);
     gpa.free(rules.custom_runs);
+    gpa.free(rules.starting_runs);
+    gpa.free(rules.starting_custom_runs);
     gpa.free(rules.tests);
     gpa.free(rules.test_queries);
     gpa.free(rules.test_nodes);
@@ -2390,6 +2399,8 @@ const Builder = struct {
     container_runs: []Sheet.Range = &.{},
     customs: std.ArrayList(CustomApplication) = .empty,
     custom_runs: []Sheet.Range = &.{},
+    starting_runs: []Sheet.Range = &.{},
+    starting_custom_runs: []Sheet.Range = &.{},
 
     fn deinitScratch(b: *Builder) void {
         b.choice_args.deinit(b.gpa);
@@ -2412,6 +2423,8 @@ const Builder = struct {
         b.gpa.free(b.of_rule);
         b.gpa.free(b.container_runs);
         b.gpa.free(b.custom_runs);
+        b.gpa.free(b.starting_runs);
+        b.gpa.free(b.starting_custom_runs);
         b.customs.deinit(b.gpa);
         b.applications.deinit(b.gpa);
         b.values.deinit(b.gpa);
@@ -2856,6 +2869,15 @@ const Builder = struct {
                 for (rule.declarations.start..rule.declarations.end) |d| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .condition });
             }
         }
+        if (b.starting.count() != 0) {
+            b.starting_runs = try b.gpa.dupe(Sheet.Range, b.runs);
+            b.starting_custom_runs = try b.gpa.dupe(Sheet.Range, b.custom_runs);
+            var starts = b.starting.iterator(.{});
+            while (starts.next()) |r| {
+                b.runs[r] = .empty;
+                b.custom_runs[r] = .empty;
+            }
+        }
         b.markPositionTries();
         std.mem.sort(Skipped, b.skipped.items, {}, skippedBefore);
     }
@@ -3067,7 +3089,8 @@ const Builder = struct {
             switch (plans[d]) {
                 .skip => |reason| {
                     try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason });
-                    if (reason == .custom) try b.customs.append(b.gpa, .{ .name = declaration.name, .value = declaration.value, .is_important = declaration.important, .order = order });
+                    if (reason == .starting and declaration.property != .custom) try b.applyStarting(@intCast(d), order);
+                    if (reason == .custom or (reason == .starting and declaration.property == .custom)) try b.customs.append(b.gpa, .{ .name = declaration.name, .value = declaration.value, .is_important = declaration.important, .order = order });
                 },
                 .container => |container| {
                     var application = container;
@@ -3358,6 +3381,20 @@ const Builder = struct {
                 try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = property, .needs = needs, .is_shorthand = stepping.count() > 1 or std.ascii.eqlIgnoreCase(name, "font") });
             }
         }
+    }
+
+    /// Appends the application of declaration `d` of a starting style where it sets
+    /// the font size or the color, which other values there read.
+    fn applyStarting(b: *Builder, d: u32, order: u22) Allocator.Error!void {
+        const declaration = b.sheet.declarations[d];
+        const name = b.sheet.propertyName(declaration);
+        const is_font = std.ascii.eqlIgnoreCase(name, "font");
+        const property: Style.Property = if (std.ascii.eqlIgnoreCase(name, "color")) .color else if (is_font or std.ascii.eqlIgnoreCase(name, "font-size")) .font_size else return;
+        const value = b.sheet.tokens[declaration.value.start..declaration.value.end];
+        var needs = needsOf(value, b.sheet.source, property);
+        // `Resolver` reads a CSS-wide keyword where a `var()` may make one.
+        if (Customs.keywordOf(value, b.sheet.source) != null) needs.insert(.customs);
+        try b.addContextual(property, declaration.important, order, d, needs, is_font);
     }
 
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {
