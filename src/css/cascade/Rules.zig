@@ -112,6 +112,9 @@ has_calc_size: bool = false,
 /// Whether a rule sets `zoom`, by which the cascade then multiplies the
 /// lengths of each element inside one (`cascade/zoom.zig`).
 has_zoom: bool = false,
+/// Whether a rule sets `filter` or `backdrop-filter`, which places what is
+/// positioned inside its element (filter-effects-1 §5).
+has_filters: bool = false,
 /// Whether a rule sets `border-spacing` or `border-collapse`, which a table
 /// inherits.
 hands_table: bool = false,
@@ -205,6 +208,9 @@ inherits_inset: bool = false,
 /// property that CSS does not inherit, as `takesFromParent` says, so that a
 /// restyle of one element alone goes on to those inside that take from it.
 hands_down: bool = false,
+/// Whether the restyle of a whole view goes on to those mounted in it, as
+/// `hands_down` or `has_zoom` ask for.
+hands_to_views: bool = false,
 /// The properties that hold a color which a rule may inherit so.
 handed_colors: std.EnumSet(Style.Property) = .empty,
 /// Whether a keyframe or a starting style may take what the element or the one
@@ -1012,6 +1018,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     } else false;
     rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
+    rules.has_filters = rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.hands_look = rules.sets.contains(.image_rendering) or rules.sets.contains(.image_orientation);
     rules.has_legacy_box = hasLegacyBox(rules);
@@ -1039,6 +1046,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
         if (property == .visibility or property == .text_shadow or property == .pointer_events) rules.hands_through = true;
         handColor(rules, property);
     }
+    rules.hands_to_views = rules.hands_down or rules.has_zoom;
     if (rules.hands_down) rules.hands_own_color = for (rules.contextual) |contextual| {
         if (contextual.needs.contains(.color) or contextual.needs.contains(.customs)) break true;
     } else for (rules.applications) |application| {

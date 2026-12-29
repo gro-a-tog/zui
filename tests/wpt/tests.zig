@@ -79,6 +79,7 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "scrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { writing-mode: vertical-rl; width: 50px; height: 50px; overflow: scroll } p { width: 100px; height: 50px; margin: 0; background: red } p + p { width: 50px; background: green } p + p + p { width: 100px; background: red }</style><body><section id=list><p></p><p></p><p></p></section><script>list.scrollLeft = -90; list.scrollBy(-10, 0)</script>" },
     .{ .name = "unscrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>div { height: 50px; overflow: hidden } p { height: 100px }</style><body><div id=box><p></p></div><script>box.scrollTop = 10</script>" },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
+    .{ .name = "unbroken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span style='position: relative; z-index: 2'>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
     .{ .name = "white.html", .bytes = "<!DOCTYPE html><link rel=match href=white-ref.html><style>p { width: 20px; height: 20px; margin: 0; background: green } .a:empty, .b { background: red } .b:empty { background: green }</style><body><p class=a> </p><p class=b></p>" },
     .{ .name = "white-ref.html", .bytes = "<!DOCTYPE html><style>p { width: 20px; height: 20px; margin: 0; background: green }</style><body><p></p><p></p>" },
@@ -235,7 +236,7 @@ test "changes of the runner's own leave a page as a new window shows it, whole a
     var renderer: run.Renderer(Backend) = try .init(gpa, testing.io, tmp.dir, load, .{});
     defer renderer.deinit();
     for ([_][]const u8{ "broken.html", "white.html", "viewport-both.html", "glass.html", "annotated.html" }) |name| {
-        const faults = try renderer.findLive(state.allocator(), name, 6, false);
+        const faults = try renderer.findLive(state.allocator(), name, 12, false);
         for (faults.?) |fault| std.debug.print("{s}: {f}\n", .{ name, fault });
         try testing.expectEqual(0, faults.?.len);
     }
@@ -276,6 +277,12 @@ test "a reference's own reference must hold too" {
 
 test "an inline box that holds blocks is broken around them, and they stack in the block around it (CSS 2.2 §9.2.1.1)" {
     const outcome = try runPage("broken.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "the blocks in an inline box positioned in flow stack in the block around it too (CSS 2.2 §9.2.1.1)" {
+    const outcome = try runPage("unbroken.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }

@@ -5,7 +5,9 @@
 const std = @import("std");
 const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
+const rect = @import("examples.zig").rect;
 const change_examples = @import("change_examples.zig");
+const stepTo = @import("font_size_examples.zig").stepTo;
 const Ui = @import("../../Ui.zig");
 const geometry = @import("../../geometry.zig");
 const input = @import("../../input.zig");
@@ -13,7 +15,8 @@ const style = @import("../../style.zig");
 const TestWindow = @import("../../testing.zig").Window;
 
 /// A box of the class `box`, and of `held` where a rule for the pointer is to
-/// hold without it, around a text and, where `has_view` says so, a view.
+/// hold without it, around a text, a box of the class `inner` and, where
+/// `has_view` says so, a view.
 const Page = struct {
     pub const Props = struct { is_held: bool, has_view: bool };
 
@@ -23,6 +26,7 @@ const Page = struct {
         const box = ui.open(.{ .classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"}) });
         defer ui.close(box);
         ui.write("some words", .{});
+        ui.close(ui.open(.{ .id = .named("inner"), .classes = classesOf(&.{"inner"}) }));
         if (props.has_view) _ = ui.mount(Inside, .{}, .{ .id = .named("inside") });
     }
 };
@@ -34,20 +38,29 @@ const Inside = struct {
         const box = ui.open(.{ .width = .fill });
         defer ui.close(box);
         ui.write("more", .{});
+        ui.close(ui.open(.{ .classes = classesOf(&.{"inner"}) }));
     }
 };
 
 /// Fails unless the box that `rest` styles shows `hovered` while the pointer is
 /// over it, and `rest` before and after.
 fn expectPointed(comptime rest: []const u8, comptime hovered: []const u8) !void {
+    errdefer std.debug.print("{s}\n", .{hovered});
+    try expectHeld(".box { width: 100px; height: 100px; " ++ rest ++ " } .box:hover, .box.held { " ++ hovered ++ " } .inner { width: 20px; height: 10px; background-color: red }");
+}
+
+/// Fails unless a page that `sheet` styles shows with the pointer in the middle
+/// of the box what it shows where the box has the class `held`, and before and
+/// after what it shows without.
+fn expectHeld(sheet: []const u8) !void {
     const gpa = testing.allocator;
-    const options: TestWindow.Options = .{ .sheet = ".box { width: 100px; height: 100px; " ++ rest ++ " } .box:hover, .box.held { " ++ hovered ++ " }" };
+    const options: TestWindow.Options = .{ .sheet = sheet };
     for ([_]bool{ false, true }) |has_view| {
         var window: TestWindow = try .init(gpa, testing.io, Page, .{ .is_held = false, .has_view = has_view }, options);
         defer window.deinit();
         try window.frame();
         for ([_]bool{ true, false, true }) |is_over| {
-            errdefer std.debug.print("{s} {s}{s}\n", .{ if (is_over) "over" else "past", hovered, if (has_view) ", around a view" else "" });
+            errdefer std.debug.print("{s} the box{s}\n", .{ if (is_over) "over" else "past", if (has_view) ", which holds a view" else "" });
             try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = 50, .y = 50 } } else .pointer_leave);
             try window.frame();
             var renewed: TestWindow = try .init(gpa, testing.io, Page, .{ .is_held = is_over, .has_view = has_view }, options);
@@ -65,6 +78,157 @@ test "a box and the view inside it take the direction of a rule for the pointer"
 
 test "a box gives back the margin of a rule for the pointer that gives it a text shadow" {
     try expectPointed("text-shadow: 1px 1px red", "text-shadow: 2px 2px blue; margin-left: 20px");
+}
+
+test "what is inside a box, a view among it, takes the zoom of a rule for the pointer" {
+    try expectPointed("font-size: 0", "zoom: 1.5");
+    try expectPointed("zoom: 2; font-size: 0", "zoom: 1");
+}
+
+test "a box with a border image keeps the border under it away once the pointer has left" {
+    try expectPointed("border: 10px solid red; border-image: linear-gradient(blue, blue) 10", "background-color: aqua");
+    try expectPointed("border: 10px solid red; border-image: linear-gradient(blue, blue) 10; box-shadow: 0 0 2px black", "border-color: green");
+}
+
+test "a box takes and gives back the borders and the shadows of a rule for the pointer" {
+    try expectPointed("border: 4px dashed red", "background-color: aqua");
+    try expectPointed("border: 4px solid; border-color: red green blue teal", "border-radius: 9px");
+    try expectPointed("border: 4px double red; background-image: linear-gradient(red, blue)", "background-color: aqua");
+    try expectPointed("border: 4px solid red; box-shadow: inset 0 0 2px black", "border-color: green");
+    try expectPointed("outline: 2px solid red", "outline-color: green; background-color: aqua");
+    try expectPointed("background-image: linear-gradient(red, blue); background-clip: content-box; padding: 3px", "background-color: aqua; padding: 5px");
+}
+
+test "the markers inside a box take the list style of a rule that the pointer over one of them reaches" {
+    const items = " .box { width: 100px; height: 100px } .inner { display: list-item; width: 90px; height: 70px }";
+    for ([_][]const u8{
+        ".box:hover, .box.held { list-style: square inside }",
+        ".box:has(> .inner:hover), .box.held { list-style: square inside }",
+        ".box { list-style: decimal } .box:has(> .inner:hover), .box.held { list-style-type: lower-roman; color: red }",
+        ".box { display: contents } .box:has(> .inner:hover), .box.held { list-style: \"x\" inside }",
+    }) |rules| {
+        errdefer std.debug.print("{s}\n", .{rules});
+        var buffer: [512]u8 = undefined;
+        try expectHeld(try std.mem.print(&buffer, "{s}{s}", .{ items, rules }));
+    }
+}
+
+test "a box that fades inside a transformed one shows the color of a rule for the pointer" {
+    try expectPointed("transform: rotate(0.1deg); opacity: 0.5", "background-color: teal");
+}
+
+test "a box keeps its bullet through a rule for the pointer on a sheet that has a picture for another marker and inherits a border's color" {
+    try expectHeld(
+        \\.box { width: 100px; height: 100px }
+        \\.box:hover, .box.held { color: teal }
+        \\.inner { display: list-item; margin-left: 40px }
+        \\.pictured { list-style-image: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGMQaDD4D8IMMAYAOfQG/UzXkzcAAAAASUVORK5CYII=) }
+        \\.cell { border-color: inherit }
+    );
+}
+
+test "a box shows the background of a rule for the pointer while another gives a box inside a color that shows nowhere" {
+    try expectHeld(
+        \\.box { width: 100px; height: 100px }
+        \\.inner { width: 20px; height: 10px; border-color: gray }
+        \\.box:hover, .box.held { background-color: aqua }
+        \\.box:hover > .inner, .box.held > .inner { color: teal }
+    );
+}
+
+test "a box shows the background of a rule for the pointer that also gives it a list style or a counter" {
+    try expectPointed("counter-reset: a", "background-color: aqua; counter-reset: a 1");
+    try expectPointed("", "background-color: aqua; pointer-events: auto; cursor: pointer");
+    try expectPointed("border-color: gray", "background-color: aqua; color: teal; list-style-type: square");
+}
+
+test "a box shows a marker while a rule for the pointer makes it a list item, and no longer (css-lists-3 §2.1)" {
+    try expectPointed("", "display: list-item; list-style: decimal inside");
+    try expectPointed("display: list-item; list-style: decimal inside", "display: block");
+    try expectHeld(
+        \\.box { width: 100px; height: 100px; list-style: square inside }
+        \\.inner { width: 90px; height: 70px }
+        \\.box:has(> .inner:hover), .box.held { display: list-item }
+    );
+}
+
+test "a box out of flow goes to the box around it for as long as a rule for the pointer gives that a filter (filter-effects-1 §5)" {
+    inline for (.{ "filter", "backdrop-filter" }) |property| {
+        inline for (.{ "", "position: relative; " }) |position| {
+            try expectHeld(
+                \\.box { width: 100px; height: 100px; margin: 20px 40px;
+            ++ position ++ "}\n" ++
+                \\.inner { position: absolute; left: 0; top: 0; width: 20px; height: 10px; background-color: red }
+                \\.box:hover, .box.held {
+            ++ property ++ ": brightness(0.5) }");
+        }
+        try expectPointed(property ++ ": brightness(0.5); position: absolute", property ++ ": brightness(0.8)");
+        try expectPointed(property ++ ": brightness(0.5); position: absolute", property ++ ": none");
+    }
+}
+
+test "a box out of flow stays with the box around it while a filter goes from it over time, and only its start and its end lay out" {
+    const sheet = ".box { width: 100px; height: 100px; margin: 20px 40px } .inner { width: 20px; height: 10px; background-color: red }\n";
+    // An animation that goes lays its view out in any case.
+    const Step = struct { i96, ?bool, f32, ?u32 };
+    inline for (.{
+        ".box { transition: filter 1s linear } .box:hover { filter: brightness(0.5) }",
+        ".box { transition: backdrop-filter 1s linear } .box:hover { backdrop-filter: brightness(0.5) }",
+        "@keyframes dim { to { filter: brightness(0.5) } } .box:hover { animation: dim 1s linear forwards }",
+    }, .{ [3]Step{ .{ 1100, false, 40, 1 }, .{ 1600, null, 40, 0 }, .{ 2100, null, 0, 1 } }, [3]Step{ .{ 1100, false, 40, 1 }, .{ 1600, null, 40, 0 }, .{ 2100, null, 0, 1 } }, [3]Step{ .{ 1100, false, 0, null }, .{ 1600, null, 0, 0 }, .{ 2100, null, 0, 0 } } }, .{ 1, 1, 0 }) |rules, gone, starts| {
+        errdefer std.debug.print("{s}\n", .{rules});
+        for ([_][]const u8{ "", ".inner { position: absolute; left: 0; top: 0 }" }) |position| {
+            var buffer: [512]u8 = undefined;
+            var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_held = false, .has_view = false }, .{ .sheet = try std.mem.print(&buffer, "{s}{s}{s}", .{ sheet, rules, position }) });
+            defer window.deinit();
+            try window.frame();
+            for ([_]Step{ .{ 0, true, 0, starts }, .{ 400, null, 40, 1 }, .{ 700, null, 40, 0 }, .{ 1000, null, 40, 0 } } ++ gone) |step| {
+                const ms, const is_over, const left, const layouts = step;
+                errdefer std.debug.print("at {d} ms {s}\n", .{ ms, position });
+                if (is_over) |over| try window.dispatch(if (over) .{ .pointer_move = .{ .x = 90, .y = 90 } } else .pointer_leave);
+                try stepTo(&window, ms);
+                try testing.expectEqual(if (position.len == 0) 40 else left, rect(&window, .named("inner")).x);
+                if (layouts) |count| try testing.expectEqual(if (position.len == 0) 0 else count, window.core.stats.layouts);
+            }
+        }
+    }
+}
+
+test "a box that a rule for the pointer moves over the next one is over it, and under the pointer there (CSS 2.2 Appendix E)" {
+    const plain = ".box, .inner { width: 100px; height: 100px } .box { background-color: teal } .inner { background-color: red }";
+    for ([_][]const u8{ "transform: translateY(20px)", "scale: 1.4", "transform: perspective(200px) rotateX(40deg) translateY(20px)", "transform: translateY(20px); transition: transform 1s linear" }) |hovered| {
+        errdefer std.debug.print("{s}\n", .{hovered});
+        var buffer: [512]u8 = undefined;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Beside, .{}, .{ .sheet = try std.mem.print(&buffer, "{s} .box:hover {{ {s} }}", .{ plain, hovered }) });
+        defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 90 } });
+        try window.frame();
+        const scratch = window.core.tapeOf(0).positionScratch() orelse return error.TestExpectedOrder;
+        try testing.expect(scratch.rank.items[1] > scratch.rank.items[2]);
+        try stepTo(&window, 1000);
+        try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 105 } });
+        try window.frame();
+        try testing.expect(window.core.tapeOf(0).transformOf(1) != null);
+    }
+}
+
+test "a box that moves back over a transition stays over the next one until it is there, though its body runs on the way" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Beside, .{}, .{ .sheet = ".box, .inner { width: 100px; height: 100px } .box { transition: transform 1s linear } .box:hover { transform: translateY(20px) }" });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 90 } });
+    try window.frame();
+    try stepTo(&window, 1000);
+    try window.dispatch(.pointer_leave);
+    try window.frame();
+    for ([_]struct { u32, bool }{ .{ 1500, true }, .{ 2000, false } }) |step| {
+        try stepTo(&window, step[0]);
+        window.invalidate();
+        try window.frame();
+        const scratch = window.core.tapeOf(0).positionScratch().?;
+        try testing.expectEqual(step[1], scratch.is_planned and scratch.rank.items[1] > scratch.rank.items[2]);
+    }
 }
 
 /// A box of the class `box` before one of the class `inner` around a text.
@@ -105,6 +269,56 @@ test "a press finds each text where it stands while a rule for the pointer waits
             try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = false } });
         }
         try window.frame();
+    }
+}
+
+/// A line of text with an inline box of the class `box`, which holds letters
+/// and one of the class `inner`, which holds letters and one of the class
+/// `leaf`. The box has the class `held` as in `Page`.
+const Line = struct {
+    pub const Props = struct { is_held: bool };
+
+    pub fn render(_: *Line, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        const box = ui.open(.{ .classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"}) });
+        defer ui.close(box);
+        ui.write("before", .{});
+        const inner = ui.open(.{ .classes = classesOf(&.{"inner"}) });
+        defer ui.close(inner);
+        ui.write("inside", .{});
+        const leaf = ui.open(.{ .id = .named("leaf"), .classes = classesOf(&.{"leaf"}) });
+        defer ui.close(leaf);
+        ui.write("innermost", .{});
+    }
+};
+
+test "a rule for the pointer that reaches an element that makes no box in a line leaves each letter and colors those inside it (css-display-3 §2.5)" {
+    for ([_][]const u8{
+        ".inner:has(> .leaf:hover), .held .inner { background-color: aqua }",
+        ".inner:has(> .leaf:hover), .held .inner { color: teal; border-color: red }",
+        ".inner:hover, .held .inner { background-color: aqua; color: teal } .leaf:hover, .held .leaf { background-color: lime }",
+        ".inner { background-color: red } .inner:has(> .leaf:hover), .held .inner { background-color: aqua; color: teal }",
+        ".box:has(> .inner:hover), .box.held { color: teal } .inner:has(> .leaf:hover), .held .inner { container-type: size }",
+    }) |rules| {
+        errdefer std.debug.print("{s}\n", .{rules});
+        var buffer: [512]u8 = undefined;
+        const options: TestWindow.Options = .{ .sheet = try std.mem.print(&buffer, ".box, .leaf {{ display: inline }} .inner {{ display: contents }} {s}", .{rules}) };
+        var window: TestWindow = try .init(testing.allocator, testing.io, Line, .{ .is_held = false }, options);
+        defer window.deinit();
+        try window.frame();
+        const leaf = rect(&window, .named("leaf"));
+        for ([_]bool{ true, false, true }) |is_over| {
+            errdefer std.debug.print("{s} the letters\n", .{if (is_over) "over" else "past"});
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = leaf.x + 1, .y = leaf.y + 1 } } else .pointer_leave);
+            try window.frame();
+            var renewed: TestWindow = try .init(testing.allocator, testing.io, Line, .{ .is_held = is_over }, options);
+            defer renewed.deinit();
+            try renewed.frame();
+            try change_examples.expectSameRecords(&renewed, &window);
+        }
     }
 }
 
@@ -245,5 +459,85 @@ test "a view has the room to let go of each element that a sheet positions, howe
         try window.dispatch(event);
         try window.frame();
         for (1..101) |n| try testing.expectEqual(.relative, scratch.positionOf(@intCast(n)));
+    }
+}
+
+/// A box of the class `box` around a clickable one of the class `inner`.
+const Pressed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pressed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.openParagraph(.{ .classes = classesOf(&.{"box"}) }, .{});
+        defer ui.closeParagraph(box);
+        const inner = ui.open(.{ .display = .@"inline", .classes = classesOf(&.{"inner"}), .clickable = true });
+        defer ui.close(inner);
+        ui.write("words", .{});
+    }
+};
+
+test "a box that lights up under the pointer is drawn again though a press restyles what is inside it before the next frame" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Pressed, .{}, .{ .sheet = ".box:hover { background-color: aqua } .inner:active { color: teal }", .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    drawn.damage.clear();
+    const at: geometry.Point = .{ .x = 10, .y = 10 };
+    try window.dispatch(.{ .pointer_move = at });
+    try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } });
+    try window.frame();
+    const box = drawn.segments.items[0].records.items[0];
+    try testing.expectEqual(geometry.Color.rgb(0x00ffff), box.color);
+    try testing.expect(drawn.damage.holds(.of(box.rect, drawn.scale, drawn.pixelSize())));
+}
+
+/// A box of the class `box`, and of `held` where a rule for the pointer is to
+/// hold without it, around a clickable box in a view of its own.
+const Hidden = struct {
+    pub const Props = struct { is_held: bool };
+
+    pub fn render(_: *Hidden, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.open(.{ .display = .block, .classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"}) });
+        defer ui.close(box);
+        _ = ui.mount(Target, .{}, .{ .id = .named("target") });
+    }
+
+    const Target = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Target, ui: *Ui, _: Target.Props) !void {
+            const root = ui.open(.{ .display = .block });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .display = .block, .width = .{ .fixed = 80 }, .height = .{ .fixed = 80 }, .classes = classesOf(&.{"inner"}), .clickable = true }));
+        }
+    };
+};
+
+test "a box hides what is inside it for as long as the pointer is over it, where a view of its own, a plane or the page holds that" {
+    const gpa = testing.allocator;
+    for ([_][]const u8{ "", "position: absolute", "transform: translateX(0)" }) |inner| {
+        errdefer std.debug.print("{s}\n", .{inner});
+        const sheet = try gpa.print(
+            \\.box {{ position: relative; width: 100px; height: 100px }}
+            \\.inner {{ background-color: green; {s} }}
+            \\.inner:active {{ background-color: lime }}
+            \\.box:hover *, .box.held * {{ visibility: hidden }}
+        , .{inner});
+        defer gpa.free(sheet);
+        var window: TestWindow = try .init(gpa, testing.io, Hidden, .{ .is_held = false }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for ([_]bool{ true, false, true }) |is_over| {
+            errdefer std.debug.print("{s} the box\n", .{if (is_over) "over" else "past"});
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = 50, .y = 50 } } else .pointer_leave);
+            try window.frame();
+            var renewed: TestWindow = try .init(gpa, testing.io, Hidden, .{ .is_held = is_over }, .{ .sheet = sheet });
+            defer renewed.deinit();
+            try renewed.frame();
+            try change_examples.expectSameRecords(&renewed, &window);
+        }
     }
 }

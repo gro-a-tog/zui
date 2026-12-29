@@ -138,6 +138,50 @@ test "an effect shows what a view inside it draws once that alone changed" {
     }
 }
 
+/// A view around a view in a box, which is of the class `on` while `is_on`.
+const Toggled = struct {
+    pub const Props = struct { is_on: *const bool };
+
+    pub fn render(_: *Toggled, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Middle, .{ .is_on = props.is_on.* }, .{});
+    }
+};
+
+const Middle = struct {
+    pub const Props = struct { is_on: bool };
+
+    pub fn render(_: *Middle, ui: *Ui, props: Props) !void {
+        const block = ui.open(.{ .display = .block });
+        defer ui.close(block);
+        const around = ui.open(.{ .classes = if (props.is_on) classesOf(&.{ "around", "on" }) else classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Hovered("only"), .{}, .{});
+    }
+};
+
+test "a view shows all it draws again once an effect around it is gone" {
+    inline for (.{ "clip-path: inset(3px)", "clip-path: circle(5px)", "mask-image: linear-gradient(black, transparent)", "opacity: 0.5", "filter: blur(2px)" }) |effect| {
+        errdefer std.debug.print("{s}\n", .{effect});
+        const options: Window.Options = .{ .size = .{ .w = 100, .h = 60 }, .sheet = ".box, .around { display: block; width: 20px; height: 20px } .inside { display: block; background: green; width: 20px; height: 20px } .on { " ++ effect ++ " }" };
+        var is_on = false;
+        var window: Window = try .init(testing.allocator, testing.io, Toggled, .{ .is_on = &is_on }, options);
+        defer window.deinit();
+        try window.frame();
+        for (0..4) |_| {
+            is_on = !is_on;
+            window.invalidate();
+            try window.frame();
+            try window.frame();
+            var renewed: Window = try .init(testing.allocator, testing.io, Toggled, .{ .is_on = &is_on }, options);
+            defer renewed.deinit();
+            try renewed.frame();
+            try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+        }
+    }
+}
+
 /// Two views in a box that is as large as both, each of a box of its own.
 const Pair = struct {
     pub const Props = struct {};
