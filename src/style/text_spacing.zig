@@ -10,6 +10,7 @@ const paint = @import("paint.zig");
 const AnyDistance = paint.AnyDistance;
 const Calculation = @import("calculation.zig").Calculation;
 const deep = @import("deep.zig");
+pub const Fit = @import("text_fit.zig").Fit;
 const text = @import("../text.zig");
 const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
@@ -82,6 +83,9 @@ pub const TextSpacing = struct {
     /// Which way the text's lines run and how its glyphs stand in them: CSS's
     /// `writing-mode`, `text-orientation` and `text-combine-upright`.
     writing: Writing = .{},
+    /// How the lines of a paragraph that a sheet styles scale to its width:
+    /// CSS's `text-fit`.
+    fit: Fit = .none,
 
     pub const none: TextSpacing = .{};
 
@@ -323,6 +327,8 @@ pub const Table = struct {
     strings: std.array_hash_map.Auto(text_overflow.Sides, void) = .empty,
     /// The emphasis marks of the values that have some, each kept once.
     emphases: std.array_hash_map.Auto(Emphasis, void) = .empty,
+    /// The fits of the values that have one, each kept once.
+    fits: std.ArrayList(Fit) = .empty,
     /// The calculations of the values that have some, each kept once, in
     /// `arena`.
     calculations: std.ArrayList(*const Calculation) = .empty,
@@ -346,6 +352,7 @@ pub const Table = struct {
         table.values.deinit(gpa);
         table.strings.deinit(gpa);
         table.emphases.deinit(gpa);
+        table.fits.deinit(gpa);
         table.calculations.deinit(gpa);
         table.arena.promote(gpa).deinit();
         table.* = undefined;
@@ -356,8 +363,11 @@ pub const Table = struct {
         if (id == .none) return .none;
         const key = &table.values.keys()[@backingInt(id) - 1];
         var result = key.value();
-        if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
-        if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
+        if (key.strings | key.emphasis | key.fit != 0) {
+            if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
+            if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
+            if (key.fit != 0) result.fit = table.fits.items[key.fit - 1];
+        }
         if (key.flags & Key.is_calculated != 0) {
             @branchHint(.unlikely);
             inline for (Key.lengths) |name| {
@@ -385,6 +395,7 @@ pub const Table = struct {
             // Past as many as an id counts, a text shows no marks.
             key.emphasis = std.math.cast(u16, index) orelse 0;
         }
+        if (value.fit.kind != .none) key.fit = try table.keyFit(gpa, value.fit);
         if (value.isCalculated()) try table.keyCalculations(gpa, &key, value);
         if (std.meta.eql(key, Key.of(.none))) return .none;
         if (value.autospace != Autospace.none) {
@@ -422,6 +433,17 @@ pub const Table = struct {
         };
     }
 
+    /// The index of `fit` plus one, which the table keeps when it is new, or 0
+    /// past as many as an index counts. Out of line, as few values have one.
+    noinline fn keyFit(table: *Table, gpa: Allocator, fit: Fit) Allocator.Error!u8 {
+        for (table.fits.items, 1..) |held, index| {
+            if (std.meta.eql(held, fit)) return @intCast(index);
+        }
+        if (table.fits.items.len == std.math.maxInt(u8)) return 0;
+        try table.fits.append(gpa, fit);
+        return @intCast(table.fits.items.len);
+    }
+
     fn asEllipsis(wrapping: Wrapping) Wrapping {
         var result = wrapping;
         if (result.overflow == .strings) result.overflow = .ellipsis;
@@ -454,6 +476,8 @@ const Key = extern struct {
     autospace: u8,
     hanging: u8,
     writing: u8,
+    /// The index of its `text-fit` in the table, plus one, or 0 for none.
+    fit: u8 = 0,
     autospace_size: u32,
     start_owner: u16,
     end_owner: u16,
@@ -618,6 +642,20 @@ test "a table keeps the calculations of its values, each once" {
     const kept = table.get(ids[2]);
     try testing.expect(kept.isCalculated() and kept.movesGlyphs() and kept.text_indent.hanging);
     try testing.expectEqual([3]f32{ 25, 30, 30 }, .{ kept.letterSpacing().resolve(50), kept.word_spacing.resolve(70), kept.text_indent.length.resolve(90) });
+}
+
+test "a table keeps each fit once" {
+    const gpa = testing.allocator;
+    var table: Table = .empty;
+    defer table.deinit(gpa);
+    const grown: TextSpacing = .{ .fit = .{ .kind = .grow, .lines = .per_line, .limit = 1.5 } };
+    const id = try table.intern(gpa, grown);
+    try testing.expectEqual(grown, table.get(id));
+    try testing.expectEqual(id, try table.intern(gpa, grown));
+    const shrunk: TextSpacing = .{ .letter_spacing = 1, .fit = .{ .kind = .shrink } };
+    try testing.expectEqual(shrunk, table.get(try table.intern(gpa, shrunk)));
+    try testing.expectEqual(shrunk.fit, table.get(try table.intern(gpa, .{ .fit = shrunk.fit })).fit);
+    try testing.expectEqual(2, table.fits.items.len);
 }
 
 test Indent {

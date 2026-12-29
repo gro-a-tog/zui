@@ -728,7 +728,9 @@ pub noinline fn widenBases(tape: *const Tape, paragraphs: *inline_layout.Scratch
                 has_room = true;
             }
         }
-        try shaped.fallbacks.append(paragraphs.gpa, .{ .first = box.first, .end = box.end, .box = column.box, .bounds = .{ -box.ascent, box.descent } });
+        const start = if (box.first < shaped.glyphs.items.len) shaped.glyphs.items[box.first].cluster else 0;
+        const shown = kept.lines.fitsOf().boxAt(start, column.box, box.*);
+        try shaped.fallbacks.append(paragraphs.gpa, .{ .first = box.first, .end = box.end, .box = column.box, .bounds = .{ -shown.ascent, shown.descent } });
     }
     stackLevels(columns);
     if (has_room) try hangOver(tape, paragraphs, p);

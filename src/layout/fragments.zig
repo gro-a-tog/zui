@@ -28,6 +28,7 @@ const Tape = @import("../Tape.zig");
 const Rect = geometry.Rect;
 const Point = geometry.Point;
 const Container = css_columns.Container;
+const Fits = @import("text_fit.zig").Fits;
 
 const none = css_columns.none;
 const inf = std.math.inf(f32);
@@ -3756,6 +3757,8 @@ const Walk = struct {
         items: []const inline_layout.Line,
         bottom: f32 = inf,
         trims: Trims = .{},
+        /// The factors of the lines where `text-fit` scales them, or null.
+        fits: ?*const Fits = null,
         /// The floats among them, as how far each is from the paragraph.
         floats: []const u32 = &.{},
         /// Where the flow stands before the first, and which line of the
@@ -3780,15 +3783,20 @@ const Walk = struct {
         fn above(all: Lines, i: u32, scale: f32) f32 {
             const over = all.trims.over orelse return 0;
             if (all.items[i].top < 0) return 0;
-            return (all.items[i].baseline - over) / scale;
+            return (all.items[i].baseline - over * all.factorOf(i)) / scale;
         }
 
         /// How far line `i` goes past the end of a column that it ends.
         fn below(all: Lines, i: u32, scale: f32) f32 {
             const under = all.trims.under orelse return 0;
             const line = all.items[i];
-            const cut = all.top + (line.top + line.baseline + under) / scale;
+            const cut = all.top + (line.top + line.baseline + under * all.factorOf(i)) / scale;
             return @max(all.of(i, scale)[1] - cut, 0);
+        }
+
+        /// The factor at which `text-fit` scales line `i` apart from the others.
+        fn factorOf(all: Lines, i: u32) f32 {
+            return if (all.fits) |fits| fits.ownFactor(all.base + i) else 1;
         }
 
         /// Whether they take no height, as lines that hold nothing do, and so
@@ -3889,6 +3897,7 @@ const Walk = struct {
             .items = kept.lines.lines.items[0..count],
             .bottom = if (kept.lines.trim.under != .none) top + kept.lines.size.h / walk.scale else inf,
             .trims = walk.trimsOf(n, p),
+            .fits = if (kept.lines.fitsOf().is_scaled) kept.lines.fits else null,
             .floats = kept.floats.items,
         };
         const first_float = walk.cutOf().floats.items.len;

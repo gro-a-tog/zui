@@ -24,6 +24,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const text_element = @import("../text/element.zig");
+const text_fit = @import("text_fit.zig");
 const autospace = @import("../text/autospace.zig");
 const text_vertical = @import("../text/vertical.zig");
 const hanging = @import("../text/hanging.zig");
@@ -458,7 +459,14 @@ pub const Unit = struct {
     /// and which `Kept.hangMarker` places. 0 for any other unit.
     hang: f32 = 0,
 
-    pub const Pseudo = enum(u8) { none, first_line, first_letter };
+    pub const Pseudo = enum(u8) {
+        none,
+        first_line,
+        first_letter,
+        /// None, in a unit that `text-fit` scales with its line, as it scales
+        /// those of the others.
+        fitted,
+    };
 
     /// The layout bounds of a run, as `Box.bounds` gives a box's.
     pub inline fn bounds(unit: Unit) [2]f32 {
@@ -681,6 +689,12 @@ pub const Content = struct {
         return false;
     }
 
+    /// The byte that glyph `glyph` starts at, or the end of the text past the
+    /// last glyph.
+    fn clusterAt(content: Content, glyph: u32) u32 {
+        return if (glyph < content.glyphs.len) content.glyphs[glyph].cluster else @intCast(content.text.len);
+    }
+
     /// Whether the line that starts at glyph `first` reads right to left.
     pub fn isRightToLeft(content: Content, first: u32) bool {
         return content.levelAt(first) & 1 == 1;
@@ -882,6 +896,9 @@ pub const Lines = struct {
     /// line that changes them, or none, which `text/typographic.zig` sets.
     /// The paragraph then takes the rare path.
     first_boxes: std.ArrayList(Box) = .empty,
+    /// How the lines scale to the paragraph's width, which `text/typographic.zig`
+    /// opens as it builds the content, or null where `text-fit` never scaled any.
+    fits: ?*text_fit.Fits = null,
     /// The margin box of each float the paragraph declares among its runs,
     /// in device pixels, in the order of their units, which layout sets
     /// before it asks for the paragraph's size, and where `layOut` placed
@@ -997,12 +1014,13 @@ pub const Lines = struct {
     /// takes the lines down the rare path at any width: a break after a
     /// solidus, a first line whose look changes the metrics of its boxes, a
     /// mark that hangs, a box that avoids a break inside, one whose edges every
-    /// line repeats, a block-level box, and an ogham space mark.
+    /// line repeats, a block-level box, an ogham space mark, and lines that
+    /// `text-fit` scales.
     pub fn noteRare(lines: *Lines, tailored: Tailored) void {
         lines.has_after_solidus = tailored.after_solidus;
         lines.is_content_rare = tailored.after_solidus or lines.first_boxes.items.len != 0 or lines.hangs.items.len != 0 or
             lines.start_hang != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0 or lines.has_ogham or
-            lines.blocks.items.len != 0;
+            lines.blocks.items.len != 0 or lines.fitsOf().state != .off;
     }
 
     pub fn deinit(lines: *Lines, gpa: Allocator) void {
@@ -1034,6 +1052,10 @@ pub const Lines = struct {
         lines.rubies.deinit(gpa);
         lines.blocks.deinit(gpa);
         lines.first_boxes.deinit(gpa);
+        if (lines.fits) |fits| {
+            fits.deinit(gpa);
+            gpa.destroy(fits);
+        }
         lines.float_sizes.deinit(gpa);
         lines.float_drops.deinit(gpa);
         lines.own.deinit(gpa);
@@ -1093,6 +1115,9 @@ pub const Lines = struct {
         lines.is_spread = false;
         if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) {
             try lines.layOutAround(gpa, content, limit, text_align);
+        } else if (lines.fitsOf().isActive() and lines.canFit(limit)) {
+            if (lines.fits.?.state == .finding) return lines.noteFits(gpa, content, limit);
+            try lines.layOutFitted(gpa, content, limit, text_align);
         } else {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
@@ -1172,7 +1197,9 @@ pub const Lines = struct {
             last = b;
             const in_look = lines.first_boxes.items[b];
             fragment.rect.y += if (lines.is_flipped) boxes[b].descent - in_look.descent else boxes[b].ascent - in_look.ascent;
+            fragment.rect.y += boxes[b].padding.top - in_look.padding.top;
             fragment.rect.h += in_look.ascent + in_look.descent - boxes[b].ascent - boxes[b].descent;
+            fragment.rect.h += in_look.padding.top + in_look.padding.bottom - boxes[b].padding.top - boxes[b].padding.bottom;
             if (fragment.index == 0) lines.box_rects.items[b] = fragment.rect;
         }
     }
@@ -1258,6 +1285,128 @@ pub const Lines = struct {
             widest = @max(widest, by + line.width);
         }
         lines.size = .{ .w = intrinsic orelse widest, .h = top };
+    }
+
+    /// How the lines scale, for a paragraph that scales none too.
+    pub fn fitsOf(lines: *const Lines) *const text_fit.Fits {
+        return lines.fits orelse &text_fit.Fits.none;
+    }
+
+    /// Whether `text-fit` scales the lines of the paragraph where it is `limit`
+    /// wide: not while its lines size it, nor beside a float, which may give a
+    /// line another room as the lines before it grow (css-text-5 §1.1).
+    fn canFit(lines: *const Lines, limit: f32) bool {
+        return limit > 0 and !std.math.isInf(limit) and lines.around.items.len == 0;
+    }
+
+    /// Goes on with the factors of `text-fit` from the lines just laid out
+    /// `limit` wide from content `contents`, and returns whether the paragraph
+    /// is to be laid out again.
+    pub fn stepFits(lines: *Lines, contents: u32, limit: f32) bool {
+        const fits = lines.fits orelse return false;
+        return fits.step(.{
+            .contents = contents,
+            .limit = limit,
+            .can_fit = lines.canFit(limit),
+            .max_lines = lines.max_lines,
+            .goes_on = lines.goes_on,
+            .is_unbalanced = lines.is_unbalanced,
+        });
+    }
+
+    /// Cuts the lines of a paragraph that `text-fit` scales as `layOutWrapped`
+    /// does, places none, and notes where each ends, its room and its width.
+    noinline fn noteFits(lines: *Lines, gpa: Allocator, content: Content, limit: f32) Allocator.Error!void {
+        const wrapping = lines.wrapping;
+        const fits = lines.fits.?;
+        lines.size = .{};
+        lines.hidden.clearRetainingCapacity();
+        const uses_emergency = usesEmergency(wrapping, limit);
+        const rooms: Rooms = .{ .limit = limit, .indent = lines.indent, .width = limit, .start_hang = lines.start_hang };
+        const hyphen: Hyphen = .of(lines, content);
+        try cutWrapped(gpa, content.breaks, rooms, uses_emergency, hyphen, .{}, &lines.lines);
+        if (wrapping.style == .pretty) prettyLines(content.breaks, rooms.of(false, false), hyphen, lines.lines.items);
+        fits.is_clamped = lines.clamp();
+        if (wrapping.style == .balance and !lines.is_unbalanced) try lines.balance(gpa, content, rooms, uses_emergency, hyphen, fits.is_clamped);
+        const count = lines.lines.items.len;
+        fits.lines.clearRetainingCapacity();
+        try fits.lines.ensureTotalCapacity(gpa, count);
+        var is_after_break = false;
+        for (lines.lines.items, 0..) |*line, index| {
+            const room = limit - lines.startOf(limit, index == 0, is_after_break);
+            is_after_break = !line.is_soft;
+            const end = content.clusterAt(line.end);
+            hyphen.mark(line, room);
+            const ends_clamp = index + 1 == count and (fits.is_clamped or lines.goes_on) and wrapping.clamp.has_ellipsis;
+            const shown: ?wrap.Break = if (ends_clamp) lines.blockEllipsisEnd(content, line.*, room) else null;
+            if (shown) |at| lines.endAt(content, line, at, .ellipsis);
+            const width = fittedWidth(content, line.*);
+            fits.lines.appendAssumeCapacity(.{
+                .end = end,
+                .shown_end = if (shown) |at| content.clusterAt(at.glyph) else text_fit.Fits.whole,
+                .is_soft = line.is_soft or (index == 0 and end == fits.first_end),
+                .holds_text = holdsText(content, line.*),
+                .room = room,
+                .own_width = width,
+                .width = width,
+            });
+        }
+    }
+
+    /// `layOutWrapped` for lines that `noteFits` cut and whose content was
+    /// built at their factors: it ends each where that did, whatever its width.
+    noinline fn layOutFitted(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        const fits = lines.fits.?;
+        lines.hidden.clearRetainingCapacity();
+        const hyphen: Hyphen = .of(lines, content);
+        try cutAtFits(gpa, content, hyphen, fits.lines.items, &lines.lines);
+        const last = lines.lines.items.len - 1;
+        var top: f32 = 0;
+        var widest: f32 = 0;
+        var on: OnLine = .start;
+        var is_after_break = false;
+        for (lines.lines.items, fits.lines.items, 0..) |*line, *fit, index| {
+            var own = content;
+            own.boxes = fits.boxesOf(index, content.boxes);
+            const is_block = lines.isBlockAt(content, line.first);
+            const by = if (is_block) 0 else lines.startOf(limit, index == 0, is_after_break);
+            const room = limit - by;
+            is_after_break = !line.is_soft;
+            const is_last = index == last;
+            const is_end = is_last and !fits.is_clamped;
+            hyphen.mark(line, room);
+            const end = line.end;
+            if (fit.shown_end != text_fit.Fits.whole) {
+                lines.endAt(content, line, lines.shownEnd(content, line.*, fit.shown_end), .ellipsis);
+                fit.width = fittedWidth(content, line.*);
+            } else {
+                fit.width = fittedWidth(content, line.*);
+                if (!line.is_soft) holdEndSpaces(content, line, end, room, hyphen.clones);
+                if (!is_block) try lines.endLine(gpa, content, line, room, is_last and (fits.is_clamped or lines.goes_on));
+            }
+            line.top = top;
+            on.advance(content.units, line.*);
+            lines.stack(own, line, lines.lines.items[0..index], is_end, on, true);
+            if (line.mark == .overflow) lines.stackHidden(own, line, lines.lines.items[0..index], end, is_end, on);
+            try lines.alignAndPlace(gpa, own, line, if (content.isRightToLeft(line.first)) 0 else by, room, text_align, is_last, is_end, on);
+            top += line.height;
+            widest = @max(widest, by + line.width);
+        }
+        lines.size = .{ .w = widest, .h = top };
+    }
+
+    /// Where the ellipsis of a clamp goes on `line`, which `noteFits` put before
+    /// the glyph of byte `offset`.
+    fn shownEnd(lines: *const Lines, content: Content, line: Line, offset: u32) wrap.Break {
+        if (offset >= content.clusterAt(line.end)) return lines.blockEllipsisEnd(content, line, std.math.inf(f32));
+        for (content.breaks[std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore)..]) |b| {
+            if (content.clusterAt(b.glyph) > offset) break;
+            if (content.clusterAt(b.glyph) == offset and b.kind != .emergency) return b;
+        }
+        var glyph = line.first;
+        while (glyph < line.end and content.glyphs[glyph].cluster < offset) glyph += 1;
+        const right = lastRight(content, line.first, glyph);
+        return .{ .glyph = glyph, .x = right, .content_end = right, .mandatory = true };
     }
 
     /// The width of the widest line that the cut made, before a clamp drops any
@@ -2883,6 +3032,23 @@ fn advancesIn(glyphs: []const text.ShapedGlyph, from: u32, end: u32) f32 {
     return sum;
 }
 
+/// The width of what `line` holds without the white space at its end, which
+/// `text-fit` scales with no line (css-text-5 §1.1.1).
+fn fittedWidth(content: Content, line: Line) f32 {
+    const end = contentEnd(content, line);
+    if (end == line.end or !content.units[content.owners[line.end - 1]].keeps_spaces) return line.width;
+    return line.width - advancesIn(content.glyphs, end, line.end);
+}
+
+/// Whether a glyph of a text stands on `line` before the white space at its
+/// end.
+fn holdsText(content: Content, line: Line) bool {
+    for (content.owners[line.first..contentEnd(content, line)]) |owner| {
+        if (!content.units[owner].is_atomic) return true;
+    }
+    return false;
+}
+
 /// Where `line` ends when it keeps only the glyphs within `room` of its
 /// start, whole clusters with no white space at the end unless it
 /// `keeps_space`, as a break that ends a line there.
@@ -3307,6 +3473,24 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
     }
 }
 
+/// Cuts a long line where the lines of `fits` end, at other breaks only where
+/// the content has none there. `out` takes a line for each.
+fn cutAtFits(gpa: Allocator, content: Content, hyphen: Hyphen, fits: []const text_fit.Fits.Line, out: *std.ArrayList(Line)) Allocator.Error!void {
+    out.clearRetainingCapacity();
+    try out.ensureTotalCapacity(gpa, fits.len);
+    var first: u32 = 0;
+    var x: f32 = 0;
+    var i: usize = 0;
+    for (fits) |fit| {
+        while (i + 1 < content.breaks.len and content.clusterAt(content.breaks[i].glyph) < fit.end) i += 1;
+        const b = content.breaks[i];
+        out.appendAssumeCapacity(started(first, b.glyph, x, @max(0, b.content_end - x), fit.is_soft));
+        first = b.glyph;
+        x = hyphen.startAfter(b);
+        i = @min(i + 1, content.breaks.len - 1);
+    }
+}
+
 /// `cut_lines` with a last line that a soft break started and that holds
 /// one word given the last word of the line before it too, where the two
 /// fit `limit`, as `text-wrap-style: pretty` asks.
@@ -3649,6 +3833,7 @@ pub const Shaped = struct {
     /// Out of line, as few paragraphs preserve a tab.
     pub noinline fn settleTabs(shaped: *Shaped, lines: *const Lines, limit: f32) void {
         for (shaped.tabs.items) |tab| shaped.advanceGlyph(tab.glyph, 0);
+        if (lines.fitsOf().is_scaled) return shaped.settleFitted(lines, limit);
         const wraps: Wraps = .of(lines, shaped.content(), limit);
         var cutter: Cutter = .{ .breaks = shaped.breaks.items };
         var next_tab: usize = 0;
@@ -3677,6 +3862,25 @@ pub const Shaped = struct {
             }
             next_tab += 1;
             cutter = before;
+        }
+    }
+
+    /// `settleTabs` for lines that end where `Fits` has them, whatever a tab on
+    /// them takes.
+    fn settleFitted(shaped: *Shaped, lines: *const Lines, limit: f32) void {
+        const fits = lines.fitsOf();
+        const hyphen: Hyphen = .of(lines, shaped.content());
+        for (shaped.tabs.items) |tab| {
+            const glyph = shaped.glyphs.items[tab.glyph];
+            const index = fits.lineAt(glyph.cluster);
+            var start: f32 = 0;
+            if (index != 0) for (shaped.breaks.items) |b| {
+                if (shaped.content().clusterAt(b.glyph) < fits.lines.items[index - 1].end) continue;
+                start = hyphen.startAfter(b);
+                break;
+            };
+            const indent = lines.startOf(limit, index == 0, index != 0 and !fits.lines.items[index - 1].is_soft);
+            shaped.advanceGlyph(tab.glyph, tab.advanceFrom(glyph.x - start + indent));
         }
     }
 

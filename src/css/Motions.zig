@@ -115,21 +115,14 @@ step_runs: []const Sheet.Range = &.{},
 stepping: []Stepped.Set = &.{},
 /// The transitions of the properties of `Stepped` that `built` names.
 step_transitions: std.ArrayList(StepTransitions) = .empty,
-/// Whether the sheet has keyframes and an important declaration of a
-/// property they may move, which holds against them, or a declaration of
-/// `animation-timeline`, so that `weighAnimation` has work.
-weighs_animations: bool = false,
+/// Which parts of `Rare` an element may have in this sheet.
+rare_parts: Parts = .{},
 /// What animations follow in place of the clock, and the timelines that
 /// elements name.
 timelines: css_timelines.Declarations,
-/// Whether a transition moves `color` and not every property, in a sheet
-/// where an element may draw in its color, as `inkedBy` finds.
-moves_ink: bool = false,
 /// Whether keyframes, a starting style or `transition-property` names a
 /// flow-relative property, which is that of the element's flow.
 follows_flow: bool = false,
-/// Whether an item of `transition-property` is an `Item.axis`.
-names_axes: bool = false,
 /// Whether one of `keyframes` is in `waiting_rules`, or a starting style holds a
 /// CSS-wide keyword.
 waits: bool = false,
@@ -572,16 +565,19 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .step_runs = step_runs,
         .stepping = stepping,
         .follows_flow = builder.follows_flow,
-        .names_axes = builder.names_axes,
         .waits = waiting_rules.len != 0 or for (startings) |read| {
             if (read.waits) break true;
         } else false,
         .waiting_rules = waiting_rules,
         .gated = gated,
-        .moves_ink = movesColorAlone(reads, builder.items.items) and rules.drawsInColor(),
-        .weighs_animations = keyframes.len != 0 and for (rules.applications) |application| {
-            if (application.is_important and isMoved(application.property)) break true;
-        } else timeline_declarations.runs.len != 0,
+        .rare_parts = .{
+            .starting = startings.len != 0,
+            .animation = keyframes.len != 0 and for (rules.applications) |application| {
+                if (application.is_important and isMoved(application.property)) break true;
+            } else timeline_declarations.runs.len != 0,
+            .inked = movesColorAlone(reads, builder.items.items) and rules.drawsInColor(),
+            .axes = builder.names_axes,
+        },
         .timelines = timeline_declarations,
     };
     motions.has_stated = for (rules.index.entries, 0..) |entry, i| {
@@ -612,7 +608,7 @@ fn isMotion(motions: *const Motions, rules: *const Rules, entry: u32) bool {
     const rule = rules.index.entries[entry].rule;
     const run = motions.runs[rule];
     if (run.start != run.end or motions.timelines.declares(rule)) return true;
-    if (!motions.weighs_animations) return false;
+    if (!motions.rare_parts.animation) return false;
     return for (rules.applicationsOf(entry)) |application| {
         if (application.is_important and isMoved(application.property)) break true;
     } else false;
@@ -678,19 +674,12 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         }
     }
     if (motions.asks_element) try motions.settleWinners(gpa, rules, winners, subject);
-    // Only a transition or an animation moves the functions of a transform, and
-    // only a transition starts from a starting style, so an element with none
-    // builds what its other winners make, but in a sheet whose transitions
-    // may move its transform later.
-    const has_transition = hasTransition(winners.*);
-    if (!motions.moves_transforms and !(motions.shows_transforms and winners[@backingInt(Longhand.animation_name)] != none)) winners[@backingInt(Longhand.transform)] = none;
-    const parts: Parts = .{
-        .starting = has_transition and motions.startings.len != 0,
-        .animation = motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none,
-        .inked = motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none,
-        .axes = motions.names_axes and winners[@backingInt(Longhand.transition_property)] != none,
-    };
-    if (parts != Parts{}) key.rare = try motions.rareOf(gpa, rules, entries, subject, parts);
+    // An animation of the element moves the functions of its transform, and so
+    // may a transition that comes later. An element in a sheet with neither
+    // builds what its other winners make.
+    const transform = &winners[@backingInt(Longhand.transform)];
+    if (transform.* != none and !motions.moves_transforms and !(motions.shows_transforms and winners[@backingInt(Longhand.animation_name)] != none)) transform.* = none;
+    if (motions.rare_parts != Parts{}) key.rare = try motions.rareOf(gpa, rules, entries, subject, winners);
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
         errdefer _ = motions.built.remove(key);
@@ -699,12 +688,31 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     return found.value_ptr.*;
 }
 
-/// Which parts of `Rare` an element may have.
-const Parts = bitpack struct(u4) { starting: bool = false, animation: bool = false, inked: bool = false, axes: bool = false };
+/// The parts of `Rare`.
+const Parts = bitpack struct(u4) {
+    /// A starting style, which only a transition starts from.
+    starting: bool = false,
+    /// What `weighAnimation` reads: an important declaration of a property that
+    /// keyframes may move, which holds against them, or an `animation-timeline`.
+    animation: bool = false,
+    /// What `inkedBy` finds: a transition of `color` and not of every property,
+    /// in a sheet where an element may draw in its color.
+    inked: bool = false,
+    /// The flow of an item of `transition-property` that is an `Item.axis`.
+    axes: bool = false,
+};
 
-/// The place in `rares` of what `entries` give the element `subject` of `parts`,
-/// or `none` where they give nothing.
-noinline fn rareOf(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, parts: Parts) Allocator.Error!u32 {
+/// The place in `rares` of what `entries` give the element `subject`, whose
+/// longhands are `winners`, or `none` where they give nothing.
+noinline fn rareOf(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, winners: *const Winners) Allocator.Error!u32 {
+    const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
+    const has_property = winners[@backingInt(Longhand.transition_property)] != none;
+    var parts = motions.rare_parts;
+    parts.starting = parts.starting and hasTransition(winners.*);
+    parts.animation = parts.animation and has_animation;
+    parts.inked = parts.inked and has_property;
+    parts.axes = parts.axes and has_property;
+    if (parts == Parts{}) return none;
     const flow: logical.Flow = if (subject) |element| element.flow else .initial;
     var rare: Rare = .{};
     var has_any = false;
@@ -796,8 +804,8 @@ pub fn addOwn(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32,
         motions.moves_customs = true;
         motions.has_widened = true;
     }
-    if (rules.drawsInColor() and movesColorAlone(made, builder.items.items)) motions.moves_ink = true;
-    if (builder.names_axes) motions.names_axes = true;
+    if (rules.drawsInColor() and movesColorAlone(made, builder.items.items)) motions.rare_parts.inked = true;
+    if (builder.names_axes) motions.rare_parts.axes = true;
     const steps = stepsOf(rules, own, builder.items.items);
     if (steps.count() != 0) try motions.widenStepping(gpa, read, steps);
     return @intCast(builder.reads.items.len - 1);
