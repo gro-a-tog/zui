@@ -37,6 +37,19 @@ const keyframes_sheet =
     \\.plain { width: 40px; height: 40px; background-image: radial-gradient(circle 10px at 50% 50%, #00ff00, transparent) }
 ;
 
+/// The first page, whose first layer also reads two properties of no typed
+/// syntax, one of which a dot takes from another, and whose dots move their
+/// background color, for a time that a `var()` gives, beside it.
+const mixed_sheet =
+    \\@property --r { syntax: "<length>"; inherits: false; initial-value: 4px }
+    \\@property --c { syntax: "<color>"; inherits: false; initial-value: red }
+    \\@keyframes tint { from { --c: #ff0000 } to { --c: #0000ff } }
+    \\.page { width: 400px; height: 100px; flex-direction: row; --time: 90s; --green: rgb(0 128 0 / 40%); --where: 50% 25% }
+    \\.dot { width: 40px; height: 40px; --r: 4px; --edge: var(--green); background-color: #ffffff; transition: --r 100s linear, background-color var(--time) linear; animation: tint var(--time) linear both; background-image: radial-gradient(circle var(--r) at var(--where), var(--c), var(--edge)), linear-gradient(90deg, #00ff00, #0000ff) }
+    \\.on .dot { --r: 44px; background-color: #000000 }
+    \\.plain { width: 40px; height: 40px; background-image: radial-gradient(circle 10px at 50% 50%, #00ff00, transparent) }
+;
+
 const dots = 3;
 
 const Page = struct {
@@ -78,7 +91,7 @@ fn firstLayerOf(window: *const TestWindow, n: u32) struct { f32, [4]u8 } {
 }
 
 test "each frame of moving registered custom properties draws what restyling the moving elements whole draws" {
-    for ([_][]const u8{ sheet, keyframes_sheet }) |moving_sheet| try expectWhole(moving_sheet);
+    for ([_][]const u8{ sheet, keyframes_sheet, mixed_sheet }) |moving_sheet| try expectWhole(moving_sheet);
 }
 
 /// Checks that each frame of the page under `moving_sheet` draws what one
@@ -137,6 +150,74 @@ test "a frame that moves registered custom properties writes only what reads the
     try testing.expectEqual(stats.views, styles.stats.views);
     try testing.expectEqual(stats.elements, styles.stats.elements);
     try testing.expectEqual(0, window.core.stats.views_rendered);
+}
+
+test "a followed element may move its background color, for a time that var() gives, and read properties of no typed syntax" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet = mixed_sheet });
+    defer window.deinit();
+    try open(&window, &is_on);
+    try frameAt(&window, 1);
+    const styles = window.core.styles.?;
+    const stats = styles.stats;
+    for (2..12) |second| {
+        try frameAt(&window, @floatFromInt(second));
+        const radius, _ = firstLayerOf(&window, 0);
+        try testing.expectApproxEqAbs(4 + @as(f32, @floatFromInt(second)) * 0.4, radius, 0.001);
+        const edge = decorOf(&window, 1).effect.backgrounds[0].image.radial.stops[1].color;
+        try testing.expectEqual([4]u8{ 0, 128, 0, 102 }, [4]u8{ edge.r, edge.g, edge.b, edge.a });
+    }
+    try testing.expectEqual(stats.followed + dots * 10, styles.stats.followed);
+    try testing.expectEqual(stats.alone, styles.stats.alone);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+}
+
+/// Dots whose page declares a property of no typed syntax itself.
+const Edged = struct {
+    pub const Props = struct { is_on: *const bool, edge: *const []const u8 };
+
+    pub fn render(_: *Edged, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = if (props.is_on.*) classesOf(&.{ "page", "on" }) else classesOf(&.{"page"}) });
+        defer ui.close(page);
+        ui.setCustom(page, "--green", props.edge.*);
+        ui.close(ui.open(.{ .classes = classesOf(&.{"dot"}) }));
+    }
+};
+
+test "a change of a property of no typed syntax reaches a value that reads a moving one, also one that names currentcolor or a length in em" {
+    var is_on = false;
+    var edge: []const u8 = "#010203";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Edged, .{ .is_on = &is_on, .edge = &edge }, .{ .sheet = mixed_sheet ++ ".dot { color: #0a0b0c }" });
+    defer window.deinit();
+    try open(&window, &is_on);
+    for ([_][]const u8{ "#010203", "#040506", "currentcolor", "#070809 2em", "#010203" }, [_][3]u8{ .{ 1, 2, 3 }, .{ 4, 5, 6 }, .{ 10, 11, 12 }, .{ 7, 8, 9 }, .{ 1, 2, 3 } }, 1..) |next, rgb, second| {
+        edge = next;
+        window.invalidate();
+        for (0..2) |half| {
+            try frameAt(&window, @as(f64, @floatFromInt(second)) + @as(f64, @floatFromInt(half)) / 2);
+            const color = decorOf(&window, 1).effect.backgrounds[0].image.radial.stops[1].color;
+            try testing.expectEqual(rgb, [3]u8{ color.r, color.g, color.b });
+        }
+    }
+}
+
+test "an element whose own custom property reads a moving one, also through another, draws it in each frame" {
+    for ([_][]const u8{ "--shown: var(--r)", "--shown: var(--between); --between: calc(var(--r) * 1)" }) |own| {
+        var buffer: [1024]u8 = undefined;
+        var is_on = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet = try std.mem.print(&buffer,
+            \\@property --r {{ syntax: "<length>"; inherits: false; initial-value: 4px }}
+            \\.dot {{ width: 40px; height: 40px; --r: 4px; --c: #ff0000; {s}; transition: --r 100s linear; background-image: radial-gradient(circle var(--shown) at 50% 50%, #ff0000, transparent) }}
+            \\.on .dot {{ --r: 44px }}
+        , .{own}) });
+        defer window.deinit();
+        try open(&window, &is_on);
+        for (1..5) |second| {
+            try frameAt(&window, @floatFromInt(second));
+            const radius, _ = firstLayerOf(&window, 0);
+            try testing.expectApproxEqAbs(4 + @as(f32, @floatFromInt(second)) * 0.4, radius, 0.001);
+        }
+    }
 }
 
 /// A cue that shows a shadow while the pointer is over it, before a dot.

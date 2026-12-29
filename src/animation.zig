@@ -3518,7 +3518,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         core.pending.records_patched += rewritten;
         // The damage has them already, so the looks that `damageLooks` counts
         // are fewer than the records patched.
-        core.lit.refs_len = null;
+        core.relit.refs_len = null;
     } else {
         core.is_stale = true;
     }
@@ -4029,7 +4029,7 @@ pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) Recolored {
             .text => {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
-                is_lost = is_lost or run.end_record == 0;
+                is_lost = is_lost or run.end_record == 0 or run.end_record & Tape.Text.held_flag != 0;
                 changed = looks.recolor(records, run.first_record, run.end_record, run.color, looks.alphaOf(tape, n)) or changed;
                 if (casts) changed = text_shadow.recolor(tape, records, @intCast(n), run.color, looks.alphaOf(tape, n)) or changed;
             },

@@ -20,6 +20,7 @@ const contoured = @import("scene/contoured.zig");
 pub const Outline = @import("scene/Outline.zig");
 const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
+const Highlight = @import("selection/Highlight.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
 const plane_views = @import("scene/plane_views.zig");
 const view_groups = @import("scene/view_groups.zig");
@@ -1062,7 +1063,10 @@ pub const Extras = bitpack struct(u8) {
     /// A paint put a view into an effect group, which `view_groups.hold` then
     /// has hold what the view draws. It stays set too.
     view_groups: bool = false,
-    reserved: u4 = 0,
+    /// Text or a picture shows selected, which `Highlight.splice` puts
+    /// among the items.
+    highlight: bool = false,
+    reserved: u3 = 0,
 };
 
 /// The curve of a rounded clip, as `compose` hands it to a renderer: what
@@ -1620,6 +1624,9 @@ pub const Group = struct {
     backdrop_alpha: f32 = 1,
     /// Whether the records of a mask follow those of its element.
     has_mask: bool = false,
+    /// Whether it is a blurred shadow, whose records are the whole shape
+    /// before the blur: a renderer with no room for its texture leaves it out.
+    is_shadow: bool = false,
     /// How far its filter reaches past what it reads, for a group whose
     /// records are in a run that `filter_reach.open` opened, and a rectangle
     /// that holds all it reads, what it draws and reads again too.
@@ -1691,6 +1698,15 @@ pub const Picture = struct {
             (shown.from.y + (point[1] / scale - shown.to.y) * shown.from.h / shown.to.h) * scale,
         };
     }
+};
+
+/// What a scene puts among the items that `compose` made of its segments.
+pub const Inserted = struct {
+    /// What stands there for each 3D context that holds an effect group.
+    plane_groups: PlaneGroups = .empty,
+    /// What shows a person's selection, made with the first one. The scene
+    /// frees it.
+    highlight: ?*Highlight = null,
 };
 
 /// The scrollbars a window shows, as `scrollbar.place` hands them over: their
@@ -1767,95 +1783,6 @@ pub fn setBars(scene: *Scene, gpa: Allocator, records: *std.ArrayList(Record), s
     if (bars.is_changed) {
         if (scene.has_damage) scene.damageRect(bars.covered);
         bars.covered = .{};
-    }
-}
-
-/// Takes `records` as what the scene draws over everything segment `root`
-/// and the segments under it draw: the highlight of the text a person
-/// selected, in the coordinates of `root`, cut already by what clips the
-/// text. They go in a segment of the scene's own, which `held` names once
-/// the first highlight shows, and which stands last among the children of
-/// `root`, where `compose` places it as it places a view's. The list the
-/// scene hands back is the caller's to fill for the next frame, as
-/// `setBars` hands its lists back, so a frame that changes nothing
-/// allocates nothing.
-///
-/// A window that works out its damage damages each record that differs
-/// from the one in its place before, where it was and where it is, so a
-/// highlight that grows by a row damages that row.
-pub fn setHighlight(scene: *Scene, gpa: Allocator, root: u32, held: *u32, records: *std.ArrayList(Record)) Allocator.Error!void {
-    if (held.* == Bars.none) {
-        if (records.items.len == 0) return;
-        try addHighlight(scene, gpa, held);
-    }
-    const parent = &scene.segments.items[root];
-    const children = parent.children.items;
-    const is_attached = children.len != 0 and children[children.len - 1].segment == held.*;
-    if (records.items.len != 0 and !is_attached) {
-        // A paint of `root` empties its children, and this one goes back
-        // after the last of them, over every record.
-        try parent.children.append(gpa, .{ .segment = held.*, .before = @intCast(parent.records.items.len), .origin = .{} });
-    } else if (records.items.len == 0 and is_attached) {
-        parent.children.items.len -= 1;
-    }
-    try showHighlight(scene, gpa, held.*, records);
-}
-
-/// `setHighlight` for the text selected in the open elements of the top layer,
-/// which `composeTop` draws over every segment: run i of segment `held` holds
-/// the records of the i-th of them, up to `ends[i]`, for a `Top` over its own.
-pub fn setTopHighlight(scene: *Scene, gpa: Allocator, held: *u32, records: *std.ArrayList(Record), ends: []const u32) Allocator.Error!void {
-    if (held.* == Bars.none) {
-        if (records.items.len == 0) return;
-        try addHighlight(scene, gpa, held);
-    }
-    const runs = &scene.segments.items[held.*].clips;
-    runs.clearRetainingCapacity();
-    try runs.ensureTotalCapacity(gpa, ends.len);
-    var first: u32 = 0;
-    for (ends, 1..) |end, after| {
-        runs.appendAssumeCapacity(.{ .first = first, .end = end, .first_child = 0, .end_child = 0, .end_clip = @intCast(after), .origin = .{}, .rect = .{ .w = scene.viewport.w, .h = scene.viewport.h } });
-        first = end;
-    }
-    try showHighlight(scene, gpa, held.*, records);
-}
-
-/// Gives the scene a segment for a highlight and names it in `held`.
-fn addHighlight(scene: *Scene, gpa: Allocator, held: *u32) Allocator.Error!void {
-    try scene.segments.ensureUnusedCapacity(gpa, 1);
-    try scene.drawn.ensureUnusedCapacity(gpa, 1);
-    held.* = @intCast(scene.segments.items.len);
-    scene.segments.appendAssumeCapacity(.{});
-    // `drawn` keeps one for each segment, as the window keeps it.
-    if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
-}
-
-/// Swaps `records` into highlight segment `index` where they differ from what
-/// it holds, and damages what they change.
-fn showHighlight(scene: *Scene, gpa: Allocator, index: u32, records: *std.ArrayList(Record)) Allocator.Error!void {
-    const segment = &scene.segments.items[index];
-    const before = segment.records.items;
-    const now = records.items;
-    if (std.mem.eql(u8, std.mem.sliceAsBytes(before), std.mem.sliceAsBytes(now))) return;
-    if (scene.has_damage) {
-        for (0..@max(before.len, now.len)) |i| {
-            const is_same = i < before.len and i < now.len and std.mem.eql(u8, std.mem.asBytes(&before[i]), std.mem.asBytes(&now[i]));
-            if (is_same) continue;
-            if (i < before.len) scene.damageRect(drawnRect(before[i]));
-            if (i < now.len) scene.damageRect(drawnRect(now[i]));
-        }
-    }
-    var bounds: Rect = .{};
-    for (now) |record| bounds = if (bounds.w == 0) drawnRect(record) else hull(bounds, drawnRect(record));
-    try segment.records.ensureTotalCapacityPrecise(gpa, records.capacity);
-    std.mem.swap(std.ArrayList(Record), &segment.records, records);
-    segment.bounds = bounds;
-    segment.generation +%= 1;
-    // The damage is added, so `compose` finds the segment as it drew it.
-    if (index < scene.drawn.items.len) {
-        const drawn = &scene.drawn.items[index];
-        drawn.generation = segment.generation;
-        drawn.covered = intersect(bounds, drawn.placement.clip);
     }
 }
 
@@ -1966,9 +1893,8 @@ pub const Scene = struct {
     /// every placement of a scene that never painted a rounded clip, which
     /// keeps this empty.
     placement_curves: std.ArrayList(u32) = .empty,
-    /// What stands in the items for each 3D context that holds an effect
-    /// group.
-    plane_groups: PlaneGroups = .empty,
+    /// What goes among the items once `compose` has placed the segments.
+    inserted: Inserted = .{},
     /// Counts the passes of `plane_views.measure`.
     plane_pass: u32 = 0,
     /// Moves on with each frame that may have changed more than what records
@@ -2053,7 +1979,11 @@ pub const Scene = struct {
         scene.bars.shown.deinit(gpa);
         scene.curves.deinit(gpa);
         scene.placement_curves.deinit(gpa);
-        scene.plane_groups.deinit(gpa);
+        scene.inserted.plane_groups.deinit(gpa);
+        if (scene.inserted.highlight) |highlight| {
+            highlight.deinit(gpa);
+            gpa.destroy(highlight);
+        }
         scene.* = undefined;
     }
 };
@@ -4048,7 +3978,15 @@ fn forgetHidden(tape: *Tape, hidden: []const u32) void {
     const ends = tape.nodes.items(.end);
     var targets = tape.targets.items;
     for (hidden) |first| {
-        for (first..ends[first]) |n| forgetHeld(tape, @intCast(n));
+        for (first..ends[first]) |n| switch (tape.nodes.items(.kind)[n]) {
+            .text => {
+                const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
+                run.first_record = 0;
+                run.end_record = 0;
+            },
+            .icon => tape.icons.items[tape.nodes.items(.payload)[n]].record = Tape.Target.no_record,
+            .box, .slot => {},
+        };
         while (targets.len != 0 and targets[0].node < first) targets = targets[1..];
         while (targets.len != 0 and targets[0].node < ends[first]) : (targets = targets[1..]) targets[0].record = Tape.Target.no_record;
     }
@@ -6449,6 +6387,8 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
     if (kept.fragment_records.items.len != fragments.len or kept.records_layouts != kept.layouts) return;
     const records = segment.records.items;
     const start = tape.texts.items[payloads[paragraph + 1]].end_record;
+    // A plane or what the view hands holds them.
+    if (start > records.len) return;
     // The records paint drew for the paragraph: its quads and its runs'.
     var end = start;
     var count: usize = 0;
@@ -7203,6 +7143,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
             inline else => |curves| composeSegment(has_damage, .{ .bars = bars, .curves = curves }, scene, root, .{}, whole, 1, is_damaged, if (curves) Curve.none else {}),
         },
     }
+    if (scene.extras.highlight) try Highlight.splice(scene, gpa, 0);
     if (!scene.extras.plane_groups) return;
     if (has_damage) plane_views.place(scene);
     if (scene.effects.items.len != 0 or scene.contours.items.len != 0) try PlaneGroups.spread(scene, gpa, 0, .compose);
@@ -7253,6 +7194,7 @@ pub fn composeTop(scene: *Scene, gpa: Allocator, comptime has_damage: bool) Allo
             },
         }
     }
+    if (extras.highlight) try Highlight.splice(scene, gpa, first_item);
     if (extras.plane_groups and (scene.effects.items.len != 0 or scene.contours.items.len != 0)) try PlaneGroups.spread(scene, gpa, first_item, .top);
 }
 
@@ -8693,9 +8635,7 @@ inline fn paintContent(
             const drawn = try paintLaidText(scene, gpa, system, frame, tape, out, @intCast(n));
             if (is_held) {
                 if (tape.bullets != null) try paintHeldBullet(scene, gpa, system, tape, out, @intCast(n));
-                const run = &tape.texts.items[nodes.items(.payload)[n]];
-                run.first_record = 0;
-                run.end_record = 0;
+                forgetHeld(tape, @intCast(n));
             } else {
                 low.* = @min(low.*, @Vector(2, f32){ drawn.x, drawn.y });
                 high.* = @max(high.*, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
@@ -8719,8 +8659,8 @@ fn forgetHeld(tape: *Tape, n: u32) void {
     switch (nodes.items(.kind)[n]) {
         .text => {
             const run = &tape.texts.items[nodes.items(.payload)[n]];
-            run.first_record = 0;
-            run.end_record = 0;
+            run.first_record |= Tape.Text.held_flag;
+            run.end_record |= Tape.Text.held_flag;
         },
         .icon => tape.icons.items[nodes.items(.payload)[n]].record = Tape.Target.no_record,
         .box, .slot => {},
@@ -9001,7 +8941,7 @@ noinline fn withInner(planes: []const Plane, which: u32, box: Rect, scale: f32) 
 /// `index` a rectangle that holds the 3D contexts inside the group too,
 /// with what its filter draws around them. Returns one that holds every
 /// group, or null when the view has none.
-fn growGroups(scene: *Scene, index: u32) ?Rect {
+pub fn growGroups(scene: *Scene, index: u32) ?Rect {
     const groups = scene.effects.items[index].groups.items;
     if (groups.len == 0) return null;
     const records = scene.segments.items[index].records.items;
@@ -9311,13 +9251,28 @@ pub fn emitContext(
     offset: Point,
     visitor: anytype,
 ) Allocator.Error!void {
-    if (index == scene.plane_groups.segment) return PlaneGroups.emitPart(scene, gpa, half_planes, context, offset, visitor);
+    if (index == scene.inserted.plane_groups.segment) return PlaneGroups.emitPart(scene, gpa, half_planes, context, offset, visitor);
     return emitPlanes(scene, gpa, half_planes, index, context, offset, visitor);
 }
 
 /// `emitContext` for a context of a view, with the marks of the effect
 /// groups in its planes among the records it hands out.
 pub fn emitPlanes(
+    scene: *const Scene,
+    gpa: Allocator,
+    half_planes: *std.ArrayList(space.HalfPlane),
+    index: u32,
+    context: u32,
+    offset: Point,
+    visitor: anytype,
+) Allocator.Error!void {
+    if (!scene.extras.highlight) return emitUncut(scene, gpa, half_planes, index, context, offset, visitor);
+    var cutter = scene.inserted.highlight.?.cutter(visitor);
+    return emitUncut(scene, gpa, half_planes, index, context, offset, &cutter);
+}
+
+/// `emitPlanes` without what shows a selection among the records.
+fn emitUncut(
     scene: *const Scene,
     gpa: Allocator,
     half_planes: *std.ArrayList(space.HalfPlane),

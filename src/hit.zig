@@ -66,7 +66,7 @@ pub const PointerEvents = enum(u1) {
 /// its element's `payload`, which a box has no other use for. The flag
 /// `Tape.Target.Flags.handle` says whether it declares anything.
 pub const Handle = bitpack struct(u32) {
-    cursor: style.Cursor = .default,
+    cursor: style.Cursor = .auto,
     draggable: bool = false,
     _: u23 = 0,
 
@@ -275,7 +275,7 @@ const Views = struct {
     segment: []const u32,
 
     fn of(core: *const Core) Views {
-        const rows = &core.views;
+        const rows = &core.columns;
         return .{
             .dirty = rows.items(.dirty),
             .tape = rows.items(.tape),
@@ -1314,12 +1314,31 @@ pub fn shift(tape: *const Tape, node: u32, scale: f32) Point {
 /// as the last frame drew them, and whether or not the point is on it. Null
 /// where a plane would take the point from behind the viewer.
 pub fn pointInElement(core: *const Core, index: u32, node: u32, point: Point) ?Point {
-    const views: Views = .of(core);
-    const at = pointInView(&views, core.views.items(.parent), &core.scene, index, point) orelse return null;
-    const seen = pointAmongRects(&views, &core.scene, index, node, at) orelse return null;
-    const rect = views.tape[index].nodes.items(.rect)[node];
-    return .{ .x = seen.x - rect.x, .y = seen.y - rect.y };
+    const inside: PointIn = .of(core, index, point);
+    return inside.element(node);
 }
+
+/// A point of the window in the coordinates of one view, for a caller that
+/// asks `pointInElement` of many of its elements.
+pub const PointIn = struct {
+    views: Views,
+    drawn: *const scene.Scene,
+    index: u32,
+    at: ?Point,
+
+    pub fn of(core: *const Core, index: u32, point: Point) PointIn {
+        const views: Views = .of(core);
+        return .{ .views = views, .drawn = &core.scene, .index = index, .at = pointInView(&views, core.views.items(.parent), &core.scene, index, point) };
+    }
+
+    /// `pointInElement` for the element at `node` of the view.
+    pub fn element(inside: *const PointIn, node: u32) ?Point {
+        const at = inside.at orelse return null;
+        const seen = pointAmongRects(&inside.views, inside.drawn, inside.index, node, at) orelse return null;
+        const rect = inside.views.tape[inside.index].nodes.items(.rect)[node];
+        return .{ .x = seen.x - rect.x, .y = seen.y - rect.y };
+    }
+};
 
 /// Where `point`, in window coordinates, falls in the coordinates of view
 /// `index`, through the slots it and the views above it are mounted in.
@@ -1405,7 +1424,7 @@ fn contains(rect: Rect, point: Point) bool {
 
 /// The key of the element `hit` names.
 pub fn keyOf(core: *const Core, hit: Hit) Tape.Key {
-    const tape = &core.views.items(.tape)[hit.view];
+    const tape = &core.columns.items(.tape)[hit.view];
     return tape.nodes.items(.key)[tape.targets.items[hit.target].node];
 }
 
@@ -1419,7 +1438,7 @@ pub const Ancestors = struct {
     node: ?u32,
 
     pub fn init(core: *const Core, hit: Hit) Ancestors {
-        const views = core.views.slice();
+        const views = core.columns;
         return .{ .views = views, .view = hit.view, .node = views.items(.tape)[hit.view].targets.items[hit.target].node };
     }
 

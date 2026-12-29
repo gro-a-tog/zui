@@ -3027,7 +3027,10 @@ const Builder = struct {
                         try b.addContextual(property, declaration.important, order, @intCast(d), needs, longhands.len > 1);
                         applied = true;
                     }
-                    if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reasons[class] orelse .value });
+                    // What waits and needs nothing of the element is a value
+                    // that zui cannot hold.
+                    const reason = reasons[class] orelse .value;
+                    if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = if (reason == .context) .value else reason });
                 },
                 .all => |keyword| for (std.enums.values(Style.Property)) |property| switch (property) {
                     .text_direction, .unicode_bidi => {},

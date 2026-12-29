@@ -99,7 +99,7 @@ test "a value built from holes is the value a sheet that writes it out reads, fo
         defer arena.deinit();
         for (case.samples) |sample| {
             // A `<length-percentage>` of each form compiles on its own.
-            var holes = (try Holes.compile(testing.allocator, &rules.sheet, rules.contextual[index], found, Holes.formsOf(&.{sample}))) orelse {
+            var holes = (try Holes.compile(testing.allocator, &rules.sheet, rules.contextual[index], found, Holes.formsOf(&.{sample}), &.{})) orelse {
                 std.debug.print("{s} compiles into no holes for {f}\n", .{ case.declaration, sample });
                 return error.TestUnexpectedResult;
             };
@@ -149,14 +149,14 @@ test "a value whose leaves do not follow its holes as numbers do compiles into n
     var customs: Customs = .empty;
     defer customs.deinit(testing.allocator);
     try customs.register(testing.allocator, &rules.sheet);
-    // A rotation's matrix holds the sine of its angle, a value of the
-    // universal syntax keeps its tokens, and an unregistered one has no
-    // syntax.
+    // A rotation's matrix holds the sine of its angle, and the other two read
+    // no number: a value of the universal syntax keeps its tokens, as one of
+    // no syntax does.
     var buffer: [Holes.max_holes]Holes.Hole = undefined;
     for (rules.contextual) |contextual| {
         const found = Holes.find(&buffer, &rules.sheet, &customs, contextual) orelse continue;
         try testing.expectEqual(contextual.property, .transform);
-        try testing.expectEqual(null, try Holes.compile(testing.allocator, &rules.sheet, contextual, found, Holes.formsOf(&.{.{ .angle = 0 }})));
+        try testing.expectEqual(null, try Holes.compile(testing.allocator, &rules.sheet, contextual, found, Holes.formsOf(&.{.{ .angle = 0 }}), &.{}));
     }
 }
 

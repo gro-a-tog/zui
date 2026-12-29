@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const geometry = @import("geometry.zig");
 const scroll = @import("scroll.zig");
+const selection = @import("selection.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
@@ -834,6 +835,7 @@ pub fn replaceRows(core: *Core, key: Tape.Key, start: usize, length: usize, coun
     const gone: u32 = @intCast(@min(length, old - from));
     const added: u32 = @intCast(count);
     try state.heights.replaceRange(core.gpa, from, gone, added);
+    selection.replaceRows(core, key, from, gone, added);
     const anchor = &state.anchor;
     if (!anchor.is_end) {
         if (anchor.row >= from + gone) {

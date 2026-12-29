@@ -456,7 +456,7 @@ pub const Declarations = struct {
     fn readOwn(declarations: *Declarations, gpa: Allocator, rules: *const Rules, core: *const Core, element: tree.Element, read: u32) Allocator.Error!u32 {
         const waiting = declarations.reads.items[read];
         var counts_siblings = false;
-        const source = try OwnMotions.writtenFor(gpa, core, element, waiting.declaration, waiting.needs, &counts_siblings);
+        const source = try OwnMotions.writtenFor(gpa, core, element, try OwnMotions.readsOf(gpa, core.styles.?, core.styles.?.customsOf(element), waiting.needs), waiting.declaration, waiting.needs, &counts_siblings);
         const key: OwnKey = .{ .read = read, .digest = std.hash.Wyhash.hash(0, source orelse "") };
         if (declarations.own.get(key)) |found| return found;
         try declarations.own.ensureUnusedCapacity(gpa, 1);

@@ -1608,10 +1608,11 @@ fn inProportion(length: f32, own: f32, other: f32) f32 {
 /// Says what `node` is to a tool that reads the window, such as a screen
 /// reader: its role, its name when its texts do not give it one, and states
 /// only the body knows. A second description replaces the first. It does
-/// nothing while no tool listens and in an event pass, so a component
-/// describes its element each time it declares it.
+/// nothing in an event pass and, but for what a copied text reads, while no
+/// tool listens, so a component describes its element each time it declares it.
 pub fn describe(ui: *Ui, node: Node, description: accessibility.Description) void {
-    if (!ui.core.is_accessible or ui.mode != .render or ui.err != null) return;
+    if (!ui.core.is_accessible and !description.isCopied()) return;
+    if (ui.mode != .render or ui.err != null) return;
     ui.tape.describe(ui.core.gpa, @backingInt(node), description) catch |err| {
         ui.err = err;
     };

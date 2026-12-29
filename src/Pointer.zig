@@ -44,8 +44,9 @@ last: ?Last = null,
 is_asking: bool = false,
 /// When presses count as one click after another.
 multi_click: MultiClick = .{},
-/// The shape the pointer shows now.
-shape: style.Cursor = .default,
+/// The shape that the elements the pointer is over declare, or `.auto` where
+/// none declares one, for which `Window.cursor` finds what shows.
+shape: style.Cursor = .auto,
 /// What the drag under way carries, and where it came from.
 payload: Payload = .empty,
 /// The element a drop would land on now, as `dropTarget` last found it.
@@ -86,6 +87,9 @@ pub const Over = struct {
     ref: Ref,
     flags: Tape.Target.Flags,
     handle: hit.Handle,
+    /// Its place among the targets of its view then, where `locateNear`
+    /// looks first.
+    target: u32,
 
     /// Whether a press lands on it.
     fn isPressable(over: Over) bool {
@@ -474,12 +478,28 @@ pub fn isDragging(pointer: *const Pointer, key: Tape.Key) bool {
 /// view's last render left the element out.
 pub fn locate(core: *const Core, ref: Ref) ?hit.Hit {
     const index = core.by_key.get(ref.view) orelse return null;
-    const tape = &core.views.items(.tape)[index];
+    const tape = &core.columns.items(.tape)[index];
     const keys = tape.nodes.items(.key);
     for (tape.targets.items, 0..) |target, i| {
         if (keys[target.node] == ref.element) return .{ .view = index, .target = @intCast(i) };
     }
     return null;
+}
+
+/// `locate` for an element that was the target `near` of its view, which it
+/// still is unless the view rendered other targets before it.
+pub inline fn locateNear(core: *const Core, ref: Ref, near: u32) ?hit.Hit {
+    const index = core.by_key.get(ref.view) orelse return null;
+    const tape = &core.columns.items(.tape)[index];
+    const targets = tape.targets.items;
+    if (near < targets.len and tape.nodes.items(.key)[targets[near].node] == ref.element) return .{ .view = index, .target = near };
+    return locateAgain(core, ref);
+}
+
+/// `locate` out of line, for the few times that an element is elsewhere.
+noinline fn locateAgain(core: *const Core, ref: Ref) ?hit.Hit {
+    @branchHint(.unlikely);
+    return locate(core, ref);
 }
 
 /// The pointer moved to `to`, or left the window when `to` is null. While a
@@ -507,7 +527,12 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         const count = pointer.countPress(over.ref, button, at, now);
         pointer.held = .{ .over = over, .button = button, .start = at, .count = count };
         pointer.last = .{ .ref = over.ref, .button = button, .position = at, .at = now, .count = count };
-        if (button == .left) updateElement(core, over, .{ .press = true });
+        if (button == .left) {
+            updateElement(core, over, .{ .press = true });
+            // A window has one selection, as a document has, and the field
+            // takes it.
+            if (core.text_fields.states.contains(over.ref.element)) selection.clear(core);
+        }
     } else {
         pointer.last = null;
         if (button == .left) try pressText(core, at);
@@ -560,10 +585,11 @@ fn chooseAsked(core: *Core, at: Point) Allocator.Error!void {
 /// at `at` that no element takes. The press is held as any other, so that
 /// a move follows it with the test every move makes already.
 fn pressText(core: *Core, at: Point) Allocator.Error!void {
-    var over: Over = .{ .ref = .{ .view = @fromBackingInt(0), .element = @fromBackingInt(0) }, .flags = .{}, .handle = .{} };
+    var over: Over = .{ .ref = .{ .view = @fromBackingInt(0), .element = @fromBackingInt(0) }, .flags = .{}, .handle = .{}, .target = 0 };
     if (hit.find(core, at, .{ .scrolls = true })) |found| {
         over.ref = .{ .view = core.views.items(.key)[found.view], .element = hit.keyOf(core, found) };
         over.flags = .{ .scrolls = true };
+        over.target = found.target;
     }
     core.pointer.held = .{ .over = over, .button = .left, .start = at, .count = 1, .selects = true };
     try selection.press(core, at, core.modifiers.shift);
@@ -590,7 +616,7 @@ pub fn scroll(core: *Core, at: Point, delta: Point) (Allocator.Error || error{No
     var reader: ?hit.Hit = null;
     var ancestors: hit.Ancestors = .init(core, top);
     while (ancestors.next()) |each| {
-        const tape = &core.views.items(.tape)[each.view];
+        const tape = &core.columns.items(.tape)[each.view];
         const flags = tape.targets.items[each.target].flags;
         if (flags.scrolls) {
             const clip = tape.clipOf(tape.targets.items[each.target].node).?;
@@ -789,6 +815,13 @@ fn countPress(pointer: *const Pointer, ref: Ref, button: Button, at: Point, now:
     return last.count + 1;
 }
 
+/// Whether a press of the left button goes to the text under the pointer: no
+/// element there takes it, and no press is held but one that selects.
+pub fn isFree(pointer: *const Pointer) bool {
+    if (pointer.held) |held| if (!held.selects) return false;
+    return pointer.innermostPressable() == null;
+}
+
 /// The innermost element the pointer is over that a press lands on.
 fn innermostPressable(pointer: *const Pointer) ?Over {
     for (pointer.hovered.items) |over| {
@@ -814,15 +847,16 @@ pub fn refresh(core: *Core) Allocator.Error!void {
     pointer.spare.clearRetainingCapacity();
     if (pointer.position) |point| {
         if (hit.find(core, point, .pointer)) |top| {
-            const keys = core.views.items(.key);
+            const keys = core.columns.items(.key);
             var ancestors: hit.Ancestors = .init(core, top);
             while (ancestors.next()) |at| {
-                const tape = &core.views.items(.tape)[at.view];
+                const tape = &core.columns.items(.tape)[at.view];
                 const target = tape.targets.items[at.target];
                 try pointer.spare.append(core.gpa, .{
                     .ref = .{ .view = keys[at.view], .element = hit.keyOf(core, at) },
                     .flags = target.flags,
                     .handle = if (target.flags.handle) hit.handleOf(tape, target.node) else .{},
+                    .target = at.target,
                 });
             }
             if (core.overlays.has_backdrop) cutAtModal(core, &pointer.spare);
@@ -892,7 +926,7 @@ fn cutAtModal(core: *const Core, overs: *std.ArrayList(Over)) void {
 fn isSame(a: []const Over, b: []const Over) bool {
     if (a.len != b.len) return false;
     for (a, b) |left, right| {
-        if (!std.meta.eql(left, right)) return false;
+        if (!std.meta.eql(left.ref, right.ref) or left.flags != right.flags or left.handle != right.handle) return false;
     }
     return true;
 }
@@ -908,14 +942,14 @@ fn resolveShape(core: *Core) void {
             }
         }
         for (pointer.hovered.items) |over| {
-            if (over.handle.cursor != .default) break :shape over.handle.cursor;
+            if (over.handle.cursor != .auto) break :shape over.handle.cursor;
         }
-        break :shape .default;
+        break :shape .auto;
     };
 }
 
 /// The shape of the innermost element from `at` out to the window that
-/// declares one.
+/// declares one, or `.auto`.
 fn shapeAround(core: *const Core, at: hit.Hit) style.Cursor {
     var ancestors: hit.Ancestors = .init(core, at);
     while (ancestors.next()) |each| {
@@ -923,9 +957,9 @@ fn shapeAround(core: *const Core, at: hit.Hit) style.Cursor {
         const target = tape.targets.items[each.target];
         if (!target.flags.handle) continue;
         const cursor = hit.handleOf(tape, target.node).cursor;
-        if (cursor != .default) return cursor;
+        if (cursor != .auto) return cursor;
     }
-    return .default;
+    return .auto;
 }
 
 fn contains(list: []const Over, key: Tape.Key) bool {
@@ -948,7 +982,7 @@ fn wake(core: *Core, over: Over, what: view.Watches) void {
 
 /// Rewrites the record of `over`'s element to what the element shows now.
 fn restyle(core: *Core, over: Over) void {
-    if (over.flags.hasAny(.looks)) looks.refresh(core, over.ref);
+    if (over.flags.hasAny(.looks)) looks.refresh(core, over.ref, over.target);
 }
 
 const testing = std.testing;
@@ -2439,6 +2473,66 @@ test "a press that lays the window out before the frame leaves the frame all of 
         .{ .pointer_button = .{ .position = second, .button = .left, .pressed = true } },
     });
     for ([_]f32{ 0, 20 }) |y| try testing.expect(drawn.damage.holds(.of(.{ .x = 0, .y = y, .w = 60, .h = 20 }, drawn.scale, drawn.pixelSize())));
+}
+
+/// Two buttons in a tray, each with a look for the pointer.
+const Tray = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Tray, ui: *Ui, _: Props) !void {
+        const tray = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .background = .rgb(0xeeeeee), .hover = .{ .background = .rgb(0xdddddd) } });
+        defer ui.close(tray);
+        for (0..2) |i| ui.close(ui.open(.{ .id = .index(i), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(0xcccccc), .hover = .{ .background = .rgb(0xbbbbbb) } }));
+    }
+};
+
+test "an element that the pointer stays on is not drawn again as the pointer moves between those inside it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Tray, .{}, .{ .has_damage = true, .size = .{ .w = 200, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 10, .y = 10 } });
+    try window.frame();
+    const scene = &window.core.scene;
+    const size = scene.pixelSize();
+    try testing.expect(scene.damage.holds(.of(.{ .x = 0, .y = 0, .w = 100, .h = 100 }, scene.scale, size)));
+    scene.damage.clear();
+    try window.dispatch(.{ .pointer_move = .{ .x = 10, .y = 30 } });
+    try window.frame();
+    for ([_]f32{ 0, 20 }) |y| try testing.expect(scene.damage.holds(.of(.{ .x = 0, .y = y, .w = 20, .h = 20 }, scene.scale, size)));
+    for (scene.damage.rects()) |rect| try testing.expect(!rect.overlaps(.of(.{ .x = 50, .y = 50, .w = 50, .h = 50 }, scene.scale, size)));
+}
+
+/// A button under a rack that holds as many boxes as the view is told, each
+/// with a look for the pointer.
+const Rack = struct {
+    pub const Props = struct { boxes: *const u32 };
+
+    pub fn render(_: *Rack, ui: *Ui, props: Props) !void {
+        const all = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(all);
+        const rack = ui.open(.{ .direction = .row, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 } });
+        for (0..props.boxes.*) |i| ui.close(ui.open(.{ .id = .index(i), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = paint.rest, .hover = .{ .background = paint.active } }));
+        ui.close(rack);
+        ui.close(ui.open(.{ .id = .named("button"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = paint.rest, .hover = .{ .background = paint.hover } }));
+    }
+};
+
+test "an element under the pointer keeps its look, and gives none away, as its view puts others before it and takes them out" {
+    var boxes: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Rack, .{ .boxes = &boxes }, .{ .size = .{ .w = 100, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 10, .y = 30 } });
+    for ([_]u32{ 0, 3, 1, 4, 0 }) |count| {
+        boxes = count;
+        window.invalidate();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(count + 1, records.len);
+        for (records[0..count]) |record| try testing.expectEqual(paint.rest, record.color);
+        try testing.expectEqual(paint.hover, records[count].color);
+    }
 }
 
 test "a hover that asks for a layout holds while the pointer moves on, and lays out once" {

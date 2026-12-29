@@ -93,9 +93,9 @@ const KeyContext = struct {
 gpa: Allocator,
 io: Io,
 views: Rows = .empty,
-/// Where the columns of `views` lie. `reserveView` finds them again when it
-/// adds a row, since a mount that found them itself spent more on that than
-/// on finding its view.
+/// Where the columns of `views` lie, which `reserveView` finds again when it
+/// adds a row. What each frame, event or mount runs reads them here, since
+/// finding one costs it more than reading it.
 columns: Rows.Slice = .empty,
 /// Rows whose view was destroyed. It always has room for every row, so that
 /// destroying a view cannot fail.
@@ -213,8 +213,8 @@ text_input: TextInput = .empty,
 is_accessible: bool = false,
 /// What the window keeps to tell that tool what changed.
 accessible: accessibility.Recorder = .empty,
-/// The elements that could show a look at the last `update`.
-lit: Lit = .{},
+/// The elements whose records looks rewrote and the damage has not taken.
+relit: Relit = .{},
 /// The looks of the components, such as a slider, that bodies offered the
 /// window (`css.Look.offer`), and whether a body offered one, so that
 /// `setSheet` runs every body when the window gains its first sheet or loses
@@ -442,7 +442,7 @@ pub fn deinit(core: *Self) void {
 pub fn invalidate(core: *Self, index: u32) void {
     if (stale_views.is_compiled) stale_views.noteMark(core, index);
     if (comptime Runs.is_hooked) core.runs.noteMarked(core, index);
-    const views = core.views.slice();
+    const views = core.columns;
     const dirty = views.items(.dirty);
     const parents = views.items(.parent);
     var at = index;
@@ -457,7 +457,7 @@ pub fn invalidate(core: *Self, index: u32) void {
 /// of `what` the last time it rendered. A view that is gone is left alone.
 pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
     const index = core.by_key.get(key) orelse return;
-    if (!core.views.items(.watches)[index].hasAny(what)) return;
+    if (!core.columns.items(.watches)[index].hasAny(what)) return;
     // The record of why the body runs says that a state it watched did.
     if (comptime Runs.is_hooked) core.runs.cause = .watched;
     defer if (comptime Runs.is_hooked) {
@@ -470,7 +470,7 @@ pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
 /// `offset` of their content shows at the clip's corner, and returns whether
 /// the offset changed. No body runs but one that asked `Ui.scrollOffset`.
 pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool {
-    const views = core.views.slice();
+    const views = core.columns;
     const entry = &views.items(.tape)[index].clips.items[clip];
     const next = entry.clamp(offset);
     if (std.meta.eql(next, entry.offset)) return false;
@@ -652,14 +652,15 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     const has_damage = core.scene.has_damage;
     const patched = if (has_damage) core.pending.records_patched else 0;
     if (has_damage) core.damageLooks(patched);
-    if (!core.hasWork()) {
-        // Looks alone changed some records. Every placement stands.
+    if (!core.hasWork() and !core.scene.extras.highlight) {
+        // Looks alone changed some records. Every placement stands, and no
+        // selection shows some of them in other colors.
         core.takePending();
         return core.stats.records_patched != 0;
     }
     core.frame +%= 1;
     core.scene.arrangement +%= 1;
-    if (core.views.items(.dirty)[root].render) {
+    if (core.columns.items(.dirty)[root].render) {
         try core.render();
         markStage(stages, .declare);
         if (core.has_kept) {
@@ -684,7 +685,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // the next frame tries again.
     if (@as(u8, @bitCast(core.after_paint)) != 0) {
         try core.finishPaint(system, stages);
-    } else if (core.views.items(.dirty)[root].render) {
+    } else if (core.columns.items(.dirty)[root].render) {
         try core.paintAgain(system, stages);
     }
     // An element may have moved out from under the pointer, and paint left
@@ -694,9 +695,9 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // And so may the frame, which moved elements under the pointer.
     if (has_damage) {
         core.damageLooks(core.pending.records_patched - patched);
-        try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root], true);
+        try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], true);
     } else {
-        try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root], false);
+        try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], false);
     }
     if (core.overlays.open.items.len != 0) {
         @branchHint(.unlikely);
@@ -842,10 +843,10 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "layout" });
     defer zone.end();
-    const views = core.views.slice();
     const width = core.scene.viewport.w;
     const height = core.scene.viewport.h;
-    if (core.isLaidOut(&views, root, width, height)) return;
+    if (core.isLaidOut(&core.columns, root, width, height)) return;
+    const views = core.columns;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
@@ -885,7 +886,7 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 /// Whether a view has work to do or the scene is behind the views, which is
 /// whether `update` has more to do than report what looks rewrote.
 fn hasWork(core: *const Self) bool {
-    const marks = core.views.items(.dirty)[root];
+    const marks = core.columns.items(.dirty)[root];
     return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
 }
 
@@ -903,6 +904,7 @@ noinline fn keepScene(core: *Self, patched: u32) ?bool {
     core.has_kept = false;
     // `is_stale` is still as the events and the last frame left it.
     if (patched != 0 or core.hasWork() or core.after_paint.has_focus_request) return null;
+    if (core.scene.extras.highlight and core.pending.records_patched != 0) return null;
     core.takePending();
     return core.stats.records_patched != 0;
 }
@@ -915,69 +917,55 @@ fn takePending(core: *Self) void {
     core.pending = .{};
 }
 
-/// The elements that can show a look: those the pointer is over, the one a
-/// press landed on, and the one with the focus. A buffer and a length, as
-/// `prefixes_buffer` in std/Build/Cache.zig, so keeping it allocates nothing.
-const Lit = struct {
+/// The elements whose records looks rewrote since the damage last took them,
+/// each once. A buffer and a length, as `prefixes_buffer` in
+/// std/Build/Cache.zig, so keeping it allocates nothing.
+const Relit = struct {
     refs_buffer: [capacity]Pointer.Ref = undefined,
     /// Null when there were more than `capacity`.
     refs_len: ?u8 = 0,
 
     const capacity = 16;
 
-    fn of(core: *const Self) Lit {
-        var lit: Lit = .{};
-        for (core.pointer.hovered.items) |over| {
-            if (over.flags.hasAny(.looks)) lit.add(over.ref);
-        }
-        if (core.pointer.held) |held| {
-            if (held.over.flags.hasAny(.looks)) lit.add(held.over.ref);
-        }
-        if (core.focused) |ref| lit.add(ref);
-        return lit;
-    }
-
-    fn add(lit: *Lit, ref: Pointer.Ref) void {
-        const len = lit.refs_len orelse return;
-        if (len == capacity) {
-            lit.refs_len = null;
+    pub fn add(relit: *Relit, ref: Pointer.Ref) void {
+        const known = relit.refs() orelse return;
+        for (known) |other| if (other.element == ref.element) return;
+        if (known.len == capacity) {
+            relit.refs_len = null;
             return;
         }
-        lit.refs_buffer[len] = ref;
-        lit.refs_len = len + 1;
+        relit.refs_buffer[known.len] = ref;
+        relit.refs_len = @intCast(known.len + 1);
     }
 
-    fn refs(lit: *const Lit) ?[]const Pointer.Ref {
-        return lit.refs_buffer[0 .. lit.refs_len orelse return null];
+    fn refs(relit: *const Relit) ?[]const Pointer.Ref {
+        return relit.refs_buffer[0 .. relit.refs_len orelse return null];
     }
 };
 
 /// Adds to the damage the records that looks rewrote, `patched` of them,
-/// since the elements that could show a look were last taken. When those
-/// elements' segments moved on `patched` generations past their paints, only
-/// their records changed, and otherwise the segments are damaged whole.
+/// which are of the elements in `relit`. When those elements' segments moved
+/// on `patched` generations past their paints, only their records changed,
+/// and otherwise the segments are damaged whole.
 fn damageLooks(core: *Self, patched: u32) void {
-    // With no rewrite since they were last taken, every record stands as it
-    // was then, so the elements taken then still account for what changed.
     if (patched == 0) return;
-    const now: Lit = .of(core);
-    defer core.lit = now;
+    defer core.relit.refs_len = 0;
     const segments = core.scene.segments.items;
     const drawn = core.scene.drawn.items;
     const views = core.views.slice();
-    const sets: [2]?[]const Pointer.Ref = .{ core.lit.refs(), now.refs() };
-    var touched: [2 * Lit.capacity]u32 = undefined;
+    const refs = core.relit.refs();
+    var touched: [Relit.capacity]u32 = undefined;
     var touched_len: usize = 0;
     var changes: u32 = 0;
-    for (sets) |set| for (set orelse &.{}) |ref| {
+    for (refs orelse &.{}) |ref| {
         const at = Pointer.locate(core, ref) orelse continue;
         const index = views.items(.segment)[at.view];
         if (std.mem.findScalar(u32, touched[0..touched_len], index) != null) continue;
         touched[touched_len] = index;
         touched_len += 1;
         changes +%= segments[index].generation -% drawn[index].generation -% drawn[index].paints;
-    };
-    if (sets[0] == null or sets[1] == null or changes != patched) {
+    }
+    if (refs == null or changes != patched) {
         // A paint sets aside records that the looks have already rewritten,
         // so `compose` would find no difference in them.
         for (segments, drawn) |segment, *was| {
@@ -987,12 +975,12 @@ fn damageLooks(core: *Self, patched: u32) void {
         }
         return;
     }
-    for (sets) |set| for (set.?) |ref| {
+    for (refs.?) |ref| {
         const at = Pointer.locate(core, ref) orelse continue;
         const target = views.items(.tape)[at.view].targets.items[at.target];
         const index = views.items(.segment)[at.view];
         // `compose` compares a painted segment with what was drawn.
-        if (drawn[index].state != .composed or !target.flags.hasAny(.looks)) continue;
+        if (drawn[index].state != .composed) continue;
         // A look rewrites the element's record, and the shadow under it
         // when it has one, which comes first.
         const records = segments[index].records.items.len;
@@ -1003,7 +991,7 @@ fn damageLooks(core: *Self, patched: u32) void {
         for (target.record..@min(target.record + 2, records)) |record| {
             core.scene.damageRect(shownComposed(&core.scene, index, @intCast(record)));
         }
-    };
+    }
     // A painted segment keeps a generation it has moved past, so that
     // `compose` still compares it, and so does one that a plane draws.
     for (touched[0..touched_len]) |index| {
@@ -2780,6 +2768,19 @@ pub fn Window(comptime Backend: type) type {
         /// the pointer's shape.
         pub fn isPointerHidden(window: *const @This()) bool {
             return window.core.keyboard.is_pointer_hidden;
+        }
+
+        /// The shape the platform is to give the pointer now: what the elements
+        /// under it declare, or where they declare none, an I-beam over a text
+        /// that a press would select from and an arrow elsewhere.
+        pub fn cursor(window: *@This()) style.Cursor {
+            const pointer = &window.core.pointer;
+            if (pointer.shape != .auto) return pointer.shape;
+            const at = pointer.position orelse return .default;
+            if (!pointer.isFree()) return .default;
+            // The arrow stands where no memory is left to look.
+            const is_on_text = text_selection.isOnText(&window.core, &window.text, at) catch false;
+            return if (is_on_text) .text else .default;
         }
 
         /// Whether a view waits for the next frame, or a transition is
