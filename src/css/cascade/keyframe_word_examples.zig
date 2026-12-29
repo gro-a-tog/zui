@@ -167,10 +167,11 @@ test "a CSS-wide keyword in @starting-style gives each property what it stands f
 }
 
 test "a value that needs the element gives a keyframe and @starting-style what it computes to (css-transitions-2 §defining-before-change-style)" {
-    const beside = "color: #102030; font-size: 20px; --length: 40px; --color: #0a141e; --bare: 4px solid";
-    for (reads) |read| for ([_]bool{ false, true }) |is_start| {
-        if (read.is_start_only and !is_start) continue;
-        errdefer std.debug.print("{s}: {s}, in a starting style: {}\n", .{ read.name, read.value, is_start });
+    const beside = "color: #102030; font-size: 20px; --length: 40px; --color: #0a141e; --bare: 4px solid; --fill: stretch";
+    for (reads) |read| for (std.enums.values(Place)) |place| {
+        if (read.only) |only| if (only != place) continue;
+        const is_start = place == .starting_style;
+        errdefer std.debug.print("{s}: {s}, in a {t}\n", .{ read.name, read.value, place });
         const row: Row = .{ .name = read.name, .own = "initial", .around = read.around, .initial = "", .to = "initial", .beside = beside };
         try testing.expectEqual(try startOf(&row, read.written, is_start), try startOf(&row, read.value, is_start));
         try testing.expect(try startOf(&row, "initial", is_start) != try startOf(&row, read.value, is_start));
@@ -179,7 +180,9 @@ test "a value that needs the element gives a keyframe and @starting-style what i
 
 /// A value that needs the element, and one written out that is the same there.
 /// WebKitGTK takes the two for the same.
-const Read = struct { name: []const u8, value: []const u8, written: []const u8, around: []const u8 = "initial", is_start_only: bool = false };
+const Read = struct { name: []const u8, value: []const u8, written: []const u8, around: []const u8 = "initial", only: ?Place = null };
+
+const Place = enum { keyframe, starting_style };
 
 const reads = [_]Read{
     .{ .name = "transform", .value = "translateX(2em)", .written = "translateX(40px)" },
@@ -193,6 +196,7 @@ const reads = [_]Read{
     .{ .name = "text-shadow", .value = "1px 2px 1em currentcolor", .written = "#102030 1px 2px 20px" },
     .{ .name = "outline", .value = "1em solid", .written = "20px solid #102030" },
     .{ .name = "width", .value = "calc(100% - 1em)", .written = "calc(100% - 20px)" },
+    .{ .name = "width", .value = "var(--fill)", .written = "stretch", .only = .keyframe },
     .{ .name = "clip-path", .value = "inset(1em)", .written = "inset(20px)" },
     .{ .name = "border", .value = "4px solid", .written = "4px solid #102030" },
     .{ .name = "border", .value = "var(--bare)", .written = "4px solid #102030" },
@@ -203,10 +207,10 @@ const reads = [_]Read{
     .{ .name = "color", .value = "#0a141e; color: var(--length)", .written = "inherit", .around = "#c86432" },
     .{ .name = "transform", .value = "translateX(8px); transform: var(--color) translateX(4px); rotate: 8deg", .written = "none; rotate: 8deg" },
     .{ .name = "transform", .value = "inherit; transform: 2em", .written = "inherit", .around = "translateX(40px)" },
-    .{ .name = "border-color", .value = "currentcolor; color: #0000ff", .written = "#0000ff; color: #0000ff", .is_start_only = true },
-    .{ .name = "border", .value = "4px solid; color: #0000ff", .written = "4px solid #0000ff; color: #0000ff", .is_start_only = true },
-    .{ .name = "box-shadow", .value = "1px 2px; color: var(--color)", .written = "#0a141e 1px 2px; color: #0a141e", .is_start_only = true },
-    .{ .name = "outline", .value = "1em solid currentcolor; font: 40px serif; color: #0000ff", .written = "40px solid #0000ff; font: 40px serif; color: #0000ff", .is_start_only = true },
+    .{ .name = "border-color", .value = "currentcolor; color: #0000ff", .written = "#0000ff; color: #0000ff", .only = .starting_style },
+    .{ .name = "border", .value = "4px solid; color: #0000ff", .written = "4px solid #0000ff; color: #0000ff", .only = .starting_style },
+    .{ .name = "box-shadow", .value = "1px 2px; color: var(--color)", .written = "#0a141e 1px 2px; color: #0a141e", .only = .starting_style },
+    .{ .name = "outline", .value = "1em solid currentcolor; font: 40px serif; color: #0000ff", .written = "40px solid #0000ff; font: 40px serif; color: #0000ff", .only = .starting_style },
 };
 
 const page: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{.{ .box = .{ .id = .named("shown"), .classes = classes(&.{"shown"}) }, .text = "a" }} };
