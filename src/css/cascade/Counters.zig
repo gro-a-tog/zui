@@ -648,8 +648,9 @@ pub const Noted = struct {
 
 /// Writes down what the restyle of view `row` gives element `noted.node`,
 /// whose rules are `entries` and which is `subject`: whether it is a list
-/// item, and what its box shows that the walk writes.
-pub fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
+/// item, and what its box shows that the walk writes. Out of line, so that
+/// the walk over the elements saves no register for it.
+pub noinline fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
     const view = &counters.views.items[row];
     if (noted.node < counters.hidden_end) return;
     if (!noted.has_box) {
