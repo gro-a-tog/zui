@@ -52,10 +52,37 @@ test "a transition moves the widths, the colors and the insets of lines with no 
         try expectWidths(&dial, &.{ 15, 25 });
         const row = &(try linesOf(&dial)).row;
         try testing.expectEqualDeep(&[_]?Color{motion.interpolate.lerp(Color, red, blue, 0.5)}, row.colors.leading);
-        try testing.expectApproxEqAbs(6, row.insets.cap_start.distance.px, 0.01);
-        try testing.expectApproxEqAbs(0.2, row.insets.cap_end.distance.percent, 0.001);
+        try testing.expectApproxEqAbs(6, row.insets.cap_start.distance.distance.px, 0.01);
+        try testing.expectApproxEqAbs(0.2, row.insets.cap_end.distance.distance.percent, 0.001);
         try dial.step(1001);
         try expectWidths(&dial, &.{ 20, 40 });
+        try testing.expect(!isMoving(&dial));
+    }
+}
+
+test "an inset of a line moves between functions as between what they come to (css-values-4 §combine-math)" {
+    for ([_][]const u8{
+        ".card { transition: row-rule-inset 1s linear } .on { row-rule-inset-cap: 5px max(10%, 1em) }",
+        "@keyframes grow { to { row-rule-inset-cap: 5px max(10%, 1em) } } .on { animation: grow 1s linear infinite alternate }",
+    }) |moves| {
+        errdefer std.debug.print("{s}\n", .{moves});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ font-size: 20px; display: grid; row-rule: 10px solid red; row-rule-inset-cap: 1px min(50%, 30px) }} {s}", .{moves}));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        for ([_]i96{ 0, 250, 750 }, [_]f32{ 0, 0.25, 0.75 }) |milliseconds, t| {
+            try dial.step(milliseconds);
+            try testing.expectEqual(0, dial.window.core.stats.views_rendered);
+            const insets = &(try linesOf(&dial)).row.insets;
+            try testing.expectApproxEqAbs(1 + 4 * t, insets.cap_start.resolve(400, null), 0.01);
+            for ([_][3]f32{ .{ 40, 20, 20 }, .{ 400, 30, 40 } }) |against| {
+                try testing.expectApproxEqAbs(std.math.lerp(against[1], against[2], t), insets.cap_end.resolve(against[0], null), 0.01);
+            }
+        }
+        try dial.turn(false);
+        try dial.step(1500);
+        try testing.expectApproxEqAbs(30, (try linesOf(&dial)).row.insets.cap_end.resolve(400, null), 0.01);
         try testing.expect(!isMoving(&dial));
     }
 }

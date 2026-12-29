@@ -778,6 +778,8 @@ pub const ImageWidth = union(enum) {
     /// A length, or a share of the border image area's width for a left or
     /// a right side and of its height for a top or a bottom one.
     length: Distance,
+    /// A math function of both.
+    calculated: *const Calculation,
     /// The width of the slice on the side, which only
     /// `border-image-width` takes.
     auto,

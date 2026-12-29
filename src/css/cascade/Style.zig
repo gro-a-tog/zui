@@ -443,7 +443,7 @@ pub const Table = struct {
 /// null for `none`.
 pub const FloatShape = struct {
     shape_outside: ?*const style.FloatShape.Outside = null,
-    shape_margin: style.Distance = .{},
+    shape_margin: style.paint.AnyDistance = .{},
     shape_image_threshold: f32 = 0,
 
     /// What a tape keeps of them for an element of the style `s`, or null for
@@ -2139,7 +2139,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
     if (contour) |held| group.contour = held;
     if (view_box) |shape| group.view_box = shape;
-    if (object_position) |at| group.object_position = try rules.picture_places.internCopy(gpa, at.*);
+    if (object_position) |at| group.object_position = at;
     if (p.image_rendering) |rendering| group.rendering = rendering;
     if (p.image_orientation) |turn| group.turn = turn;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);

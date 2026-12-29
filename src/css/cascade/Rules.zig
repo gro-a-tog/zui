@@ -33,6 +33,7 @@ const line_snap = @import("line_snap.zig");
 const attributes = @import("attributes.zig");
 const grid = @import("../../layout/grid.zig");
 const style = @import("../../style.zig");
+const deep = @import("../../style/deep.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
 const tree = @import("../tree.zig");
@@ -261,14 +262,12 @@ float_shapes: Interned(style.FloatShape) = .{},
 gap_rules: Interned(style.gap_rules.Rules) = .{},
 /// The motion paths that restyles composed.
 offsets: Interned(style.Offset) = .{},
-/// The places of pictures that math functions give.
-picture_places: Interned(style.paint.AnyPosition) = .{},
 /// The background layers and masks that styles composed from their
 /// longhands, each once, kept until a sweep of `moving` finds that no
 /// element paints them.
 painted: std.ArrayList(MovingLayers.List) = .empty,
-/// The groups of images that styles composed, each once, which point at
-/// lists of `painted` and `moving` and are kept as long.
+/// The groups of images that styles composed, each once, whose masks are
+/// lists of `painted` and `moving`, and which are kept as long.
 images: std.ArrayList(Images) = .empty,
 /// The radii of the corners that are more than one length, which a corner
 /// of `Style.radius` names by a number below zero (`internRadius`).
@@ -1884,10 +1883,9 @@ inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.float_shapes.deinit(gpa);
     rules.gap_rules.deinit(gpa);
     rules.offsets.deinit(gpa);
-    rules.picture_places.deinit(gpa);
     for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
-    for (rules.images.items) |kept| gpa.destroy(kept.group);
+    for (rules.images.items) |kept| kept.deinit(gpa);
     rules.images.deinit(gpa);
     rules.corner_radii.deinit(gpa);
     rules.moving.deinit(gpa);
@@ -1925,9 +1923,18 @@ pub fn freeText(gpa: Allocator, kept: Diagnostics) void {
     gpa.free(kept.source);
 }
 
-/// A group of `images`, and whether the sweep under way found an element
-/// that paints it.
-pub const Images = struct { group: *const style.Images, is_named: bool = false };
+/// A group of `images`, which `arena` holds with all that it points at but its
+/// mask.
+pub const Images = struct {
+    group: *const style.Images,
+    arena: std.heap.ArenaAllocator.State,
+    /// Whether the sweep under way found an element that paints it.
+    is_named: bool = false,
+
+    pub fn deinit(kept: Images, gpa: Allocator) void {
+        kept.arena.promote(gpa).deinit();
+    }
+};
 
 /// `group` as one that lives while an element paints it, which the same
 /// group asked for again shares: one whose mask is the same list, at the same
@@ -1937,12 +1944,17 @@ pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocato
         // A motion writes its next layers over the last in one list, so
         // equal lists apart are two.
         const held = kept.group;
-        if (held.mask.ptr == group.mask.ptr and held.mask.len == group.mask.len and Style.eqlDeep(held.*, group)) return held;
+        if (held.mask.ptr == group.mask.ptr and held.mask.len == group.mask.len and deep.eql(held.*, group)) return held;
     }
     try rules.images.ensureUnusedCapacity(gpa, 1);
-    const made = try gpa.create(style.Images);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const made = try arena.allocator().create(style.Images);
     made.* = group;
-    rules.images.appendAssumeCapacity(.{ .group = made });
+    made.mask = &.{};
+    made.* = try deep.dupe(arena.allocator(), made.*);
+    made.mask = group.mask;
+    rules.images.appendAssumeCapacity(.{ .group = made, .arena = arena.state });
     return made;
 }
 

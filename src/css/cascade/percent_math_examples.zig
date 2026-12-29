@@ -304,12 +304,37 @@ test "a shape that math functions measure gives a float its shape, and a picture
     , &.{
         .{ "shape-outside: inset(0 * 0 0)", .{ "min(40%, 60px)", "40%", "60px" } },
         .{ "shape-outside: polygon(0 0, * 0, * 100%, 0 100%) border-box", .{ "min(50%, 5em)", "50%", "50px" } },
+        .{ "shape-outside: inset(0 50% 0 0); shape-margin: *", .{ "min(10%, 2em)", "10%", "20px" } },
     });
 
     const app = comptime compiled_classes.sheet(".part { object-view-box: inset(0 min(50%, 20px) 0 0) }");
     const view = app.classes[0].longhands.object_view_box.?.?;
     try testing.expectEqual(geometry.Rect{ .w = 15, .h = 10 }, view.viewOf(.{ .w = 30, .h = 10 }));
     try testing.expectEqual(geometry.Rect{ .w = 80, .h = 10 }, view.viewOf(.{ .w = 100, .h = 10 }));
+}
+
+test "the widths of a border image, and those of a mask's border" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{ "shown", "red" }, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 80%; * }
+    , &.{
+        .{ "border: 4px solid; border-image: linear-gradient(45deg, #c00, #00c) 10 / *", .{ "min(20%, 20px)", "20%", "20px" } },
+        .{ "border: 4px solid; border-image: linear-gradient(45deg, #c00, #00c) 10; border-image-width: 5px * auto 2", .{ "max(10%, 2em)", "20px", "10%" } },
+        .{ "mask-border: linear-gradient(45deg, #000, transparent) 10 / *", .{ "min(20%, 20px)", "20%", "20px" } },
+    });
+}
+
+test "the insets of the lines in gaps" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{"lines"}, &.{ box(&.{"cell"}, &.{}), box(&.{"cell"}, &.{}), box(&.{"cell"}, &.{}), box(&.{"cell"}, &.{}) })});
+    // A share of the inset is of the gap, which grows with the window.
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.lines { display: grid; width: 80%; height: 80%; grid-template: 1fr 1fr / 1fr 1fr; gap: 20%; rule: 6px solid #c00; rule-break: intersection; * }
+    , &.{
+        .{ "rule-inset-junction: *", .{ "min(40%, 1em)", "40%", "10px" } },
+        .{ "column-rule-inset-junction: * 2px; row-rule-inset-cap: 3px max(100%, 5px)", .{ "max(-50%, -8px)", "-50%", "-8px" } },
+    });
 }
 
 test "a translation, and the point that a transform and a perspective turn about" {
@@ -442,12 +467,47 @@ test "the functions of a text outlast the restyle that scaled them or read their
     try testing.expectEqual(.{ 6, 6 }, .{ resolver.zoomed.values.items.len, resolver.kept.items.len });
 }
 
+test "a group of images outlasts the values that the cascade forgets" {
+    const root = comptime box(&.{ "page", "ground" }, &.{ box(&.{ "shown", "red", "framed" }, &.{}), box(&.{ "shown", "red", "masked" }, &.{}), box(&.{ "shown", "red", "round" }, &.{}) });
+    var drawn: Drawn = undefined;
+    try drawn.init(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 30% }
+        \\.framed { border: 4px solid; border-image: linear-gradient(45deg, #c00, #00c) 10 / min(20%, 2em) }
+        \\.masked { mask-border: linear-gradient(45deg, #000, transparent) 10 / min(20%, 2em) }
+        \\.round { border-shape: circle(min(40%, 3em)) }
+    , narrow);
+    defer drawn.deinit();
+    const before = try testing.allocator.dupe(u8, drawn.software.pixels());
+    defer testing.allocator.free(before);
+    drawn.window.core.styles.?.resolver.kept_limit = 0;
+    drawn.window.invalidate();
+    try drawn.draw();
+    try drawn.resize(wide);
+    try drawn.resize(narrow);
+    try testing.expectEqualSlices(u8, before, drawn.software.pixels());
+}
+
 /// `sheet` with `length` in place of each `*`.
 fn replaced(comptime sheet: []const u8, comptime length: []const u8) []const u8 {
     var parts = std.mem.splitScalar(u8, sheet, '*');
     var whole: []const u8 = parts.first();
     while (parts.next()) |part| whole = whole ++ length ++ part;
     return whole;
+}
+
+test "a container that snaps rests as far from its edge as a function of its scroll padding gives, in a window that grows" {
+    const root = comptime box(&.{"row"}, &.{ box(&.{"space"}, &.{}), box(&.{"part"}, &.{}), box(&.{"space"}, &.{}) });
+    var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &root }, .{ .size = narrow, .sheet =
+        \\.row { display: flex; flex-direction: row; width: 100%; height: 40px; overflow: auto; scrollbar-width: none; scroll-snap-type: x mandatory; scroll-padding: 0 min(20%, 30px) }
+        \\.space { flex: none; width: 500px } .part { flex: none; width: 50px; scroll-snap-align: start }
+    });
+    defer window.deinit();
+    for ([_]geometry.Size{ narrow, wide, narrow }, [_]f32{ 24, 30, 24 }) |size, padding| {
+        try window.resize(size, 1);
+        for (0..2) |_| try window.frame();
+        try testing.expectEqual(500 - padding, window.core.views.items(.tape)[0].clips.items[0].offset.x);
+    }
 }
 
 test "a letter spacing that a function gives inherits as the function" {

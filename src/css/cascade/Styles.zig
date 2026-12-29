@@ -1305,16 +1305,16 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 }
 
 /// Whether values that moved left so many lists of layers, grid templates,
-/// shapes of floats, motion paths, places of pictures or radii that a sweep may
-/// find some that no element has.
+/// shapes of floats, motion paths or radii that a sweep may find some that no
+/// element has.
 fn isCrowded(rules: *const Rules) bool {
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.picture_places.isFull() or rules.corner_radii.isFull();
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
 }
 
 /// Lets go of the lists of layers, the grid templates, the shapes of floats,
-/// the motion paths, the places of pictures and the radii that no element of
-/// the window has: those that an element had before its values moved on,
-/// before its body ran, or before it went.
+/// the motion paths and the radii that no element of the window has: those
+/// that an element had before its values moved on, before its body ran, or
+/// before it went.
 noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
     rules.moving.beginSweep(rules);
@@ -1322,7 +1322,6 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.float_shapes.beginSweep();
     rules.gap_rules.beginSweep();
     rules.offsets.beginSweep();
-    rules.picture_places.beginSweep();
     const has_radii = rules.corner_radii.hasComputed();
     if (has_radii) {
         styles.resolver.forgetNumbers();
@@ -1338,16 +1337,12 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.float_shapes.forgetUnnamed(core.gpa);
     rules.gap_rules.forgetUnnamed(core.gpa);
     rules.offsets.forgetUnnamed(core.gpa);
-    rules.picture_places.forgetUnnamed(core.gpa);
     if (has_radii) rules.corner_radii.forgetUnnamed(core.gpa);
 }
 
 /// Names for the sweep under way what the elements of `tape` have.
 fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
-    for (tape.decors.items) |*decor| {
-        rules.moving.name(rules, &decor.effect);
-        if (decor.effect.images) |group| if (group.object_position) |place| rules.picture_places.name(place);
-    }
+    for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
     for (tape.grids.items) |*record| {
         if (record.template) |template| rules.templates.name(template);
     }

@@ -129,6 +129,7 @@ fn sidesOf(sides: [4]style.paint.ImageWidth, widths: geometry.Edges, area: geome
         out.* = @max(0, switch (side) {
             .times => |times| times * border,
             .length => |d| d.resolve(basis),
+            .calculated => |calculation| calculation.resolve(basis, 0),
             .auto => if (slices) |cut| cut[i] else 0,
         });
     }

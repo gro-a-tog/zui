@@ -38,7 +38,7 @@ pub const List = struct {
     pub fn countParts(list: *const List) usize {
         var count: usize = 0;
         for (list.items) |item| if (item.calculation) |calculation| {
-            count += if (calculation.* == .mix) calculation.mix.parts.len else 1;
+            count += calculation.countParts();
         };
         return count;
     }

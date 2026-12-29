@@ -889,7 +889,7 @@ pub const Longhands = struct {
     /// null for `none`. No field of the box holds them alone: the cascade
     /// writes them beside the element's lengths.
     shape_outside: ??*const style.FloatShape.Outside = null,
-    shape_margin: ?style.Distance = null,
+    shape_margin: ?style.paint.AnyDistance = null,
     shape_image_threshold: ?f32 = null,
     /// The longhands of css-gaps-1, null where the class sets none. Behind a
     /// pointer, as few classes set one.
@@ -3085,7 +3085,7 @@ const Builder = struct {
         if (eql(u8, property, "shape-outside")) {
             setLonghand(entry, .shape_outside, values.shapeOutside() orelse return false, at);
         } else if (eql(u8, property, "shape-margin")) {
-            setLonghand(entry, .shape_margin, values.padding() orelse return false, at);
+            setLonghand(entry, .shape_margin, values.paddingSide() orelse return false, at);
         } else if (eql(u8, property, "shape-image-threshold")) {
             setLonghand(entry, .shape_image_threshold, values.fraction() orelse return false, at);
         } else return null;
@@ -5669,7 +5669,7 @@ const Values = struct {
     /// An `<inset-value>` of css-gaps-1 §3.3.
     fn ruleInset(v: *Values) ?style.gap_rules.Inset {
         if (v.isKeyword("overlap-join")) return .overlap_join;
-        return .{ .distance = v.signedDistance(.any) orelse return null };
+        return .{ .distance = v.anyDistance() orelse return null };
     }
 
     /// The inset of a start and that of an end, which is the same where only
@@ -5913,8 +5913,8 @@ const Values = struct {
         };
     }
 
-    /// One side of the padding, as `padding` reads it, or a calculation of
-    /// which only layout knows the length.
+    /// One side of the padding or a `shape-margin`, as `padding` reads it, or a
+    /// calculation of which only layout knows the length.
     fn paddingSide(v: *Values) ?style.paint.AnyDistance {
         if (v.calculation()) |found| return .{ .distance = found.standIn(), .calculation = found };
         return .{ .distance = v.padding() orelse return null };
@@ -6399,10 +6399,11 @@ const Values = struct {
     }
 
     /// A side of `scroll-padding`: `auto`, or a length or a percentage
-    /// that is not negative, or a calculation of both (css-scroll-snap-1
+    /// that is not negative, or a function of both (css-scroll-snap-1
     /// §4.2).
     fn scrollPadding(v: *Values) ?style.Mixed(style.Length) {
         if (v.isKeyword("auto")) return .{ .length = .auto };
+        if (v.calculation()) |found| return .calculated(found);
         return v.mixed(style.Length, .non_negative);
     }
 
@@ -7790,6 +7791,11 @@ const Values = struct {
         while (len < 4) : (len += 1) {
             if (allows_auto and v.isKeyword("auto")) {
                 read[len] = .auto;
+                continue;
+            }
+            if (v.calculation()) |found| {
+                if (!allows_auto) return null;
+                read[len] = .{ .calculated = found };
                 continue;
             }
             const token = v.peek() orelse break;

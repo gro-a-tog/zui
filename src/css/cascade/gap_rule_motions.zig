@@ -12,6 +12,7 @@ const geometry = @import("../../geometry.zig");
 const motion = @import("../../motion.zig");
 const css = motion.css;
 const style = @import("../../style.zig");
+const deep = @import("../../style/deep.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const state_looks = @import("../invalidate/looks.zig");
@@ -23,7 +24,6 @@ const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const zooming = @import("zoom.zig");
 const Color = geometry.Color;
-const Distance = style.Distance;
 const Group = Style.GapRules;
 const Stepped = Motions.Stepped;
 const Value = Style.Value;
@@ -58,10 +58,7 @@ pub const Moving = struct {
     fn keep(moving: *Moving, gpa: Allocator, group: *const Group) Allocator.Error!void {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
-        var copy = group.*;
-        inline for (@typeInfo(Group).@"struct".field_names) |name| {
-            if (@typeInfo(@FieldType(Group, name)) == .@"struct" and @hasDecl(@FieldType(Group, name), "clone")) @field(copy, name) = try @field(group, name).clone(arena.allocator());
-        }
+        const copy = try deep.dupe(arena.allocator(), group.*);
         moving.arena.promote(gpa).deinit();
         moving.last = copy;
         moving.arena = arena.state;
@@ -125,7 +122,7 @@ const Run = struct {
             var arena: std.heap.ArenaAllocator = .init(gpa);
             errdefer arena.deinit();
             const copy = switch (value) {
-                inline .rule_widths, .rule_styles, .rule_colors => |list, tag| @unionInit(Value, @tagName(tag), try list.clone(arena.allocator())),
+                inline .rule_widths, .rule_styles, .rule_colors, .rule_inset => |held, tag| @unionInit(Value, @tagName(tag), try deep.dupe(arena.allocator(), held)),
                 else => value,
             };
             return .{ .value = copy, .arena = arena.state };
@@ -335,12 +332,12 @@ fn isMovable(a: Value, b: Value) bool {
 }
 
 /// The value `t` of the way from `a` to `b`, which `isMovable` says move into
-/// each other, with its list in `arena`. A line of no color is drawn in `ink`.
+/// each other, with its list or its function in `arena`. A line of no color is drawn in `ink`.
 fn between(arena: Allocator, ink: Color, a: Value, b: Value, t: f32) Allocator.Error!Value {
     return switch (a) {
         .rule_widths => |from| .{ .rule_widths = try .between(arena, &from, &b.rule_widths, t, style.gap_rules.Widths{}) },
         .rule_colors => |from| .{ .rule_colors = try .between(arena, &from, &b.rule_colors, t, style.gap_rules.Colors{ .ink = ink }) },
-        .rule_inset => |from| .{ .rule_inset = .{ .distance = motion.interpolate.lerp(Distance, from.distance, b.rule_inset.distance, t) } },
+        .rule_inset => |from| .{ .rule_inset = .{ .distance = try style.Calculation.between(arena, from.distance, b.rule_inset.distance, t) } },
         .color => |from| .{ .color = motion.interpolate.lerp(Color, from, b.color, t) },
         else => unreachable,
     };
