@@ -6118,25 +6118,26 @@ test "a clip holds a relative element inside it, and leaves out an absolute one 
     try testing.expectEqual(null, hit.find(&window.core, .{ .x = 70, .y = 20 }, .pointer));
 }
 
-/// `Escaping`, whose clipped box holds a faded one that the absolute box is in.
+/// `Escaping`, whose clipped box holds a faded one that the absolute box is in,
+/// or a fixed one where the faded box is `relative`.
 const EscapingFade = struct {
-    pub const Props = struct { does_fade_clip: bool, z_index: ?i32 };
+    pub const Props = struct { does_fade_clip: bool, z_index: ?i32, is_fixed: bool };
 
     pub fn render(_: *EscapingFade, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(root);
         const clipped = ui.open(sized(50, 50, gray, .{ .clip = true, .margin = .{ .left = fixed(10), .top = fixed(10) } }));
         defer ui.close(clipped);
-        const faded = ui.open(sized(80, 30, red, .{ .opacity = 0.5, .clip = props.does_fade_clip }));
+        const faded = ui.open(sized(80, 30, red, .{ .opacity = 0.5, .clip = props.does_fade_clip, .position = if (props.is_fixed) .relative else .static }));
         defer ui.close(faded);
         declare(ui, sized(40, 40, blue, .{}));
-        declare(ui, sized(80, 40, green, .{ .position = .absolute, .z_index = props.z_index, .inset = &.{ .left = fixed(30), .top = fixed(30) }, .clickable = true }));
+        declare(ui, sized(80, 40, green, .{ .position = if (props.is_fixed) .fixed else .absolute, .z_index = props.z_index, .inset = &.{ .left = fixed(30), .top = fixed(30) }, .clickable = true }));
     }
 };
 
 test "a box out of flow in a faded one leaves the clips that its containing block is outside of, and fades with the rest (css-overflow-3 3, css-color-4 3.2)" {
-    for ([_]bool{ false, true }) |does_fade_clip| for ([_]?i32{ null, -1 }) |z_index| {
-        var window: TestWindow = try .init(testing.allocator, testing.io, EscapingFade, .{ .does_fade_clip = does_fade_clip, .z_index = z_index }, small);
+    for ([_]bool{ false, true }) |is_fixed| for ([_]bool{ false, true }) |does_fade_clip| for ([_]?i32{ null, -1 }) |z_index| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, EscapingFade, .{ .does_fade_clip = does_fade_clip, .z_index = z_index, .is_fixed = is_fixed }, small);
         defer window.deinit();
         try window.frame();
         const placed = try window.renderer.placed(testing.allocator);
