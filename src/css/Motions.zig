@@ -2216,21 +2216,18 @@ const Builder = struct {
                     if (!cursor.nextItem()) break;
                 }
             }
-            // Keyframes of one offset merge, the later winning for each
-            // property it sets. The sort keeps the order of equal offsets, and
-            // of those that name a range, which it puts last, and which merge
-            // at the place of the later where they have one easing.
+            // Keyframes of one offset, one easing and one composition merge at
+            // the place of the later, which wins for each property it sets
+            // (css-animations-2 §keyframes). The sort keeps the order of equal
+            // offsets, and of those that name a range, which it puts last.
             std.sort.insertion(style.Keyframe, b.frames.items[start..], {}, offsetBefore(style.Keyframe));
             var kept = start;
             for (start..b.frames.items.len) |i| {
                 const frame = b.frames.items[i];
-                const earlier = if (frame.range != null) earlierOf(style.Keyframe, b.frames.items[start..kept], &frame) else null;
-                if (earlier) |k| {
+                if (earlierOf(style.Keyframe, b.frames.items[start..kept], &frame)) |k| {
                     const group = b.frames.items[start + k .. kept];
                     std.mem.rotate(style.Keyframe, group, 1);
                     try merge(b.arena.allocator(), &group[group.len - 1], &frame);
-                } else if (frame.range == null and kept > start and b.frames.items[kept - 1].offset == frame.offset) {
-                    try merge(b.arena.allocator(), &b.frames.items[kept - 1], &frame);
                 } else {
                     b.frames.items[kept] = frame;
                     kept += 1;
@@ -2339,6 +2336,11 @@ const Builder = struct {
         if (std.ascii.eqlIgnoreCase(name, "animation-timing-function")) {
             const part = cursor.next() orelse return;
             if (try easingOf(b.gpa, b.points, cursor, part)) |easing| frame.easing = easing;
+            return;
+        }
+        if (std.ascii.eqlIgnoreCase(name, "animation-composition")) {
+            const part = cursor.next() orelse return;
+            if (keywordOf(style.Animation.Composition, cursor, part, &composition_names)) |composition| frame.composition = composition;
             return;
         }
         const word: ?Style.Value = Customs.keywordOf(tokens, sheet.source) orelse if (needs.contains(.customs)) .unset else null;
@@ -2988,11 +2990,12 @@ fn offsetBefore(comptime Frame: type) fn (void, Frame, Frame) bool {
 }
 
 /// The one of `frames`, each a `Frame`, that `later` takes the place of: at the
-/// same offset of the same range with the same easing, and of the same
-/// property where a frame is one of a property.
+/// same offset of the same range with the same easing and composition, and of
+/// the same property where a frame is one of a property.
 fn earlierOf(comptime Frame: type, frames: []const Frame, later: *const Frame) ?usize {
     return for (frames, 0..) |*frame, i| {
         if (frame.range != later.range or frame.offset != later.offset or !std.meta.eql(frame.easing, later.easing)) continue;
+        if (@hasField(Frame, "composition") and frame.composition != later.composition) continue;
         if (@hasField(Frame, "name") and !values.eqlCustomName(@field(frame, "name"), @field(later, "name"))) continue;
         if (@hasField(Frame, "property") and @field(frame, "property") != @field(later, "property")) continue;
         break i;

@@ -600,7 +600,8 @@ pub const Keyframed = struct {
     /// The element's own value of each property, by property, which a
     /// keyframe that the keyframes leave out at 0 or at 1 takes.
     base: [property_count]Shown,
-    /// How each keyframe's value goes with the element's own.
+    /// How the value of a keyframe that says nothing of it goes with the
+    /// element's own.
     composition: style.Animation.Composition = .replace,
     /// The element's plane, as the last paint numbered them, for an
     /// animation of its transform.
@@ -629,6 +630,11 @@ pub const Keyframed = struct {
         keyframed.sets = keyframes.properties();
         keyframed.split = keyframes.split();
         keyframed.is_inherited = keyframed.sets.intersectWith(inherited).count() != 0;
+    }
+
+    /// How the values of `frame`, one of its keyframes, go with those under them.
+    inline fn compositionOf(keyframed: *const Keyframed, frame: *const style.Keyframe) style.Animation.Composition {
+        return frame.composition orelse keyframed.composition;
     }
 
     /// How far it has run at `now`, its pauses left out.
@@ -2077,10 +2083,13 @@ noinline fn keepShadows(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Ke
         var at = animated;
         while (at) |item| : (at = item.next) {
             var len: usize = 0;
-            for (item.keyframes.frames) |*frame| len = @max(len, frameShadows(frame, property));
+            for (item.keyframes.frames) |*frame| {
+                const own_len = frameShadows(frame, property);
+                len = @max(len, own_len);
+                adds = adds or (own_len != 0 and (frame.composition orelse item.composition) == .add);
+            }
             most += len;
             longest = @max(longest, len);
-            adds = adds or (len != 0 and item.composition == .add);
         }
         if ((if (adds) most else longest) <= 1 and listsOf(table, key, property) == null) continue;
         try ensureStored(table, gpa, key, property);
@@ -3055,8 +3064,8 @@ noinline fn keyframeSides(keyframed: *const Keyframed, stored: ?*Stored, tape: *
                 continue;
             }
             var under: f32 = 0;
-            if (keyframed.composition != .replace and own.autos & bit == 0 and own.moves(n)) for (frames, is_auto, weights) |frame, stands, weight| {
-                if (frame != null and !stands) under += weight;
+            if (own.autos & bit == 0 and own.moves(n)) for (frames, is_auto, weights) |frame, stands, weight| {
+                if (!stands and keyframed.compositionOf(frame orelse continue) != .replace) under += weight;
             };
             shown.list.items[n] = shown.sums.add(&.{ .{ .of = ends[0].items[n], .weight = weights[0] }, .{ .of = ends[1].items[n], .weight = weights[1] }, .{ .of = own.items[n], .weight = under } });
         }
@@ -3101,9 +3110,11 @@ fn shadowBetween(from: Shown, to: Shown) Shown.Class {
 /// `base` where `frame` is null. `list` takes its lengths where a function gives
 /// one.
 inline fn frameValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tape, property: Property, frame: ?*const style.Keyframe, base: Shown, list: *length_lists.List) Shown {
-    const value = encodeKeyframe(frame orelse return base, property, tape, keyframed.node, list);
-    if (keyframed.composition == .replace) return value;
-    return if (Shown.movesByLength(property, base, value)) composeLengths(stored.?.lengths.?, property, base, value) else compose(property, base, value, keyframed.composition);
+    const own = frame orelse return base;
+    const value = encodeKeyframe(own, property, tape, keyframed.node, list);
+    const composition = keyframed.compositionOf(own);
+    if (composition == .replace) return value;
+    return if (Shown.movesByLength(property, base, value)) composeLengths(stored.?.lengths.?, property, base, value) else compose(property, base, value, composition);
 }
 
 /// `shown` with the lengths that it holds in `stored`.
@@ -3116,11 +3127,10 @@ fn lasting(stored: ?*Stored, shown: Shown) Shown {
 fn frameList(keyframed: *const Keyframed, out: *shadows.List, tape: *const Tape, property: Property, frame: ?*const style.Keyframe, base: *const Shown) []const shadows.Item {
     out.clearRetainingCapacity();
     const own = base.items();
-    if (frame == null or keyframed.composition == .add) out.appendSliceAssumeCapacity(own.slice());
-    if (frame) |found| {
-        appendFrame(out, found, property, tape, keyframed.node);
-        if (keyframed.composition == .accumulate) shadows.accumulate(out, own.slice());
-    }
+    const composition: style.Animation.Composition = if (frame) |found| keyframed.compositionOf(found) else .add;
+    if (composition == .add) out.appendSliceAssumeCapacity(own.slice());
+    if (frame) |found| appendFrame(out, found, property, tape, keyframed.node);
+    if (composition == .accumulate) shadows.accumulate(out, own.slice());
     return out.items;
 }
 
@@ -3268,7 +3278,7 @@ fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, 
         // A keyframe that adds goes after the element's own transform
         // (css-transforms-2 §combining-transform-lists). zui accumulates a
         // matrix as it adds one.
-        values[len] = if (keyframed.composition == .replace or base == .functions) turn else .{ .matrix = own.times(turn.toMatrix(size)) };
+        values[len] = if (keyframed.compositionOf(frame) == .replace or base == .functions) turn else .{ .matrix = own.times(turn.toMatrix(size)) };
         len += 1;
     }
     if (len == 0) return own;

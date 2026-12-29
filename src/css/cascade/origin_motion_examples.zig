@@ -20,7 +20,7 @@ const classes = examples.classes;
 /// A motion of 4 seconds and where the box inside its element shows one, two and
 /// three seconds into it: how far right of and below the card around it, and its
 /// size. WebKitGTK shows the same.
-const Case = struct {
+pub const Case = struct {
     /// The keyframes of the element, and of an animation over it.
     frames: []const u8 = "",
     second: []const u8 = "",
@@ -85,6 +85,11 @@ const page_sheet =
 ;
 
 test "transform-origin and perspective-origin move by their computed values, in keyframes and from a starting style (css-transforms-1 §transform-origin-property)" {
+    try expectShown(&cases);
+}
+
+/// Fails unless each of `motions` shows what it says.
+pub fn expectShown(motions: []const Case) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -92,7 +97,7 @@ test "transform-origin and perspective-origin move by their computed values, in 
     const out = &sheet.writer;
     try out.writeAll(page_sheet);
     var cards: std.ArrayList(Element) = .empty;
-    for (&cases, 0..) |*case, i| {
+    for (motions, 0..) |*case, i| {
         try out.print("@keyframes first{d} {{ {s} }} @keyframes second{d} {{ {s} }} .around{d} {{ {s} }} ", .{ i, case.frames, i, case.second, i, case.around });
         try out.print(".shown{d} {{ ", .{i});
         if (case.frames.len != 0) try out.print("animation-name: first{d}", .{i});
@@ -114,7 +119,7 @@ test "transform-origin and perspective-origin move by their computed values, in 
     // frame shows.
     try stepTo(&window, 0);
     var node = examples.find(&window, .named("page")) + 1;
-    for (&cases) |*case| for (case.shows) |wanted| {
+    for (motions) |*case| for (case.shows) |wanted| {
         const shown = if (case.reads) |origin| pointOf(&window, node + 1, origin) else placeOf(&window, node, node + 2);
         errdefer std.debug.print("{s} | {s} | {s} | {s}: {any} is not {any}\n", .{ case.frames, case.second, case.start, case.own, shown, wanted });
         for (wanted, shown) |a, b| try testing.expectApproxEqAbs(a, b, 0.06);

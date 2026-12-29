@@ -54,6 +54,7 @@ test {
     _ = @import("cascade/keyframe_side_examples.zig");
     _ = @import("cascade/keyframe_word_examples.zig");
     _ = @import("cascade/origin_motion_examples.zig");
+    _ = @import("cascade/keyframe_composition_examples.zig");
     _ = @import("cascade/gap_motion_examples.zig");
     _ = @import("cascade/replaced_examples.zig");
     _ = @import("cascade/inherited_motion_examples.zig");
