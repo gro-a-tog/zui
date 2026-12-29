@@ -99,6 +99,62 @@ test "a keyword moves to no length where nothing allows it, and moves one that c
     }
 }
 
+/// A `calc-size()` over `auto` that `depth` of them nest, each of which gives
+/// its basis.
+fn nested(depth: usize) ![]const u8 {
+    const opening = "calc-size(";
+    const closing = ", size / 2 + size / 2)";
+    const text = try testing.allocator.alloc(u8, (opening.len + closing.len) * depth + "auto".len);
+    var writer: std.Io.Writer = .fixed(text);
+    writer.splatBytesAll(opening, depth) catch unreachable;
+    writer.writeAll("auto") catch unreachable;
+    writer.splatBytesAll(closing, depth) catch unreachable;
+    return text;
+}
+
+test "a calc-size() nested deeper than sixteen is as large as its keyword and jumps, and one of sixteen moves (css-values-5 §interp-calc-size)" {
+    for ([_]usize{ 16, 17, 20_000 }, [_][2]f32{ .{ 65, 65 }, .{ 50, 100 }, .{ 50, 100 } }) |depth, heights| {
+        errdefer std.debug.print("{d} deep\n", .{depth});
+        const from = try nested(depth);
+        defer testing.allocator.free(from);
+        const sheet = try testing.allocator.print("{s}" ++
+            \\.keyed {{ animation: move 1s linear -0.3s paused }}
+            \\.box {{ height: {s}; transition: height 1s linear }}
+            \\.moved {{ height: calc-size(auto, size * 2) }}
+            \\@keyframes move {{ from {{ height: {s} }} to {{ height: calc-size(auto, size * 2) }} }}
+        , .{ page_sheet, from, from });
+        defer testing.allocator.free(sheet);
+        for ([_]Tape.Class{ .named("keyed"), .named("moved") }, heights, [_]i96{ 0, 300 }) |class, height, ms| {
+            var given: ?Tape.Class = null;
+            var window: TestWindow = try .init(testing.allocator, testing.io, Named, .{ .class = &given }, .{ .sheet = sheet });
+            defer window.deinit();
+            try window.frame();
+            try testing.expectApproxEqAbs(50, sizeIn(&window, "height"), 0.02);
+            given = class;
+            window.invalidate();
+            try window.frame();
+            try stepTo(&window, ms);
+            try testing.expectApproxEqAbs(height, sizeIn(&window, "height"), 0.02);
+        }
+    }
+}
+
+/// The element of `root`, with `class` beside its own.
+const Named = struct {
+    pub const Props = struct { class: *const ?Tape.Class };
+
+    pub fn render(_: *Named, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = classes(&.{"page"}) });
+        defer ui.close(page);
+        const both: []const Tape.Class = &.{ .named("box"), props.class.* orelse undefined };
+        const box = ui.open(.{ .id = .named("box"), .classes = both[0..if (props.class.* == null) 1 else 2] });
+        defer ui.close(box);
+        const words = ui.open(.{ .classes = classes(&.{"words"}) });
+        defer ui.close(words);
+        for (0..2) |_| ui.close(ui.open(.{ .classes = classes(&.{"word"}) }));
+    }
+};
+
 /// An element in each kind of container, which `on` gives another size.
 const Contexts = struct {
     pub const Props = struct { is_on: *const bool, extra: *const f32 };

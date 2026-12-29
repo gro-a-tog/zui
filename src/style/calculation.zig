@@ -56,6 +56,8 @@ pub const Calculation = union(enum) {
         percent: f32,
         parts: []const values.Weighted,
         over: Over = .length,
+        /// Whether it is of a `calc-size()` nested too deep to move.
+        is_nested: bool = false,
 
         /// Its length where a percentage is of `basis` and `size` comes to
         /// `size`. Out of line, so that the copies of layout stay small.
@@ -100,10 +102,12 @@ pub const Calculation = union(enum) {
     pub const Term = struct { of: AnyDistance, weight: f32 = 1 };
 
     /// Whether it is a sum of trees, which moves to any other length, and to one
-    /// over a size of content where the keywords are the same.
+    /// over a size of content where the keywords are the same. A `calc-size()`
+    /// nested too deep is none, and jumps.
     pub fn isMovable(calculation: *const Calculation) bool {
         return switch (calculation.*) {
-            .nodes, .of_content, .mix, .stretch => true,
+            .nodes, .of_content, .stretch => true,
+            .mix => |*mix| !mix.is_nested,
             .limit, .anchored => false,
         };
     }

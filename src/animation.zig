@@ -2685,7 +2685,10 @@ fn movesOverContent(property: Property, a: Shown, b: Shown, is_allowed: bool) bo
     if (!size_properties.contains(property) or !(is_allowed or a.isCalcSize() or b.isCalcSize())) return false;
     const one = a.basisOf(property) orelse return false;
     const other = b.basisOf(property) orelse return false;
-    return (one.isKeyword() or other.isKeyword()) and one.meets(other);
+    if (!(one.isKeyword() or other.isKeyword()) or !one.meets(other)) return false;
+    return for ([_]Shown{ a, b }) |shown| {
+        if (shown.class == .lengths and !shown.held.lengths.isMovable()) break false;
+    } else true;
 }
 
 /// Whether `shown`, a value of the size `property`, is a keyword that a motion
@@ -6648,13 +6651,15 @@ fn basisOfLimit(length: style.Length, property: Property) ?length_lists.List.Bas
 /// of content. `list` is as `read` has it.
 fn calculationShown(calculation: *const style.Calculation, basis: ?length_lists.List.Basis, list: *length_lists.List) Shown {
     if (calculation.* == .stretch) return stretch;
+    // One nested too deep is what each end of a jump shows.
+    const is_nested = calculation.* == .mix and calculation.mix.is_nested;
     const shown = listShown(&.{.{ .calculation = calculation }}, list);
     list.basis = switch (calculation.over()) {
         .length => .none,
         .content => basis orelse return calculated,
         .stretch => .stretch,
     };
-    return shown;
+    return if (is_nested) .ofLengths(list) else shown;
 }
 
 /// `items`, of which a function gives one, in `list`, or `calculated` where one

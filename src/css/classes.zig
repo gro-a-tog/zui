@@ -5417,10 +5417,17 @@ fn decode(raw: []const u8, out: []u8) usize {
 /// is no such sum. A basis of `any`, a length or a percentage keeps no
 /// keyword, and `sum` is then the whole size.
 const CalcSize = struct {
+    /// How deep a `calc-size()` over a keyword may be nested and still move. One
+    /// that interpolates writes its basis out for each `size`, so CSS lets a
+    /// program stop at a depth (css-values-5 §interp-calc-size).
+    const max_depth = 16;
+
     keyword: ?style.Sizing = null,
     scale: f64 = 0,
     sum: css_values.LengthPercentage = .{ .length = 0, .fraction = 0 },
     calculation: ?*const style.Calculation = null,
+    /// How many `calc-size()` stand around the basis.
+    depth: usize = 1,
 
     /// The width or the height it gives, as `Values.boxSize` reads one. For
     /// sizing it resolves to its calculation (css-sizing-4 §7), so one that
@@ -5429,7 +5436,7 @@ const CalcSize = struct {
     fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
         if (size.calculation) |found| return size.over(b, found.of_content);
         if (size.keyword != null and size.scale != 0) {
-            if (size.isKeyword()) return if (size.isOverStretch()) .calculated(&.stretch) else .{ .length = size.keyword.? };
+            if (size.isKeyword() and size.depth <= max_depth) return if (size.isOverStretch()) .calculated(&.stretch) else .{ .length = size.keyword.? };
             const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
                 .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
             })) orelse return null;
@@ -5473,10 +5480,14 @@ const CalcSize = struct {
 
     /// The size that the tree `nodes` gives over its keyword.
     fn over(size: *const CalcSize, b: *Builder, nodes: []const css_values.Node) ?style.Mixed(style.Sizing) {
-        const calculation: style.Calculation = if (size.isOverStretch())
-            .{ .mix = .{ .px = 0, .percent = 0, .parts = b.keep(css_values.Weighted, &.{.{ .nodes = nodes, .weight = 1 }}) orelse return null, .over = .stretch } }
-        else
-            .{ .of_content = nodes };
+        const is_nested = size.depth > max_depth;
+        const calculation: style.Calculation = if (size.isOverStretch() or is_nested) .{ .mix = .{
+            .px = 0,
+            .percent = 0,
+            .parts = b.keep(css_values.Weighted, &.{.{ .nodes = nodes, .weight = 1 }}) orelse return null,
+            .over = if (size.isOverStretch()) .stretch else .content,
+            .is_nested = is_nested,
+        } } else .{ .of_content = nodes };
         return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, calculation) orelse return null);
     }
 };
@@ -6214,26 +6225,31 @@ const Values = struct {
     /// for `size`. Null when it does not read, and when its calculation is
     /// no line in a `size` that another calculation gives.
     fn calcSize(v: *Values) ?CalcSize {
-        const basis: CalcSize = basis: {
+        var depth: usize = 1;
+        while (v.opens("calc-size(")) : (depth += 1) v.index += 1;
+        var left = depth;
+        var size: CalcSize = basis: {
             if (v.isKeyword("any")) {
                 // The calculation cannot name `size`, which then reads as
                 // no value.
                 if (!v.isComma()) return null;
                 const sum = v.sizeSum(null) orelse return null;
-                return if (v.isClose()) .{ .sum = sum } else null;
+                if (!v.isClose()) return null;
+                left -= 1;
+                break :basis .{ .sum = sum };
             }
             if (v.sizeKeyword()) |found| break :basis .{ .keyword = found orelse return null, .scale = 1 };
             // `calculatedOf` keeps the percentage that a `stretch` stands beside.
             if (v.isStretch()) break :basis .{ .keyword = .{ .percent = 0 }, .scale = 1 };
-            if (v.opens("calc-size(")) {
-                v.index += 1;
-                break :basis v.calcSize() orelse return null;
-            }
             break :basis .{ .sum = v.sizeSum(null) orelse return null };
         };
-        if (!v.isComma()) return null;
-        const size = v.substituted(basis) orelse return null;
-        return if (v.isClose()) size else null;
+        while (left != 0) : (left -= 1) {
+            if (!v.isComma()) return null;
+            size = v.substituted(size) orelse return null;
+            if (!v.isClose()) return null;
+        }
+        size.depth = depth;
+        return size;
     }
 
     /// The calculation of a `calc-size()` that the next token starts, with
