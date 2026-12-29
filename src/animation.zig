@@ -1610,11 +1610,13 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     if (needs_decor) try ensureDecor(tape, gpa, node);
     if (needs_line) try ownLine(tape, gpa, node);
     wanted.remove(.transform);
-    if (wanted.intersectWith(mixed_properties).count() != 0) {
-        try ensureOffsets(tape, gpa, node);
-    } else if (showsContentSize(animated, starting)) {
-        try ensureRareLayout(tape, gpa, node);
+    var fresh: [property_count]Shown = undefined;
+    // One test for both, since most motions move none of either.
+    if (wanted.intersectWith(comptime mixed_properties.unionWith(picture_properties)).count() != 0) {
+        if (wanted.intersectWith(mixed_properties).count() != 0) try ensureOffsets(tape, gpa, node);
+        if (wanted.intersectWith(picture_properties).count() != 0) wanted = try keepPictures(table, tape, gpa, key, node, wanted, &fresh);
     }
+    if (showsContentSize(animated, starting)) try ensureRareLayout(tape, gpa, node);
     const moves_transform = (if (transition) |list| list.movesPlane() else false) or
         (if (animated) |list| list.setsPlane() else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
@@ -1634,8 +1636,6 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         try declareFunctions(core, row, key, rest, rest_functions, functions);
     };
     table.properties.setUnion(wanted);
-    var fresh: [property_count]Shown = undefined;
-    if (wanted.intersectWith(picture_properties).count() != 0) wanted = try keepPictures(table, tape, gpa, key, node, wanted, &fresh);
     var wanted_each = wanted.iterator();
     while (wanted_each.next()) |property| {
         var list: length_lists.List = undefined;
@@ -2554,17 +2554,12 @@ pub fn nodeOf(tape: *const Tape, key: Tape.Key) ?u32 {
 
 /// Whether element `node` of `tape`, or one around it, declares
 /// `display: none`, and so makes no box. A tape's rare layout records need
-/// not follow its elements, so this walks them for each.
+/// not follow its elements, so this walks them.
 pub fn isHidden(tape: *const Tape, node: u32) bool {
-    const parents = tape.nodes.items(.parent);
-    var at = node;
-    while (true) {
-        for (tape.rare_layouts.items) |flexbox| {
-            if (flexbox.node == at and flexbox.display == .none) return true;
-        }
-        if (parents[at] == at) return false;
-        at = parents[at];
-    }
+    const ends = tape.nodes.items(.end);
+    return for (tape.rare_layouts.items) |*flexbox| {
+        if (flexbox.display == .none and flexbox.node <= node and node < ends[flexbox.node]) break true;
+    } else false;
 }
 
 /// Whether element `node` of `tape`, or one around it, is among `hidden`,
@@ -2595,13 +2590,15 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
     // list of custom properties alone walks none, and a property that no
     // item names costs nothing however many properties can move.
     var moved = movedBy(list);
-    // No outline is what an element that notes none starts from.
-    if (moved.intersectWith(outline_properties).count() != 0) if (notedOf(moved)) |noted| {
-        if (table.entries.getPtr(.{ .element = key, .property = noted })) |entry| {
-            if (entry.value.property.is_bare) moved = moved.differenceWith(outline_properties);
-        }
-    };
-    if (moved.intersectWith(picture_properties).count() != 0) moved = moved.differenceWith(missingOf(tape, node, moved));
+    if (moved.intersectWith(comptime outline_properties.unionWith(picture_properties)).count() != 0) {
+        // No outline is what an element that notes none starts from.
+        if (moved.intersectWith(outline_properties).count() != 0) if (notedOf(moved)) |noted| {
+            if (table.entries.getPtr(.{ .element = key, .property = noted })) |entry| {
+                if (entry.value.property.is_bare) moved = moved.differenceWith(outline_properties);
+            }
+        };
+        if (moved.intersectWith(picture_properties).count() != 0) moved = moved.differenceWith(missingOf(tape, node, moved));
+    }
     var each = moved.iterator();
     while (each.next()) |property| {
         if (table.entries.contains(.{ .element = key, .property = property })) continue;
@@ -5286,7 +5283,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .outline_color, .outline_width, .outline_offset, .outline_style => outlineShown(outlineOf(decor), property),
         .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto),
         inline .transform_origin, .perspective_origin => |origin| originShown(tape, node, origin, list),
-        inline .background_position_x, .background_position_y, .background_size => |layered| layersShown(if (decor) |found| found.effect.backgrounds else &.{}, layered, list),
+        inline .background_position_x, .background_position_y, .background_size => |layered| layersShown(tape, node, layered, list),
         .object_position => pictureShown(tape, node),
     };
 }
@@ -5794,10 +5791,12 @@ fn keepLayers(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, n
     stored.own = .{ .layers = .{ .gradient = decor.gradient, .list = declared } };
 }
 
-/// What `layers` give `property`, one of `layer_properties`, which moves nothing
-/// where a value cannot hold them. A gradient alone has the initial value. Out of
-/// line, as few motions move one.
-noinline fn layersShown(layers: []const style.Background, property: Property, list: *length_lists.List) Shown {
+/// What the background layers of element `node` of `tape` give `property`, one of
+/// `layer_properties`, which moves nothing where a value cannot hold them. A
+/// gradient alone has the initial value. Out of line, as few motions move one.
+noinline fn layersShown(tape: *const Tape, node: u32, property: Property, list: *length_lists.List) Shown {
+    // Found again here, or `read` would load them for every property.
+    const layers: []const style.Background = if (tape.decorOf(node)) |index| tape.decors.items[index].effect.backgrounds else &.{};
     if (property == .background_size) {
         var sizes: [length_lists.List.max / 2]style.paint.LayerSize = @splat(.auto);
         if (layers.len != 0) for (&sizes, 0..) |*size, i| {
@@ -5876,6 +5875,7 @@ noinline fn writeLayers(table: *const Table, tape: *Tape, node: u32, property: P
         if (property == .background_size) layer.size = sizeOf(shown.filters, &list, i % (list.items.len / 2)) else {
             var place = layer.place();
             (if (property == .background_position_x) &place.x else &place.y).* = list.items[i % list.items.len];
+            layer.image = layer.unplaced();
             layer.placeAt(placed, place);
         }
         const declared: style.Background = if (own.list.len == 0) .{ .image = .none } else own.list[i];

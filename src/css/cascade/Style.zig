@@ -3493,7 +3493,7 @@ pub fn nextRecords(
     // the body's own, which a gap declared alone reads as across too. A gap
     // written as zero is no gap of `normal`.
     const declared_gap = declared_style.flexGapsAlong(s.direction).line_gap;
-    if (!s.display.isGrid() and gaps.line_gap.percent == declared_gap.percent and @as(u32, @bitCast(gaps.line_gap.px)) == @as(u32, @bitCast(declared_gap.px))) {
+    if (!s.display.isGrid() and @as(u32, @bitCast(gaps.line_gap.percent)) == @as(u32, @bitCast(declared_gap.percent)) and @as(u32, @bitCast(gaps.line_gap.px)) == @as(u32, @bitCast(declared_gap.px))) {
         gaps.line_gap = if (declared_records.flexbox) |*own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
     var flexbox: Tape.RareLayout = .{
