@@ -573,6 +573,16 @@ test "a picture is as wide as the limits of its height make it, whatever room it
     };
 }
 
+test "a limit of content of a picture whose height is a share is what goes with that height (css-sizing-3 §5.1, CSS 2.2 §10.4)" {
+    inline for (.{ true, false }) |is_paragraph| {
+        errdefer std.log.err("in a paragraph {}", .{is_paragraph});
+        var window = try openPicture(".page, .around, .shown { display: block } .around { width: 200px; height: 100px } .shown { height: 50%; max-width: max-content }", is_paragraph);
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("shown"));
+        try testing.expectEqual(.{ 50, 50 }, .{ rect.w, rect.h });
+    }
+}
+
 test "the limits of a height hold the sizes of content of a box with a ratio, and are no less than its padding (css-sizing-4 §5.1)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
         .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"inner"}) } }} },
@@ -598,7 +608,7 @@ test "a share of the width of a box that shrinks to fit is of its widest line wi
         .is_paragraph = true,
         .children = &.{.{ .box = .{ .id = .named("share"), .classes = classes(&.{"share"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"inner"}) } }} }},
     }} };
-    inline for (.{ "float: left", "position: absolute" }) |shrinks| {
+    inline for (.{ "float: left", "position: absolute", "width: min-content" }) |shrinks| {
         errdefer std.log.err("{s}", .{shrinks});
         var window = try examples.open(&root, ".page, .around, .inner { display: block } .share { display: inline-block; width: 50% } .inner { width: 80px; height: 9px } .around { " ++ shrinks ++ " }");
         defer window.deinit();
@@ -614,7 +624,7 @@ test "a basis takes the place of the height of an item in a column, which its co
     // No share of it is of the height that the basis hides, so that none holds
     // the item to more than its basis.
     inline for (.{ "horizontal-tb", "vertical-rl" }) |mode| {
-        inline for (.{ .{ "", 100 }, .{ ".item { min-height: 120px }", 120 } }) |case| {
+        inline for (.{ .{ "", 100 }, .{ ".item { min-height: 120px }", 120 }, .{ ".share { display: grid }", 100 }, .{ ".share { display: table }", 100 } }) |case| {
             errdefer std.log.err("{s} {s}", .{ mode, case[0] });
             var window = try examples.open(&root, ".column { display: flex; flex-direction: column; width: 100px } .item, .share { display: block } .item { flex-basis: 100px; width: 100px; height: 200px; writing-mode: " ++ mode ++ " } .share { height: 100% } " ++ case[0]);
             defer window.deinit();
