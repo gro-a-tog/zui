@@ -36,9 +36,6 @@ const Rect = geometry.Rect;
 
 /// An index into a list that names nothing.
 pub const none = std.math.maxInt(u32);
-/// What `Scratch.index` holds for an element that had a record when the view
-/// was laid out last, and which a restyle took it from since.
-const removed = none - 1;
 
 /// Where an element stood before its edges moved to device pixels: how far its
 /// left and its top edge were from the pixels they moved to, and its size, or 0
@@ -64,11 +61,14 @@ pub const Scratch = struct {
     anchors: ?*css_anchor.Declared = null,
 
     /// Written by layout: each element's index in `records`, or `none`. A
-    /// restyle keeps it in step with `records` and may leave `removed`.
+    /// restyle keeps it in step with `records`.
     index: std.ArrayList(u32) = .empty,
     /// Written by layout: where each element that has a record stood before
     /// its edges moved to device pixels, by its index in `records`.
     exact: std.ArrayList(Exact) = .empty,
+    /// The elements that the last layout found a record for and a restyle took
+    /// it from since, in declaration order. It may have put it in again.
+    removed: std.ArrayList(u32) = .empty,
     /// Written by layout and by `plan`: whether an element of the tape may be
     /// a containing block by its transform or its filter, for which
     /// `containerAround` looks only then.
@@ -212,6 +212,7 @@ pub const Scratch = struct {
         }
         scratch.index.deinit(gpa);
         scratch.exact.deinit(gpa);
+        scratch.removed.deinit(gpa);
         scratch.hidden.deinit(gpa);
         scratch.outs.deinit(gpa);
         scratch.stickies.deinit(gpa);
@@ -298,23 +299,32 @@ pub const Scratch = struct {
     /// since a copy costs each absolute box about fifty instructions a call.
     fn recordOf(scratch: *const Scratch, n: u32) ?*const Tape.Position {
         const at = scratch.index.items[n];
-        return if (at >= removed) null else &scratch.records.items[at];
+        return if (at == none) null else &scratch.records.items[at];
     }
 
     /// Has `index` name the record of each element that the last layout found
     /// one for, now that a restyle put one in for `node` or took it away. One
-    /// that no layout has seen yet stays unnamed until the next. Only one put
-    /// in as the first allocates.
+    /// that no layout has seen yet stays unnamed until the next. To take away
+    /// one that was put in allocates nothing.
     pub noinline fn followRecord(scratch: *Scratch, tape: *const Tape, node: u32) Allocator.Error!void {
+        const gpa = scratch.gpa;
         const records = scratch.records.items;
         const first = std.sort.lowerBound(Tape.Position, records, node, orderRecord);
         const is_put_in = first < records.len and records[first].node == node;
         // The last layout, if there was one, found nothing positioned.
-        if (scratch.index.items.len == 0 and is_put_in and records.len == 1) return forgetRecords(scratch, tape.nodes.len);
+        if (scratch.index.items.len == 0 and is_put_in and records.len == 1) try forgetRecords(scratch, tape.nodes.len);
         const index = scratch.index.items;
         // The view declared other elements since, which a layout follows.
         if (index.len != tape.nodes.len) return;
-        if (!is_put_in and index[node] != none) index[node] = removed;
+        const at = std.sort.lowerBound(u32, scratch.removed.items, node, orderNode);
+        const was_removed = at < scratch.removed.items.len and scratch.removed.items[at] == node;
+        if (is_put_in) {
+            try scratch.removed.ensureTotalCapacity(gpa, records.len);
+            if (was_removed) index[node] = @intCast(first);
+        } else if (index[node] != none) {
+            index[node] = none;
+            if (!was_removed) try scratch.removed.insert(gpa, at, node);
+        }
         // A view that declares again what it declared before is not laid out,
         // so each element that had a record then has it by its new index.
         for (records[first..], first..) |*record, i| {
@@ -445,6 +455,10 @@ fn orderU32(key: u32, item: u32) std.math.Order {
 
 fn orderSticky(node: u32, sticky: Sticky) std.math.Order {
     return std.math.order(node, sticky.node);
+}
+
+fn orderNode(node: u32, other: u32) std.math.Order {
+    return std.math.order(node, other);
 }
 
 fn orderRecord(node: u32, record: Tape.Position) std.math.Order {
@@ -923,7 +937,7 @@ pub fn paddingBoxOf(tape: *const Tape, n: u32) Rect {
 fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) Rect {
     var rect = nodes.items(.rect)[n];
     const at = scratch.index.items[n];
-    if (at >= removed) return rect;
+    if (at == none) return rect;
     const exact = &scratch.exact.items[at];
     rect.x += exact.off.x;
     rect.y += exact.off.y;
@@ -1248,6 +1262,7 @@ pub fn run(
     @memset(scratch.index.items, none);
     try scratch.exact.resize(gpa, scratch.records.items.len);
     @memset(scratch.exact.items, .{});
+    scratch.removed.clearRetainingCapacity();
     scratch.around = none;
     scratch.outs.clearRetainingCapacity();
     scratch.met = .none;
@@ -1649,7 +1664,7 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         /// boxes out of flow whose containing block it makes.
         pub fn keepRect(part: @This(), node: Tape.Node, rect: Rect, scale: f32) void {
             const at = part.scratch.index.items[part.nodes[@backingInt(node)]];
-            if (at < removed) part.scratch.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
+            if (at != none) part.scratch.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
@@ -3429,6 +3444,7 @@ fn contextOutsidePlanes(scratch: *const Scratch, tape: *const Tape, slot: u32, c
 /// positions nothing, where an earlier layout may have left some.
 pub noinline fn forgetRecords(scratch: *Scratch, len: usize) Allocator.Error!void {
     scratch.exact.clearRetainingCapacity();
+    scratch.removed.clearRetainingCapacity();
     try scratch.index.resize(scratch.gpa, len);
     @memset(scratch.index.items, none);
 }
