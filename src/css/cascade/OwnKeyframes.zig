@@ -224,7 +224,7 @@ fn writeValue(gpa: Allocator, out: *std.Io.Writer.Allocating, parent: *Styles.Pa
     const start = out.written().len;
     try styles.resolver.writeDeclaration(gpa, out, sheet, &styles.customs, contextual, parent.contextOf(styles, contextual), parent.around.font.weight);
     const written = std.mem.trim(u8, out.written()[@min(start + name.len + 1, out.written().len)..], " ;");
-    // No property that moves takes a block, which would read as a rule.
+    // No property that moves takes a block, and what follows one would declare.
     if (std.mem.findScalar(u8, written, '{') != null) out.shrinkRetainingCapacity(start);
     const word = Style.Value.keyword(written) orelse if (may_be_unset and isInherited(known)) .unset else return;
     figure.hashValue(hasher, try element.read(.{ .name = known, .value = word, .layer = layer }, flow));

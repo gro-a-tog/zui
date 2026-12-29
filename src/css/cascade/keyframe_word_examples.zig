@@ -246,6 +246,7 @@ const keyframe_cases = [_]Case{
     .{ "@keyframes move { from { padding: var(--p); padding-left: 40px } to { padding: 100px } } .shown { --p: red }", .{ 25, 55 } },
     .{ "@keyframes move { from { padding: var(--p); padding: 2em foo } to { padding: 100px } } .shown { --p: 40px }", .{ 55, 55 } },
     .{ "@keyframes move { from { padding: 12px; padding-top: var(--p) } to { padding: 100px } } .shown { --p: {a{b:c}} }", .{ 25, 34 } },
+    .{ "@keyframes move { from { padding-top: var(--p) } to { padding: 100px } } .shown { --p: a {b:c} padding-left: 40px }", .{ 25, 31 } },
     .{ "@keyframes move { from { padding: 40px; animation-timing-function: var(--none) } to { padding: 100px } }", .{ 55, 55 } },
     .{ "@keyframes move { from { all: inherit; padding-top: 0 } to { padding: 100px } }", .{ 25, 55 } },
     .{ "@keyframes move { from { padding: 12px; all: initial } to { padding: 100px } }", .{ 25, 25 } },
