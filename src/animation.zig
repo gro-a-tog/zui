@@ -2248,8 +2248,7 @@ fn giveMotion(tape: *Tape, gpa: Allocator, node: u32, transition: ?*const style.
         .transition = transition,
         .animation = animated,
     };
-    const list = tape.transforms orelse return tape.appendTransform(gpa, record);
-    try list.insert(gpa, std.sort.lowerBound(Tape.Transform, list.items, node, orderTransform), record);
+    try tape.insertTransform(gpa, record);
 }
 
 /// Takes back what `giveMotion` gave the 3D record of the element of
@@ -2471,10 +2470,6 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
         };
         try table.before.append(core.gpa, .{ .element = key, .property = property, .value = value });
     }
-}
-
-fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
-    return std.math.order(node, transform.node);
 }
 
 /// The transform the element at `node` of `tape` declares, or identity.
