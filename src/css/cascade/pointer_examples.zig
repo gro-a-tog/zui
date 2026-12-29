@@ -204,3 +204,37 @@ test "a rule for the pointer that positions an element of a view with no other f
     try window.frame();
     try testing.expectEqual(.relative, tape.positionScratch().?.positionOf(2));
 }
+
+/// A box of the class `box` around one of the class `inner`, and around many
+/// once it was clicked.
+const Grown = struct {
+    count: u32 = 1,
+
+    pub const Props = struct {};
+
+    pub fn render(page: *Grown, ui: *Ui, _: Props) !void {
+        const box = ui.open(.{ .clickable = true, .width = .fill, .height = .fill, .classes = classesOf(&.{"box"}) });
+        defer ui.close(box);
+        if (ui.wasClicked(box)) page.count = 100;
+        for (0..page.count) |_| ui.close(ui.open(.{ .classes = classesOf(&.{"inner"}) }));
+    }
+};
+
+test "a view has the room to let go of each element that a sheet positions, however many more it declares" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Grown, .{}, .{ .sheet = ".inner { position: relative } .box:hover { color: teal }" });
+    defer window.deinit();
+    try window.frame();
+    const at: geometry.Point = .{ .x = 50, .y = 50 };
+    for ([_]bool{ true, false }) |is_pressed| {
+        try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = is_pressed } });
+        try window.frame();
+    }
+    const scratch = window.core.tapeOf(0).positionScratch().?;
+    try testing.expectEqual(100, scratch.records.items.len);
+    try testing.expect(scratch.removed.capacity >= scratch.records.items.len);
+    for ([_]input.Event{ .pointer_leave, .{ .pointer_move = at } }) |event| {
+        try window.dispatch(event);
+        try window.frame();
+        for (1..101) |n| try testing.expectEqual(.relative, scratch.positionOf(@intCast(n)));
+    }
+}

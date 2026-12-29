@@ -311,6 +311,7 @@ pub const Scratch = struct {
         const records = scratch.records.items;
         const first = std.sort.lowerBound(Tape.Position, records, node, orderRecord);
         const is_put_in = first < records.len and records[first].node == node;
+        if (is_put_in) try scratch.removed.ensureTotalCapacity(gpa, records.len);
         // The last layout, if there was one, found nothing positioned.
         if (scratch.index.items.len == 0 and is_put_in and records.len == 1) try forgetRecords(scratch, tape.nodes.len);
         const index = scratch.index.items;
@@ -319,7 +320,6 @@ pub const Scratch = struct {
         const at = std.sort.lowerBound(u32, scratch.removed.items, node, orderNode);
         const was_removed = at < scratch.removed.items.len and scratch.removed.items[at] == node;
         if (is_put_in) {
-            try scratch.removed.ensureTotalCapacity(gpa, records.len);
             if (was_removed) index[node] = @intCast(first);
         } else if (index[node] != none) {
             index[node] = none;
