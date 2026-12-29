@@ -68,10 +68,20 @@ pub const TransformFunction = union(enum) {
         return .{ .translate = .{ .x = .pixels(vector.x), .y = .pixels(vector.y), .z = vector.z } };
     }
 
-    /// The function `t` of the way from `a` to `b`, which are of one kind
-    /// (css-transforms-2 §interpolation-of-transform-functions).
-    fn mix(a: TransformFunction, b: TransformFunction, t: f32) TransformFunction {
+    /// The function `t` of the way from `a` to `b`, which are of one kind, for
+    /// a reference box of `size` (css-transforms-2
+    /// §interpolation-of-transform-functions).
+    fn mix(a: TransformFunction, b: TransformFunction, t: f32, size: geometry.Size) TransformFunction {
         switch (a) {
+            .translate => |from| {
+                const to = b.translate;
+                if (from.calculated != null or to.calculated != null) return a.resolvedIn(size).mix(b.resolvedIn(size), t, size);
+                return .{ .translate = .{
+                    .x = lerp(style.Distance, from.x, to.x, t),
+                    .y = lerp(style.Distance, from.y, to.y, t),
+                    .z = lerp(f32, from.z, to.z, t),
+                } };
+            },
             .rotate => |from| {
                 const to = b.rotate;
                 if (from.angle == 0 or to.angle == 0 or from.axis.normalized().innerProd(to.axis.normalized()) > 1 - 1e-6) {
@@ -113,7 +123,7 @@ pub const Between = struct {
     pub noinline fn at(between: Between, t: f32) Mat4 {
         var result: Mat4 = .identity;
         var pairs: Pairs = .{ .between = between };
-        while (pairs.next()) |pair| result = result.times(pair[0].mix(pair[1], t).matrixIn(between.size));
+        while (pairs.next()) |pair| result = result.times(pair[0].mix(pair[1], t, between.size).matrixIn(between.size));
         return result;
     }
 
@@ -122,7 +132,7 @@ pub const Between = struct {
     pub fn functionsAt(between: Between, t: f32, buffer: []TransformFunction) []TransformFunction {
         var pairs: Pairs = .{ .between = between };
         var len: usize = 0;
-        while (pairs.next()) |pair| : (len += 1) buffer[len] = pair[0].mix(pair[1], t);
+        while (pairs.next()) |pair| : (len += 1) buffer[len] = pair[0].mix(pair[1], t, between.size);
         return buffer[0..len];
     }
 

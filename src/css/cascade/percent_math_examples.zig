@@ -310,6 +310,30 @@ test "a shape that math functions measure gives a float its shape, and a picture
     try testing.expectEqual(geometry.Rect{ .w = 80, .h = 10 }, view.viewOf(.{ .w = 100, .h = 10 }));
 }
 
+test "a translation, and the point that a transform and a perspective turn about" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{ "shown", "red" }, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 80%; * }
+    , &.{
+        .{ "translate: *", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "translate: 10px *", .{ "max(20%, 2em)", "20px", "20%" } },
+        .{ "transform: translateX(*)", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "transform: scale(0.5) translate(10px, *) rotate(10deg)", .{ "min(50%, 40px)", "50%", "40px" } },
+        .{ "transform: translate3d(*, calc(10px + *), 0) translateY(*)", .{ "min(10%, 1em)", "10%", "10px" } },
+        .{ "rotate: 20deg; transform-origin: *", .{ "min(50%, 60px)", "50%", "60px" } },
+        .{ "scale: 0.5; transform-origin: * bottom 5px", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "scale: 0.5; padding: 10px; transform-box: content-box; transform-origin: * 5px", .{ "min(30%, 3em)", "30%", "30px" } },
+    });
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block; perspective: 100px; * }
+        \\.shown { width: 80%; height: 80%; transform: translateZ(-50px) }
+    , &.{
+        .{ "perspective-origin: *", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "perspective-origin: left 10px bottom *", .{ "min(30%, 40px)", "30%", "40px" } },
+    });
+}
+
 test "a hover that alone gives a size or a padding a function lays it out, and takes it away again" {
     for ([_][3][]const u8{
         .{ "width: 300px", "width: calc(100% - 20px)", "width: 380px" },

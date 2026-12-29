@@ -20,8 +20,8 @@ const stepTo = @import("font_size_examples.zig").stepTo;
 const moving =
     \\@property --r { syntax: "<number>"; inherits: true; initial-value: 1 }
     \\@keyframes all { from {
-    \\  transform: translateX(10%) rotate(3deg); translate: 5px; filter: blur(1px); backdrop-filter: blur(3px); clip-path: circle(9px);
-    \\  border-shape: polygon(0 0, 90% 0, 0 9px) circle(3px); offset-rotate: 10deg; border-radius: 1px; box-shadow: 0 3px red, 0 4px blue; text-shadow: 0 3px red, 0 4px blue; outline: 4px solid red; width: calc(12px + 10%);
+    \\  transform: translateX(10%) rotate(3deg); translate: max(5px, 3%); filter: blur(1px); backdrop-filter: blur(3px); clip-path: circle(9px);
+    \\  border-shape: polygon(0 0, 90% 0, 0 9px) circle(3px); offset-rotate: 10deg; border-radius: 1px; box-shadow: 0 3px red, 0 4px blue; text-shadow: 0 3px red, 0 4px blue; outline: 4px solid red; width: max(12px, 10%);
     \\  margin: calc(1px + 1%); opacity: 0.5; background-color: red; color: red; --r: 3;
     \\  shape-outside: polygon(9px 0, 90% 0, 0 9px); shape-margin: 4px; shape-image-threshold: 0.5 } }
     \\@keyframes slide { from { translate: 0 40px } }
@@ -30,14 +30,14 @@ const moving =
     \\  exit 100% { transform: translateX(90%) rotate(9deg); filter: blur(9px) contrast(1); width: calc(9px + 10%); box-shadow: 0 3px red, 0 4px red } }
     \\.page { width: 400px; height: 300px; background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue); pointer-timeline: --page x; timeline-scope: --runs }
     \\.button { width: 20px; height: 20px; filter: blur(1px) contrast(0.5); animation: light linear both, all linear(0, 0.3, 1) both; animation-timeline: --page, pointer(y); background-image: linear-gradient(red calc(var(--r) * 1%), blue 20%, red) }
-    \\.card, .runs { width: calc(20px + 10%); height: 40px; display: grid; grid-template-columns: 1fr 2fr; margin: 1px;
+    \\.card, .runs { width: max(20px, 10%); translate: min(10%, 9px); height: 40px; display: grid; grid-template-columns: 1fr 2fr; margin: 1px;
     \\  transform: translateX(10%); clip-path: circle(10px); filter: blur(2px) contrast(0.5); backdrop-filter: blur(1px);
     \\  mask-image: linear-gradient(red, blue 20%, red); background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue 30%, red);
     \\  offset-path: path("M 0 0 L 100 0 L 100 100"); offset-rotate: 0deg; border-radius: 20%; outline: 1px solid red;
     \\  box-shadow: 0 1px red, 0 2px red, 0 3px red; text-shadow: 0 1px red, 0 2px blue; font-family: "One", "Two"; --r: 2 }
     \\.card, .runs { border-shape: polygon(0 0, 100% 0, 0 100%) circle(5px); shape-outside: polygon(0 0, 100% 0, 0 100%); shape-margin: calc(var(--r) * 1px) }
     \\.card { transition: all 1s linear(0, 0.2, 1); view-transition-name: card; clip-path: polygon(0 0, 100% 0, 0 100%) }
-    \\.card.on { shape-margin: calc(var(--r) * 3px); width: calc(40px + 5%); grid-template-columns: 2fr 1fr; margin: 5%;
+    \\.card.on { shape-margin: calc(var(--r) * 3px); width: min(40px, 5%); translate: max(20%, 3px) 1px; grid-template-columns: 2fr 1fr; margin: 5%;
     \\  border-shape: polygon(9px 0, 100% 0, 0 100%) circle(9px); shape-outside: linear-gradient(red, blue 20%, red);
     \\  transform: translateX(80%); clip-path: polygon(0 9px, 100% 0, 0 100%); filter: blur(6px) contrast(1); backdrop-filter: blur(4px);
     \\  mask-image: linear-gradient(blue, red 20%, blue); background-image: linear-gradient(blue, red 20%, blue), linear-gradient(red, blue 40%, red);
@@ -58,7 +58,7 @@ const other =
     \\@keyframes place { cover 10% { filter: blur(3px) contrast(0.9); transform: translateX(20%) } }
     \\.page { width: 400px; height: 300px; background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue); pointer-timeline: --page y }
     \\.button { width: 20px; height: 20px; filter: blur(1px) contrast(0.5); animation: all linear both; animation-timeline: --page }
-    \\.card, .runs { width: calc(30px + 10%); height: 40px; transform: translateX(30%); clip-path: circle(15px); filter: blur(1px) contrast(0.7); backdrop-filter: blur(1px);
+    \\.card, .runs { width: max(30px, 10%); translate: clamp(1px, 5%, 9px); height: 40px; transform: translateX(30%); clip-path: circle(15px); filter: blur(1px) contrast(0.7); backdrop-filter: blur(1px);
     \\  offset-path: path("M 0 0 L 100 0 L 9 9"); offset-rotate: 5deg; border-radius: 25%; box-shadow: 0 1px blue, 0 2px red; text-shadow: 0 1px blue; transition: all 1s linear(0, 0.4, 1) }
     \\.card { border-shape: polygon(0 9px, 100% 0, 0 100%) circle(1px); clip-path: polygon(5px 5px, 100% 0, 0 100%) }
     \\.card, .runs { shape-outside: polygon(9px 0, 100% 0, 0 100%) }
@@ -119,6 +119,8 @@ const Runs = struct {
 /// a key.
 fn readAll(value: anytype) void {
     @setEvalBranchQuota(10_000);
+    // The rest of its buffer is not written.
+    if (@TypeOf(value) == animation.Running.Functions) return readAll(value.slice());
     switch (@typeInfo(@TypeOf(value))) {
         .@"struct" => |info| inline for (info.field_names) |name| readAll(@field(value, name)),
         .@"union" => |info| if (info.tag_type != null) switch (value) {
@@ -146,6 +148,7 @@ fn readHeld(shown: animation.Shown) void {
         .shape => readAll(shown.held.clip),
         .border => readAll(shown.held.border),
         .shadow, .inset_shadow, .current_shadow => readAll(shown.held.list),
+        .lengths => readAll(shown.held.lengths),
         else => {},
     }
 }
@@ -170,13 +173,13 @@ fn readWindow(window: *const TestWindow) void {
         .keyframes => |keyframed| {
             readAll(keyframed.keyframes);
             readAll(keyframed.easing);
-            for ([_]animation.Property{ .clip_path, .border_shape, .shadow, .text_shadow }) |property| {
+            for ([_]animation.Property{ .clip_path, .border_shape, .shadow, .text_shadow, .width, .translate }) |property| {
                 if (keyframed.keyframes.sets(property)) readHeld(keyframed.base[@backingInt(property)]);
             }
         },
         .transform => |moved| readAll(moved),
         .property => |found| {
-            // Not all of what a motion of a shape stores is written yet.
+            // Not all of what a motion of a held value stores is written yet.
             var moved = found;
             if (moved.stored) |stored| readAll(stored.ends);
             moved.stored = null;

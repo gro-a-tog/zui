@@ -3214,7 +3214,7 @@ const agent_values: [Property.count]Value = values: {
 pub fn eqlDeep(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
     // Two sheets, and an element and its parent, keep calculations apart.
-    if (T == *const style.Calculation or T == *const style.CalculatedSides or T == *const style.paint.Contour.CalculatedRadius) return a == b or eqlDeep(a.*, b.*);
+    if (T == *const style.Calculation or T == *const style.CalculatedSides or T == *const style.paint.Contour.CalculatedRadius or T == *const style.paint.AnyPosition) return a == b or eqlDeep(a.*, b.*);
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             inline for (info.field_names) |name| {

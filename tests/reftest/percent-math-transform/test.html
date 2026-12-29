@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="200x260 520x260">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Translations and the points that transforms turn about, which a function of
+   a length and a percentage gives (css-transforms-1 §transform-functions,
+   css-transforms-2 §propdef-translate, css-values-4 §10.9). The narrow page
+   takes one argument, and the wide page the other. */
+.page { display: block; width: 100%; padding: 10px; }
+.row { display: block; width: 100%; height: 40px; margin-bottom: 20px; background-color: #e5e7eb; }
+.shown { width: 40%; height: 40px; background-color: #2563eb; }
+.moved { translate: min(50%, 60px) max(10%, 6px); }
+.stepped { transform: translateX(max(40%, 60px)) scale(0.5) translate(min(50%, 40px), calc(10px + min(10%, 8px))); }
+.about { transform-origin: min(50%, 60px) max(75%, 8px); scale: 0.5; }
+.kept { transform-origin: min(20%, 30px) bottom; transform: scale(0.75, 0.5); }
+</style>
+<div class="page">
+  <div class="row"><div class="shown moved"></div></div>
+  <div class="row"><div class="shown stepped"></div></div>
+  <div class="row"><div class="shown about"></div></div>
+  <div class="row"><div class="shown kept"></div></div>
+</div>

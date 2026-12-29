@@ -417,10 +417,12 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             scaled.x.px *= factor;
             scaled.y.px *= factor;
             scaled.z *= factor;
+            scaled.calculated = try scale(?*const style.paint.AnyPosition, arena, value.calculated, factor);
         },
         style.Pivot => {
             scaled.at = try scale(style.paint.Position, arena, value.at, factor);
             scaled.z *= factor;
+            scaled.calculated = try scale(?*const style.paint.AnyPosition, arena, value.calculated, factor);
         },
         style.text_decoration.Thickness, style.text_decoration.Offset => switch (scaled) {
             .length => |*length| length.* *= factor,

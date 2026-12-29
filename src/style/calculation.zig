@@ -3,6 +3,8 @@
 //! std/zig/Ast.zig, whose nodes stand in one list and name each other.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+const deep = @import("deep.zig");
 const geometry = @import("../geometry.zig");
 const values = @import("../css/values.zig");
 const Distance = @import("paint.zig").Distance;
@@ -30,22 +32,19 @@ pub const Calculation = union(enum) {
     /// resolves it before layout finds them takes that none is found.
     anchored: Anchored,
 
-    /// Pixels and a share beside a part of each of two trees of nodes, since
-    /// CSS interpolates a math function as the sum of the two ends, each times
-    /// how far it counts (css-values-4 §combine-math).
+    /// Pixels and a share beside trees of nodes, each as often as its weight
+    /// says, since CSS interpolates a math function as the sum of the two ends,
+    /// each times how far it counts (css-values-4 §combine-math).
     pub const Mix = struct {
         px: f32,
         percent: f32,
-        weights: [2]f32,
-        parts: [2][]const values.Node,
+        parts: []const values.Weighted,
 
         /// Out of line, so that the copies of layout stay small.
         noinline fn resolve(mix: *const Mix, basis: f32) f32 {
-            var length = mix.px + (mix.percent * basis);
-            for (mix.parts, mix.weights) |nodes, weight| {
-                if (weight != 0) length += weight * @as(f32, @floatCast(values.inLayout(nodes, basis, 0)));
-            }
-            return length;
+            var length: f64 = mix.px + (mix.percent * basis);
+            for (mix.parts) |part| length += part.weight * values.inLayout(part.nodes, basis, 0);
+            return @floatCast(length);
         }
     };
 
@@ -62,7 +61,7 @@ pub const Calculation = union(enum) {
 
     /// The tree in `buffer` of the sum of `terms`, each times its weight, or
     /// null where that takes more nodes than a tree has. A calculation among
-    /// them is one of `nodes` or a `mix` of two.
+    /// them is one of `nodes`.
     pub fn sumOf(terms: []const Term, buffer: *[values.max_nodes]values.Node) ?[]const values.Node {
         var base: values.LengthPercentage = .{ .length = 0, .fraction = 0 };
         var parts: [8]values.Weighted = undefined;
@@ -73,27 +72,84 @@ pub const Calculation = union(enum) {
                 base.fraction += term.weight * term.of.distance.percent;
                 continue;
             };
-            switch (calculation.*) {
-                .nodes => |nodes| {
-                    parts[len] = .{ .nodes = nodes, .weight = term.weight };
-                    len += 1;
-                },
-                .mix => |*mix| {
-                    base.length += term.weight * mix.px;
-                    base.fraction += term.weight * mix.percent;
-                    for (mix.parts, mix.weights) |nodes, weight| {
-                        parts[len] = .{ .nodes = nodes, .weight = term.weight * weight };
-                        len += 1;
-                    }
-                },
-                .stretch, .of_content, .limit, .anchored => unreachable,
-            }
+            parts[len] = .{ .nodes = calculation.nodes, .weight = term.weight };
+            len += 1;
         }
         return values.weightedSum(base, parts[0..len], buffer);
     }
 
     /// A length, and how many times it counts in a sum.
     pub const Term = struct { of: AnyDistance, weight: f32 = 1 };
+
+    /// Whether it is a sum of trees, which moves to any other length.
+    pub fn isMovable(calculation: *const Calculation) bool {
+        return calculation.* == .nodes or calculation.* == .mix;
+    }
+
+    /// The sums that lengths on their way come to, in memory that `ensureRoom`
+    /// makes beforehand.
+    pub const Sums = struct {
+        calculations: std.ArrayList(Calculation) = .empty,
+        parts: std.ArrayList(values.Weighted) = .empty,
+
+        pub fn deinit(sums: *Sums, gpa: Allocator) void {
+            sums.calculations.deinit(gpa);
+            sums.parts.deinit(gpa);
+            sums.* = undefined;
+        }
+
+        /// Makes room for `len` sums that hold `parts` trees together.
+        pub fn ensureRoom(sums: *Sums, gpa: Allocator, len: usize, parts: usize) Allocator.Error!void {
+            try sums.calculations.ensureTotalCapacity(gpa, len);
+            try sums.parts.ensureTotalCapacity(gpa, parts);
+        }
+
+        /// Lets go of every sum, and keeps the memory.
+        pub fn clear(sums: *Sums) void {
+            sums.calculations.clearRetainingCapacity();
+            sums.parts.clearRetainingCapacity();
+        }
+
+        /// The sum of `terms`, each times its weight, which none of these sums is
+        /// and whose calculations `isMovable`. It lasts as long as their trees,
+        /// until `clear`. Asserts that there is room.
+        pub fn add(sums: *Sums, terms: []const Term) AnyDistance {
+            var base: Distance = .{};
+            const first = sums.parts.items.len;
+            for (terms) |term| {
+                const calculation = term.of.calculation orelse {
+                    base.px += term.weight * term.of.distance.px;
+                    base.percent += term.weight * term.of.distance.percent;
+                    continue;
+                };
+                switch (calculation.*) {
+                    .nodes => |nodes| sums.addPart(first, .{ .nodes = nodes, .weight = term.weight }),
+                    .mix => |*mix| {
+                        base.px += term.weight * mix.px;
+                        base.percent += term.weight * mix.percent;
+                        for (mix.parts) |part| sums.addPart(first, .{ .nodes = part.nodes, .weight = term.weight * part.weight });
+                    },
+                    .stretch, .of_content, .limit, .anchored => unreachable,
+                }
+            }
+            const parts = sums.parts.items[first..];
+            if (parts.len == 0) return .{ .distance = base };
+            const sum = sums.calculations.addOneAssumeCapacity();
+            sum.* = .{ .mix = .{ .px = base.px, .percent = base.percent, .parts = parts } };
+            return .{ .calculation = sum };
+        }
+
+        /// Adds `part` to the parts from `first` on, where an equal tree counts
+        /// as often as both say.
+        fn addPart(sums: *Sums, first: usize, part: values.Weighted) void {
+            if (part.weight == 0) return;
+            for (sums.parts.items[first..]) |*held| if (deep.eql(held.nodes, part.nodes)) {
+                held.weight += part.weight;
+                return;
+            };
+            sums.parts.appendAssumeCapacity(part);
+        }
+    };
 
     /// What a side of a margin or an inset adds while its containing block is
     /// not known, where a percentage counts for nothing (css-sizing-3

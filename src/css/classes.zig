@@ -3781,14 +3781,14 @@ const Builder = struct {
                 }
             },
             .@"transform-origin" => {
-                const pivot = values.pivot() orelse return false;
-                box.transform_origin = pivot.shares();
-                entry.lengths.transform_origin = pivot.offset();
+                var origin: style.Origin = .{};
+                entry.lengths.transform_origin = values.origin(&origin) orelse return false;
+                box.transform_origin = origin;
             },
             .@"perspective-origin" => {
-                const pivot: style.Pivot = .{ .at = values.position() orelse return false };
-                box.perspective_origin = pivot.shares();
-                entry.lengths.perspective_origin = pivot.offset();
+                var origin: style.Origin = .{};
+                entry.lengths.perspective_origin = values.originAt(values.anyPosition() orelse return false, &origin) orelse return false;
+                box.perspective_origin = origin;
             },
             .@"transform-style" => box.transform_style = values.keyword(style.TransformStyle, &.{ .{ "flat", .flat }, .{ "preserve-3d", .preserve_3d } }) orelse return false,
             .@"backface-visibility" => box.backface_visibility = values.keyword(style.BackfaceVisibility, &.{ .{ "visible", .visible }, .{ "hidden", .hidden } }) orelse return false,
@@ -9697,25 +9697,36 @@ const Values = struct {
 
     /// A value of `transform-origin`: one or two parts of a position, and a
     /// length toward the viewer after two (css-transforms-1
-    /// §transform-origin-property).
-    fn pivot(v: *Values) ?style.Pivot {
-        const first = v.positionPart(false) orelse return null;
-        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart(false) orelse return null else null;
-        return .{
-            .at = (placeOf(first, second) orelse return null).distances(),
-            .z = if (second == null or v.isEnd()) 0 else v.signedLength() orelse return null,
-        };
+    /// §transform-origin-property). Its shares and its length go into
+    /// `shares`, and the result is what `style.Lengths` holds for it.
+    fn origin(v: *Values, shares: *style.Origin) ??*const style.paint.AnyPosition {
+        const first = v.positionPart(true) orelse return null;
+        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart(true) orelse return null else null;
+        const placed = v.originAt(placeOf(first, second) orelse return null, shares) orelse return null;
+        if (second != null and !v.isEnd()) shares.z = v.signedLength() orelse return null;
+        return placed;
+    }
+
+    /// `at` as an origin holds it: its shares in `shares`, and the whole of it
+    /// as the result where a length or a function is part of it.
+    fn originAt(v: *Values, at: style.paint.AnyPosition, shares: *style.Origin) ??*const style.paint.AnyPosition {
+        shares.* = .{ .x = at.x.distance.percent, .y = at.y.distance.percent };
+        if (!at.isCalculated() and at.x.distance.px == 0 and at.y.distance.px == 0) return @as(?*const style.paint.AnyPosition, null);
+        return v.builder.keepOne(style.paint.AnyPosition, at) orelse return null;
     }
 
     /// A value of `translate` but `none`: a length or a percentage along x,
     /// then along y, then a length along z (css-transforms-2 §propdef-translate).
     fn translate(v: *Values) ?style.Translate {
-        var result: style.Translate = .{ .x = v.lengthPercentage() orelse return null };
-        if (v.isEnd()) return result;
-        result.y = v.lengthPercentage() orelse return null;
-        if (v.isEnd()) return result;
-        result.z = v.signedLength() orelse return null;
-        return result;
+        const x = v.anyDistance() orelse return null;
+        const y: style.paint.AnyDistance = if (v.isEnd()) .{} else v.anyDistance() orelse return null;
+        const z = if (v.isEnd()) 0 else v.signedLength() orelse return null;
+        return v.translationOf(.{ .x = x, .y = y }, z);
+    }
+
+    /// The translation by `by` and by `z` toward the viewer.
+    fn translationOf(v: *Values, by: style.paint.AnyPosition, z: f32) ?style.Translate {
+        return .init(if (by.isCalculated()) v.builder.keepOne(style.paint.AnyPosition, by) orelse return null else &by, z);
     }
 
     /// A value of `will-change`: `auto`, or a list of properties with
@@ -9829,11 +9840,11 @@ const Values = struct {
             if (token.tag != .function) return null;
             const raw = v.textOf(token);
             const function = keywordEnum(TransformFunction, raw[0 .. raw.len - 1]) orelse return null;
-            var share: geometry.Point = .{};
-            const made = v.transformFunction(function, &share) orelse return null;
-            if (share.x != 0 or share.y != 0) {
+            var by: style.paint.AnyPosition = .top_left;
+            const made = v.transformFunction(function, &by) orelse return null;
+            if (!by.x.isNothing() or !by.y.isNothing()) {
                 if (len == steps.len) return null;
-                steps[len] = .{ .x = share.x, .y = share.y, .next = .identity };
+                steps[len] = .{ .by = by, .next = .identity };
                 len += 1;
             }
             const into = if (len == 0) &first else &steps[len - 1].next;
@@ -9848,9 +9859,9 @@ const Values = struct {
     const TransformFunction = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
 
     /// The matrix of one transform function whose name was just read, with
-    /// its arguments and its `)`. The percentages of a translation, which
-    /// comes first in it, go into `share`.
-    fn transformFunction(v: *Values, function: TransformFunction, share: *geometry.Point) ?space.Mat4 {
+    /// its arguments and its `)`. What a translation takes of the box, which
+    /// comes first in it, goes into `by`.
+    fn transformFunction(v: *Values, function: TransformFunction, by: *style.paint.AnyPosition) ?space.Mat4 {
         const radians = std.math.pi / 180.0;
         const Mat4 = space.Mat4;
         const result: Mat4 = switch (function) {
@@ -9874,16 +9885,16 @@ const Values = struct {
                 };
             },
             .translate => translate: {
-                const x = v.distanceArgument(0, &share.x) orelse return null;
-                const y = if (v.isAt(.comma)) v.distanceArgument(1, &share.y) orelse return null else 0;
+                const x = v.distanceArgument(0, &by.x) orelse return null;
+                const y = if (v.isAt(.comma)) v.distanceArgument(1, &by.y) orelse return null else 0;
                 break :translate .translation(.{ .x = x, .y = y, .z = 0 });
             },
-            .translatex => .translation(.{ .x = v.distanceArgument(0, &share.x) orelse return null, .y = 0, .z = 0 }),
-            .translatey => .translation(.{ .x = 0, .y = v.distanceArgument(0, &share.y) orelse return null, .z = 0 }),
+            .translatex => .translation(.{ .x = v.distanceArgument(0, &by.x) orelse return null, .y = 0, .z = 0 }),
+            .translatey => .translation(.{ .x = 0, .y = v.distanceArgument(0, &by.y) orelse return null, .z = 0 }),
             .translatez => .translation(.{ .x = 0, .y = 0, .z = v.argument(0, .length) orelse return null }),
             .translate3d => .translation(.{
-                .x = v.distanceArgument(0, &share.x) orelse return null,
-                .y = v.distanceArgument(1, &share.y) orelse return null,
+                .x = v.distanceArgument(0, &by.x) orelse return null,
+                .y = v.distanceArgument(1, &by.y) orelse return null,
                 .z = v.argument(2, .length) orelse return null,
             }),
             .scale => scale: {
@@ -9928,12 +9939,12 @@ const Values = struct {
     }
 
     /// The length in the argument at `index` of a translation, after its
-    /// comma, with its percentage as a fraction in `share`.
-    fn distanceArgument(v: *Values, index: usize, share: *f32) ?f32 {
+    /// comma, with its percentage, or the function that gives it, in `rest`.
+    fn distanceArgument(v: *Values, index: usize, rest: *style.paint.AnyDistance) ?f32 {
         if (index > 0 and !v.isDelim(',')) return null;
-        const distance = v.lengthPercentage() orelse return null;
-        share.* = distance.percent;
-        return distance.px;
+        const any = v.anyDistance() orelse return null;
+        rest.* = .{ .distance = .{ .percent = any.distance.percent }, .calculation = any.calculation };
+        return any.distance.px;
     }
 
     /// The argument at `index` of a transform function, after its comma,
@@ -11451,15 +11462,15 @@ test "the origins, the perspective, the transform style and the back face" {
     // read, as a length on the axis of `top`, leaves the one before it.
     const d = app.class("d").box;
     try expectSome(style.Origin, .{ .x = 0, .y = 0 }, d.transform_origin);
-    try std.testing.expectEqual(geometry.Point{ .x = 10, .y = 20 }, lengthsOf(d).transform_origin);
+    try std.testing.expectEqual(style.paint.AnyPosition{ .x = .pixels(10), .y = .pixels(20) }, lengthsOf(d).transform_origin.?.*);
     try expectSome(style.Origin, .{ .x = 1, .y = 0.2 }, d.perspective_origin);
-    try std.testing.expectEqual(geometry.Point{ .x = -10 }, lengthsOf(d).perspective_origin);
+    try std.testing.expectEqual(style.paint.Distance{ .px = -10, .percent = 1 }, lengthsOf(d).perspective_origin.?.x.distance);
     const e = app.class("e").box;
     try expectSome(style.Origin, .{ .x = 0.5, .y = 1 }, e.transform_origin);
-    try std.testing.expectEqual(geometry.Point{ .x = 4 }, lengthsOf(e).transform_origin);
+    try std.testing.expectEqual(style.paint.Distance{ .px = 4, .percent = 0.5 }, lengthsOf(e).transform_origin.?.x.distance);
     const merged = comptime lengthsOf(app.class("d").with(app.class("f")).box);
-    try std.testing.expectEqual(geometry.Point{}, merged.transform_origin);
-    try std.testing.expectEqual(geometry.Point{ .x = -10 }, merged.perspective_origin);
+    try std.testing.expectEqual(null, merged.transform_origin);
+    try std.testing.expectEqual(-10, merged.perspective_origin.?.x.distance.px);
     try expectReasons(app, &.{.value});
 }
 
