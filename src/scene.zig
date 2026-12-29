@@ -1291,6 +1291,9 @@ pub const Stacking = struct {
         /// The scrollport as paint found it.
         port: Rect,
         scale: f32,
+        /// How far the run may move the 3D contexts that it holds, as
+        /// `noteStuckContexts` found it.
+        reach: [2]Point = @splat(.{}),
 
         /// Where the scroll of its clip, which is at `placed`, puts it. The
         /// runs before it, `around`, are where they are now, and the origin of
@@ -1413,7 +1416,14 @@ pub const Drawn = struct {
     /// How many paints of the segment ended since `compose` last placed it.
     /// Each moved its generation on by one, as each rewrite of a look does.
     paints: u32 = 0,
+    /// How often the body of the segment's view had run at its last paint,
+    /// for a view that mounts others.
+    renders: u32 = 0,
     state: State = .composed,
+    /// Whether `children` holds what the segment was drawn with, which it
+    /// does where the paints since then may have put its views in another
+    /// order.
+    has_order: bool = false,
     /// The records, clips and children the segment was drawn with, which a
     /// paint leaves here for `compose` to compare with what it wrote. Swapped
     /// with the segment's own lists and never copied, so each keeps its
@@ -3125,7 +3135,7 @@ fn paintStacked(
                 if (curves) try curveRun(scene, gpa, tape, out, out_index, step.index);
                 out.stacking.sources.appendAssumeCapacity(step.index);
                 // What it holds shows inside it, wherever layout put that.
-                break :drawn rect;
+                break :drawn if (movesWhatItHolds(scratch, tape, step.index)) rect else null;
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];
@@ -5779,20 +5789,21 @@ fn grownBy(rect: Rect, reach: [2]Point) Rect {
     return .{ .x = rect.x + least.x, .y = rect.y + least.y, .w = rect.w + most.x - least.x, .h = rect.h + most.y - least.y };
 }
 
-/// Notes how far the runs of sticky elements in the view whose segment is
-/// `index` may move each of its contexts, for `sortContexts`.
-noinline fn noteStuckContexts(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32) Allocator.Error!void {
+/// Notes how far each run of a sticky element in the view whose segment is
+/// `index` may move the contexts it holds, for `withInner`.
+noinline fn noteStuckContexts(scene: *Scene, tape: *const Tape, index: u32) void {
     const view = &scene.segments.items[index];
     const spatial = &scene.spatial.items[index];
-    try spatial.stuck.appendNTimes(gpa, @splat(.{}), spatial.contexts.items.len);
-    for (spatial.contexts.items, spatial.stuck.items) |context, *reach| for (view.stacking.stickyRuns()) |*stuck| {
+    const stickies = view.stacking.stickies orelse return;
+    for (stickies.items) |*stuck| {
+        stuck.reach = stuck.extremes(tape) orelse continue;
         const run = view.clips.items[stuck.run];
-        if (context.record < run.first or context.record >= run.end) continue;
-        const ends = stuck.extremes(tape) orelse continue;
-        for (reach, ends) |*sum, end| sum.* = .{ .x = sum.x + end.x, .y = sum.y + end.y };
-        spatial.may_reach_out = true;
-        spatial.reaches_out = true;
-    };
+        for (spatial.contexts.items) |context| {
+            if (context.record < run.first or context.record >= run.end) continue;
+            spatial.may_reach_out = true;
+            spatial.reaches_out = true;
+        }
+    }
 }
 
 /// Appends the layers of the mask of an effect group, `group` of the element
@@ -7041,6 +7052,16 @@ pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     return clip.rect;
 }
 
+/// Whether clip `index` of `tape`, measured, may show what it holds elsewhere
+/// than layout put it: by a scroll, or by the inset of a sticky element.
+fn movesWhatItHolds(scratch: *const position.Scratch, tape: *const Tape, index: u32) bool {
+    const limit = tape.clips.items[index].limit();
+    if (limit.x != 0 or limit.y != 0) return true;
+    return for (scratch.stickies.items) |*sticky| {
+        if (sticky.clip == index) break true;
+    } else false;
+}
+
 /// The rectangle that clip `index` of `tape` cuts at after the last layout,
 /// which `measureClip` writes when paint comes to it.
 pub noinline fn clipRectOf(tape: *const Tape, index: u32) Rect {
@@ -7727,7 +7748,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     if (is_whole) {
         scene.damageRect(drawn.covered);
         scene.damageRect(covered);
-        if (is_moved and drawn.state == .painted) damageReordered(scene, index);
+        if (is_moved and drawn.state == .painted and drawn.has_order) damageReordered(scene, index);
     }
     drawn.placement = placement;
     drawn.covered = covered;
@@ -7817,7 +7838,7 @@ pub fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
 fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
-    if (!std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(drawn.children.items))) damageReordered(scene, index);
+    if (drawn.has_order) damageReordered(scene, index);
     const records = segment.records.items;
     const before = drawn.records.items;
     if (records.len != before.len or segment.clips.items.len != drawn.clips.items.len) return false;
@@ -7849,6 +7870,7 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
 noinline fn damageReordered(scene: *Scene, index: u32) void {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
+    if (std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(drawn.children.items))) return;
     // Where they differ, the segment is damaged whole.
     const has_same_records = segment.records.items.len == drawn.records.items.len;
     // How many views that went are passed over to find one that stays.
@@ -8309,9 +8331,6 @@ pub const Spatial = struct {
     /// For a tape with columns, what fragment each plane draws, by the index
     /// of the plane.
     fragments: std.ArrayList(PlaneFragment) = .empty,
-    /// How far the runs of sticky elements may move each context, up and to the
-    /// left and down and to the right. Empty where the view has no such run.
-    stuck: std.ArrayList([2]Point) = .empty,
     /// The bounds of the view's segment less its contexts.
     flat_bounds: Rect = .{},
     order: space.Order = .empty,
@@ -8343,7 +8362,6 @@ pub const Spatial = struct {
         spatial.clip_runs.deinit(gpa);
         spatial.looks.deinit(gpa);
         spatial.fragments.deinit(gpa);
-        spatial.stuck.deinit(gpa);
         spatial.order.deinit(gpa);
         spatial.* = undefined;
     }
@@ -8541,21 +8559,20 @@ noinline fn paintSpatial(
     spatial.runs.clearRetainingCapacity();
     spatial.contexts.clearRetainingCapacity();
     spatial.fragments.clearRetainingCapacity();
-    spatial.stuck.clearRetainingCapacity();
     @memset(spatial.clip_runs.items, Plane.none);
     if (broken) {
         const positions = try readyPositions(tape);
         try paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
         positions.is_planned = true;
         scene_fragments.endPlanes(tape, spatial);
-        if (scene.segments.items[index].stacking.stickyRuns().len != 0) try noteStuckContexts(scene, gpa, tape, index);
+        if (scene.segments.items[index].stacking.stickyRuns().len != 0) noteStuckContexts(scene, tape, index);
     } else if (is_stacked) {
         const positions = tape.positionScratch().?;
         if (is_covering) spatial.is_covering = true;
         try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
         // As `paintRounded` says.
         if (positions.cuts_pointer or is_covering) positions.is_planned = true;
-        if (scene.segments.items[index].stacking.stickyRuns().len != 0) try noteStuckContexts(scene, gpa, tape, index);
+        if (scene.segments.items[index].stacking.stickyRuns().len != 0) noteStuckContexts(scene, tape, index);
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
     } else {
@@ -9324,7 +9341,7 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
             .{ .x = low[0] / s - 1, .y = low[1] / s - 1, .w = (high[0] - low[0]) / s + 2, .h = (high[1] - low[1]) / s + 2 }
         else
             .{};
-        if (spatial.reaches_out) context.box = withInner(spatial, @intCast(which), context.box, s);
+        if (spatial.reaches_out) context.box = withInner(scene, index, @intCast(which), context.box, s);
         view.records.items[context.record] = .context(@intCast(which), context.box, context.stamp);
         if (context.box.w > 0) bounds = if (bounds.w > 0 or bounds.h > 0) hull(bounds, context.box) else context.box;
     }
@@ -9336,10 +9353,12 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
 }
 
 /// `box`, which holds the outlines of the planes that context `which` of
-/// `planes` sorts, grown to hold what the planes drawn flat inside those draw,
-/// each where its transform puts it, and what the views in its planes draw
-/// past the outlines, wherever the runs of sticky elements move it.
-noinline fn withInner(spatial: *const Spatial, which: u32, box: Rect, scale: f32) Rect {
+/// segment `index` sorts, grown to hold what the planes drawn flat inside
+/// those draw, each where its transform puts it, and what the views in its
+/// planes draw past the outlines, wherever the runs of sticky elements move
+/// it.
+noinline fn withInner(scene: *const Scene, index: u32, which: u32, box: Rect, scale: f32) Rect {
+    const spatial = &scene.spatial.items[index];
     const planes = spatial.planes.items;
     var result = box;
     for (planes) |*plane| {
@@ -9356,7 +9375,14 @@ noinline fn withInner(spatial: *const Spatial, which: u32, box: Rect, scale: f32
             result = if (result.w > 0 and result.h > 0) hull(result, drawn) else drawn;
         }
     }
-    return if (which < spatial.stuck.items.len and result.w > 0) grownBy(result, spatial.stuck.items[which]) else result;
+    if (!(result.w > 0)) return result;
+    const view = &scene.segments.items[index];
+    const record = spatial.contexts.items[which].record;
+    for (view.stacking.stickyRuns()) |*stuck| {
+        const run = view.clips.items[stuck.run];
+        if (record >= run.first and record < run.end) result = grownBy(result, stuck.reach);
+    }
+    return result;
 }
 
 /// Gives the open record of each effect group of the view whose segment is

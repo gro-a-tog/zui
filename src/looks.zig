@@ -158,7 +158,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     // A tape with a paragraph has a list of transforms, so another pays one
     // test for an inline box.
     if (tape.transforms != null) {
-        if (repaintParts(tape, segment, &target, target.record, paint, &decor)) |changed| return changed or tinted;
+        if (repaintParts(tape, segment, target.node, target.record, paint, decor.shadow, decor.gradient, target.alpha)) |changed| return changed or tinted;
     }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
 }
@@ -185,39 +185,39 @@ noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     const base = if (tape.decorOf(target.node)) |found| tape.decors.items[found] else none;
     const decor = resolveDecor(base, target, state);
     const segment = &core.scene.segments.items[held];
-    const parts = repaintParts(tape, segment, &target, record, paint, &decor);
+    const parts = repaintParts(tape, segment, target.node, record, paint, decor.shadow, decor.gradient, target.alpha);
     const is_changed = parts orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
     if (is_changed) scene.damageHeld(&core.scene, index, held, if (parts == null) record else null);
     return is_changed;
 }
 
-/// Rewrites the records of the element of `target`, which start at `record`
-/// of `segment`, where lines, cells or columns part it, and returns whether
-/// that changed one. Null for an element that is whole, as each is on a tape
-/// that lays out none of them.
-pub fn repaintParts(tape: *const Tape, segment: *scene.Segment, target: *const Tape.Target, record: u32, paint: Tape.Paint, decor: *const Tape.Decor) ?bool {
+/// Rewrites the records of the element at `node`, which start at `record` of
+/// `segment`, where lines, cells or columns part it, and returns whether that
+/// changed one. Null for an element that is whole, as each is on a tape that
+/// lays out none of them.
+pub inline fn repaintParts(tape: *const Tape, segment: *scene.Segment, node: u32, record: u32, paint: Tape.Paint, shadow: ?style.Shadow, gradient: ?style.Gradient, alpha: f32) ?bool {
     const layout = tape.layout_scratch orelse return null;
     if (layout.paragraphs == null and layout.tables == null and layout.columns == null) return null;
-    return repaintParted(tape, segment, target, record, paint, decor);
+    return repaintParted(tape, segment, node, record, paint, shadow, gradient, alpha);
 }
 
-noinline fn repaintParted(tape: *const Tape, segment: *scene.Segment, target: *const Tape.Target, record: u32, paint: Tape.Paint, decor: *const Tape.Decor) ?bool {
+noinline fn repaintParted(tape: *const Tape, segment: *scene.Segment, node: u32, record: u32, paint: Tape.Paint, shadow: ?style.Shadow, gradient: ?style.Gradient, alpha: f32) ?bool {
     if (tape.transforms != null) {
-        if (recolorInlineBox(tape, segment, target, record, paint)) |changed| return changed;
-        if (scene.tablePieces(tape, target.node)) |count| return recolorTablePart(segment, record, paint, count, target.alpha);
+        if (recolorInlineBox(tape, segment, node, record, paint, alpha)) |changed| return changed;
+        if (scene.tablePieces(tape, node)) |count| return recolorTablePart(segment, record, paint, count, alpha);
     }
-    return scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha);
+    return scene_fragments.repaint(tape, segment, node, paint, shadow, gradient, alpha);
 }
 
-/// `recolorFragments` for the element of `target`, whose records start at
+/// `recolorFragments` for the element at `node`, whose records start at
 /// `record`, when it is an inline box of a paragraph with no decor, which
 /// paints a quad for each line it reaches, and null for any other element.
-fn recolorInlineBox(tape: *const Tape, segment: *scene.Segment, target: *const Tape.Target, record: u32, paint: Tape.Paint) ?bool {
+fn recolorInlineBox(tape: *const Tape, segment: *scene.Segment, node: u32, record: u32, paint: Tape.Paint, alpha: f32) ?bool {
     const paragraphs = tape.paragraphScratch() orelse return null;
-    const fragments = paragraphs.fragmentsOf(tape, target.node) orelse return null;
-    if (tape.decorOf(target.node) != null) return null;
-    if (fragments.records.len != 0) return recolorLineFragments(segment, fragments, paint, target.alpha);
-    return recolorFragments(segment, record, fragments.count(), paint, target.alpha);
+    const fragments = paragraphs.fragmentsOf(tape, node) orelse return null;
+    if (tape.decorOf(node) != null) return null;
+    if (fragments.records.len != 0) return recolorLineFragments(segment, fragments, paint, alpha);
+    return recolorFragments(segment, record, fragments.count(), paint, alpha);
 }
 
 /// `recolorFragments` for the fragments of a paragraph that paint drew line
