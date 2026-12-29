@@ -593,6 +593,25 @@ test "a scroll container shows its start after its writing mode changes or it sc
     };
 }
 
+test "a vertical scroll container in a view shows its start after the view went and came back (css-overflow-3 §scroll-origin-position)" {
+    const Scroller = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: @This().Props) !void {
+            Scrolled(&.{"scroller"}, &.{}).declare(ui, false);
+        }
+    };
+    const Declare = struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            if (!is_changed) _ = ui.mount(Scroller, .{}, .{ .id = .named("view") });
+        }
+    };
+    try expectRenewed(
+        \\.scroller { display: block; width: 100px; height: 100px; overflow: auto; writing-mode: vertical-rl }
+        \\.inside { display: block; width: 300px; height: 40px; background: green }
+    , Declare.declare);
+}
+
 test "the columns of a cell with a height take what their content needs, whatever they held before (css-multicol-1 §7, CSS 2.2 §17.5.3)" {
     try expectRenewed(
         \\.cell { display: table-cell; column-count: 2; column-gap: 0; width: 50px; height: 10px }
