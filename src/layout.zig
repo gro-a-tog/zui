@@ -12127,6 +12127,26 @@ test "a basis that is a share of no length is the size an aspect ratio gives (cs
     }, tape);
 }
 
+test "items of a weight are as high as their content in a column of no height, and share one that it has (css-flexbox-1 §7.2.1)" {
+    for ([_]?f32{ null, 60 }) |height| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, .{ .display = .flex, .direction = .column, .width = .{ .fixed = 300 } });
+        const row = try append(&tape, .box, root, .{ .display = .flex, .direction = .row, .align_cross = .stretch, .height = if (height) |h| .{ .fixed = h } else .{ .fit = .{} } });
+        const column = try append(&tape, .box, row, .{ .display = .flex, .direction = .column });
+        const item = try append(&tape, .box, column, .{ .flex = .weight(1), .min_height = .zero });
+        _ = try append(&tape, .box, item, fixed(50, 20));
+        const after = try append(&tape, .box, column, fixed(50, 20));
+
+        _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+        const rects = tape.nodes.items(.rect);
+        const high: f32 = if (height) |h| h - 20 else 20;
+        try std.testing.expectEqual(geometry.Rect{ .w = 50, .h = high }, rects[@backingInt(item)]);
+        try std.testing.expectEqual(geometry.Rect{ .y = high, .w = 50, .h = 20 }, rects[@backingInt(after)]);
+    }
+}
+
 test "an item of a basis below its automatic minimum adds the width its ratio makes to its row (css-flexbox-1 §4.5, §9.9.1)" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
