@@ -2806,6 +2806,13 @@ pub fn hasFilter(tape: *const Tape) bool {
     return scratch.has_filter;
 }
 
+/// Whether a filter that comes or goes can move an element of the tape: it
+/// makes its element a containing block (filter-effects-1 §5), against which
+/// what is positioned inside stands and which no column reaches into.
+pub fn isPlacedByFilters(tape: *const Tape) bool {
+    return tape.positionScratch() != null or tape.columnScratch() != null;
+}
+
 /// Whether an element of the tape ever declared `pointer-events`.
 pub fn hasPointerEvents(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;

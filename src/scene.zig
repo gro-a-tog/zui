@@ -1066,7 +1066,15 @@ pub const Extras = bitpack struct(u8) {
     /// Text or a picture shows selected, which `Highlight.splice` puts
     /// among the items.
     highlight: bool = false,
-    reserved: u3 = 0,
+    /// `PlaneGroups.spread` copied a group for this frame, by a stamp of what
+    /// the group draws. A look that rewrites a record in it makes the copy old.
+    group_copies: bool = false,
+    reserved: u2 = 0,
+
+    /// Whether what looks alone rewrote shows only once `compose` ran.
+    pub fn composesLooks(extras: Extras) bool {
+        return extras.highlight or extras.group_copies;
+    }
 };
 
 /// The curve of a rounded clip, as `compose` hands it to a renderer: what
@@ -1265,7 +1273,8 @@ pub const Stacking = struct {
     /// element's run. Empty for a segment painted in declaration order.
     sources: std.ArrayList(u32) = .empty,
     /// The sticky elements' runs, behind a pointer, so that a segment is
-    /// 128 bytes: at 104, `compose` loses a register to the stride.
+    /// 128 bytes: at 104, `compose` loses a register to the stride. A plane
+    /// segment keeps those inside its planes too, for what they reach.
     stickies: ?*std.ArrayList(StickyRun) = null,
 
     /// The run of a sticky element, and what a scroll needs to move it.
@@ -1275,6 +1284,9 @@ pub const Stacking = struct {
         /// The clip whose scroll moves it, as an index into its view's
         /// `Tape.clips`, or `position.none`.
         clip: u32,
+        /// The first record that it moves, as an index into the records of
+        /// the segment that keeps it.
+        first: u32,
         sticky: position.Sticky,
         /// The scrollport as paint found it.
         port: Rect,
@@ -1593,9 +1605,6 @@ pub const Damage = struct {
 /// paint of the segment that walks its decors writes them again.
 pub const Effects = struct {
     groups: std.ArrayList(Group) = .empty,
-    /// A hash of where clip paths and masks cut the views in the groups, when
-    /// `compose` last read them, or 0 where none does.
-    cuts: u64 = 0,
 
     pub fn deinit(effects: *Effects, gpa: Allocator) void {
         effects.groups.deinit(gpa);
@@ -1902,6 +1911,9 @@ pub const Scene = struct {
     /// By the index of its segment, where each view may draw with no effect
     /// group to measure again, once `has_view_groups` is set.
     reaches: std.ArrayList(view_groups.Reach) = .empty,
+    /// What cuts the view of each segment, for `view_groups.hold`, as long as
+    /// `reaches`.
+    view_cuts: std.ArrayList(view_groups.Cut) = .empty,
     /// The scrollbars that show, which `compose` draws after the runs of
     /// their containers.
     bars: Bars = .{},
@@ -1982,6 +1994,7 @@ pub const Scene = struct {
         }
         scene.drawn.deinit(gpa);
         scene.reaches.deinit(gpa);
+        scene.view_cuts.deinit(gpa);
         for (scene.spatial.items) |*spatial| spatial.deinit(gpa);
         scene.spatial.deinit(gpa);
         scene.animations.deinit(gpa);
@@ -2097,7 +2110,10 @@ noinline fn paintHidden(
     inherited: visibility.Visibility,
 ) @TypeOf(system.*).Error!void {
     try visibility.mute(&scene.hiding, gpa, tape, inherited);
-    defer visibility.unmute(&scene.hiding, tape, &scene.segments.items[index], segments, index);
+    defer {
+        visibility.unmute(&scene.hiding, tape, &scene.segments.items[index], segments, index);
+        forgetHiddenLooks(scene, tape, index);
+    }
     if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
     // A view that hides only what its slot hands it may have no list of
     // transforms.
@@ -3055,7 +3071,7 @@ fn paintStacked(
         }
         if (is_held) {
             try paintHeldStep(broken, scene, gpa, system, frame, tape, view, held, spatial, segments, step, found);
-            if (broken) try reserve.readyMore(gpa, view);
+            if (broken) for ([2]*Segment{ view, held }) |segment| try reserve.readyMore(gpa, segment);
             if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
             if (broken and step.kind == .group_open) open_groups = try openApart(scene, gpa, tape, held, spatial.segment, &groups, open_groups, isolating, step, steps[at - 1].alpha, true);
             continue;
@@ -3088,7 +3104,8 @@ fn paintStacked(
                 // A copy cuts what it holds as the clip does.
                 if (curves) try curveRun(scene, gpa, tape, out, out_index, step.index);
                 out.stacking.sources.appendAssumeCapacity(step.index);
-                break :drawn null;
+                // What it holds shows inside it, wherever layout put that.
+                break :drawn rect;
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];
@@ -3097,11 +3114,8 @@ fn paintStacked(
                 scratch.pending.appendAssumeCapacity(run);
                 openRun(out, position.offsetOf(tape, sticky, scene.scale), everywhere);
                 out.stacking.sources.appendAssumeCapacity(position.none);
-                out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
-                if (sticky.follow) |follow| break :drawn follow.reach(tape, nodes.items(.rect)[sticky.node]);
-                // With no scroll container around it, it moves inside its
-                // parent's content box.
-                break :drawn sticky.bounds;
+                out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .first = @intCast(out.records.items.len), .sticky = sticky, .port = port, .scale = scene.scale });
+                break :drawn null;
             },
             .floor => drawn: {
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
@@ -3158,7 +3172,7 @@ fn paintStacked(
             },
             .lift_close => drawn: {
                 const is_empty = out.records.items.len == 0;
-                out.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+                out.bounds = if (is_empty) .{} else reachOfStuck(tape, out, 0, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
                 noteHand(scene, index, scratch, open_lift, .{ .segment = out_index, .z = 0, .origin = .{} });
                 out = view;
                 out_index = index;
@@ -3213,7 +3227,7 @@ fn paintStacked(
         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
     }
     const is_empty = view.records.items.len == 0 and tape.targets.items.len == 0;
-    view.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+    view.bounds = if (is_empty) .{} else reachOfStuck(tape, view, 0, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
     if (planes) {
         // An element inside a plane has no record in the view's segment for
         // a look to rewrite, and the plane segment's record goes to `looks`.
@@ -3371,15 +3385,12 @@ fn endLifts(scene: *Scene, gpa: Allocator, tape: *Tape, scratch: *const position
         for (lift.node..ends[lift.node]) |n| if (!isInTop(scratch.tops.items, ends, @intCast(n))) forgetHeld(tape, @intCast(n));
     }
     for (tape.targets.items, 0..) |*target, i| {
-        for (lifts, lifted.hands.items) |lift, hand| {
-            if (lift.proxy != position.none or target.node < lift.node or target.node >= ends[lift.node]) continue;
-            if (isInTop(scratch.tops.items, ends, target.node)) break;
-            if (target.flags.hasAny(.looks) and target.record != Tape.Target.no_record) {
-                lifted.looks.appendAssumeCapacity(.{ .target = @intCast(i), .segment = hand.segment, .record = target.record });
-            }
-            target.record = Tape.Target.no_record;
-            break;
+        const lift = scratch.liftOf(ends, target.node);
+        if (lift == position.none or isInTop(scratch.tops.items, ends, target.node)) continue;
+        if (target.flags.hasAny(.looks) and target.record != Tape.Target.no_record) {
+            lifted.looks.appendAssumeCapacity(.{ .target = @intCast(i), .segment = lifted.hands.items[lift].segment, .record = target.record });
         }
+        target.record = Tape.Target.no_record;
     }
 }
 
@@ -3809,7 +3820,9 @@ fn paintHeldStep(
             const port, _ = position.portOf(tape, sticky, scene.scale);
             const run: u32 = @intCast(view.clips.items.len);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, position.offsetOf(tape, sticky, scene.scale), everywhere, position.none, false);
-            view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
+            for ([2]*Segment{ view, held }) |segment| {
+                segment.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .first = @intCast(segment.records.items.len), .sticky = sticky, .port = port, .scale = scene.scale });
+            }
         },
         .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, css_clamp.shownOf(tape, step.index).?, position.none, false),
         .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
@@ -3823,7 +3836,13 @@ fn paintHeldStep(
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
         .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
-        .plane_close => if (broken) scene_fragments.closePlane(tape, held, spatial, step.index) else closePlane(tape, held, spatial, step.index),
+        .plane_close => {
+            if (broken) scene_fragments.closePlane(tape, held, spatial, step.index) else closePlane(tape, held, spatial, step.index);
+            // Here and not in `closePlane`, which a tape that sticks nothing
+            // calls too.
+            const plane = &spatial.planes.items[tape.declaredTransforms()[step.index].plane];
+            if (plane.outline.w > 0) plane.outline = reachOfStuck(tape, held, spatial.runs.items[plane.run].first, plane.outline);
+        },
         .group_open, .group_close => {},
         .top, .lift_open, .lift_close, .forward => unreachable,
     }
@@ -4080,7 +4099,8 @@ noinline fn paintAnyOwn(
         }
     }
     if (has_look) {
-        target.?.record = @intCast(lookRecord(segment, tape, n) orelse (first + laterShadows(segment.records.items[first..])));
+        const is_drawn = segment.records.items.len != first;
+        target.?.record = if (is_drawn) @intCast(lookRecord(segment, tape, n) orelse (first + laterShadows(segment.records.items[first..]))) else Tape.Target.no_record;
         target.?.alpha = alpha;
     }
     if (alpha != 1) {
@@ -4740,8 +4760,9 @@ fn appendEffect(
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
     const boxes: layers.Boxes = if (has_layers) quad.boxesOf(rect, look) else undefined;
     // A look rewrites the quad of an element whose border goes apart in
-    // the boxes this paint drew it in, as `repaint` reads this.
-    var looked: ?EffectLook = if (always and border_apart) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
+    // the boxes this paint drew it in, and leaves out the border that an
+    // image draws in place of, as `repaint` reads this.
+    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged)) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
     if (always or shows) {
         const record = quad.record(rect, look, decor.gradient);
         records.appendAssumeCapacity(record);
@@ -5251,8 +5272,8 @@ pub const EffectQuad = struct {
     }
 };
 
-/// An element with a look whose border paint draws apart from its quad, as
-/// `Segment.effect_looks` keeps it.
+/// An element with a look whose border paint draws apart from its quad, or
+/// not at all, as `Segment.effect_looks` keeps it.
 pub const EffectLook = struct {
     /// The quad's record.
     quad: u32,
@@ -5710,7 +5731,34 @@ fn boundsOfGroup(tape: *const Tape, segment: *const Segment, open: u32, n: usize
         bounds = hull(bounds, drawnRect(record));
     }
     for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
-    return bounds;
+    return reachOfStuck(tape, segment, open, bounds);
+}
+
+/// Returns `rect`, which holds what the records of `segment` from `first` on
+/// draw where layout put them, grown to hold it where the runs of sticky
+/// elements among them move it too.
+inline fn reachOfStuck(tape: *const Tape, segment: *const Segment, first: u32, rect: Rect) Rect {
+    if (segment.stacking.stickyRuns().len == 0) return rect;
+    return grownByStuck(tape, segment, first, rect);
+}
+
+noinline fn grownByStuck(tape: *const Tape, segment: *const Segment, first: u32, rect: Rect) Rect {
+    var least: Point = .{};
+    var most: Point = .{};
+    for (segment.stacking.stickyRuns()) |*stuck| {
+        if (stuck.first < first) continue;
+        const sticky = &stuck.sticky;
+        const ends: [2]Point = if (sticky.follow) |follow|
+            follow.extremes(tape)
+        else if (stuck.clip == position.none)
+            @splat(position.movedAround(tape, sticky.node, stuck.scale))
+        else
+            // The scroll container that it moves in cuts it.
+            continue;
+        least = .{ .x = least.x + @min(ends[0].x, 0), .y = least.y + @min(ends[0].y, 0) };
+        most = .{ .x = most.x + @max(ends[1].x, 0), .y = most.y + @max(ends[1].y, 0) };
+    }
+    return .{ .x = rect.x + least.x, .y = rect.y + least.y, .w = rect.w + most.x - least.x, .h = rect.h + most.y - least.y };
 }
 
 /// Appends the layers of the mask of an effect group, `group` of the element
@@ -6479,7 +6527,10 @@ noinline fn paintInlineBox(
     const boxes = kept.shaped.boxes.items;
     var b: u32 = 1;
     while (b < boxes.len and boxes[b].element != element) b += 1;
-    if (b == boxes.len or !kept.is_shaped) return null;
+    if (b == boxes.len or !kept.is_shaped) {
+        if (always) forgetLook(tape, element + paragraph);
+        return null;
+    }
     const lines: css_flows.Lines = .of(tape, paragraph);
     const origin = position.lineOrigin(tape, paragraph, kept.inset, @intCast(n));
     const at = kept.corner.offset();
@@ -6505,7 +6556,16 @@ noinline fn paintInlineBox(
             turnedQuad(look, rect, lines.mode, fragment.has_left, fragment.has_right));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
+    if (always and drawn == null) forgetLook(tape, element + paragraph);
     return drawn;
+}
+
+/// Leaves the look of element `n`, which has just drawn nothing, with no
+/// record, since the one it was given is that of what paint draws next.
+noinline fn forgetLook(tape: *Tape, n: u32) void {
+    @branchHint(.cold);
+    const found = tape.targetOf(n) orelse return;
+    tape.targets.items[found].record = Tape.Target.no_record;
 }
 
 /// Puts the records of each paragraph of `tape` whose fragment reaches into
@@ -8195,6 +8255,9 @@ pub const Spatial = struct {
     reaches_out: bool = false,
     /// Whether the last paint made a plane drawn flat in another.
     has_flattened: bool = false,
+    /// Whether a paint found an element that a transform moves over one after
+    /// it.
+    is_covering: bool = false,
     /// The allocator that grows these lists, which paint hands over, so
     /// that `movePlane` sorts again with it.
     gpa: ?Allocator = null,
@@ -8277,6 +8340,31 @@ pub fn heldLook(scene: *const Scene, index: u32, target: u32) ?struct { u32, u32
     return null;
 }
 
+/// Forgets where the held records of the elements that `visibility.mute`
+/// found hidden in `tape` are, so that no look shows on one. `index` is the
+/// segment of the view of `tape`.
+fn forgetHiddenLooks(scene: *Scene, tape: *const Tape, index: u32) void {
+    const hidden = scene.hiding.hidden.items;
+    if (index < scene.spatial.items.len) dropLooks(HeldLook, &scene.spatial.items[index].looks, tape, hidden);
+    if (index < scene.lifted.items.len) dropLooks(LiftedLook, &scene.lifted.items[index].looks, tape, hidden);
+}
+
+/// Takes the looks of the elements `hidden`, which are in declaration order,
+/// out of `looks`.
+fn dropLooks(comptime Look: type, looks: *std.ArrayList(Look), tape: *const Tape, hidden: []const u32) void {
+    var kept: usize = 0;
+    for (looks.items) |look| {
+        if (std.sort.binarySearch(u32, hidden, tape.targets.items[look.target].node, orderNode) != null) continue;
+        looks.items[kept] = look;
+        kept += 1;
+    }
+    looks.shrinkRetainingCapacity(kept);
+}
+
+fn orderNode(sought: u32, node: u32) std.math.Order {
+    return std.math.order(sought, node);
+}
+
 /// Whether a plane of the view whose segment is `index`, or what the view
 /// hands to the view around it, holds records of it.
 pub fn holdsElsewhere(scene: *const Scene, index: u32) bool {
@@ -8344,9 +8432,10 @@ noinline fn paintSpatial(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
+    const is_covering = placePlanes(&scene.animations, tape) and coversLater(scene, tape, index);
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
-    if (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape))) {
-        try tape.markStepped(gpa);
+    if (is_covering or (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape)))) {
+        if (!is_stacked) try tape.markStepped(gpa);
         is_stacked = true;
     }
     if (is_stacked) {
@@ -8357,7 +8446,6 @@ noinline fn paintSpatial(
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
-    placePlanes(&scene.animations, tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {
         try scene.segments.ensureUnusedCapacity(gpa, 1);
@@ -8388,9 +8476,10 @@ noinline fn paintSpatial(
         scene_fragments.endPlanes(tape, spatial);
     } else if (is_stacked) {
         const positions = tape.positionScratch().?;
+        if (is_covering) spatial.is_covering = true;
         try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
         // As `paintRounded` says.
-        if (positions.cuts_pointer) positions.is_planned = true;
+        if (positions.cuts_pointer or is_covering) positions.is_planned = true;
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
     } else {
@@ -8421,9 +8510,11 @@ noinline fn paintSpatial(
 ///
 /// An element inside an element whose `display` is `none`, or that is one,
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
+/// Returns whether an element comes after one that a transform moves, which it
+/// may then lie under.
 /// Inline, since each copy of `paintSpatial` calls it and a frame with a
 /// plane pays for the call.
-inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
+inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
     const transforms = tape.declaredTransforms();
     const parents = tape.nodes.items(.parent);
     const ends = tape.nodes.items(.end);
@@ -8433,6 +8524,9 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
     var innermost: u32 = none;
     // The last plane that joined a context.
     var joined: u32 = none;
+    const count: u32 = @intCast(ends.len);
+    // Not 0 once a plane ends before the tape does.
+    var ends_early: u32 = 0;
     for (transforms, 0..) |*declared, i| {
         while (innermost != none and ends[transforms[innermost].node] <= declared.node) innermost = transforms[innermost].outer;
         while (hidden.len != 0 and ends[hidden[0]] <= declared.node) hidden = hidden[1..];
@@ -8468,14 +8562,94 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
         declared.plane = none;
         declared.role = if (is_participant)
             (if (is_transformed or declared.backface == .hidden or declared.individual.will_change.transforms or (declared.style == .preserve_3d and isAfterPlane(transforms, joined, innermost))) .participant else .none)
-        else if (is_transformed or (declared.style == .preserve_3d and !isGrouping(tape, declared.node)))
-            (if (innermost == none) .root else .flattened)
-        else
-            .none;
+        else if (is_transformed or (declared.style == .preserve_3d and !isGrouping(tape, declared.node))) apart: {
+            ends_early |= ends[declared.node] ^ count;
+            break :apart if (innermost == none) .root else .flattened;
+        } else .none;
         if (declared.role != .none) innermost = @intCast(i);
         if (declared.role == .participant) joined = @intCast(i);
     }
+    return ends_early != 0;
 }
+
+/// Whether an element of `tape`, that of view `index`, that a transform moves may
+/// reach over one after it, which it then paints over, as the stacking context it
+/// is does (CSS 2.2 Appendix E). `placePlanes` has placed the planes.
+noinline fn coversLater(scene: *const Scene, tape: *const Tape, index: u32) bool {
+    if (tape.declaredPositions().len != 0) return false;
+    // One that lies over an element after it stays there until it has moved
+    // back, though it rests clear of it.
+    if (index < scene.spatial.items.len and scene.spatial.items[index].is_covering) return true;
+    const nodes = tape.nodes.slice();
+    const parents = nodes.items(.parent);
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    for (tape.declaredTransforms(), 0..) |*declared, i| {
+        if (declared.role != .root and declared.role != .flattened) continue;
+        if (ends[declared.node] == nodes.len) continue;
+        // Keyframes may take it anywhere.
+        if (declared.animation) |list| if (list.setsPlane()) return true;
+        const reach = Reach.of(tape, @intCast(i)) orelse return true;
+        var at = declared.node;
+        while (parents[at] != at) {
+            var next = ends[at];
+            at = parents[at];
+            while (next < ends[at]) : (next = ends[next]) if (reach.isOver(rects[next])) return true;
+        }
+    }
+    return false;
+}
+
+/// The least rectangle around the box of an element and where its transform
+/// puts it.
+const Reach = struct {
+    /// The right and the bottom edge, and the left and the top one negated, so
+    /// that one comparison of all four says whether a box is under it.
+    edges: @Vector(4, f32),
+
+    /// That of the element of 3D record `index` of `tape` once no transition
+    /// moves it, or null when a part of it lands behind the eye.
+    fn of(tape: *const Tape, index: u32) ?Reach {
+        const declared = &tape.declaredTransforms()[index];
+        const rect = tape.nodes.items(.rect)[declared.node];
+        const pivot = declared.origin.in(animation.referenceBox(tape, declared));
+        const rest = animation.restOf(tape, declared);
+        const start: @Vector(2, f32) = .{ rect.x, rect.y };
+        const size: @Vector(2, f32) = .{ rect.w, rect.h };
+        var low = start;
+        var high = start + size;
+        if (rest.isPlanar()) {
+            // A perspective leaves what stays in the plane where it is.
+            const half = size * @as(@Vector(2, f32), @splat(0.5));
+            const about: @Vector(2, f32) = .{ pivot.x, pivot.y };
+            const middle = start + half - about;
+            const x: @Vector(2, f32) = .{ rest.r0.x, rest.r1.x };
+            const y: @Vector(2, f32) = .{ rest.r0.y, rest.r1.y };
+            const z: @Vector(2, f32) = .{ rest.r0.z, rest.r1.z };
+            const moved: @Vector(2, f32) = .{ rest.r0.w, rest.r1.w };
+            const place = about + moved + (x * @as(@Vector(2, f32), @splat(middle[0]))) + (y * @as(@Vector(2, f32), @splat(middle[1]))) - (z * @as(@Vector(2, f32), @splat(pivot.z)));
+            const extent = (@abs(x) * @as(@Vector(2, f32), @splat(half[0]))) + (@abs(y) * @as(@Vector(2, f32), @splat(half[1])));
+            low = @min(low, place - extent);
+            high = @max(high, place + extent);
+        } else {
+            const matrix = perspectiveOf(false, tape, index).times(rest.about(pivot));
+            for ([_]f32{ low[0], high[0], low[0], high[0] }, [_]f32{ low[1], low[1], high[1], high[1] }) |x, y| {
+                const corner = matrix.timesVec4(.{ .x = x, .y = y, .z = 0, .w = 1 });
+                if (corner.w <= 0) return null;
+                const place: @Vector(2, f32) = .{ corner.x / corner.w, corner.y / corner.w };
+                low = @min(low, place);
+                high = @max(high, place);
+            }
+        }
+        // More than a rounding of an edge lies over a box.
+        const slack: @Vector(4, f32) = @splat(0.01);
+        return .{ .edges = @as(@Vector(4, f32), .{ high[0], high[1], -low[0], -low[1] }) - slack };
+    }
+
+    fn isOver(reach: Reach, rect: Rect) bool {
+        return @reduce(.And, reach.edges > @Vector(4, f32){ rect.x, rect.y, -(rect.x + rect.w), -(rect.y + rect.h) });
+    }
+};
 
 /// The parent of element `node` in the box tree, which has no box of an element
 /// whose `display` is `contents`, or `node` for the first of its view.
@@ -8887,7 +9061,7 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .role = declared.role,
         .transform = animation.shownOf(animations, tape, declared),
         .origin = declared.origin.in(rect),
-        .perspective = perspectiveOf(tape, index),
+        .perspective = perspectiveOf(true, tape, index),
         .outline = .{},
         .context = context,
         .backface = declared.backface,
@@ -8923,7 +9097,9 @@ pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *Spatial, index: u
 /// context. Each is `perspective()` about the element's
 /// `perspective_origin`, and a length under one pixel takes one, as CSS's
 /// used value of `perspective` does.
-fn perspectiveOf(tape: *const Tape, index: u32) space.Mat4 {
+fn perspectiveOf(comptime opens: bool, tape: *const Tape, index: u32) space.Mat4 {
+    // Each caller has a copy of its own, which the compiler then inlines.
+    _ = opens;
     const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
@@ -9216,6 +9392,7 @@ pub fn dropSpatial(scene: *Scene, index: u32) void {
     spatial.looks.clearRetainingCapacity();
     spatial.order.clearRetainingCapacity();
     spatial.flat_bounds = .{};
+    spatial.is_covering = false;
     // `sortPlanes` passes over a view with no allocator, until it paints a
     // plane again.
     spatial.gpa = null;

@@ -58,7 +58,7 @@ OUT = os.path.join(ROOT, ".verify", "compare")
 
 # What of a commit the build of the benchmark does not read, by the start of
 # its path. Every hidden file is among it.
-UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/baseline", "bench/compare.py", "bench/latency.py", "bench/steady.py")
+UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/baseline", "bench/compare.py", "bench/counts.py", "bench/latency.py", "bench/steady.py")
 # The files that hold tests and what tests share, by the end of the path. The
 # benchmark is built without them.
 TESTS = re.compile(r"(^|[/_])(test|examples)\.zig$")

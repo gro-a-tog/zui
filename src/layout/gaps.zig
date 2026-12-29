@@ -106,7 +106,16 @@ pub const Scratch = struct {
         scratch.* = undefined;
     }
 
-    /// Where layout notes the container whose lengths are at `index`.
+    /// Where layout notes the container whose lengths are at `index` once more,
+    /// which stands in no bands until a walk through its columns notes some.
+    fn startNotes(scratch: *Scratch, gpa: Allocator, index: u32) Allocator.Error!*Noted {
+        const noted = try scratch.notedAt(gpa, index);
+        noted.bands.clearRetainingCapacity();
+        noted.ends.clearRetainingCapacity();
+        return noted;
+    }
+
+    /// Where the notes are of the container whose lengths are at `index`.
     fn notedAt(scratch: *Scratch, gpa: Allocator, index: u32) Allocator.Error!*Noted {
         const noted = &scratch.noted;
         const owner = scratch.ownerOf(index);
@@ -137,7 +146,7 @@ pub const Scratch = struct {
     /// the one that `root` lays out, or item `subgrid` of its `items`, whose
     /// columns are the rows of `root` where `is_turned`.
     pub noinline fn noteGrid(scratch: *Scratch, gpa: Allocator, index: u32, root: *const css_grid.Layout, items: []const css_grid.Item, subgrid: ?usize, is_turned: bool) Allocator.Error!void {
-        const noted = try scratch.notedAt(gpa, index);
+        const noted = try scratch.startNotes(gpa, index);
         const layout = if (subgrid) |item| &root.subgrids.items[root.placed.items[item].child] else root;
         for (&noted.tracks, &scratch.ordinals, 0..) |*tracks, *ordinals, own| {
             const axis: css_grid.Axis = if ((own == 1) != is_turned) .vertical else .horizontal;
@@ -188,7 +197,7 @@ pub const Scratch = struct {
     /// Forgets the lines of the flex container whose lengths are at `index` and
     /// the gaps between its items, before layout notes them again.
     pub fn startItems(scratch: *Scratch, gpa: Allocator, index: u32) Allocator.Error!void {
-        const noted = try scratch.notedAt(gpa, index);
+        const noted = try scratch.startNotes(gpa, index);
         noted.lines.clearRetainingCapacity();
         noted.between.clearRetainingCapacity();
     }
@@ -527,9 +536,13 @@ pub noinline fn find(tape: *const Tape, record: *const Tape.RareLayout, rules: *
     const is_grid = if (std.sort.binarySearch(Tape.Grid, tape.grids.items, record.node, orderGrid)) |found| tape.grids.items[found].template != null else false;
     if (columns) |found| if (Slices.of(&finder, found)) |made| {
         var slices = made;
+        // The walk goes through none that no break may go through, so its rows
+        // and lines stand as layout noted them (css-break-3 §3).
+        const is_whole = finder.notedOf().bands.items.len == 0;
         while (slices.next()) |slice| {
-            try scratch.frames.append(kept.gpa, slice.frame);
-            try if (is_grid) finder.ofGrid(&slice) else finder.ofFlex(&slice);
+            try scratch.frames.append(kept.gpa, if (is_whole) slice.wholeFrame() else slice.frame);
+            const part = if (is_whole) null else &slice;
+            try if (is_grid) finder.ofGrid(part) else finder.ofFlex(part);
         }
         return;
     };
@@ -547,6 +560,14 @@ pub const Slice = struct {
     height: f32,
     /// Where the content box starts and ends, from its top.
     content: [2]f32,
+
+    /// How the container stands where it is all in this part.
+    fn wholeFrame(slice: *const Slice) Frame {
+        var frame = slice.frame;
+        frame.content.y += slice.content[0];
+        frame.content.h = slice.content[1] - slice.content[0];
+        return frame;
+    }
 };
 
 /// The parts of a container that stands in columns, from the first on. Its rows

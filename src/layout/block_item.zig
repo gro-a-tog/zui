@@ -70,7 +70,7 @@ pub const Place = struct {
 
 /// Keeps in `kept` where the box at `offset` from the paragraph's element
 /// stands in `part`, whose root `open` made `width` wide and which `scratch`
-/// laid out last.
+/// laid out last. The paragraph is built again where that is another place.
 pub noinline fn keepPlace(kept: *Kept, gpa: Allocator, offset: u32, part: *const Tape, scratch: *const Tape.LayoutScratch, width: f32) Allocator.Error!void {
     const places = &kept.block_places;
     if (places.items.len < kept.float_rects.items.len) try places.appendNTimes(gpa, .{}, kept.float_rects.items.len - places.items.len);
@@ -87,7 +87,9 @@ pub noinline fn keepPlace(kept: *Kept, gpa: Allocator, offset: u32, part: *const
         place.margins.bottom.add(lengthOf(record.margin.bottom, width, if (lengths) |found| found.margin.bottom else 0));
         break;
     }
+    if (std.meta.eql(places.items[offset - 1], place)) return;
     places.items[offset - 1] = place;
+    kept.is_shaped = false;
 }
 
 /// A margin in logical pixels, where a percent is of `width` and has `added`.

@@ -1884,7 +1884,12 @@ fn buildParagraph(
     if (paragraphs.has_rubies) ruby.dropForcedBreaks(shaped, paragraphs.unbroken.items);
     if (tape.spacings != null) trimLastSpace(tape, shaped, edges.items, first);
     if (kept.lines.rubies.items.len != 0) try ruby.wrapBases(own_gpa, tape, declared, kept, edges);
-    if (firsts) |given| try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
+    if (firsts) |given| {
+        try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
+    } else {
+        // The paragraph before in this place may have had a floating letter.
+        kept.typographic.letter_glyphs.clearRetainingCapacity();
+    }
     try resolveLevels(tape, paragraphs, p);
     if (paragraphs.byte_levels.items.len == 0 and startsOnRight(shaped.boxes.items)) try paragraphs.byte_levels.appendNTimes(own_gpa, 0, shaped.text.items.len);
     const byte_levels = paragraphs.byte_levels.items;

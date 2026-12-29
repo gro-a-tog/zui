@@ -6745,6 +6745,7 @@ css/css-backgrounds/background-clip/clip-text-transform.html
 css/css-backgrounds/background-clip_padding-box.html
 css/css-backgrounds/background-color-body-propagation-001.html
 css/css-backgrounds/background-color-body-propagation-002.html
+css/css-backgrounds/background-color-body-propagation-003.html
 css/css-backgrounds/background-color-body-propagation-004.html
 css/css-backgrounds/background-color-body-propagation-005.html
 css/css-backgrounds/background-color-body-propagation-006.html
@@ -13464,6 +13465,7 @@ css/css-grid/subgrid/grid-gap-003.html
 css/css-grid/subgrid/grid-gap-004.html
 css/css-grid/subgrid/grid-gap-005.html
 css/css-grid/subgrid/grid-gap-006.html
+css/css-grid/subgrid/grid-gap-007.html
 css/css-grid/subgrid/grid-gap-008.html
 css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/subgrid/grid-gap-010.html
@@ -14713,6 +14715,8 @@ css/css-multicol/table/multicol-table-cell-height-001.xht
 css/css-multicol/table/multicol-table-cell-height-002.xht
 css/css-multicol/table/multicol-table-cell-vertical-align-001.xht
 css/css-multicol/table/table-cell-as-multicol.html
+css/css-multicol/table/table-cell-content-change-000.html
+css/css-multicol/table/table-cell-content-change-001.html
 css/css-multicol/table/table-cell-multicol-nested-001.html
 css/css-multicol/table/table-cell-multicol-nested-002.html
 css/css-multicol/table/table-cell-multicol-nested-003.html
@@ -15329,6 +15333,7 @@ css/css-position/position-change.html
 css/css-position/position-fixed-dynamic-transformed-sibling.html
 css/css-position/position-fixed-root-element-flex.html
 css/css-position/position-fixed-root-element-grid.html
+css/css-position/position-fixed-scroll-nested-fixed.html
 css/css-position/position-relative-001.html
 css/css-position/position-relative-002.html
 css/css-position/position-relative-003.html
@@ -16611,6 +16616,7 @@ css/css-tables/percent-height-replaced-in-percent-cell-003.html
 css/css-tables/percent-height-replaced-in-percent-cell-004.html
 css/css-tables/percent-height-replaced-in-percent-cell.tentative.html
 css/css-tables/percent-height-table-cell-child.html
+css/css-tables/percent-width-cell-dynamic.html
 css/css-tables/percent-width-ignored-002.tentative.html # positions
 css/css-tables/percentages-grandchildren-quirks-mode-001.html
 css/css-tables/percentages-grandchildren-quirks-mode-002.html
@@ -19734,6 +19740,7 @@ css/css-writing-modes/contiguous-floated-table-vrl-006.xht
 css/css-writing-modes/contiguous-floated-table-vrl-008.xht
 css/css-writing-modes/different-block-flow-dir-001.xht
 css/css-writing-modes/different-block-flow-dir-002.xht
+css/css-writing-modes/direction-propagation-body-contain-root.html
 css/css-writing-modes/direction-vlr-003.xht
 css/css-writing-modes/direction-vlr-005.xht
 css/css-writing-modes/direction-vrl-002.xht
@@ -20439,6 +20446,7 @@ css/filter-effects/filtered-block-is-container.html
 css/filter-effects/filtered-inline-applies-to-block.html
 css/filter-effects/filtered-inline-applies-to-float.html
 css/filter-effects/filtered-inline-is-container-with-block-content.html
+css/filter-effects/filtered-inline-is-container.html
 css/filter-effects/filters-drop-shadow-001.html
 css/filter-effects/filters-drop-shadow-002.html
 css/filter-effects/filters-drop-shadow-003.html

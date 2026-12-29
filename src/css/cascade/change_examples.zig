@@ -7,6 +7,7 @@ const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
 const geometry = @import("../../geometry.zig");
 const Rect = geometry.Rect;
+const scene = @import("../../scene.zig");
 const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
@@ -50,13 +51,9 @@ pub fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
     defer gpa.free(expected);
     const found = try window.renderer.records(gpa);
     defer gpa.free(found);
-    try testing.expectEqual(expected.len, found.len);
-    // A window that drew other glyphs before keeps them in its atlas, and these
-    // elsewhere.
-    for (expected, found) |a, b| {
-        try testing.expectEqual(a.kind, b.kind);
-        try testing.expectEqual(a.rect, b.rect);
-    }
+    try expectSame(expected, found);
+    // What the planes of the first view hold.
+    try expectSame(heldBy(&renewed.core), heldBy(&window.core));
     try expectSameTexts(&renewed.core, &window.core, Core.root, Core.root);
     const tapes = [_]*const Tape{ &renewed.core.views.items(.tape)[0], &window.core.views.items(.tape)[0] };
     for (0..tapes[0].declaredParagraphs().len) |i| {
@@ -64,6 +61,32 @@ pub fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
         try testing.expectApproxEqAbs(places[0].x, places[1].x, 1e-3);
         try testing.expectApproxEqAbs(places[0].y, places[1].y, 1e-3);
     }
+}
+
+fn expectSame(expected: []const scene.Record, found: []const scene.Record) !void {
+    try testing.expectEqual(expected.len, found.len);
+    for (expected, found) |a, b| switch (a.kind) {
+        // A window that drew other glyphs before keeps them in its atlas, and
+        // these elsewhere.
+        .glyph, .image => {
+            try testing.expectEqual(a.kind, b.kind);
+            try testing.expectEqual(a.rect, b.rect);
+            try testing.expectEqual(a.color, b.color);
+        },
+        .quad, .shadow, .gradient => if (a.contextIndex() == null) try testing.expectEqual(a, b) else {
+            // Its stamp counts what the window has drawn.
+            try testing.expectEqual(a.contextIndex(), b.contextIndex());
+            try testing.expectEqual(a.rect, b.rect);
+        },
+    };
+}
+
+/// The records that the planes of the first view of `core` hold.
+fn heldBy(core: *const Core) []const scene.Record {
+    const index = core.views.items(.segment)[Core.root];
+    if (index >= core.scene.spatial.items.len) return &.{};
+    const held = core.scene.spatial.items[index].segment;
+    return if (held == scene.Plane.none) &.{} else core.scene.segments.items[held].records.items;
 }
 
 /// Where the content of paragraph `i` of `tape` stands. Its corner counts from
@@ -254,6 +277,73 @@ test "the items of a list that are views count in their order after one leaves, 
     try expectRenewed(sheet, Declare.longer);
     try expectRenewed(sheet, Declare.swapped);
     try expectRenewed(sheet, Declare.around);
+}
+
+/// A view of the item of a list, of none or of a text, by `stage`.
+const Following = struct {
+    pub const Props = struct { stage: *const u32 };
+
+    pub fn render(_: *Following, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        switch (props.stage.*) {
+            0 => _ = ui.mount(List, .{}, .{ .id = .named("list") }),
+            1 => {},
+            else => _ = ui.mount(Text, .{}, .{ .id = .named("text") }),
+        }
+    }
+
+    const Text = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Text, ui: *Ui, _: Text.Props) !void {
+            const box = ui.open(.{});
+            defer ui.close(box);
+            // As many elements before the text as before the marker's.
+            ui.close(ui.open(.{}));
+            const inner = ui.open(.{});
+            defer ui.close(inner);
+            ui.write("words", .{});
+        }
+    };
+};
+
+test "a view shows its text where a view with a marker stood before (css-lists-3 §3.1)" {
+    var stage: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Following, .{ .stage = &stage }, .{ .sheet = ".item { display: list-item; list-style-type: disc }" });
+    defer window.deinit();
+    for (0..3) |at| {
+        stage = @intCast(at);
+        window.invalidate();
+        try window.frame();
+    }
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(5, records.len);
+    for (records) |record| try testing.expectEqual(.glyph, record.kind);
+}
+
+test "a text shows once its item is none by a new sheet or by no sheet (css-lists-3 §2.1)" {
+    const Item = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: @This().Props) !void {
+            const item = ui.openParagraph(.{ .classes = classesOf(&.{"item"}), .width = .fill }, .{});
+            defer ui.closeParagraph(item);
+            for (0..3) |_| ui.write("a", .{});
+        }
+    };
+    for ([_]?[]const u8{ ".item { color: red }", null }) |sheet| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Item, .{}, .{ .sheet = ".item { display: list-item; list-style-type: disc }" });
+        defer window.deinit();
+        try window.frame();
+        try window.setSheet(sheet, null);
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(3, records.len);
+        for (records) |record| try testing.expectEqual(.glyph, record.kind);
+    }
 }
 
 test "a reversed list starts at the number of its items after any change (css-lists-3 §4.4.2)" {
@@ -522,6 +612,41 @@ test "a scroll container shows its start after its writing mode changes or it sc
     };
 }
 
+test "a paragraph shows its text where one with a floating first letter stood before it (css-pseudo-4 §2.2)" {
+    const Declare = struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            for (0..if (is_changed) 2 else 1) |_| {
+                const plain = ui.openParagraph(.{ .width = .fill }, .{});
+                defer ui.closeParagraph(plain);
+                ui.write("words", .{});
+            }
+            const lettered = ui.openParagraph(.{ .classes = classesOf(&.{"lettered"}), .width = .fill }, .{});
+            defer ui.closeParagraph(lettered);
+            ui.write("a", .{});
+        }
+    };
+    try expectRenewed(".lettered { font-size: 50px } .lettered::first-letter { float: left }", Declare.declare);
+}
+
+test "a vertical scroll container in a view shows its start after the view went and came back (css-overflow-3 §scroll-origin-position)" {
+    const Scroller = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: @This().Props) !void {
+            Scrolled(&.{"scroller"}, &.{}).declare(ui, false);
+        }
+    };
+    const Declare = struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            if (!is_changed) _ = ui.mount(Scroller, .{}, .{ .id = .named("view") });
+        }
+    };
+    try expectRenewed(
+        \\.scroller { display: block; width: 100px; height: 100px; overflow: auto; writing-mode: vertical-rl }
+        \\.inside { display: block; width: 300px; height: 40px; background: green }
+    , Declare.declare);
+}
+
 test "the columns of a cell with a height take what their content needs, whatever they held before (css-multicol-1 §7, CSS 2.2 §17.5.3)" {
     try expectRenewed(
         \\.cell { display: table-cell; column-count: 2; column-gap: 0; width: 50px; height: 10px }
@@ -567,6 +692,109 @@ test "columns that lose their content keep the rules that the gaps of empty ones
             const columns = ui.open(.{ .classes = classesOf(&.{"columns"}) });
             defer ui.close(columns);
             ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "item", "gone" }) else classesOf(&.{"item"}) }));
+        }
+    }.declare);
+}
+
+/// A view of one box of the class `inner`.
+const InnerView = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InnerView, ui: *Ui, _: Props) !void {
+        ui.close(ui.open(.{ .classes = classesOf(&.{"inner"}) }));
+    }
+};
+
+test "a change of zoom reaches a view inside whose font size stays (css-viewport-1 §zoom-property)" {
+    try expectRenewed(
+        \\.around { font-size: 0 }
+        \\.zoomed { zoom: 2 }
+        \\.inner { width: 20px; height: 10px; background-color: red }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .classes = if (is_changed) classesOf(&.{ "around", "zoomed" }) else classesOf(&.{"around"}) });
+            defer ui.close(around);
+            _ = ui.mount(InnerView, .{}, .{ .id = .named("inner") });
+        }
+    }.declare);
+}
+
+/// A paragraph with a word, and after it a box of class "held" around a box of
+/// class "wide", or "narrow" once it is changed, which holds a word.
+fn heldInLine(ui: *Ui, is_changed: bool) void {
+    const around = ui.openParagraph(.{ .width = .fill }, .{});
+    defer ui.closeParagraph(around);
+    ui.write("a", .{});
+    const held = ui.open(.{ .classes = classesOf(&.{"held"}) });
+    defer ui.close(held);
+    const inside = ui.openParagraph(.{ .classes = if (is_changed) classesOf(&.{"narrow"}) else classesOf(&.{"wide"}) }, .{});
+    defer ui.closeParagraph(inside);
+    ui.write("b", .{});
+}
+
+test "what an inline block of one size holds goes where a change puts it, and the line keeps to its baseline (css-inline-3 §3.4)" {
+    inline for (.{
+        "width: 60px; height: 20px",
+        "width: 100px; height: 20px; margin-left: 20px",
+        "width: 100px; height: 20px; margin-top: 15px",
+        "width: 100px; height: 20px; text-align: right",
+    }) |narrow| try expectRenewed(
+        \\.held { display: inline-block; width: 200px; height: 50px; background: silver }
+        \\.wide, .narrow { display: block; background: green }
+        \\.wide { width: 100px; height: 20px }
+        \\.narrow {
+    ++ narrow ++ "}", heldInLine);
+}
+
+test "a block inside an inline box is as wide as a change makes it, and as far from its edges" {
+    inline for (.{ "width: 60px", "width: 100px; margin-left: 20px", "width: 100px; padding-left: 20px" }) |narrow| try expectRenewed(
+        \\.held { display: inline }
+        \\.wide, .narrow { display: block; height: 20px; background: green }
+        \\.wide { width: 100px }
+        \\.narrow {
+    ++ narrow ++ "}", heldInLine);
+}
+
+test "lanes that their items size repeat as often as they fit once a change makes one item wider, and as before without it (css-grid-3 §intrinsic-repeat)" {
+    try expectRenewed(
+        \\.lanes { display: grid-lanes; grid-template-columns: repeat(auto-fill, max-content); width: 300px; height: 300px }
+        \\.lane { display: block; height: 100px; background: silver }
+        \\.wide { grid-column: span 2 }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const lanes = ui.open(.{ .classes = classesOf(&.{"lanes"}) });
+            defer ui.close(lanes);
+            for (0..4) |i| {
+                const lane = ui.open(.{ .id = .index(i), .classes = if (i == 3) classesOf(&.{ "lane", "wide" }) else classesOf(&.{"lane"}) });
+                defer ui.close(lane);
+                ui.write(if (is_changed and i == 1) "a much wider item in a lane" else "an item", .{});
+            }
+        }
+    }.declare);
+}
+
+/// A view whose first element is of the class `columns`, and once it is changed
+/// of `half` too, around two boxes of the class `block`.
+const ColumnsView = struct {
+    pub const Props = struct { is_changed: bool };
+
+    pub fn render(_: *ColumnsView, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .classes = if (props.is_changed) classesOf(&.{ "columns", "half" }) else classesOf(&.{"columns"}) });
+        defer ui.close(box);
+        for (0..2) |_| ui.close(ui.open(.{ .classes = classesOf(&.{"block"}) }));
+    }
+};
+
+test "a view that is columns with a percent height asks a slot that follows its content for what they need, and not for one column (css-multicol-1 §7)" {
+    inline for (.{ "", "padding: 4px" }) |padding| try expectRenewed(
+        \\.half { height: 50% }
+        \\.block { display: block; height: 20px; background: green }
+        \\.columns { display: block; columns: 2; width: 200px; background: silver;
+    ++ padding ++ "}", struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .display = .block });
+            defer ui.close(around);
+            _ = ui.mount(ColumnsView, .{ .is_changed = is_changed }, .{ .id = .named("inner"), .display = .block });
         }
     }.declare);
 }
