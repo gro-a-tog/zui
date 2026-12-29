@@ -52,8 +52,18 @@ pub const Scratch = struct {
         return std.math.order(node, origin.node);
     }
 
+    /// The offset at which the scroll container of element `key` shows the
+    /// start of what it holds, in the last layout until the next one settles.
+    pub fn startOf(scratch: *const Scratch, key: Tape.Key) geometry.Point {
+        return shiftIn(scratch.origins.items, key);
+    }
+
     fn shiftBefore(scratch: *const Scratch, key: Tape.Key) geometry.Point {
-        return for (scratch.before.items) |origin| {
+        return shiftIn(scratch.before.items, key);
+    }
+
+    fn shiftIn(origins: []const Origin, key: Tape.Key) geometry.Point {
+        return for (origins) |*origin| {
             if (origin.key == key) break origin.shift;
         } else .{};
     }
@@ -78,7 +88,7 @@ pub fn measure(tape: *Tape, scale: f32) Allocator.Error!void {
         // The longest margin at an end is that of the flow.
         scratch.end_margin = null;
         const content = scrollable_overflow.flowContentOf(tape, @intCast(index), scale);
-        try own.origins.append(scratch.gpa, .{ .node = clip.node, .key = clip.key, .mode = mode, .content = mode.sizeOf(content) });
+        try own.origins.append(scratch.gpa, .{ .node = clip.node, .key = clip.key, .mode = mode, .content = mode.sizeOf(content), .shift = last });
     }
     flows.turnTo(tape, frame, held.screen);
     scratch.end_margin = null;
@@ -109,6 +119,7 @@ pub fn settle(tape: *Tape, scale: f32) void {
         const clip = &tape.clips.items[tape.clipOf(origin.node).?];
         const port = position.paddingBoxOf(tape, origin.node);
         const is_reversed = flows.isReversed(origin.mode, false, .horizontal_tb);
+        origin.shift = .{};
         if (is_reversed[0] and clip.scroll.isHorizontal()) origin.shift.x = past(origin.content.w, port.w, scale);
         if (is_reversed[1] and clip.scroll.isVertical()) origin.shift.y = past(origin.content.h, port.h, scale);
         origin.content.w = @max(origin.content.w, port.w + origin.shift.x);

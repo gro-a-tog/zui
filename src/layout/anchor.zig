@@ -365,7 +365,11 @@ pub const Follow = struct {
         var most = least;
         for (scratch.anchors.?.moves.items[follow.first..][0..follow.count]) |move| {
             const near: Point, const far: Point = switch (move.of) {
-                .clip => |index| .{ .{ .x = -tape.clips.items[index].limit().x, .y = -tape.clips.items[index].limit().y }, .{} },
+                .clip => |index| ends: {
+                    const clip = &tape.clips.items[index];
+                    const start = startOf(tape, clip);
+                    break :ends .{ .{ .x = start.x - clip.limit().x, .y = start.y - clip.limit().y }, start };
+                },
                 .sticky => |node| reach: {
                     const sticky = scratch.stickies.items[scratch.stickyOf(node) orelse continue];
                     if (sticky.follow) |around| break :reach around.extremes(tape);
@@ -390,11 +394,19 @@ pub const Follow = struct {
     }
 };
 
+/// The offset at which `clip` of `tape` shows the start of what it holds.
+fn startOf(tape: *const Tape, clip: *const Tape.Clip) Point {
+    const held = tape.layout_scratch.?.flows orelse return .{};
+    return held.scrolls.startOf(clip.key);
+}
+
 fn movedBy(tape: *const Tape, move: Move, scale: f32) Point {
     const by: Point = switch (move.of) {
         .clip => |index| by: {
-            const placed = tape.clips.items[index].placed(scale);
-            break :by .{ .x = -placed.x, .y = -placed.y };
+            const clip = &tape.clips.items[index];
+            const placed = clip.placed(scale);
+            const start = startOf(tape, clip);
+            break :by .{ .x = start.x - placed.x, .y = start.y - placed.y };
         },
         .sticky => |node| position.stickyOffset(tape, node, scale),
         .outside => |i| if (tape.positionScratch().?.anchors.?.outside.items[i].anchor) |found| found.by else .{},
@@ -981,6 +993,21 @@ const Finder = struct {
             moved = .{ .x = total.x + by.x, .y = total.y + by.y };
         }
         return moved;
+    }
+
+    /// How far the last layout moved `n` to the starts of the scroll containers
+    /// around it.
+    fn startsAround(finder: *const Finder, n: u32) Point {
+        var by: Point = .{};
+        var moves: Moves = .init(finder.scratch, finder.tape, n, null);
+        while (moves.next()) |move| switch (move.of) {
+            .clip => |index| {
+                const start = startOf(finder.tape, &finder.tape.clips.items[index]);
+                by = .{ .x = by.x + start.x, .y = by.y + start.y };
+            },
+            .sticky, .outside => {},
+        };
+        return by;
     }
 
     /// The nearest scroll container around `n` that scrolls across, or down, or
@@ -1624,7 +1651,9 @@ fn besideBy(declared: *Declared, tape: *const Tape, placed: *const Entry.Placed,
     const finder: Finder = .init(declared, tape.positionScratch().?, tape, scale);
     const rect = if (finder.outsideOf(default)) |found| found.rect else drawnBoxOf(finder.scratch, tape, default, scale);
     const by = finder.movedNow(default, null) orelse Point{};
-    return Follow.along(placed.follows, .{ .x = rect.x + by.x - placed.anchored.x, .y = rect.y + by.y - placed.anchored.y });
+    // The layout moved the anchor to the start of what holds it afterwards.
+    const start = finder.startsAround(default);
+    return Follow.along(placed.follows, .{ .x = rect.x - start.x + by.x - placed.anchored.x, .y = rect.y - start.y + by.y - placed.anchored.y });
 }
 
 /// Whether a scroll since the last layout of `tape` changed which of its
@@ -1691,7 +1720,10 @@ pub fn shownOf(scratch: *const position.Scratch, tape: *const Tape, n: u32, all:
 /// What clip `index` of `tape` leaves to see of `inner`, which it holds, once it
 /// has scrolled that, or null for nothing.
 fn within(tape: *const Tape, index: u32, inner: Rect, scale: f32) ?Rect {
-    const rect = translated(inner, movedBy(tape, .{ .of = .{ .clip = index } }, scale));
+    // What a container holds moves to its start once every box has its place.
+    const is_placing = if (tape.anchors()) |declared| declared.is_placing else false;
+    const placed = tape.clips.items[index].placed(scale);
+    const rect = translated(inner, if (is_placing) movedBy(tape, .{ .of = .{ .clip = index } }, scale) else .{ .x = -placed.x, .y = -placed.y });
     const shown = if (column_anchor.isInFlow(tape)) column_anchor.clipRectIn(tape, tape.clips.items[index], scale) else scene.clipRectOf(tape, index);
     const right = @min(rect.x + rect.w, shown.x + shown.w);
     const bottom = @min(rect.y + rect.h, shown.y + shown.h);
