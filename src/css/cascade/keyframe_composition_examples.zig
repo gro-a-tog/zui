@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const space = @import("../../space.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Dial = @import("font_size_examples.zig").Dial;
 const origins = @import("origin_motion_examples.zig");
@@ -58,9 +59,27 @@ test "a transform moves function by function from an element's own to the one ke
     try origins.expectShown(&open_ends);
 }
 
+/// The transform that the first plane of `window` draws with.
+fn drawnBy(window: *const TestWindow) space.Mat4 {
+    return window.core.scene.spatial.items[window.core.views.items(.segment)[0]].planes.items[0].transform;
+}
+
 /// How far right the first plane of `window` is drawn.
 fn drawnAt(window: *const TestWindow) f32 {
-    return window.core.scene.spatial.items[window.core.views.items(.segment)[0]].planes.items[0].transform.r0.w;
+    return drawnBy(window).r0.w;
+}
+
+test "an element that declares no transition moves from its own functions too, whether its sheet has one or not" {
+    inline for (.{ "", ".other { transition: opacity 1s }" }) |other| {
+        var dial: Dial = .{};
+        try dial.init(
+            \\@keyframes turn { to { transform: translateX(50px) rotate(270deg) } }
+            \\.card { width: 80px; height: 40px; transform: translateX(10px) rotate(30deg); animation: turn 1s linear -0.5s paused }
+            \\
+        ++ other);
+        defer dial.window.deinit();
+        try testing.expectApproxEqAbs(@cos(std.math.degreesToRadians(150.0)), drawnBy(&dial.window).r0.x, 1e-4);
+    }
 }
 
 test "a paint leaves a transform where its animation has it, though a transition of it has another value (css-cascade-5 §cascade-sort)" {
@@ -81,4 +100,14 @@ test "a paint leaves a transform where its animation has it, though a transition
         try dial.turn(true);
         try testing.expectEqual(150, drawnAt(&dial.window));
     }
+}
+
+test "a list with a matrix that cannot be decomposed flips whole, with the functions before it (css-transforms-2 §interpolation-of-transforms)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\@keyframes flip { from { transform: matrix(1, 1, 0, 0, 0, 20); animation-composition: add } to { transform: translateX(300px) matrix(1, 0, 0, 1, 5, 0) } }
+        \\.card { width: 80px; height: 40px; transform: translateX(100px); animation: flip 1s linear -0.75s paused }
+    );
+    defer dial.window.deinit();
+    try testing.expectEqual(305, drawnAt(&dial.window));
 }

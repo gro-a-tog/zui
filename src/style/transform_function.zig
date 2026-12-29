@@ -269,3 +269,18 @@ test "turns about two axes move as one turn, and a matrix that cannot be decompo
     try expectMatrix(.identity, (Between{ .from = &.{still}, .to = &.{flat}, .size = size }).at(0.4));
     try expectMatrix(flat.matrix, (Between{ .from = &.{still}, .to = &.{flat}, .size = size }).at(0.6));
 }
+
+test "what accumulates adds its numbers to those under it, function by function, and a matrix that cannot be decomposed replaces (css-transforms-2 §combining-transform-lists)" {
+    const size: geometry.Size = .{ .w = 100, .h = 50 };
+    const about_x: TransformFunction = .{ .rotate = .{ .axis = .{ .x = 1, .y = 0, .z = 0 }, .angle = 90 } };
+    const about_y: TransformFunction = .{ .rotate = .{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 90 } };
+    const flat: TransformFunction = .{ .matrix = .scaling(.{ .x = 0, .y = 1, .z = 1 }) };
+    const moved: TransformFunction = .{ .matrix = .translation(.{ .x = 7, .y = 0, .z = 0 }) };
+    var buffer: [8]TransformFunction = undefined;
+    const under = [_]TransformFunction{ .{ .perspective = 1.0 / 400.0 }, .{ .translate = .{ .x = .share(0.1) } }, .{ .skew = .{ .along_x = 10, .along_y = 5 } }, about_x, flat };
+    const value = [_]TransformFunction{ .{ .perspective = 1.0 / 400.0 }, .{ .translate = .{ .x = .pixels(5), .z = 3 } }, .{ .skew = .{ .along_y = 5 } }, about_y, moved, .{ .scale = .{ .x = 2 } } };
+    const sum = (Between{ .from = &under, .to = &value, .size = size }).accumulate(&buffer);
+    const wanted = [_]TransformFunction{ .{ .perspective = 1.0 / 200.0 }, .{ .translate = .{ .x = .pixels(15), .z = 3 } }, .{ .skew = .{ .along_x = 10, .along_y = 10 } }, .{ .matrix = about_x.matrixIn(size).times(about_y.matrixIn(size)) }, moved, .{ .scale = .{ .x = 2 } } };
+    try std.testing.expectEqual(wanted.len, sum.len);
+    try expectMatrix(matrixOf(&wanted, size), matrixOf(sum, size));
+}
