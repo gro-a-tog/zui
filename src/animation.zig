@@ -1020,6 +1020,13 @@ pub const Stored = struct {
             if (clip.outer.shape) |shape| try lists.outer.ensureRoom(gpa, shape);
             if (clip.innerOrOuter().shape) |shape| try lists.inner.ensureRoom(gpa, shape);
         }
+
+        /// Makes room for shapes on their way whose functions hold `parts` trees
+        /// together.
+        fn ensureParts(lists: *Lists, gpa: Allocator, parts: usize) Allocator.Error!void {
+            try lists.outer.ensureParts(gpa, parts);
+            try lists.inner.ensureParts(gpa, parts);
+        }
     };
 
     const Kept = union(enum) {
@@ -1071,6 +1078,9 @@ pub const Stored = struct {
         if (clip.inner) |inner| if (inner.shape) |shape| {
             copy.value.inner.?.shape = try copy.lists.inner.hold(gpa, shape);
         };
+        var parts: usize = 0;
+        for (&stored.clips) |*held| parts += held.value.countParts();
+        try stored.lists.ensureParts(gpa, parts);
         return &copy.value;
     }
 
@@ -2591,15 +2601,24 @@ noinline fn keepClips(core: *Core, row: u32, key: Tape.Key, property: Property, 
         break .{ before.value.shown.outer(), null, null, null };
     } else @splat(null);
     fresh.* = try keepClipOf(table, gpa, key, property, fresh.*, &used);
+    const stored = table.stored.get(.{ .element = key, .property = property }) orelse return;
+    var parts = if (fresh.isShape() and !fresh.is_none) shapesOf(fresh.*).countParts() else 0;
     var at = animated;
-    while (at) |item| : (at = item.next) for (item.keyframes.frames) |*frame| {
-        const clip: BorderShape = if (property == .border_shape)
-            ((frame.border_shape orelse continue) orelse continue).*
-        else
-            .{ .outer = frame.clip_path orelse continue };
-        try core.views.items(.tape)[row].markStepped(gpa);
-        try table.stored.get(.{ .element = key, .property = property }).?.lists.ensureRoom(gpa, &clip);
-    };
+    while (at) |item| : (at = item.next) {
+        var most: usize = 0;
+        for (item.keyframes.frames) |*frame| {
+            const clip: BorderShape = if (property == .border_shape)
+                ((frame.border_shape orelse continue) orelse continue).*
+            else
+                .{ .outer = frame.clip_path orelse continue };
+            try core.views.items(.tape)[row].markStepped(gpa);
+            try stored.lists.ensureRoom(gpa, &clip);
+            most = @max(most, clip.countParts());
+        }
+        // A step is between two of them.
+        parts += 2 * most;
+    }
+    try stored.lists.ensureParts(gpa, parts);
 }
 
 /// `shown`, a value of `property`, which `holdsShape`, as the `Stored` of

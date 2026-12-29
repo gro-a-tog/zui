@@ -180,6 +180,42 @@ test "a margin of a shape moves between functions as between what they come to (
     }
 }
 
+test "a shape moves between functions as between what they come to (css-values-4 §combine-math)" {
+    for ([_][3][2][]const u8{
+        .{ .{ "circle(min(50%, 10px))", "circle(10px)" }, .{ "circle(max(10%, 30px) at 20% 0)", "circle(30px at 20% 0)" }, .{ "circle(20px)", "circle(20px)" } },
+        .{ .{ "polygon(0 0, 90px 0, 0 90px)", "polygon(0 0, 90px 0, 0 90px)" }, .{ "polygon(0 0, min(50%, 80px) 0, 0 max(10%, 20px))", "polygon(0 0, 50px 0, 0 20px)" }, .{ "polygon(0 min(1em, 10%), 100% 0, 0 100%)", "polygon(0 5px, 100% 0, 0 100%)" } },
+    }) |values| {
+        var dials: [2]Dial = @splat(.{});
+        for (&dials, 0..) |*dial, i| {
+            var buffer: [512]u8 = undefined;
+            errdefer for (dials[0..i]) |*open| open.window.deinit();
+            try dial.init(try std.mem.print(&buffer,
+                \\.card {{ float: left; shape-outside: {s}; transition: shape-outside 1s linear }}
+                \\.on {{ shape-outside: {s} }}
+                \\.card:hover {{ shape-outside: {s} }}
+            , .{ values[0][i], values[1][i], values[2][i] }));
+        }
+        defer for (&dials) |*dial| dial.window.deinit();
+        for ([_]bool{ true, true, false, true, true }, [_]f32{ -9, -9, -9, -9, 1 }, [_]i96{ 250, 600, 700, 1100, 1300 }) |is_on, x, milliseconds| {
+            var places: [2][5]style.shape.Figure.Place = undefined;
+            for (&dials, &places) |*dial, *along| {
+                try dial.turn(is_on);
+                const card = examples.rect(&dial.window, .named("card"));
+                try dial.window.dispatch(.{ .pointer_move = .{ .x = card.x + x, .y = card.y + 1 } });
+                try dial.window.frame();
+                try dial.step(milliseconds);
+                try testing.expect(isMoving(dial));
+                const figure: style.shape.Figure = .of(try cardOf(dial), .{ .w = 100, .h = 50 });
+                for (along, 0..) |*place, i| place.* = figure.at(figure.length() * @as(f32, @floatFromInt(i)) / 5);
+            }
+            for (places[1], places[0]) |expected, actual| {
+                try testing.expectApproxEqAbs(expected.point.x, actual.point.x, 0.01);
+                try testing.expectApproxEqAbs(expected.point.y, actual.point.y, 0.01);
+            }
+        }
+    }
+}
+
 test "keyframes move a shape through what each needs, over the element's own (css-animations-1 §3)" {
     var dial: Dial = .{};
     try dial.init(

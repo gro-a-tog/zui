@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const animation = @import("../../animation.zig");
 const space = @import("../../space.zig");
+const style = @import("../../style.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const font_size_examples = @import("font_size_examples.zig");
@@ -41,6 +42,16 @@ const cases = [_]Case{
     .{ "display: flex; gap", .{ .{ "min(50%, 30px)", "30px" }, .{ "max(10%, 1em)", "14px" }, .{ "7px", "7px" } } },
     .{ "display: flex; gap", .{ .{ "0", "0" }, .{ "30%", "30px" }, .{ "calc(5% + 3px)", "8px" } } },
     .{ "display: flex; flex-direction: column; gap", .{ .{ "5px", "5px" }, .{ "min(40%, 90px)", "20px" }, .{ "round(24%, 5px)", "10px" } } },
+};
+
+/// The same of shapes, which no animation adds to one another.
+const shape_cases = [_]Case{
+    .{ "clip-path", .{ .{ "none", "none" }, .{ "inset(min(20%, 9px) 0 round max(10%, 4px))", "inset(9px 0 round 10px / 5px)" }, .{ "inset(4px max(10%, 4px))", "inset(4px 10px)" } } },
+    .{ "clip-path", .{ .{ "circle(min(40%, 12px))", "circle(12px)" }, .{ "circle(20px at min(50%, 30px) 10%)", "circle(20px at 30px 5px)" }, .{ "circle(10%)", "circle(10%)" } } },
+    .{ "clip-path", .{ .{ "ellipse(min(40%, 30px) 10px)", "ellipse(30px 10px)" }, .{ "ellipse(20px max(10%, 9px) at 0 max(2em, 5%))", "ellipse(20px 9px at 0 28px)" }, .{ "circle(max(10%, 9px))", "circle(9px)" } } },
+    .{ "clip-path", .{ .{ "polygon(0 0, min(90%, 60px) 0, 0 100%)", "polygon(0 0, 60px 0, 0 100%)" }, .{ "polygon(5px 0, 100% max(10%, 3px), 0 100%)", "polygon(5px 0, 100% 5px, 0 100%)" }, .{ "polygon(9px 0, 80px 0, 10% 90%)", "polygon(9px 0, 80px 0, 10% 90%)" } } },
+    .{ "clip-path", .{ .{ "shape(from 0 0, hline to min(90%, 60px), arc to 0 100% of max(80%, 60px), close)", "shape(from 0 0, hline to 60px, arc to 0 100% of 63.2456px, close)" }, .{ "shape(from 0 0, hline to 80px, arc to 0 90% of min(80%, 60px), close)", "shape(from 0 0, hline to 80px, arc to 0 90% of 60px, close)" }, .{ "shape(from 9px 0, hline to 80px, arc to 0 90% of 70px, close)", "shape(from 9px 0, hline to 80px, arc to 0 90% of 70px, close)" } } },
+    .{ "border: 2px solid; border-shape", .{ .{ "circle(min(40%, 12px))", "circle(12px)" }, .{ "circle(20px) inset(max(10%, 6px))", "circle(20px) inset(6px 10px)" }, .{ "circle(10px)", "circle(10px)" } } },
 };
 
 /// Two windows of one page, one with the functions and one with the lengths.
@@ -90,21 +101,38 @@ const Pair = struct {
     }
 };
 
-/// The size and the place of the box inside the card and of the text in it, and
-/// the first two rows of the matrix that moves the box.
-fn shownIn(window: *const TestWindow) [16]f32 {
+/// The size and the place of the box inside the card and of the text in it, the
+/// first two rows of the matrix that moves the box, and four points along each
+/// outline that cuts it.
+fn shownIn(window: *const TestWindow) [16 + (3 * 9)]f32 {
     const tape = &window.core.views.items(.tape)[0];
     const node = examples.find(window, .named("inner"));
     const rect = tape.nodes.items(.rect)[node];
     const words = tape.nodes.items(.rect)[node + 1];
     const m: space.Mat4 = if (tape.transformOf(node)) |at| animation.shownOf(&window.core.scene.animations, tape, &tape.declaredTransforms()[at]) else .identity;
-    return .{ rect.w, rect.h, rect.x, rect.y, words.w, words.h, words.x, words.y, m.r0.x, m.r0.y, m.r0.z, m.r0.w, m.r1.x, m.r1.y, m.r1.z, m.r1.w };
+    var clips: [3]?style.ClipPath = @splat(null);
+    if (tape.decorOf(node)) |at| if (tape.decors.items[at].effect.clip_path) |clip| {
+        clips[0] = clip.*;
+    };
+    if (tape.contourOf(node)) |contour| if (contour.border_shape) |border| {
+        clips[1..].* = .{ border.outer, border.inner };
+    };
+    var outlines: [3][9]f32 = @splat(@splat(0));
+    for (&outlines, clips) |*outline, clip| {
+        const figure = (clip orelse continue).figureIn(.{ .border = rect });
+        outline[8] = figure.length();
+        for (0..4) |i| {
+            const place = figure.at(outline[8] * @as(f32, @floatFromInt(i)) / 4);
+            outline[2 * i ..][0..2].* = .{ place.point.x, place.point.y };
+        }
+    }
+    return [_]f32{ rect.w, rect.h, rect.x, rect.y, words.w, words.h, words.x, words.y, m.r0.x, m.r0.y, m.r0.z, m.r0.w, m.r1.x, m.r1.y, m.r1.z, m.r1.w } ++ @as([3 * 9]f32, @bitCast(outlines));
 }
 
 const page = ".card {{ position: relative; width: 400px; height: 200px }} .inner {{ width: 100px; height: 50px; {[name]s}: {[rest]s} }} .inner::before {{ content: ''; display: block; width: 20px; height: 9px }} ";
 
 test "a transition moves between functions and lengths as between the lengths they come to, and turns back and aside on its way" {
-    for (&cases) |*case| {
+    for (&(cases ++ shape_cases)) |*case| {
         errdefer std.debug.print("{s}: {s}\n", .{ case[0], case[1][1][0] });
         var pair: Pair = .{};
         try pair.init(page ++ ".inner {{ transition: all 1s linear }} .on .inner {{ {[name]s}: {[on]s} }} .card:hover .inner {{ {[name]s}: {[hover]s} }}", case);
@@ -130,15 +158,15 @@ test "a transition moves between functions and lengths as between the lengths th
 }
 
 test "keyframes move and add functions as the lengths they come to" {
-    for (&cases) |*case| {
+    inline for (.{ &cases, &shape_cases }, .{ "add", "replace" }) |list, composition| for (list) |*case| {
         errdefer std.debug.print("{s}: {s}\n", .{ case[0], case[1][1][0] });
         var pair: Pair = .{};
         try pair.init(page ++
             \\@keyframes swing {{ from {{ {[name]s}: {[hover]s} }} 50% {{ {[name]s}: {[on]s} }} }}
             \\@keyframes more {{ to {{ {[name]s}: {[on]s} }} }}
-            \\.on .inner {{ animation: swing 1s linear infinite alternate, more 3s linear infinite; animation-composition: replace, add }}
             \\.card:hover .inner {{ {[name]s}: {[hover]s} }}
-        , case);
+            \\.on .inner {{ animation: swing 1s linear infinite alternate, more 3s linear infinite; animation-composition: replace, 
+        ++ composition ++ " }}", case);
         defer pair.deinit();
         try pair.turn(true);
         for ([_]i96{ 100, 500, 750, 1000, 1600 }) |milliseconds| try pair.step(milliseconds);
@@ -146,17 +174,17 @@ test "keyframes move and add functions as the lengths they come to" {
         try pair.point(5);
         for ([_]i96{ 1700, 2500, 2999, 3300 }) |milliseconds| try pair.step(milliseconds);
         try pair.turn(false);
-    }
+    };
 }
 
 test "a step of lengths that functions give runs no body and allocates nothing" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var is_on = false;
     var window: TestWindow = try .init(failing.allocator(), testing.io, font_size_examples.Card, .{ .is_on = &is_on }, .{ .sheet =
-        \\@keyframes sway { to { translate: max(20%, 9px) 0; height: min(90%, 60px); margin: min(5%, 9px) 0; padding: max(1%, 5px) 1%; gap: min(10%, 3px) } }
+        \\@keyframes sway { to { translate: max(20%, 9px) 0; height: min(90%, 60px); margin: min(5%, 9px) 0; padding: max(1%, 5px) 1%; gap: min(10%, 3px); clip-path: inset(min(10%, 4px) 0 round max(10%, 3px)) } }
         \\.card { width: 400px; height: 200px }
-        \\.inner { display: flex; width: min(50%, 120px); height: 50px; translate: min(50%, 30px) 5px; transition: width 1s linear; animation: sway 300ms linear infinite alternate }
-        \\.on .inner { width: max(10%, 90px) }
+        \\.inner { display: flex; width: min(50%, 120px); height: 50px; translate: min(50%, 30px) 5px; border-shape: polygon(0 0, min(90%, 60px) 0, 0 100%); clip-path: inset(0); transition: width 1s linear, border-shape 1s linear; animation: sway 300ms linear infinite alternate }
+        \\.on .inner { width: max(10%, 90px); border-shape: polygon(4px 0, max(90%, 60px) 0, 0 100%) }
     });
     defer window.deinit();
     try window.frame();

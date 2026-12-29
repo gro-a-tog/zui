@@ -865,6 +865,15 @@ pub const BorderShape = struct {
         return .{ .outer = try border.outer.dupe(arena), .inner = if (border.inner) |*inner| try inner.dupe(arena) else null };
     }
 
+    /// How many trees the functions in its shapes hold together.
+    pub fn countParts(border: *const BorderShape) usize {
+        var parts: usize = 0;
+        for ([_]?shape.ClipPath{ border.outer, border.inner }) |clip| if (clip) |found| if (found.shape) |held| {
+            parts += held.countParts();
+        };
+        return parts;
+    }
+
     pub fn eql(a: *const BorderShape, b: *const BorderShape) bool {
         if (!a.outer.eql(&b.outer)) return false;
         const inner = if (a.inner) |*inner| inner else return b.inner == null;
