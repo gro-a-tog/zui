@@ -222,7 +222,9 @@ fn recolorLineFragments(segment: *scene.Segment, fragments: inline_layout.Fragme
         record.* = faded;
         changed = true;
     }
-    if (changed) segment.generation +%= 1;
+    // The quads lie apart, so the generation moves on once more, which has
+    // `Window.damageLooks` damage the segment whole.
+    if (changed) segment.generation +%= if (fragments.count() > 1) 2 else 1;
     return changed;
 }
 
@@ -266,7 +268,9 @@ fn recolorFragments(segment: *scene.Segment, first: u32, count: usize, look: Tap
         record.* = faded;
         changed = true;
     }
-    if (changed) segment.generation +%= 1;
+    // `Window.damageLooks` damages two records for a look, so past those the
+    // generation moves on once more, which has it damage the segment whole.
+    if (changed) segment.generation +%= if (count > 2) 2 else 1;
     return changed;
 }
 
@@ -1226,4 +1230,75 @@ test "a look in a 3D context gives that context alone a new stamp and damages wh
     const size = drawn.pixelSize();
     try testing.expect(drawn.damage.holds(.of(.{ .x = 40, .y = 11, .w = 10, .h = 8 }, drawn.scale, size)));
     for (drawn.damage.rects()) |rect| try testing.expect(!rect.overlaps(.of(.{ .x = 10, .y = 10, .w = 10, .h = 10 }, drawn.scale, size)));
+}
+
+/// Words that a look colors, or colors the box of, some of them past the
+/// first two lines or past the edge of their box.
+const Colored = struct {
+    pub const Props = struct { shape: Shape };
+
+    const Shape = enum { box_on_lines, words_on_lines, words_past_edge, words_in_no_box, words_of_view };
+
+    pub fn render(_: *Colored, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const look: style.Look = .{ .color = .rgb(0xff0000) };
+        switch (props.shape) {
+            .box_on_lines, .words_on_lines, .words_in_no_box => |shape| {
+                const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+                defer ui.closeParagraph(paragraph);
+                const box = ui.open(.{ .display = if (shape == .words_in_no_box) .contents else .@"inline", .hover = if (shape == .box_on_lines) .{ .background = .rgb(0x00ffff) } else look });
+                defer ui.close(box);
+                const inside = ui.open(.{ .display = .@"inline", .clickable = true });
+                defer ui.close(inside);
+                ui.write("some words that go on for more lines than two", .{});
+            },
+            .words_past_edge, .words_of_view => |shape| {
+                const box = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 }, .hover = look });
+                defer ui.close(box);
+                ui.write("unbroken", .{});
+                if (shape == .words_of_view) _ = ui.mount(Words, .{}, .{ .id = .named("words") });
+            },
+        }
+    }
+
+    const Words = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Words, ui: *Ui, _: Words.Props) !void {
+            const root = ui.open(.{ .display = .block, .width = .fill });
+            defer ui.close(root);
+            ui.write("unbroken", .{});
+        }
+    };
+};
+
+/// A window that the software renderer draws, which draws only the damage.
+const DrawnWindow = Core.Window(struct {
+    pub const Platform = @import("testing/Platform.zig");
+    pub const Renderer = @import("software/Renderer.zig");
+    pub const Text = @import("testing/Text.zig");
+});
+
+test "a frame after a look draws every line and each word that the look colors, wherever they stand" {
+    for (std.enums.values(Colored.Shape)) |shape| {
+        errdefer std.debug.print("{t}\n", .{shape});
+        var window: DrawnWindow = try .init(testing.allocator, testing.io, Colored, .{ .shape = shape }, .{ .size = .{ .w = 100, .h = 160 } });
+        defer window.deinit();
+        try window.frame();
+        const rest = try testing.allocator.dupe(u8, window.renderer.pixels());
+        defer testing.allocator.free(rest);
+        for ([_]bool{ true, false }) |is_over| {
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = 5, .y = 5 } } else .pointer_leave);
+            try window.frame();
+            try testing.expectEqual(1, window.core.stats.records_patched);
+            const drawn = try testing.allocator.dupe(u8, window.renderer.pixels());
+            defer testing.allocator.free(drawn);
+            try testing.expectEqual(!is_over, std.mem.eql(u8, rest, drawn));
+            window.core.scene.damageAll();
+            window.core.is_stale = true;
+            try window.frame();
+            try testing.expectEqualSlices(u8, window.renderer.pixels(), drawn);
+        }
+    }
 }

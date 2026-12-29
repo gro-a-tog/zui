@@ -4011,7 +4011,7 @@ pub noinline fn recolorInside(core: *Core, view: u32, first: u32, node: u32) boo
 /// the end of element `node` of the view at row `view` show that take their
 /// color from it or from around it, with the lines and the shadows of those
 /// texts. With `fades` it adds all that `looks.fadeInside` rewrites.
-noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fades: bool) void {
+pub noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fades: bool) void {
     const views = core.views.slice();
     const tape = &views.items(.tape)[view];
     const nodes = tape.nodes.slice();
