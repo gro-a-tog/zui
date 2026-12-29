@@ -1989,7 +1989,8 @@ const Builder = struct {
     /// The index of the class named at `loc`, added if it is new.
     fn find(b: *Builder, loc: Token.Loc) usize {
         const start = b.names_len;
-        const len = decode(loc.slice(b.sheet.source), b.names[start..]);
+        // In line, since every class of every rule comes here.
+        const len = @call(.always_inline, decode, .{ loc.slice(b.sheet.source), b.names[start..] });
         const name = b.names[start..][0..len];
         if (@inComptime()) {
             for (b.entries[0..b.len], 0..) |entry, i| {

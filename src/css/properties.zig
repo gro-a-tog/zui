@@ -28,6 +28,13 @@ pub const Name = enum(u16) {
             _ => names[@backingInt(name)],
         };
     }
+
+    /// Whether `names` has the name and it starts with `prefix`, told from
+    /// where it stands, since `names` is in order.
+    pub fn startsWith(name: Name, comptime prefix: []const u8) bool {
+        const start, const end = comptime rangeOf(prefix);
+        return @backingInt(name) >= start and @backingInt(name) < end;
+    }
 };
 
 /// The property `raw` names, compared as CSS compares property names, or
@@ -134,6 +141,16 @@ const prefixed: std.StaticStringMap(Name) = .initComptime(prefixes: {
 
 fn orderName(key: []const u8, name: []const u8) std.math.Order {
     return std.mem.order(u8, key, name);
+}
+
+/// Where the names that start with `prefix` start and end in `names`.
+fn rangeOf(comptime prefix: []const u8) struct { usize, usize } {
+    @setEvalBranchQuota(100_000);
+    return std.sort.equalRange([]const u8, &names, prefix, orderPrefix);
+}
+
+fn orderPrefix(prefix: []const u8, name: []const u8) std.math.Order {
+    return std.mem.order(u8, prefix, name[0..@min(prefix.len, name.len)]);
 }
 
 /// The descriptors of the at-rules whose blocks hold descriptors, from
@@ -917,6 +934,13 @@ test "every mapped property is a CSS property, and the lists split them" {
     try std.testing.expectEqualStrings("radius", mapping(lookup("border-radius").?).?.fields[0]);
     for (names[1..], names[0 .. names.len - 1]) |name, before| {
         try std.testing.expectEqual(.gt, std.mem.order(u8, name, before));
+    }
+}
+
+test "a name tells from its place what it starts with" {
+    inline for (.{ "border-image", "mask-border", "a", "z-index", "none-of-them" }) |prefix| {
+        for (names) |name| try std.testing.expectEqual(std.mem.startsWith(u8, name, prefix), lookup(name).?.startsWith(prefix));
+        for ([_]Name{ .custom, .vendor, .descriptor }) |name| try std.testing.expect(!name.startsWith(prefix));
     }
 }
 

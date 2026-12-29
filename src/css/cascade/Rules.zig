@@ -2873,10 +2873,8 @@ const Builder = struct {
             if (isTrimming(sheet, d)) b.is_trimming = true;
             if (!b.is_anchoring and anchors.isAnchoring(sheet, d)) b.is_anchoring = true;
             if (isAligningLast(sheet, d)) b.aligns_last = true;
-            if (!b.has_border_image or !b.has_mask_border) if (d.property.text()) |name| {
-                if (std.mem.startsWith(u8, name, "border-image")) b.has_border_image = true;
-                if (std.mem.startsWith(u8, name, "mask-border")) b.has_mask_border = true;
-            };
+            if (d.property.startsWith("border-image")) b.has_border_image = true;
+            if (d.property.startsWith("mask-border")) b.has_mask_border = true;
             if (!b.names_lanes and isNamingLanes(sheet, d)) b.names_lanes = true;
             if (d.property != .custom) continue;
             const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
