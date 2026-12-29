@@ -529,6 +529,12 @@ pub const RareLayout = struct {
         return !std.math.isPositiveZero(record.aspect_ratio);
     }
 
+    /// Whether a calculation makes a size of an element that has no aspect
+    /// ratio.
+    pub fn isCalculated(record: *const RareLayout) bool {
+        return std.math.signbit(record.aspect_ratio);
+    }
+
     /// Whether every field but `node` has its default, as `std.meta.eql`
     /// compares them, but for a gap between lines that a sheet writes as
     /// zero (`style.columns.isNormal`), which is no default.
@@ -910,10 +916,12 @@ pub const Inherited = struct {
     /// The element, as an index into `nodes`.
     node: u32,
     declared: style.Inherited,
-    /// The direction it declared with `Ui.styleDirection`, or null. It is kept
-    /// apart from `declared`, which the cascade compares for every element: in
-    /// it, it made the sheet scenes 2% dearer.
+    /// The direction it declared with `Ui.styleDirection` or a sheet gave it, or
+    /// null. It is kept apart from `declared`, which the cascade compares for
+    /// every element: in it, it made the sheet scenes 2% dearer.
     direction: ?text.bidi.Direction = null,
+    /// The one of the two that it declared.
+    declared_direction: ?text.bidi.Direction = null,
     /// The fields it put over its box with `style.Box.with`, which a sheet read
     /// at run time takes as its own declarations even where they hold zui's
     /// default. A list of its own cost every view that keeps its tape.
@@ -3457,6 +3465,14 @@ pub fn customsOf(tape: *const Tape, node: u32) []const CustomValues.Entry {
 pub fn declareDirection(tape: *Tape, gpa: Allocator, node: u32, direction: text.bidi.Direction) Allocator.Error!void {
     const record = try tape.inheritedRecord(gpa, node);
     record.direction = direction;
+    record.declared_direction = direction;
+}
+
+/// Gives element `node` the direction that a sheet says, or null for that of
+/// the element around it, over what it declared.
+pub fn giveDirection(tape: *Tape, gpa: Allocator, node: u32, direction: ?text.bidi.Direction) Allocator.Error!void {
+    const record = try tape.inheritedRecord(gpa, node);
+    record.direction = direction;
 }
 
 /// Whether element `node` reads from right to left: the innermost element
@@ -3668,7 +3684,7 @@ fn orderInherited(node: u32, record: Inherited) std.math.Order {
 /// null when it declared none, as `:dir()` reads it.
 pub fn declaredDirection(tape: *const Tape, node: u32) ?text.bidi.Direction {
     const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
-    return tape.inherited.items[index].direction;
+    return tape.inherited.items[index].declared_direction;
 }
 
 /// Keeps the fields that element `node` put over its box with
