@@ -144,6 +144,19 @@ test "a line that justify spreads adds no room in the white space that hangs at 
     try testing.expectEqual(40 - 8, penOf(&window, 2).x);
 }
 
+test "letters that justification spreads form no ligature (css-text-3 §8.2)" {
+    inline for (.{
+        .{ "text-align: justify", 3 },
+        .{ "text-justify: inter-character", 3 },
+        .{ "text-align: justify; text-justify: inter-character", 4 },
+        .{ "text-align-last: justify; text-justify: inter-character", 4 },
+    }) |case| {
+        var window = try open(&.{.{ .text = "a<=b" }}, ".p { white-space: normal; " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[1], keptOf(&window).shaped.glyphs.items.len);
+    }
+}
+
 test "a line that justify spreads keeps its tab stops, and adds room past the last tab alone (css-text-3 §7.3)" {
     var window = try open(&.{.{ .text = "a b\tc d eeee" }}, ".p { width: 64px; white-space: pre-wrap; tab-size: 4; text-align: justify }");
     defer window.deinit();
