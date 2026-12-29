@@ -209,6 +209,27 @@ test "no selector sees an anonymous box, whose children stand in its place (CSS 
     try testing.expectEqual(style.Length{ .fixed = 4 }, examples.computed(&window, .named("a")).margin_right);
 }
 
+test "the pointer over an element reaches its siblings into and out of an anonymous box (CSS 2.2 §9.2.1.1)" {
+    const leaf = struct {
+        fn of(comptime name: []const u8) Element {
+            return .{ .box = .{ .id = .named(name), .classes = examples.classes(&.{ "leaf", name }) } };
+        }
+    }.of;
+    const root: Element = .{ .children = &.{ leaf("a"), .{ .box = .{ .tag = tree.anonymous, .display = .block }, .children = &.{leaf("b")} }, leaf("c") } };
+    var window = try examples.open(&root,
+        \\.leaf { display: block; width: 40px; height: 20px }
+        \\.a:hover ~ .leaf { padding: 1px }
+        \\.b:hover + .c { padding: 2px }
+    );
+    defer window.deinit();
+    inline for (.{ "a", "b", "c" }, .{ .{ 0, 1, 1 }, .{ 0, 0, 2 }, .{ 0, 0, 0 } }) |over, paddings| {
+        const at = examples.rect(&window, .named(over));
+        try window.dispatch(.{ .pointer_move = .{ .x = at.x + 20, .y = at.y + 15 } });
+        try window.frame();
+        inline for (.{ "a", "b", "c" }, paddings) |name, padding| try testing.expectEqual(Edges.all(padding), examples.computed(&window, .named(name)).padding);
+    }
+}
+
 test "the root is the element inside an anonymous box around it (CSS 2.2 §10.1, selectors-4 §the-root-pseudo)" {
     const child: Element = .{ .box = .{ .id = .named("child"), .classes = examples.classes(&.{"child"}) } };
     const page: Element = .{ .box = .{ .id = .named("page"), .classes = examples.classes(&.{"page"}) }, .children = &.{child} };
