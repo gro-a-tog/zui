@@ -478,10 +478,9 @@ fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
 
 /// What a scroll needs to move a sticky element, or one that follows its
 /// anchor as `follow` says. Each inset of a sticky one that is not `auto`
-/// keeps the element's edge at least that far inside the scrollport, the
-/// padding box of the nearest scroll container around it, as the content
-/// scrolls, and the element never leaves its parent's content box
-/// (css-position-3 §3.4).
+/// keeps the element's edge at least that far inside the content box of the
+/// nearest scroll container around it, as the content scrolls, and the
+/// element never leaves its containing block (css-position-3 §3.4).
 pub const Sticky = struct {
     /// The element, as an index into the tape's `nodes`.
     node: u32,
@@ -489,6 +488,11 @@ pub const Sticky = struct {
     /// tape's `clips`, or `none` when no element around it scrolls, and the
     /// space its view lays out in is its scrollport.
     clip: u32,
+    /// The padding of that scroll container, which the element keeps out of.
+    padding: geometry.Edges = .{},
+    /// The nearest sticky element around it in that scroll container, as an
+    /// index into the tape's `nodes`, or `none`. It takes this one along.
+    outer: u32 = none,
     inset: style.Inset,
     /// What each `percent` inset adds, as `style.Lengths.inset` keeps a
     /// `calc()` of a length and a percentage, and what gives one in its
@@ -497,7 +501,7 @@ pub const Sticky = struct {
     calculations: style.CalculatedSides = .{},
     /// Its border box as it lies in flow, in the view's coordinates.
     rect: Rect,
-    /// Its parent's content box, which it does not leave.
+    /// The content box of its containing block, which it does not leave.
     bounds: Rect,
     /// What moves an element that stands against an anchor which scrolls, for
     /// which the fields but `node` say nothing.
@@ -528,8 +532,8 @@ pub const Sticky = struct {
 
     /// The offset along one axis from its leading and trailing insets and
     /// what a percent of each adds: `seen` is where the element's leading
-    /// edge shows, `start` where it lies in flow, and the bounds are its
-    /// parent's content box.
+    /// edge shows, `start` where it lies in flow, and the bounds are those of
+    /// its containing block.
     fn shift(insets: [2]style.Length, offsets: [2]f32, port_start: f32, port_size: f32, seen: f32, size: f32, start: f32, bounds_start: f32, bounds_size: f32) f32 {
         const leading, const trailing = insets;
         var moved: f32 = 0;
@@ -3070,8 +3074,8 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
     return height;
 }
 
-/// Notes each sticky element, where it lies in flow, its parent's content
-/// box, and the scroll container around it.
+/// Notes each sticky element, where it lies in flow, the content box of its
+/// containing block, and the scroll container around it.
 pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
@@ -3081,32 +3085,43 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     for (scratch.records.items) |*record| {
         if (record.position != .sticky or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
         const n = record.node;
-        const parent = boxParent(tape, n);
+        const parent = flowContainer(tape, n);
         var clip: u32 = none;
+        var padding: geometry.Edges = .{};
+        var outer: u32 = none;
         var at = parents[n];
         while (true) : (at = parents[at]) {
             if (tape.clipOf(at)) |found| {
                 if (css_anchor.isScrollContainer(tape, at)) {
                     clip = found;
+                    padding = layout.subtractEdges(nodes.items(.layout)[at].padding, nodes.items(.paint)[at].border_widths);
                     break;
                 }
             }
+            if (outer == none and at != 0 and scratch.positionOf(at) == .sticky) outer = at;
             if (at == 0) break;
         }
         var bounds = inside(rects[parent], nodes.items(.layout)[parent].padding);
         if (clip != none and tape.clips.items[clip].node == parent) {
             // Its parent scrolls, and the content it holds runs on past its
-            // box: a header stays stuck through all of it.
+            // box: a header stays stuck through all of it, up to the padding
+            // that ends it. A box out of flow has none after it.
             var c = parent + 1;
             while (c < ends[parent]) : (c = ends[c]) {
-                bounds.w = @max(bounds.w, rects[c].x + rects[c].w - bounds.x);
-                bounds.h = @max(bounds.h, rects[c].y + rects[c].h - bounds.y);
+                const after: geometry.Edges = switch (scratch.positionOf(c)) {
+                    .absolute, .fixed, .anchored => padding,
+                    .static, .relative, .sticky => .{},
+                };
+                bounds.w = @max(bounds.w, rects[c].x + rects[c].w - after.right - bounds.x);
+                bounds.h = @max(bounds.h, rects[c].y + rects[c].h - after.bottom - bounds.y);
             }
         }
         const lengths = lengthsOf(tape, &rareLayoutOf(tape, n));
         try scratch.stickies.append(scratch.gpa, .{
             .node = n,
             .clip = clip,
+            .padding = padding,
+            .outer = outer,
             .inset = record.inset,
             .offsets = lengths.inset,
             .calculations = lengths.calculations.inset,
@@ -3116,13 +3131,29 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     }
 }
 
-/// The scrollport of sticky element `sticky` and how far it is scrolled, as
-/// the last paint left its scroll container: the container's padding box,
-/// or for a sticky element with none around it, the root's box.
+/// The element whose content box is the containing block of `n`, which is in
+/// flow (CSS 2.2 §10.1): past the inline boxes, the anonymous paragraphs and
+/// the rows of a table around it.
+fn flowContainer(tape: *const Tape, n: u32) u32 {
+    var at = boxParent(tape, n);
+    while (at != 0) : (at = boxParent(tape, at)) switch (rareLayoutOf(tape, at).display) {
+        .@"inline", .table_row, .table_row_group, .table_header_group, .table_footer_group => {},
+        else => {
+            const paragraphs = tape.paragraphScratch() orelse break;
+            const found = paragraphs.paragraphOfNode(at) orelse break;
+            if (!paragraphs.declared.items[found].is_anonymous) break;
+        },
+    };
+    return at;
+}
+
+/// Where sticky element `sticky` stays and how far that is scrolled, as the
+/// last paint left its scroll container: the container's content box, or for
+/// a sticky element with none around it, the root's box.
 pub fn portOf(tape: *const Tape, sticky: Sticky, scale: f32) struct { Rect, Point } {
     if (sticky.clip == none) return .{ tape.nodes.items(.rect)[0], .{} };
     const clip = tape.clips.items[sticky.clip];
-    return .{ clip.rect, clip.placed(scale) };
+    return .{ inside(clip.rect, sticky.padding), clip.placed(scale) };
 }
 
 /// How far the scroll of its scrollport, as the last paint left it, moves
@@ -3139,7 +3170,19 @@ pub fn stickyOffset(tape: *const Tape, n: u32, scale: f32) Point {
 pub fn offsetOf(tape: *const Tape, sticky: Sticky, scale: f32) Point {
     if (sticky.follow) |follow| return follow.offset(tape, scale);
     const port, const scroll = portOf(tape, sticky, scale);
-    return sticky.offset(port, scroll, scale);
+    const outer = movedAround(tape, sticky.outer, scale);
+    return sticky.offset(port, .{ .x = scroll.x - outer.x, .y = scroll.y - outer.y }, scale);
+}
+
+/// How far sticky element `n` and those around it in its scroll container
+/// move together, or zero where `n` is `none`.
+fn movedAround(tape: *const Tape, n: u32, scale: f32) Point {
+    if (n == none) return .{};
+    const scratch = tape.positionScratch().?;
+    const sticky = scratch.stickies.items[scratch.stickyOf(n) orelse return .{}];
+    const own = offsetOf(tape, sticky, scale);
+    const outer = movedAround(tape, sticky.outer, scale);
+    return .{ .x = own.x + outer.x, .y = own.y + outer.y };
 }
 
 /// Marks a clip of `Scratch.clip_of` as the box of a cell of
@@ -7570,4 +7613,8 @@ test "the room that a scrollbar-gutter keeps is no part of a containing block (c
     try driver.window.setSheet(".list { overflow: auto }", null);
     try driver.settle();
     try testing.expectEqual(Rect{ .w = 100, .h = 50 }, (try driver.find(.{ .id = .named("inside") })).rect);
+}
+
+test {
+    _ = @import("sticky_test.zig");
 }

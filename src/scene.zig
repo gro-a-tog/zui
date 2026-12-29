@@ -1279,6 +1279,23 @@ pub const Stacking = struct {
         /// The scrollport as paint found it.
         port: Rect,
         scale: f32,
+
+        /// Where the scroll of its clip, which is at `placed`, puts it. The
+        /// runs before it, `around`, are where they are now, and the origin of
+        /// each sticky element around it is in `runs`.
+        fn originAt(sticky: *const StickyRun, placed: Point, around: []const StickyRun, runs: []const Segment.Clip) Point {
+            var scroll = placed;
+            var outer = sticky.sticky.outer;
+            var i = around.len;
+            while (outer != position.none and i > 0) {
+                i -= 1;
+                if (around[i].sticky.node != outer) continue;
+                const moved = runs[around[i].run].origin;
+                scroll = .{ .x = scroll.x - moved.x, .y = scroll.y - moved.y };
+                outer = around[i].sticky.outer;
+            }
+            return sticky.sticky.offset(sticky.port, scroll, sticky.scale);
+        }
     };
 
     pub fn deinit(stacking: *Stacking, gpa: Allocator) void {
@@ -3075,10 +3092,10 @@ fn paintStacked(
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];
-                const port, const scroll = position.portOf(tape, sticky, scene.scale);
+                const port, _ = position.portOf(tape, sticky, scene.scale);
                 const run: u32 = @intCast(out.clips.items.len);
                 scratch.pending.appendAssumeCapacity(run);
-                openRun(out, if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale), everywhere);
+                openRun(out, position.offsetOf(tape, sticky, scene.scale), everywhere);
                 out.stacking.sources.appendAssumeCapacity(position.none);
                 out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
                 if (sticky.follow) |follow| break :drawn follow.reach(tape, nodes.items(.rect)[sticky.node]);
@@ -3789,10 +3806,9 @@ fn paintHeldStep(
         },
         .sticky => {
             const sticky = scratch.stickies.items[step.index];
-            const port, const scroll = position.portOf(tape, sticky, scene.scale);
+            const port, _ = position.portOf(tape, sticky, scene.scale);
             const run: u32 = @intCast(view.clips.items.len);
-            const offset = if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale);
-            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, offset, everywhere, position.none, false);
+            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, position.offsetOf(tape, sticky, scene.scale), everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
         .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, css_clamp.shownOf(tape, step.index).?, position.none, false),
@@ -7981,9 +7997,10 @@ fn moveStacked(segment: *Segment, index: u32, placed: Point) void {
     for (stacking.sources.items[0..len], runs[0..len]) |source, *run| {
         if (source == index) run.origin = .{ .x = -placed.x, .y = -placed.y };
     }
-    for (stacking.stickyRuns()) |sticky| {
+    const stickies = stacking.stickyRuns();
+    for (stickies, 0..) |*sticky, i| {
         if (sticky.clip != index or sticky.run >= len) continue;
-        runs[sticky.run].origin = sticky.sticky.offset(sticky.port, placed, sticky.scale);
+        runs[sticky.run].origin = sticky.originAt(placed, stickies[0..i], runs[0..len]);
     }
 }
 

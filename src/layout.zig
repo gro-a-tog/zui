@@ -1767,7 +1767,7 @@ fn addEdges(a: geometry.Edges, b: geometry.Edges) geometry.Edges {
     return .{ .top = a.top + b.top, .right = a.right + b.right, .bottom = a.bottom + b.bottom, .left = a.left + b.left };
 }
 
-fn subtractEdges(a: geometry.Edges, b: geometry.Edges) geometry.Edges {
+pub fn subtractEdges(a: geometry.Edges, b: geometry.Edges) geometry.Edges {
     return .{ .top = a.top - b.top, .right = a.right - b.right, .bottom = a.bottom - b.bottom, .left = a.left - b.left };
 }
 
