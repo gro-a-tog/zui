@@ -166,7 +166,7 @@ pub const Use = union(enum) {
 };
 
 /// An element of a view that changes a counter or shows one, or that sets what
-/// quotes read, as its last restyle found it.
+/// quotes or markers read, as its last restyle found it.
 pub const Step = struct {
     /// The element, as an index into its tape's `nodes`.
     node: u32,
@@ -194,9 +194,12 @@ pub const Step = struct {
     /// What it sets that the quotes inside it read, as `quotingHash` has it,
     /// or 0.
     quoting: u64 = 0,
+    /// What it sets that the markers inside it read, as `markingHash` has it,
+    /// or 0.
+    marking: u64 = 0,
 
     fn isEmpty(step: Step) bool {
-        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none and step.quoting == 0;
+        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none and step.quoting == 0 and step.marking == 0;
     }
 };
 
@@ -607,24 +610,6 @@ pub fn statesOf(counters: *const Counters, rules: *const Rules, entries: []const
     return states;
 }
 
-/// Whether an entry among `entries` that requires a user action state
-/// sets `list-style-type` or `list-style-position`, which the markers of
-/// the elements inside read, as they inherit.
-pub fn hasStatedListStyle(counters: *const Counters, rules: *const Rules, entries: []const u32) bool {
-    for (entries) |entry| {
-        const filed = rules.index.entries[entry];
-        if (filed.requires.count() == 0) continue;
-        const run = counters.runs[filed.rule];
-        for (counters.declarations[run.start..run.end]) |declaration| {
-            switch (declaration.value) {
-                .marker, .position, .image, .quotes => return true,
-                .reset, .increment, .set => {},
-            }
-        }
-    }
-    return false;
-}
-
 fn viewOf(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!*View {
     if (counters.views.items.len <= row) try counters.views.appendNTimes(gpa, .{}, row + 1 - counters.views.items.len);
     return &counters.views.items[row];
@@ -695,12 +680,12 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
     const tape = &subject.core.views.items(.tape)[subject.element.view];
     const flow = flowOf(&styles.generated, tape, noted.node, noted.use);
     const has_quotes = styles.generated.has_quotes;
-    if (noted.is_contents and !has_quotes) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow };
     const rules = &styles.rules;
     var found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
-    if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, if (has_quotes) .initMany(&.{ .reset, .increment, .set, .quotes }) else .initMany(&.{ .reset, .increment, .set }), &found);
+    if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, if (has_quotes) .initMany(&.{ .reset, .increment, .set, .marker, .position, .quotes }) else .initMany(&.{ .reset, .increment, .set, .marker, .position }), &found);
     const quoting = if (has_quotes) quotingHash(found.quotes, tape.declaredBy(noted.node).attribute(lang)) else 0;
-    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow, .quoting = quoting };
+    const marking = markingHash(&found);
+    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow, .quoting = quoting, .marking = marking };
     return .{
         .node = noted.node,
         .reset = found.reset orelse .empty,
@@ -712,6 +697,7 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
         .use = noted.use,
         .flow = flow,
         .quoting = quoting,
+        .marking = marking,
     };
 }
 
@@ -722,6 +708,14 @@ fn quotingHash(quotes: ?lists.Quotes, language: ?[]const u8) u64 {
     var hasher: std.hash.Wyhash = .init(1);
     std.hash.autoHash(&hasher, quotes);
     if (language) |name| hasher.update(name);
+    return hasher.final();
+}
+
+/// A hash of the list style that `found` sets, or 0 where it sets none.
+fn markingHash(found: *const Found) u64 {
+    if (found.marker == null and found.position == null and found.image == null) return 0;
+    var hasher: std.hash.Wyhash = .init(1);
+    std.hash.autoHash(&hasher, .{ found.marker, found.position, found.image });
     return hasher.final();
 }
 
@@ -809,8 +803,9 @@ fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape:
 
 /// Writes down what a restyle of element `node` of view `row` alone gives
 /// it, in the place of what the view's restyle found, as `noteElement`
-/// writes it, and has the counters walk when it changed.
-pub fn noteAlone(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
+/// writes it, and has the counters walk when it changed. Returns whether the
+/// markers of the list items inside it read another list style from it.
+pub fn noteAlone(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!bool {
     const view = try counters.viewOf(gpa, row);
     const node = noted.node;
     // The elements inside one that makes no box change no counter either
@@ -820,14 +815,15 @@ pub fn noteAlone(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32,
     const step = try counters.stepOf(styles, entries, noted, subject);
     const at = std.sort.lowerBound(Step, view.steps.items, node, orderStep);
     const is_kept = at < view.steps.items.len and view.steps.items[at].node == node;
+    const last: Step = if (is_kept) view.steps.items[at] else .{ .node = node };
+    if (std.meta.eql(last, step)) return false;
     if (is_kept) {
-        if (std.meta.eql(view.steps.items[at], step)) return;
         if (step.isEmpty()) _ = view.steps.orderedRemove(at) else view.steps.items[at] = step;
     } else {
-        if (step.isEmpty()) return;
         try view.steps.insert(gpa, at, step);
     }
     counters.is_stale = true;
+    return last.marking != step.marking;
 }
 
 /// The element whose rules `subject`'s are, from which an entry inside

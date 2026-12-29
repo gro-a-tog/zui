@@ -3762,16 +3762,13 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         if (up.failure) |err| return err;
         if (picture) |shown| try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
-        // The markers of the list items inside read the list style that a
-        // state's rule sets, those in the views mounted inside among them.
-        if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleTree(core, row);
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
         if (tracks_align and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
     } else {
         styled = .{ .computed = declared_style };
     }
-    if (styles.counters.is_active) try styles.counters.noteAlone(gpa, styles, row, applicable, .{
+    const has_new_markers = styles.counters.is_active and try styles.counters.noteAlone(gpa, styles, row, applicable, .{
         .node = node,
         .end = nodes.items(.end)[node],
         .is_item = styled.computed.display.isListItem(),
@@ -3781,6 +3778,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         .use = use,
         .customs = own_customs,
     }, &subject);
+    if (has_new_markers) return styles.restyleView(core, row);
     // The transitions the element's new values call for start as a body's
     // change starts them.
     var moves = try styles.motions.resolve(gpa, &styles.rules, applicable, &subject);
