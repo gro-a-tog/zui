@@ -13554,8 +13554,6 @@ css/css-grid/table-grid-item-dynamic-001.html
 css/css-grid/table-grid-item-dynamic-002.html
 css/css-grid/table-grid-item-dynamic-003.html
 css/css-grid/table-grid-item-dynamic-004.html
-css/css-image-animation/image-animation-body-background-no-propagation-paused.html
-css/css-image-animation/image-animation-body-background-root-propagation-paused.html
 css/css-images/color-stop-color-mix-currentcolor-invalidation.html
 css/css-images/color-stop-color-mix-variadic-currentcolor-invalidation.html
 css/css-images/color-stop-color-mix-variadic.html
