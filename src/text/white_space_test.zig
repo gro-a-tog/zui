@@ -476,6 +476,15 @@ test "lines beside a float are balanced as the paragraph narrows with the room b
     try testing.expectEqual(56, penOf(&window, 0).x);
 }
 
+test "balanced lines beside floats on both sides leave the rooms that deviate least (css-text-4 §text-wrap-style)" {
+    // The rooms are 156, 100 and 156 wide. Lines that all leave as much of
+    // theirs hold "abcde fghi jklm", "nop qrst" and "uvw xyz!", and leave 36, 36
+    // and 92.
+    var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "abcde fghi jklm nop" }, .{ .open = "g" }, .close, .{ .text = " qrst uvw xyz!" } }, ".p { white-space: normal; width: 212px; text-wrap: balance } .f, .g { float: left; width: 56px; height: 32px } .g { float: right }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "\u{fffc}abcde fghi ", "jklm nop\u{fffc} ", "qrst uvw xyz!" });
+}
+
 test "a word that fits beside a float stays whole in balanced lines, though a break inside it is allowed" {
     var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "bbbbbbbbbb aa" } }, ".p { white-space: normal; width: 104px; text-wrap: balance; overflow-wrap: anywhere } .f { float: left; width: 24px; height: 16px }");
     defer window.deinit();

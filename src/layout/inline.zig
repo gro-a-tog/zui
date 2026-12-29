@@ -1677,25 +1677,52 @@ pub const Lines = struct {
     /// float.
     fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         const is_balanced = lines.wrapping.style == .balance and !lines.is_unbalanced;
-        const end = try lines.cutAround(gpa, content, limit, text_align, 0);
+        const end = try lines.cutAround(gpa, content, limit, text_align, .none);
         if (is_balanced) try lines.balanceAround(gpa, content, limit, text_align, end);
     }
 
-    /// Cuts the lines that `cutAround` gave again, narrower by the most that
-    /// keeps their number and the glyph `end` that they reach, as
-    /// `text-wrap-style: balance` asks. The room beside each float narrows with
-    /// the paragraph.
+    /// Cuts the lines that `cutAround` gave again, as narrow as keeps their
+    /// number and the glyph `end` that they reach, as `text-wrap-style: balance`
+    /// asks: in the way of `Narrowing` whose lines deviate least in the room
+    /// they leave (css-text-4 §text-wrap-style).
     noinline fn balanceAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, end: u32) Allocator.Error!void {
         const count = lines.lines.items.len;
         if (count < 2 or count > wrap.max_balanced_rows or std.math.isInf(limit)) return;
-        var low: f32 = 0;
-        var high: f32 = limit;
-        for (0..16) |_| {
-            const middle = (low + high) / 2;
-            const reached = try lines.cutAround(gpa, content, limit, text_align, middle);
-            if (reached == end and lines.lines.items.len <= count) low = middle else high = middle;
+        var best: Narrowing = .none;
+        var least = std.math.inf(f32);
+        for ([_]std.meta.Tag(Narrowing){ .less, .capped }) |way| {
+            var low: f32 = 0;
+            var high: f32 = limit;
+            for (0..16) |_| {
+                const middle = (low + high) / 2;
+                const reached = try lines.cutAround(gpa, content, limit, text_align, .by(way, middle, limit));
+                if (reached == end and lines.lines.items.len <= count) low = middle else high = middle;
+            }
+            const narrowing: Narrowing = .by(way, low, limit);
+            _ = try lines.cutAround(gpa, content, limit, text_align, narrowing);
+            const deviation = lines.deviationOfRoom(content, limit);
+            if (deviation < least) {
+                least = deviation;
+                best = narrowing;
+            }
         }
-        _ = try lines.cutAround(gpa, content, limit, text_align, low);
+        _ = try lines.cutAround(gpa, content, limit, text_align, best);
+    }
+
+    /// The variance of the room that the lines leave beside the floats.
+    fn deviationOfRoom(lines: *const Lines, content: Content, limit: f32) f32 {
+        const areas = if (lines.float_sizes.items.len != 0) lines.areas.items else lines.outside(limit);
+        const count: f32 = @floatFromInt(lines.lines.items.len);
+        var sum: f32 = 0;
+        var squares: f32 = 0;
+        for (lines.lines.items, 0..) |line, index| {
+            const is_after_break = index != 0 and !lines.lines.items[index - 1].is_soft;
+            const indent: LineIndent = .{ .by = lines.startOf(limit, index == 0, is_after_break), .is_right_to_left = content.isRightToLeft(line.first) };
+            const left = indent.of(float.room(areas, line.top, line.top + line.height, 0, limit)).width() - line.width;
+            sum += left;
+            squares += left * left;
+        }
+        return squares / count - (sum / count) * (sum / count);
     }
 
     /// The floats from outside the paragraph that its lines go around. None
@@ -1704,17 +1731,17 @@ pub const Lines = struct {
         return if (std.math.isInf(limit)) &.{} else lines.around.items;
     }
 
-    /// `layOutAround` with each line cut `less` narrower than its room, and
-    /// aligned in all of it. Returns the glyph that the lines end before.
-    fn cutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, less: f32) Allocator.Error!u32 {
+    /// `layOutAround` with each line cut as `narrowing` has it, and aligned in
+    /// all of its room. Returns the glyph that the lines end before.
+    fn cutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, narrowing: Narrowing) Allocator.Error!u32 {
         lines.hidden.clearRetainingCapacity();
-        if (lines.float_sizes.items.len != 0) return lines.layOutFloating(gpa, content, limit, text_align, less);
+        if (lines.float_sizes.items.len != 0) return lines.layOutFloating(gpa, content, limit, text_align, narrowing);
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
         const around = lines.outside(limit);
         const strut = content.boxes[0].line_height;
         var wraps: Wraps = .of(lines, content, limit);
-        wraps.less = less;
+        wraps.narrowing = narrowing;
         var cutter: Cutter = .{ .breaks = content.breaks };
         var top: f32 = 0;
         var widest: f32 = 0;
@@ -1790,7 +1817,7 @@ pub const Lines = struct {
     /// holds the floats unless the walk of the block formatting context asked
     /// for it or a clamp counts the lines, whose floats make no box taller
     /// (css-overflow-4 §5). Floats past the lines a clamp keeps go below.
-    fn layOutFloating(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, less: f32) Allocator.Error!u32 {
+    fn layOutFloating(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, narrowing: Narrowing) Allocator.Error!u32 {
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
         lines.own.clearRetainingCapacity();
@@ -1801,7 +1828,7 @@ pub const Lines = struct {
         lines.areas.appendSliceAssumeCapacity(around);
         const strut = content.boxes[0].line_height;
         var wraps: Wraps = .of(lines, content, limit);
-        wraps.less = less;
+        wraps.narrowing = narrowing;
         var cutter: Cutter = .{ .breaks = content.breaks };
         var floats: FloatCursor = .{ .units = content.units };
         var top: f32 = 0;
@@ -2956,9 +2983,9 @@ const Wraps = struct {
     moves: bool,
     most: u32,
     hyphen: Hyphen,
-    /// How much narrower than its room a line is cut. An emergency break ends
-    /// a line only where it would not fit the whole room.
-    less: f32 = 0,
+    /// An emergency break ends a narrower line only where it would not fit the
+    /// whole room.
+    narrowing: Narrowing = .none,
 
     fn of(lines: *const Lines, content: Content, limit: f32) Wraps {
         const wrapping = lines.wrapping;
@@ -2977,13 +3004,41 @@ const Wraps = struct {
     fn next(wraps: Wraps, cutter: *Cutter, room: f32) ?Line {
         if (!wraps.is_wrapped) return cutter.next(room);
         const before = cutter.*;
-        var line = cutter.nextWrapped(room - wraps.less, wraps.uses_emergency and wraps.less == 0, wraps.hyphen) orelse return null;
-        if (wraps.less != 0 and wraps.uses_emergency and line.width > room + wrap.tolerance) {
+        const is_whole = wraps.narrowing == .none;
+        var line = cutter.nextWrapped(wraps.narrowing.of(room), wraps.uses_emergency and is_whole, wraps.hyphen) orelse return null;
+        if (!is_whole and wraps.uses_emergency and line.width > room + wrap.tolerance) {
             cutter.* = before;
             line = cutter.nextWrapped(room, true, wraps.hyphen).?;
         }
         wraps.hyphen.mark(&line, room);
         return line;
+    }
+};
+
+/// How a balanced paragraph cuts the lines beside its floats narrower.
+const Narrowing = union(enum) {
+    none,
+    /// Each line this much narrower than its room.
+    less: f32,
+    /// Each line no wider than this.
+    capped: f32,
+
+    /// The narrowing that takes `amount` from the lines of a paragraph `limit`
+    /// wide that no float is beside.
+    fn by(way: std.meta.Tag(Narrowing), amount: f32, limit: f32) Narrowing {
+        return switch (way) {
+            .none => .none,
+            .less => .{ .less = amount },
+            .capped => .{ .capped = limit - amount },
+        };
+    }
+
+    fn of(narrowing: Narrowing, room: f32) f32 {
+        return switch (narrowing) {
+            .none => room,
+            .less => |less| room - less,
+            .capped => |cap| if (room > cap) cap else room,
+        };
     }
 };
 
