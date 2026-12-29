@@ -840,13 +840,25 @@ fn orderStep(node: u32, step: Step) std.math.Order {
     return std.math.order(node, step.node);
 }
 
-/// Forgets what was kept of view `row`, whose view was destroyed. The
+/// Forgets what was kept of view `row` of `core`, whose view was destroyed. The
 /// counters after it need a walk where it changed any.
-pub fn forget(counters: *Counters, row: u32) void {
+pub fn forget(counters: *Counters, core: *const Core, row: u32) void {
+    clearBullets(&core.views.items(.tape)[row]);
     if (row >= counters.views.items.len) return;
     const view = &counters.views.items[row];
     if (view.steps.items.len != 0) counters.is_stale = true;
     view.clear();
+}
+
+/// Has no text of `core` paint as a bullet, for a window whose next sheet may
+/// number and mark nothing.
+pub fn forgetBullets(counters: *const Counters, core: *const Core) void {
+    if (!counters.is_active) return;
+    for (core.views.items(.tape)) |*tape| clearBullets(tape);
+}
+
+fn clearBullets(tape: *const Tape) void {
+    if (tape.bullets) |bullets| bullets.clearRetainingCapacity();
 }
 
 /// Whether element `node` of view `row` was a list item at the last
@@ -992,7 +1004,7 @@ fn walkView(counters: *Counters, styles: *Styles, core: *Core, row: u32) Allocat
         view.shown.clearRetainingCapacity();
         view.bytes.clearRetainingCapacity();
     }
-    if (views.items(.tape)[row].bullets) |bullets| bullets.clearRetainingCapacity();
+    clearBullets(&views.items(.tape)[row]);
     const children = views.items(.children)[row].items;
     const slots = views.items(.slot);
     // The views a body mounted are in no order.

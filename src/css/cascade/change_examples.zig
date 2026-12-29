@@ -260,6 +260,73 @@ test "the items of a list that are views count in their order after one leaves, 
     try expectRenewed(sheet, Declare.around);
 }
 
+/// A view of the item of a list, of none or of a text, by `stage`.
+const Following = struct {
+    pub const Props = struct { stage: *const u32 };
+
+    pub fn render(_: *Following, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        switch (props.stage.*) {
+            0 => _ = ui.mount(List, .{}, .{ .id = .named("list") }),
+            1 => {},
+            else => _ = ui.mount(Text, .{}, .{ .id = .named("text") }),
+        }
+    }
+
+    const Text = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Text, ui: *Ui, _: Text.Props) !void {
+            const box = ui.open(.{});
+            defer ui.close(box);
+            // As many elements before the text as before the marker's.
+            ui.close(ui.open(.{}));
+            const inner = ui.open(.{});
+            defer ui.close(inner);
+            ui.write("words", .{});
+        }
+    };
+};
+
+test "a view shows its text where a view with a marker stood before (css-lists-3 §3.1)" {
+    var stage: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Following, .{ .stage = &stage }, .{ .sheet = ".item { display: list-item; list-style-type: disc }" });
+    defer window.deinit();
+    for (0..3) |at| {
+        stage = @intCast(at);
+        window.invalidate();
+        try window.frame();
+    }
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(5, records.len);
+    for (records) |record| try testing.expectEqual(.glyph, record.kind);
+}
+
+test "a text shows once its item is none by a new sheet or by no sheet (css-lists-3 §2.1)" {
+    const Item = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: @This().Props) !void {
+            const item = ui.openParagraph(.{ .classes = classesOf(&.{"item"}), .width = .fill }, .{});
+            defer ui.closeParagraph(item);
+            for (0..3) |_| ui.write("a", .{});
+        }
+    };
+    for ([_]?[]const u8{ ".item { color: red }", null }) |sheet| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Item, .{}, .{ .sheet = ".item { display: list-item; list-style-type: disc }" });
+        defer window.deinit();
+        try window.frame();
+        try window.setSheet(sheet, null);
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(3, records.len);
+        for (records) |record| try testing.expectEqual(.glyph, record.kind);
+    }
+}
+
 test "a reversed list starts at the number of its items after any change (css-lists-3 §4.4.2)" {
     const Declare = struct {
         fn items(ui: *Ui, count: usize) void {

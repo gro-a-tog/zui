@@ -894,6 +894,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         core.scene.animations.keepLists(gpa);
         anchors.forgetAll(core);
         timelines.forgetNamed(core);
+        styles.counters.forgetBullets(core);
         core.styles = null;
         defer {
             core.forgetKept();
@@ -958,6 +959,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     var last_generated = styles.generated;
     styles.generated = next_generated;
     next.index.generated.holds_pictures = next_generated.mayHoldPictures();
+    styles.counters.forgetBullets(core);
     styles.counters.deinit(gpa);
     styles.counters = next_counters;
     @memset(next_open, false);
@@ -1077,7 +1079,7 @@ pub noinline fn setsColor(styles: *const Styles, core: *const Core, element: tre
 /// line, so that destroying a view with no sheet saves no registers for it.
 pub noinline fn forget(styles: *Styles, core: *const Core, row: u32) void {
     styles.matched.forget(row);
-    if (styles.counters.is_active) styles.counters.forget(row);
+    if (styles.counters.is_active) styles.counters.forget(core, row);
     // Without a sheet, a mount writes the group of its slot only where what
     // Zig declared around it changed.
     core.handed.items[row] = .{};
