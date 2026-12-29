@@ -268,9 +268,9 @@ fn mapCase(code_point: u21, case: Case, context: Context, out: *[max_mapped]u21)
 }
 
 /// The full-width form of `code_point`, or itself when it has none: the
-/// forms that Unicode decomposes to ASCII and to the Latin-1 signs with
-/// `<wide>`, what it decomposes half-width forms to with `<narrow>`, and the
-/// ideographic space for a space.
+/// forms that Unicode decomposes to ASCII, the Latin-1 signs, the won sign and
+/// the white parentheses with `<wide>`, what it decomposes half-width forms to
+/// with `<narrow>`, and the ideographic space for a space.
 fn fullWidth(code_point: u21) u21 {
     return switch (code_point) {
         ' ' => 0x3000,
@@ -282,6 +282,8 @@ fn fullWidth(code_point: u21) u21 {
         0xa6 => 0xffe4,
         0xa5 => 0xffe5,
         0x20a9 => 0xffe6,
+        0x2985 => 0xff5f,
+        0x2986 => 0xff60,
         0xff61...0xff9f => half_width_katakana[code_point - 0xff61],
         0xffa0 => 0x3164,
         0xffa1...0xffbe => code_point - 0xffa1 + 0x3131,
@@ -382,6 +384,7 @@ test append {
     try expectTransformed("ＡＢ　１２", "AB 12", .{ .full_width = true });
     try expectTransformed("ＡＢ", "ab", .{ .case = .uppercase, .full_width = true });
     try expectTransformed("。カ\u{3099}ㄱ→", "｡ｶﾞﾡ￫", .{ .full_width = true });
+    try expectTransformed("\u{ff5f}ａ\u{ff60}", "\u{2985}a\u{2986}", .{ .full_width = true });
 }
 
 test "a word goes on across the texts of a paragraph and the dot between its letters" {

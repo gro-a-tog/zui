@@ -558,6 +558,36 @@ test "an inline anchor in columns stands where they take its lines (css-anchor-p
     try expectRect(window, "inside", .{ 0, 0, 117, 40 });
 }
 
+const BlockInside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .classes = classes(&.{"root"}) });
+        defer ui.close(root);
+        const paragraph = ui.openParagraph(.{ .classes = classes(&.{"lines"}) }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.write("a ", .{});
+        const broken = ui.open(.{ .classes = classes(&.{ "word", "broken" }) });
+        ui.write("b", .{});
+        ui.close(ui.open(.{ .classes = classes(&.{"narrow"}) }));
+        ui.close(broken);
+        ui.close(ui.open(.{ .id = .named("over"), .classes = classes(&.{"over"}) }));
+    }
+};
+
+test "an inline anchor reaches over the block it holds, whose anonymous box fills the paragraph (css-anchor-position-1 §3.2, CSS 2.2 §9.2.1.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(BlockInside, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet = page ++
+        \\.lines { display: block; width: 200px; padding: 0 10px; line-height: 20px }
+        \\.word { display: inline }
+        \\.broken { anchor-name: --broken }
+        \\.narrow { display: block; width: 50px; height: 30px }
+        \\.over { display: block; position: absolute; left: anchor(--broken left); bottom: anchor(--broken bottom); width: anchor-size(--broken width); height: 7px }
+    });
+    try expectRect(driver.window, "over", .{ 10, 43, 180, 7 });
+}
+
 fn heightOf(window: anytype, comptime name: []const u8) f32 {
     return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[examples.find(window, .named(name))].h;
 }

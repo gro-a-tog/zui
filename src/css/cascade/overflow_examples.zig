@@ -9,6 +9,7 @@ const testing = std.testing;
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const geometry = @import("../../geometry.zig");
+const image = @import("../../image.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
@@ -67,6 +68,25 @@ test "`overflow-clip-margin` moves the edge that a clip cuts at, and of a scroll
         try testing.expect(clip.isInCurve(tapeOf(&window), .{ .x = clip.rect.x + reach + 0.5, .y = clip.rect.y + 0.01 }));
         try testing.expect(!clip.isInCurve(tapeOf(&window), .{ .x = clip.rect.x + (reach / 2), .y = clip.rect.y + 0.01 }));
     }
+}
+
+test "`overflow` applies to no inline box, and to one that floats or is a block of its line (css-overflow-3 §3.1)" {
+    const root: Element = .{ .box = .{ .id = .named("p"), .classes = examples.classes(&.{"p"}) }, .is_paragraph = true, .children = &.{
+        .{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{ "span", "line" }) }, .text = "a" },
+        .{ .box = .{ .id = .named("block"), .classes = examples.classes(&.{ "span", "block" }) }, .text = "b" },
+        .{ .box = .{ .id = .named("float"), .classes = examples.classes(&.{ "span", "float" }) }, .text = "c" },
+    } };
+    var window = try examples.open(&root,
+        \\.p { display: block }
+        \\.span { display: inline; overflow: hidden }
+        \\.block { display: inline-block }
+        \\.float { float: left }
+    );
+    defer window.deinit();
+    const tape = tapeOf(&window);
+    try testing.expectEqual(null, tape.clipOf(examples.find(&window, .named("line"))));
+    try testing.expect(tape.clipOf(examples.find(&window, .named("block"))) != null);
+    try testing.expect(tape.clipOf(examples.find(&window, .named("float"))) != null);
 }
 
 test "each side of `overflow-clip-margin` has its own edge, an inline one follows the direction, and a child may inherit it" {
@@ -504,4 +524,38 @@ test "a scroll container scrolls to where the transforms inside it draw a box (c
         \\.moved { display: block; width: 100px; height: 100px; overflow: auto }
         \\.right { display: block; width: 50px; height: 50px; transform: translate(200px, 300px) }
     , &.{.{ "moved", .{ .w = 250, .h = 350 } }});
+}
+
+test "a picture shows past its box and its corners only where a rule says `overflow: visible` (css-overflow-3 §overflow-properties)" {
+    const gpa = testing.allocator;
+    const texels: [40 * 40][4]u8 = @splat(.{ 200, 0, 0, 255 });
+    const bytes = try image.encodePng(gpa, 40, 40, std.mem.sliceAsBytes(&texels));
+    defer gpa.free(bytes);
+    const root: Element = .{ .box = .{ .classes = examples.classes(&.{"root"}) }, .children = &.{
+        .{ .box = .{ .id = .named("shown"), .classes = examples.classes(&.{"shown"}) }, .picture = bytes },
+    } };
+    for ([_]struct { []const u8, f32, bool }{
+        .{ "", 20, true },
+        .{ "overflow: hidden", 20, true },
+        .{ "overflow: clip", 20, true },
+        .{ "overflow: visible", 40, false },
+        .{ "overflow: visible; object-view-box: inset(0 10px 10px 0)", 30, false },
+    }) |case| {
+        const rule, const side, const is_round = case;
+        errdefer std.debug.print("{s}\n", .{rule});
+        const sheet = try std.mem.concat(gpa, u8, &.{ ".root { display: block; width: 100px; height: 100px } .shown { display: block; width: 20px; height: 20px; border-radius: 8px; object-fit: none; object-position: 0 0; ", rule, " }" });
+        defer gpa.free(sheet);
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        var pictures: usize = 0;
+        for (records) |record| {
+            if (record.kind != .image) continue;
+            pictures += 1;
+            try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = side, .h = side }, record.rect);
+            try testing.expectEqual(is_round, record.b[0] != 0);
+        }
+        try testing.expectEqual(1, pictures);
+    }
 }

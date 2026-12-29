@@ -1071,9 +1071,10 @@ pub const Flex = struct {
     /// CSS's initial `flex`: shrinks from its size and does not grow.
     pub const initial: Flex = .{ .shrink = 1 };
 
-    /// CSS's `flex: <weight>`: grows and shrinks from nothing.
+    /// CSS's `flex: <weight>`: grows and shrinks from nothing, or from its
+    /// content where its parent's size is what its children make it.
     pub fn weight(grow: f32) Flex {
-        return .{ .grow = grow, .shrink = 1, .basis = .{ .fixed = 0 } };
+        return .{ .grow = grow, .shrink = 1, .basis = .{ .percent = 0 } };
     }
 };
 

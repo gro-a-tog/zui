@@ -144,6 +144,19 @@ test "a line that justify spreads adds no room in the white space that hangs at 
     try testing.expectEqual(40 - 8, penOf(&window, 2).x);
 }
 
+test "letters that justification spreads form no ligature (css-text-3 §8.2)" {
+    inline for (.{
+        .{ "text-align: justify", 3 },
+        .{ "text-justify: inter-character", 3 },
+        .{ "text-align: justify; text-justify: inter-character", 4 },
+        .{ "text-align-last: justify; text-justify: inter-character", 4 },
+    }) |case| {
+        var window = try open(&.{.{ .text = "a<=b" }}, ".p { white-space: normal; " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[1], keptOf(&window).shaped.glyphs.items.len);
+    }
+}
+
 test "a line that justify spreads keeps its tab stops, and adds room past the last tab alone (css-text-3 §7.3)" {
     var window = try open(&.{.{ .text = "a b\tc d eeee" }}, ".p { width: 64px; white-space: pre-wrap; tab-size: 4; text-align: justify }");
     defer window.deinit();
@@ -461,6 +474,15 @@ test "lines beside a float are balanced as the paragraph narrows with the room b
     try window.frame();
     try expectLines(&window, &([_][]const u8{"abc de fg "} ++ rest));
     try testing.expectEqual(56, penOf(&window, 0).x);
+}
+
+test "balanced lines beside floats on both sides leave the rooms that deviate least (css-text-4 §text-wrap-style)" {
+    // The rooms are 156, 100 and 156 wide. Lines that all leave as much of
+    // theirs hold "abcde fghi jklm", "nop qrst" and "uvw xyz!", and leave 36, 36
+    // and 92.
+    var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "abcde fghi jklm nop" }, .{ .open = "g" }, .close, .{ .text = " qrst uvw xyz!" } }, ".p { white-space: normal; width: 212px; text-wrap: balance } .f, .g { float: left; width: 56px; height: 32px } .g { float: right }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "\u{fffc}abcde fghi ", "jklm nop\u{fffc} ", "qrst uvw xyz!" });
 }
 
 test "a word that fits beside a float stays whole in balanced lines, though a break inside it is allowed" {

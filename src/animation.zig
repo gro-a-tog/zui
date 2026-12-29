@@ -4096,7 +4096,12 @@ pub noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fade
         }
     }.isInside;
     if (tape.decorations != null) for (text_decoration.drawnOf(tape)) |drawn| {
-        if (isInside(tape, drawn.text, first, end, source)) shown.add(drawn.first, drawn.end);
+        // The lines of a first line are in the color of the paragraph's anchor.
+        const text = switch (drawn.by) {
+            .first_line => |paragraph| paragraph + 1,
+            .decor, .first_letter => drawn.text,
+        };
+        if (isInside(tape, text, first, end, source)) shown.add(drawn.first, drawn.end);
     };
     if (tape.text_shadows) |declared| for (declared.drawn.items) |drawn| {
         if (isInside(tape, drawn.text, first, end, source)) shown.add(drawn.first, drawn.end);
@@ -4365,7 +4370,11 @@ noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) 
     const end = nodes.items(.end)[node];
     var changed = false;
     for (text_decoration.drawnOf(tape)) |*drawn| {
-        const element = tape.decors.items[drawn.decor].node;
+        const element = switch (drawn.by) {
+            .decor => |decor| tape.decors.items[decor].node,
+            // `looks.recolorText` recolors them.
+            .first_line, .first_letter => continue,
+        };
         if (element < node or element >= end) continue;
         const run = tape.texts.items[nodes.items(.payload)[drawn.text]];
         if (run.color_source > node) continue;

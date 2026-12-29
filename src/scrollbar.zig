@@ -878,6 +878,28 @@ test "a sheet sets a container's scrollbar-width and its gutter, and its scrollb
     try testing.expectEqual(Platform.light.thumb, bars[0].record.color);
 }
 
+/// A box named `list` of the class of that name, with a child as wide as its
+/// content box.
+const Sized = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Sized, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .id = .named("list"), .classes = &.{.named("list")} });
+        defer ui.close(list);
+        ui.close(ui.open(.{ .id = .index(0), .width = .fill, .height = .{ .fixed = 30 } }));
+    }
+};
+
+test "a stable gutter takes its room from the content of a box as wide as its content box (css-overflow-3 §3.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sized, .{}, .{ .size = .{ .w = 200, .h = 120 }, .sheet =
+        \\.list { box-sizing: content-box; width: 80px; padding: 5px; overflow: auto; scrollbar-gutter: stable }
+    });
+    try testing.expectEqual(90, (try driver.find(listed)).rect.w);
+    try testing.expectEqual(80 - gutterOf(.auto), (try driver.find(.{ .id = .index(0) })).rect.w);
+}
+
 test "a bar of scrollbar-color auto takes the platform's colors by the color scheme of its container" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const block_item = @import("../layout/block_item.zig");
 const flows = @import("../layout/flows.zig");
 const scene_fragments = @import("fragments.zig");
 const geometry = @import("../geometry.zig");
@@ -63,35 +64,44 @@ pub const Iterator = struct {
     hidden: f32,
     index: usize = 0,
     is_cloned: bool,
+    /// The block-level boxes among the fragments, or null for none.
+    blocks: ?Blocks = null,
 
     pub fn next(it: *Iterator) ?Piece {
         const fragments = &it.fragments;
         const all = fragments.all;
         while (it.index < all.len and all[it.index].box != fragments.box) it.index += 1;
+        if (it.blocks) |*blocks| if (blocks.next(it.index)) |rect| return it.pieceOf(rect, blocks.is_alone, blocks.is_alone);
         if (it.index == all.len) return null;
         const fragment = &all[it.index];
         const shown = it.rectOf(it.index);
-        const rect = it.lines.fromTape(shown);
         it.index += 1;
+        return it.pieceOf(shown, fragment.has_left, fragment.has_right);
+    }
+
+    /// The part of the box that shows at `shown`, and passes it.
+    fn pieceOf(it: *Iterator, shown: Rect, has_left: bool, has_right: bool) Piece {
+        const fragments = &it.fragments;
+        const rect = it.lines.fromTape(shown);
         defer it.passed += rect.w;
         const is_reversed = fragments.direction == .right_to_left;
         // A cloned fragment is a box of its own, which the string of
         // `text-overflow` may cut.
-        const is_cut = !(fragment.has_left and fragment.has_right);
+        const is_cut = !(has_left and has_right);
         const passed, const length = if (!it.is_cloned)
             .{ it.passed, it.length + if (fragments.is_open) it.hidden else 0 }
         else
             .{ 0, rect.w + if (is_cut) it.hidden else 0 };
         // How much of the whole box stands on the fragment's left.
         const past = if (is_reversed) length - passed - rect.w else passed;
-        const before: f32 = if (fragment.has_left) far else 0;
-        const after: f32 = if (fragment.has_right) far else 0;
+        const before: f32 = if (has_left) far else 0;
+        const after: f32 = if (has_right) far else 0;
         return .{
             .whole = it.lines.toTape(.{ .x = rect.x - past, .y = rect.y, .w = length, .h = rect.h }),
             .band = it.lines.toTape(.{ .x = rect.x - before, .y = rect.y - far, .w = before + rect.w + after, .h = far + rect.h + far }),
             .rect = shown,
-            .has_left = fragment.has_left,
-            .has_right = fragment.has_right,
+            .has_left = has_left,
+            .has_right = has_right,
             .lines = it.lines,
         };
     }
@@ -101,6 +111,74 @@ pub const Iterator = struct {
     }
 };
 
+/// The block-level boxes that break an inline box (CSS 2.2 §9.2.1.1), each as
+/// wide as the lines, and those with no fragment between them as one.
+const Blocks = struct {
+    tape: *const Tape,
+    kept: *const inline_layout.Kept,
+    /// The element of the paragraph, and the box they break.
+    paragraph: u32,
+    box: u32,
+    lines: flows.Lines,
+    scale: f32,
+    index: usize = 0,
+    /// Whether the box has no fragment, so that they are all of it.
+    is_alone: bool,
+
+    /// The rectangle of the next of them that stand before fragment `end` of
+    /// the paragraph.
+    fn next(blocks: *Blocks, end: usize) ?Rect {
+        const items = blocks.kept.lines.blocks.items;
+        var all: ?Rect = null;
+        while (blocks.index < items.len and items[blocks.index].fragment_count <= end) : (blocks.index += 1) {
+            const rect = blocks.rectOf(items[blocks.index]) orelse continue;
+            all = if (all) |others| scene.hull(others, rect) else rect;
+        }
+        return all;
+    }
+
+    fn onPixel(blocks: *const Blocks, edge: f32) f32 {
+        return @floor(edge * blocks.scale + 0.5) / blocks.scale;
+    }
+
+    /// The rectangle of `item`, or null where it is not inside the box or on
+    /// no line.
+    fn rectOf(blocks: *const Blocks, item: block_item.Item) ?Rect {
+        const shaped = &blocks.kept.shaped;
+        const unit = shaped.units.items[item.unit];
+        var box = unit.box;
+        while (box != blocks.box) : (box = shaped.boxes.items[box].parent) if (box == 0) return null;
+        const room = blocks.kept.lines.unit_rects.items[item.unit];
+        if (room.w < 0) return null;
+        // Its border box, from the corner of its margin box.
+        const own = blocks.kept.float_rects.items[unit.element - 1];
+        const rect = blocks.lines.fromTape(blocks.tape.nodes.items(.rect)[blocks.paragraph + unit.element]);
+        const left = blocks.onPixel(rect.x - own.x);
+        const right = blocks.onPixel(rect.x + rect.w + room.w / blocks.scale - own.x - own.w);
+        return blocks.lines.toTape(.{ .x = left, .y = rect.y, .w = right - left, .h = rect.h });
+    }
+};
+
+/// The parts of element `n` that its mask covers, or null as `iterate` has it:
+/// the fragments, and between them the block-level boxes that break the box,
+/// which the mask cuts with all else inside it.
+pub noinline fn iterateMask(tape: *const Tape, n: u32, scale: f32) ?Iterator {
+    const scratch = tape.paragraphScratch() orelse return null;
+    if (tape.nodes.items(.kind)[n] != .box) return null;
+    const fragments = scratch.fragmentsOf(tape, n) orelse return null;
+    const kept = &scratch.kept.items[scratch.paragraphOfNode(fragments.paragraph).?];
+    if (kept.lines.blocks.items.len == 0) return iterate(tape, n, scale);
+    const count = fragments.count();
+    var it = iteratorOf(tape, n, fragments, scale);
+    it.blocks = .{ .tape = tape, .kept = kept, .paragraph = fragments.paragraph, .box = fragments.box, .lines = it.lines, .scale = scale, .is_alone = count == 0 };
+    var parts: usize = 0;
+    var walk = it;
+    while (walk.next()) |_| parts += 1;
+    if (parts == 1 and count == 1 and !fragments.is_open) return null;
+    it.length = walk.passed;
+    return it;
+}
+
 /// The fragments of element `n` of `tape`, at `scale`, or null when it is no
 /// inline box or stands whole on one line. One that holds only blocks has none.
 pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
@@ -108,6 +186,10 @@ pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     if (tape.nodes.items(.kind)[n] != .box) return null;
     const fragments = scratch.fragmentsOf(tape, n) orelse return null;
     if (fragments.count() == 1 and !fragments.is_open) return null;
+    return iteratorOf(tape, n, fragments, scale);
+}
+
+fn iteratorOf(tape: *const Tape, n: u32, fragments: inline_layout.Fragments, scale: f32) Iterator {
     var it: Iterator = .{
         .fragments = fragments,
         .origin = position.lineOrigin(tape, fragments.paragraph, fragments.inset, n),
@@ -138,13 +220,17 @@ fn endRoomOf(look: Tape.Paint, side: logical.Side) f32 {
 pub noinline fn hasBroken(tape: *const Tape) bool {
     const scratch = tape.paragraphScratch() orelse return false;
     for (scratch.kept.items[0..scratch.declared.items.len]) |*kept| {
+        if (kept.lines.blocks.items.len != 0) break;
         const count = kept.lines.fragments.items.len;
         if (count == 0) continue;
         const lines = kept.lines.lines.items;
         const is_cut = lines.len > 1 or kept.shaped.levels.items.len != 0;
         if ((is_cut and count > 1) or lines[lines.len - 1].end < kept.shaped.glyphs.items.len) break;
     } else return false;
-    for (tape.decors.items) |*decor| if (iterate(tape, decor.node, 1) != null) return true;
+    for (tape.decors.items) |*decor| {
+        if (iterate(tape, decor.node, 1) != null) return true;
+        if (decor.effect.images) |images| if (images.hasMask() and iterateMask(tape, decor.node, 1) != null) return true;
+    }
     return false;
 }
 

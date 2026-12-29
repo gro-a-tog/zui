@@ -710,8 +710,9 @@ pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
 /// are those of its text (css-lists-3 §3.1.1), and the rest as `base` has
 /// them, copied into `arena`. Where `collapses`, an element around the marker
 /// may collapse white space, and the marker keeps its own unless it sets that
-/// itself, as the `::marker` of CSS's own style sheet does.
-pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses: bool) Allocator.Error!Style {
+/// itself, as the `::marker` of CSS's own style sheet does. Where `indents`,
+/// it inherits a `text-indent`, which browsers take from it.
+pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses: bool, indents: bool) Allocator.Error!Style {
     var result = base.*;
     inline for (.{ "color", "font_size", "font_weight", "line_height", "text_direction", "unicode_bidi", "text_spacing" }) |name| {
         @field(result, name) = @field(s, name);
@@ -720,6 +721,8 @@ pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses
     if (collapses and result.rare(.text_wrap).white_space_collapse == null) {
         try result.set(arena, .white_space_collapse, .{ .white_space_collapse = .preserve });
     }
+    const sets_indent = if (s.text_spacing) |group| group.text_indent != null else false;
+    if (indents or sets_indent) try result.set(arena, .text_indent, .{ .text_indent = .{} });
     return result;
 }
 
@@ -3241,9 +3244,10 @@ pub fn eqlDeep(a: anytype, b: @TypeOf(a)) bool {
 }
 
 /// The layout column of an element of this style, over `base`, which keeps
-/// what the cascade does not set. Inline into each restyle that calls it:
-/// called, it cost the benchmark's sheet scenes 0.3% more.
-pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
+/// what the cascade does not set. A sheet that sets `scrollbar-gutter` asks
+/// for its `room`. Inline into each restyle that calls it: called, it cost the
+/// benchmark's sheet scenes 0.3% more.
+pub inline fn layoutColumn(s: *const Style, comptime room: enum { no_gutter, gutter }, base: Tape.Layout) Tape.Layout {
     var column = base;
     column.direction = s.direction;
     column.align_main = s.align_main;
@@ -3260,7 +3264,10 @@ pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
     // Two comparisons keep the gutter off the path of a box that does not
     // clip, which most boxes are.
-    if (s.overflow_x != .visible or s.overflow_y != .visible) column.padding = s.withGutter(column.padding);
+    if (room == .gutter and (s.overflow_x != .visible or s.overflow_y != .visible)) {
+        column.padding = s.withGutter(column.padding);
+        if (s.box_sizing == .content_box) column.width = s.withoutGutter(column.width);
+    }
     return column;
 }
 
@@ -3275,6 +3282,14 @@ noinline fn withGutter(s: *const Style, padding: geometry.Edges) geometry.Edges 
     result.right += room;
     if (s.rare(.scrollbars).scrollbar_gutter == .stable_both_edges) result.left += room;
     return result;
+}
+
+/// `width`, of the content box, without the room that `withGutter` adds to the
+/// padding: a scrollbar takes its room from the content box (css-overflow-3
+/// §3.2), whose width it is.
+noinline fn withoutGutter(s: *const Style, width: style.Sizing) style.Sizing {
+    const room = s.withGutter(.{});
+    return if (width == .fixed) .{ .fixed = @max(width.fixed - room.left - room.right, 0) } else width;
 }
 
 /// The room that css-overflow-4's `scrollbar-gutter: stable` keeps at the
@@ -3574,7 +3589,22 @@ pub fn nextRecords(
     // Most elements set no property of the group, which transforms nothing.
     if (declared_records.transform != null or (s.transforms != null and has_box)) result.transform = try s.nextTransform(gpa, arena, rules, node, declared_records.transform, current.transform, clips or s.opacity != 1);
 
-    if (declared_records.clip != null or (clips and has_box)) {
+    // The insets of a static element do nothing but wait for a child whose
+    // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.
+    const is_inherited = rules.inherits_inset and placement.hasInset();
+    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) {
+        result.position = try Records.copyOne(arena, Tape.Position{
+            .node = node,
+            .position = placement.position,
+            .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
+            .z_index = placement.z_index,
+            .text_align = outer_align,
+        });
+    }
+
+    // `overflow` applies to no inline box (css-overflow-3 §3.1), which the
+    // records above tell.
+    if (declared_records.clip != null or (clips and has_box and (s.display == .none or !isInlineBox(tape, node, result)))) {
         var clip = nextClip(tape, node, current);
         clip.scroll = used.scroll;
         clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
@@ -3594,19 +3624,6 @@ pub fn nextRecords(
             };
         }
         result.clip = try Records.copyOne(arena, clip);
-    }
-
-    // The insets of a static element do nothing but wait for a child whose
-    // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.
-    const is_inherited = rules.inherits_inset and placement.hasInset();
-    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) {
-        result.position = try Records.copyOne(arena, Tape.Position{
-            .node = node,
-            .position = placement.position,
-            .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
-            .z_index = placement.z_index,
-            .text_align = outer_align,
-        });
     }
 
     // Only an element that its body opened as a paragraph has lines to put
@@ -3701,16 +3718,21 @@ pub noinline fn alignRecords(s: *const Style, records: *Records, arena: Allocato
 /// contains of it: its size, a formatting context, a containing block, a
 /// stacking context, and a clip (css-contain-2 §3). `current` is what the tape
 /// holds of it.
-pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, contain: Tape.RareLayout.Contain, current: *const Records) Allocator.Error!void {
+pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, asked: Tape.RareLayout.Contain, current: *const Records) Allocator.Error!void {
     if (records.flexbox == null) records.flexbox = .{ .node = node };
     const record = &records.flexbox.?;
     const display = record.display;
     const is_replaced = record.contain.is_replaced;
-    record.contain = contain;
-    record.contain.is_replaced = is_replaced;
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
-    if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
+    // What keeps its size shows what it holds (§content-visibility).
+    var contain = asked;
+    if (display.isTableKind() and display != .table_caption) {
+        contain.size = .none;
+        contain.skips_contents = false;
+    }
+    record.contain = contain;
+    record.contain.is_replaced = is_replaced;
     // Nor does containment change an annotation, an internal ruby box.
     const has_no_box = display == .contents or display == .ruby_text or (display.isTablePart() and !display.isBlockContainer());
     if (has_no_box or isInlineBox(tape, node, records)) {
@@ -3926,7 +3948,7 @@ test declared {
     try std.testing.expectEqual(geometry.Edges.all(2), found.border_widths);
     try std.testing.expectEqual(0.5, found.opacity);
     try std.testing.expectEqual(null, found.color);
-    try std.testing.expectEqual(tape.nodes.items(.layout)[0], found.layoutColumn(tape.nodes.items(.layout)[0]));
+    try std.testing.expectEqual(tape.nodes.items(.layout)[0], found.layoutColumn(.no_gutter, tape.nodes.items(.layout)[0]));
 }
 
 const testing = std.testing;

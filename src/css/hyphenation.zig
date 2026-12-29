@@ -152,7 +152,8 @@ pub fn isUsedBy(rules: *const Rules) bool {
 /// its texts' language for shaping and for choosing faces.
 ///
 /// Returns `own` where nothing differs, and else a spacing in the arena of
-/// the rare groups. Out of line: only the extended restyle calls it, for a
+/// the rare groups, where a `lang` also gives the rules of case that
+/// `text-transform` follows. Out of line: only the extended restyle calls it, for a
 /// sheet whose `isUsedBy` holds or a tape with a `lang` (`Tape.hasLanguage`).
 pub noinline fn over(
     styles: *Styles,
@@ -185,6 +186,7 @@ pub noinline fn over(
     result.* = base;
     result.hyphenation = made;
     result.variant.language = language;
+    if (lang) |tag| result.text_transform.language = .ofTag(tag);
     return result;
 }
 

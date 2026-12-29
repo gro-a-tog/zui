@@ -16,6 +16,8 @@ const Styles = @import("Styles.zig");
 const geometry = @import("../../geometry.zig");
 const inherit = @import("../../inherit.zig");
 const inline_layout = @import("../../layout/inline.zig");
+const layers = @import("../../scene/layers.zig");
+const text_decoration = @import("../../scene/text_decoration.zig");
 const ruby = @import("../../layout/ruby.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -102,8 +104,12 @@ fn changeOf(a: inline_layout.Firsts, b: inline_layout.Firsts) inherit.Change {
     if (!std.meta.eql(a_line.look, b_look)) return .layout;
     if (a.letter) |letter| {
         var other = b.letter.?;
+        // The layout keeps a rectangle for a box alone.
+        if (letter.hasBox() != other.hasBox()) return .layout;
         other.look.color = letter.look.color;
         other.background = letter.background;
+        other.backgrounds = letter.backgrounds;
+        other.decoration = letter.decoration;
         other.border_color = letter.border_color;
         other.opacity = letter.opacity;
         if (!std.meta.eql(letter, other)) return .layout;
@@ -200,7 +206,9 @@ fn over(outer: ?inline_layout.FirstLine, inner: inline_layout.FirstLine) inline_
     const base = outer orelse return inner;
     return .{
         .look = base.look.with(inner.look),
-        .background = if (inner.background.a != 0) inner.background else base.background,
+        .background = if (inner.hasBackground()) inner.background else base.background,
+        .backgrounds = if (inner.hasBackground()) inner.backgrounds else base.backgrounds,
+        .decoration = inner.decoration orelse base.decoration,
     };
 }
 
@@ -265,7 +273,12 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
     var variant = core.groups.spacingOf(around.spacing).variant;
     if (scratch.entries.items.len != 0) {
         const computed = try cascadeOf(styles, core, element, around, customs, &styled.follows);
-        const line: inline_layout.FirstLine = .{ .look = lookOf(core, element, &computed, variant, around), .background = computed.background };
+        const line: inline_layout.FirstLine = .{
+            .look = lookOf(core, element, &computed, variant, around),
+            .background = computed.background,
+            .backgrounds = try layersOf(styles, core, &computed),
+            .decoration = computed.rare(.layers).decoration(),
+        };
         styled.line = line;
         line_around = withLook(around, line.look);
         variant = line.look.variant orelse variant;
@@ -278,6 +291,8 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
         styled.letter = .{
             .look = lookOf(core, element, &computed, variant, line_around),
             .background = computed.background,
+            .backgrounds = try layersOf(styles, core, &computed),
+            .decoration = computed.rare(.layers).decoration(),
             .border_color = computed.border_color,
             .border_widths = computed.border_widths,
             .radius = computed.radius,
@@ -295,6 +310,34 @@ fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: st
         };
     }
     return styled;
+}
+
+/// The pictures and gradients behind the pseudo-element `computed`, which the
+/// sheet keeps, as it does those of an element.
+fn layersOf(styles: *Styles, core: *const Core, computed: *const Style) Allocator.Error![]const style.Background {
+    var made: [16]style.Background = undefined;
+    var placed: [made.len]style.paint.ComposedImage = undefined;
+    const rules = &styles.rules;
+    return rules.moving.intern(core.gpa, rules, &.{}, Style.backgroundLayers(computed, &made, &placed));
+}
+
+/// Readies view `row` to paint what the first line and the first letter of
+/// paragraph `node` have: it paints again when a picture that one names arrives,
+/// and looks for lines that one draws.
+pub noinline fn readyPaint(core: *Core, row: u32, node: u32) Allocator.Error!void {
+    const tape = &core.views.items(.tape)[row];
+    const paragraphs = tape.paragraphScratch() orelse return;
+    const firsts = paragraphs.firstsOf(node) orelse return;
+    const line: inline_layout.FirstLine = firsts.line orelse .{};
+    const letter: inline_layout.FirstLetter = firsts.letter orelse .{};
+    for ([_][]const style.Background{ line.backgrounds, letter.backgrounds }) |list| {
+        if (list.len == 0) continue;
+        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, tape, .{ .backgrounds = list }, core.views.items(.key)[row]);
+    }
+    if (line.decoration == null and letter.decoration == null) return;
+    _ = try text_decoration.Declared.of(core.gpa, &tape.decorations);
+    try core.groups.noteLinedText(core.gpa);
+    tape.spacings = core.groups.spacings;
 }
 
 /// The cascade of the entries in `styles.firsts.entries`, which style

@@ -37,7 +37,7 @@ pub fn paint(
     const rect = nodes.items(.rect)[n];
     const insets = nodes.items(.layout)[n].padding;
     const radii = contentRadii(nodes.items(.paint)[n].radius, insets);
-    const is_round = radii.top_left > 0 or radii.top_right > 0 or radii.bottom_right > 0 or radii.bottom_left > 0;
+    const is_round = (radii.top_left > 0 or radii.top_right > 0 or radii.bottom_right > 0 or radii.bottom_left > 0) and !isOpen(look);
     const content: Rect = .{
         .x = rect.x + insets.left,
         .y = rect.y + insets.top,
@@ -72,8 +72,9 @@ pub fn paint(
 }
 
 /// The rectangle that the whole picture of `entry`, of `size` logical pixels,
-/// covers in `content` as `look` places it, and the part of `content` where it
-/// shows. Its edges go to device pixels, as those of a lone background tile do.
+/// covers in `content` as `look` places it, and the rectangle where it shows,
+/// which is in `content` unless the look is open. Its edges go to device
+/// pixels, as those of a lone background tile do.
 pub inline fn placeIn(look: ?*const style.Images, entry: Tape.Image, size: geometry.Size, content: Rect, scale: f32) struct { Rect, Rect } {
     if (look) |images| return placeAs(images, entry, size, content, scale);
     const placed = fit.place(entry.fit, entry.position, size, content);
@@ -83,9 +84,17 @@ pub inline fn placeIn(look: ?*const style.Images, entry: Tape.Image, size: geome
 /// `placeIn` for a picture with a `look`. Out of line, as few have one.
 noinline fn placeAs(look: *const style.Images, entry: Tape.Image, size: geometry.Size, content: Rect, scale: f32) struct { Rect, Rect } {
     const position = if (look.object_position) |at| fit.positionIn(entry.fit, at, look.viewSize(size), content) else entry.position;
-    const shape = look.view_box orelse return .{ fit.landed(fit.place(entry.fit, position, size, content), scale), content };
+    const shape = look.view_box orelse {
+        const placed = fit.landed(fit.place(entry.fit, position, size, content), scale);
+        return .{ placed, if (look.is_open) placed else content };
+    };
     const viewed = fit.placeView(entry.fit, position, size, shape.viewOf(size), content);
-    return .{ viewed.whole, scene.intersect(viewed.view, content) };
+    return .{ viewed.whole, if (look.is_open) viewed.view else scene.intersect(viewed.view, content) };
+}
+
+/// Whether a picture with `look` shows past its content box and corners.
+pub fn isOpen(look: ?*const style.Images) bool {
+    return if (look) |images| images.is_open else false;
 }
 
 /// The radii of a content box `insets` inside a border box with `radii`: each

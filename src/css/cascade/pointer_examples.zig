@@ -232,7 +232,6 @@ test "a box that moves back over a transition stays over the next one until it i
 }
 
 test "a first line and a first letter keep the colors of their own while the pointer comes and goes over text whose color a transition follows (css-pseudo-4 §2)" {
-    const gpa = testing.allocator;
     for ([_][]const u8{
         ".inner::first-letter { color: teal }",
         ".inner::first-letter { color: teal; float: left }",
@@ -243,16 +242,46 @@ test "a first line and a first letter keep the colors of their own while the poi
         ".inner::first-line { background-color: yellow }",
         ".inner { text-emphasis: dot } .inner::first-letter { color: teal }",
         ".inner { white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .inner::first-line { color: teal }",
-    }) |firsts| for ([_][]const u8{ "color: red", "opacity: 0.5", "text-align: right", "color: red; opacity: 0.5" }) |moved| {
+    }) |firsts| try expectFirstsRecolored(firsts);
+}
+
+test "the pictures of a first line and a first letter stay, and their lines take the color of their text, while the pointer recolors the paragraph (css-pseudo-4 §2.1.2, §2.2.3)" {
+    const picture = "url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGMQaDD4D8IMMAYAOfQG/UzXkzcAAAAASUVORK5CYII=)";
+    inline for (.{
+        ".inner::first-letter { background: " ++ picture ++ "; text-decoration: underline }",
+        ".inner::first-letter { background: " ++ picture ++ "; text-decoration: underline; float: left; color: teal }",
+        ".inner::first-letter { background: " ++ picture ++ ", linear-gradient(red, blue); text-decoration: line-through; opacity: 0.5 }",
+        ".inner::first-letter { text-decoration: underline; opacity: 0.5 }",
+        ".inner::first-letter { text-decoration: underline orange; float: left }",
+        ".inner::first-line { background: linear-gradient(red, blue); text-decoration: underline }",
+        ".inner::first-line { text-decoration: underline } .inner::first-letter { color: teal; text-decoration: line-through }",
+        ".inner { text-decoration: line-through } .inner::first-line { color: teal; text-decoration: underline }",
+    }) |firsts| try expectFirstsRecolored(firsts);
+}
+
+/// Fails unless a paragraph whose first line and first letter have the rules
+/// `firsts` draws the same while the pointer is over a box that changes it, and
+/// after it left, as a window that starts so.
+fn expectFirstsRecolored(firsts: []const u8) !void {
+    const gpa = testing.allocator;
+    for ([_][]const u8{ "color: red", "opacity: 0.5", "text-align: right", "color: red; opacity: 0.5" }) |moved| {
         errdefer std.debug.print("{s} over {s}\n", .{ moved, firsts });
         const sheet = try gpa.print(".box, .inner {{ width: 60px; height: 100px }} .inner {{ transition: all 1s linear }} .box:hover + .inner {{ {s} }} .inner:hover > .box {{ color: red }} {s}", .{ moved, firsts });
         defer gpa.free(sheet);
         var window: TestWindow = try .init(gpa, testing.io, Prose, .{}, .{ .sheet = sheet });
         defer window.deinit();
         try window.frame();
-        var renewed: TestWindow = try .init(gpa, testing.io, Prose, .{}, .{ .sheet = sheet });
-        defer renewed.deinit();
-        try renewed.frame();
+        // One with the change and one without.
+        var renewed: [2]TestWindow = undefined;
+        var opened: usize = 0;
+        defer for (renewed[0..opened]) |*other| other.deinit();
+        for (&renewed, [_][]const u8{ moved, "" }) |*other, own| {
+            const still = try gpa.print("{s} .inner {{ transition: none; {s} }}", .{ sheet, own });
+            defer gpa.free(still);
+            other.* = try .init(gpa, testing.io, Prose, .{}, .{ .sheet = still });
+            opened += 1;
+            try other.frame();
+        }
         var now: i96 = 0;
         for ([_]?geometry.Point{ .{ .x = 30, .y = 50 }, .{ .x = 30, .y = 150 }, null }, 0..) |point, i| {
             errdefer std.debug.print("after move {d}\n", .{i});
@@ -262,9 +291,9 @@ test "a first line and a first letter keep the colors of their own while the poi
                 now += 500;
                 try stepTo(&window, now);
             }
-            if (i != 0) try change_examples.expectSameRecords(&renewed, &window);
+            try change_examples.expectSameRecords(&renewed[@min(i, 1)], &window);
         }
-    };
+    }
 }
 
 /// A box of the class `box` before a paragraph of the class `inner`.
