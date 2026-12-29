@@ -16,9 +16,9 @@
 //! and to the second `<file>` the list `<waiting>` without what passes.
 //!
 //! `live` makes at most `<changes>` changes of its own to the page of each
-//! recorded test that has no script, undoes each, and writes to `<out>` where
-//! the window then shows something else than a new one (`live.zig`). It fails
-//! on nothing but a crash.
+//! recorded test that has no script, undoes each, moves the pointer to half as
+//! many elements, and writes to `<out>` where the window then shows something
+//! else than a new one (`live.zig`). It fails on nothing but a crash.
 //!
 //! A worker prints one line per test as it finishes, so the driver knows
 //! which test crashed or hung and starts a worker for the rest. `draw`

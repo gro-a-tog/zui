@@ -532,3 +532,31 @@ test "a float around inline blocks takes the width that their content comes to, 
         try testing.expectEqual(13, examples.rect(&window, .named("outer")).h);
     }
 }
+
+test "a box as wide as its content is as wide as an inline block without the share of it that its width becomes (css-sizing-3 §5.2.1)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const p = ui.openParagraph(.{ .id = .named("outer"), .classes = examples.classes(&.{"outer"}) }, .{});
+            defer ui.closeParagraph(p);
+            const part = ui.open(.{ .id = .named("part"), .classes = examples.classes(&.{"part"}) });
+            defer ui.close(part);
+            const inner = ui.open(.{ .classes = examples.classes(&.{"inner"}) });
+            ui.close(inner);
+        }
+    };
+    const plain =
+        \\.outer { display: block; width: max-content }
+        \\.part { display: inline-block; width: 200px; height: 10px }
+        \\.inner { display: block; width: 200px; height: 10px }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    try window.frame();
+    try window.setSheet(plain ++ ".part { width: 50% }", null);
+    try window.frame();
+    try testing.expectEqual(200, examples.rect(&window, .named("outer")).w);
+    try testing.expectEqual(100, examples.rect(&window, .named("part")).w);
+}

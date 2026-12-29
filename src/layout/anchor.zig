@@ -353,14 +353,9 @@ pub const Follow = struct {
         return along(follow.axes, by);
     }
 
-    /// What `rect`, which the element moves, reaches wherever a scroll moves
-    /// the element to.
-    pub fn reach(follow: Follow, tape: *const Tape, rect: Rect) Rect {
-        const least, const most = follow.extremes(tape);
-        return .{ .x = rect.x + least.x, .y = rect.y + least.y, .w = rect.w + most.x - least.x, .h = rect.h + most.y - least.y };
-    }
-
-    fn extremes(follow: Follow, tape: *const Tape) [2]Point {
+    /// The offsets furthest up and to the left, and furthest down and to the
+    /// right, that a scroll may move the element by.
+    pub fn extremes(follow: Follow, tape: *const Tape) [2]Point {
         const scratch = tape.positionScratch().?;
         var least: Point = .{ .x = -follow.remembered.x, .y = -follow.remembered.y };
         var most = least;

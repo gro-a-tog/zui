@@ -514,6 +514,7 @@ fn runColumns(
     const scratch = tape.layout_scratch.?;
     columns.is_running = true;
     columns.scale = space.scale;
+    columns.room_height = space.height;
     scratch.columns_use = .running;
     defer {
         columns.is_running = false;
@@ -7638,7 +7639,9 @@ fn freeParts(
         if (!kept.is_widest_held or !kept.is_float_met) continue;
         freeWidth(kept);
         is_sized = true;
-        try sizeParts(Error, paragraphs, tape, found.node, kept, false, scale, context, leafSize);
+        // Those of a share of the width were what the width made it.
+        const has_extremes = kept.atomic_extremes.items.len == kept.atomics.items.len;
+        try sizeParts(Error, paragraphs, tape, found.node, kept, has_extremes, scale, context, leafSize);
     }
     return is_sized;
 }
@@ -7894,11 +7897,17 @@ fn sizeFloat(
     // What the last frame found beside a block that is none now is stale.
     const beside = if (is_block) kept.beside.of(n - paragraph) else &.{};
     kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, beside, kept.part_limit, scale, context, leafSize);
-    for (paragraphs.float_part.nodes.items(.rect)[@intFromBool(is_block)..], n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
-    // The root of its part stands at the corner of its margin box.
-    if (is_block) return block_item.keepPlace(kept, paragraphs.gpa, n - paragraph, &paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+    const rects = paragraphs.float_part.nodes.items(.rect)[@intFromBool(is_block)..];
+    // The root of its part stands at the corner of its margin box, and
     // `Kept.placePart` rounds the box's edge once, from where it stands.
-    kept.float_rects.items[n - paragraph - 1].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+    if (!is_block) rects[0].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+    for (rects, kept.float_rects.items[n - paragraph - 1 ..][0..rects.len]) |rect, *held| {
+        if (std.meta.eql(held.*, rect)) continue;
+        // The box may stand on another baseline now, though it is no larger.
+        held.* = rect;
+        kept.is_shaped = false;
+    }
+    if (is_block) try block_item.keepPlace(kept, paragraphs.gpa, n - paragraph, &paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
 }
 
 /// The least and the most width that atomic inline `n` of a paragraph takes,

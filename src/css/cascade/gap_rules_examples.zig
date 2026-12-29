@@ -284,6 +284,39 @@ test "columns break the lines of a flex container" {
     try expectDrawn(&window, blue, &.{.{ .x = 54, .y = 0, .w = 2, .h = 50 }});
 }
 
+test "a container that no break goes through has its lines in one column, css-break-3 §3" {
+    const items: [4]Element = @splat(box("item", &.{}));
+    const base =
+        \\.columns { display: block; width: 210px; height: 40px; columns: 2; column-gap: 10px; column-fill: auto }
+        \\.item { width: 20px; height: 10px }
+        \\.kept { gap: 10px; width: 50px; padding: 5px 0; column-rule: 2px solid red; row-rule: 4px solid blue }
+        \\
+    ;
+    const Case = struct { []const u8, []const Rect, []const Rect };
+    const upright: Rect = .{ .x = 24, .y = 5, .w = 2, .h = 30 };
+    const level: Rect = .{ .x = 0, .y = 18, .w = 50, .h = 4 };
+    // The line between two items of a flex line is as high as that.
+    const parts = [_]Rect{ .{ .x = 24, .y = 5, .w = 2, .h = 10 }, .{ .x = 24, .y = 25, .w = 2, .h = 10 } };
+    const lanes = [_]Rect{ .{ .x = 0, .y = 18, .w = 20, .h = 4 }, .{ .x = 30, .y = 18, .w = 20, .h = 4 } };
+    inline for ([_]Case{
+        .{ "display: flex; flex-flow: row wrap", &parts, &.{level} },
+        .{ "display: grid; grid-template-columns: 20px 20px", &.{upright}, &.{level} },
+        .{ "display: grid-lanes; grid-template-columns: 20px 20px", &.{upright}, &lanes },
+    }) |case| {
+        const display, const between, const across = case;
+        errdefer std.debug.print("{s}\n", .{display});
+        const sheet = base ++ ".kept { " ++ display ++ " } ";
+        // A break takes the gap between the rows, whose line then goes.
+        var window = try open(&box("columns", &.{box("kept", &items)}), sheet ++ ".columns { height: 20px }");
+        defer window.deinit();
+        try expectDrawn(&window, blue, &.{});
+        try window.setSheet(sheet ++ ".kept { overflow: hidden }", null);
+        try window.frame();
+        try expectDrawn(&window, red, between);
+        try expectDrawn(&window, blue, across);
+    }
+}
+
 test "a line as wide as its gap meets the boxes beside it in each column" {
     const items = [_]Element{ box("item", &.{}), box("item", &.{}), box("item", &.{}), box("item", &.{}), box("item", &.{}), box("item", &.{}) };
     var window = try open(&box("columns", &.{box("grid", &items)}),

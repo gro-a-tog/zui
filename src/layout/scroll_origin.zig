@@ -64,6 +64,14 @@ pub const Scratch = struct {
         scratch.* = undefined;
     }
 
+    /// Forgets the containers and what programs did to them.
+    pub fn clearRetainingCapacity(scratch: *Scratch) void {
+        scratch.origins.clearRetainingCapacity();
+        scratch.before.clearRetainingCapacity();
+        scratch.places.clearRetainingCapacity();
+        scratch.opened.clearRetainingCapacity();
+    }
+
     /// The size on screen of what scroll container `node` holds, or null for
     /// one whose content starts at the left and the top.
     pub fn contentOf(scratch: *const Scratch, node: u32) ?geometry.Size {
