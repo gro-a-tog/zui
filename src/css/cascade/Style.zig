@@ -3715,16 +3715,21 @@ pub noinline fn alignRecords(s: *const Style, records: *Records, arena: Allocato
 /// contains of it: its size, a formatting context, a containing block, a
 /// stacking context, and a clip (css-contain-2 §3). `current` is what the tape
 /// holds of it.
-pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, contain: Tape.RareLayout.Contain, current: *const Records) Allocator.Error!void {
+pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, asked: Tape.RareLayout.Contain, current: *const Records) Allocator.Error!void {
     if (records.flexbox == null) records.flexbox = .{ .node = node };
     const record = &records.flexbox.?;
     const display = record.display;
     const is_replaced = record.contain.is_replaced;
-    record.contain = contain;
-    record.contain.is_replaced = is_replaced;
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
-    if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
+    // What keeps its size shows what it holds (§content-visibility).
+    var contain = asked;
+    if (display.isTableKind() and display != .table_caption) {
+        contain.size = .none;
+        contain.skips_contents = false;
+    }
+    record.contain = contain;
+    record.contain.is_replaced = is_replaced;
     // Nor does containment change an annotation, an internal ruby box.
     const has_no_box = display == .contents or display == .ruby_text or (display.isTablePart() and !display.isBlockContainer());
     if (has_no_box or isInlineBox(tape, node, records)) {
