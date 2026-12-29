@@ -1000,6 +1000,9 @@ pub const Stored = struct {
     own: Kept = .{ .filters = &.{} },
     /// The lengths of a property that functions give some of, or null.
     lengths: ?*length_lists.Lists = null,
+    /// Whether the last frame that showed it had a filter in the list, which
+    /// places what is positioned inside the element. Null before the first.
+    was_filter: ?bool = null,
     /// The place of x and y of a translation or an origin with such a length,
     /// which the element's transform record points at.
     place: style.paint.AnyPosition = .{},
@@ -1757,9 +1760,29 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const shows = if (tape.decors.items[at].effect.outline) |outline| !outline.style.isNone() else false;
         if (shows or setsOutline(animated)) try tape.markOutline(gpa);
     };
+    if (stores.count() != 0) if (try moveFilter(core, row, node)) inherit.markLayout(core, row);
     if (steps_record and tape.targetOf(node) == null) try keepRecord(core, row, node);
     // The views inside took what the sheet declares.
     if (wanted.contains(.text_shadow) and tape.text_shadows != null) try handShadows(core, row, node);
+}
+
+/// Notes whether a motion shows a filter on element `node` of the view at row
+/// `row`, and returns whether that is new, which moves what is positioned
+/// inside the element (filter-effects-1 §5).
+fn moveFilter(core: *Core, row: u32, node: u32) Allocator.Error!bool {
+    const tape = &core.views.items(.tape)[row];
+    if (!tape.isPlacedByFilters()) return false;
+    const effect = &tape.decors.items[tape.decorOf(node) orelse return false].effect;
+    const key = tape.nodes.items(.key)[node];
+    var is_new = false;
+    for ([_]Property{ .filter, .backdrop_filter }, [_][]const style.Filter{ effect.filter, effect.backdrop_filter }) |property, filters| {
+        const stored = core.scene.animations.stored.get(.{ .element = key, .property = property }) orelse continue;
+        const was_filter = stored.was_filter orelse (stored.own.filters.len != 0);
+        stored.was_filter = filters.len != 0;
+        is_new = is_new or was_filter != stored.was_filter.?;
+    }
+    if (is_new and effect.isFilter()) try tape.markFilter(core.gpa, effect.*);
+    return is_new;
 }
 
 /// Writes what `moving`, a transition of the text color of an element of the
@@ -3763,7 +3786,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         } else if (rewrite(core, element)) {
             rewritten += 1;
         } else {
-            try repaint(core, element.view);
+            try repaintMoved(core, element);
         }
     }
     count(table);
@@ -3775,7 +3798,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         core.pending.records_patched += rewritten;
         // The damage has them already, so the looks that `damageLooks` counts
         // are fewer than the records patched.
-        core.relit.refs_len = null;
+        core.relit.elements_len = null;
     } else {
         core.is_stale = true;
     }
@@ -4010,6 +4033,13 @@ noinline fn rewrite(core: *Core, element: Moved) bool {
     return is_rewritten;
 }
 
+/// Has the view of `element`, whose records `rewrite` could not write, paint
+/// again, after a layout where a filter came or went.
+noinline fn repaintMoved(core: *Core, element: Moved) Allocator.Error!void {
+    if (try moveFilter(core, element.view, element.node)) return relayout(core, element.view);
+    try repaint(core, element.view);
+}
+
 /// Rewrites the records of the texts and icons from element `first` to the end
 /// of element `node` of the view at row `view` that take their color from it or
 /// from around it, and adds where they show to the damage. Returns false when
@@ -4035,7 +4065,7 @@ pub noinline fn recolorInside(core: *Core, view: u32, first: u32, node: u32) boo
 /// the end of element `node` of the view at row `view` show that take their
 /// color from it or from around it, with the lines and the shadows of those
 /// texts. With `fades` it adds all that `looks.fadeInside` rewrites.
-noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fades: bool) void {
+pub noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fades: bool) void {
     const views = core.views.slice();
     const tape = &views.items(.tape)[view];
     const nodes = tape.nodes.slice();
@@ -5703,6 +5733,21 @@ fn translateShown(translate: ?style.Translate, list: *length_lists.List) Shown {
 
 /// The properties that a plane turns or is seen about.
 const origin_properties: Property.Set = .initMany(&.{ .transform_origin, .perspective_origin });
+
+/// Whether an origin of an element of the view whose segment is `segment` is on
+/// its way.
+pub fn movesOrigins(table: *const Table, segment: u32) bool {
+    if (table.properties.intersectWith(origin_properties).count() == 0) return false;
+    return for (table.active.items) |at| {
+        const entry = &table.entries.values()[at];
+        if (entry.segment != segment) continue;
+        switch (entry.value) {
+            .transform => {},
+            .property => |*moving| if (moving.running != null and origin_properties.contains(table.entries.keys()[at].property)) break true,
+            .keyframes => |*keyframed| if (keyframed.sets.intersectWith(origin_properties).count() != 0) break true,
+        }
+    } else false;
+}
 
 /// The origin `property` of element `node` of `tape`, or null for one with no
 /// 3D record.

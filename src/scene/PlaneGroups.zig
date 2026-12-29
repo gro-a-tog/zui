@@ -97,6 +97,7 @@ pub noinline fn spread(scene: *Scene, gpa: Allocator, first: usize, pass: Pass) 
         if (end > at) try self.items.append(gpa, .{ .segment = item.segment, .first = at, .len = end - at, .placement = item.placement });
     }
     if (!has_spread) return;
+    scene.extras.group_copies = true;
     scene.items.shrinkRetainingCapacity(first);
     try scene.items.appendSlice(gpa, self.items.items);
     const segment = &scene.segments.items[self.segment];
@@ -172,6 +173,7 @@ pub fn emitPart(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList
 }
 
 fn clear(self: *PlaneGroups, scene: *Scene, gpa: Allocator) void {
+    scene.extras.group_copies = false;
     self.parts.clearRetainingCapacity();
     var arena = self.arena.promote(gpa);
     _ = arena.reset(.retain_capacity);

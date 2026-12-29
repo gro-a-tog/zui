@@ -216,6 +216,38 @@ test "an origin that moves in a box that columns break is painted about each of 
     try testing.expectEqual(space.Vec3{ .x = 150, .y = 10, .z = 0 }, planes[1].origin);
 }
 
+test "a box that an origin on its way takes over the next one is over it from the start (CSS 2.2 Appendix E)" {
+    const plain = ".page { display: block } .box, .inner { display: block; width: 100px; height: 100px } .box { transform: rotate(180deg) }";
+    for ([_][]const u8{
+        ".box { transition: transform-origin 1s linear } .box:hover { transform-origin: 50% 100% }",
+        "@keyframes sway { to { transform-origin: 50% 100% } } .box:hover { animation: sway 1s linear }",
+    }) |moved| {
+        errdefer std.debug.print("{s}\n", .{moved});
+        const sheet = try testing.allocator.print("{s} {s}", .{ plain, moved });
+        defer testing.allocator.free(sheet);
+        var window = try examples.open(&.{ .box = .{ .id = .named("page"), .classes = classes(&.{"page"}) }, .children = &.{
+            .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) } },
+            .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) } },
+        } }, sheet);
+        defer window.deinit();
+        const box = examples.find(&window, .named("box"));
+        const inner = examples.find(&window, .named("inner"));
+        try testing.expect(!isOver(&window, box, inner));
+        try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 50 } });
+        try stepTo(&window, 0);
+        try testing.expect(isOver(&window, box, inner));
+        try stepTo(&window, 500);
+        try testing.expect(isOver(&window, box, inner));
+    }
+}
+
+/// Whether the last paint of `window` drew element `a` over element `b`, which
+/// comes after it.
+fn isOver(window: *const TestWindow, a: u32, b: u32) bool {
+    const scratch = window.core.views.items(.tape)[0].positionScratch() orelse return false;
+    return scratch.is_planned and scratch.rank.items[a] > scratch.rank.items[b];
+}
+
 test "a frame that moves origins allocates nothing" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var is_on = false;

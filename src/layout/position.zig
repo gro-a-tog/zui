@@ -1600,6 +1600,19 @@ fn isInLines(tape: *const Tape, n: u32) bool {
     }
 }
 
+/// Whether a float or an atomic inline stands between element `n` of `tape`,
+/// out of flow, and the nearest paragraph around it.
+fn isInsideWhole(tape: *const Tape, n: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (at != 0) {
+        at = parents[at];
+        if (isParagraphBox(tape, at)) return false;
+        if (inline_layout.floatOf(tape, at) != .none or inline_layout.isWhole(tape, at)) return true;
+    }
+    return false;
+}
+
 /// Whether element `n` of the tape is in the part that `gather` made last.
 fn isKept(scratch: *const Scratch, n: u32) bool {
     const at = scratch.before.items[n];
@@ -1646,6 +1659,8 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         context: Context,
         nodes: []const u32,
         scratch: *Scratch,
+        /// The tape that `nodes` index.
+        tape: *const Tape,
         /// Whether the part's first element stands at its static position
         /// across, and down.
         is_static: [2]bool = .{ false, false },
@@ -1667,10 +1682,13 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
-        /// atomic inline around it stands from its device pixel: along an axis where
+        /// atomic inline around it stood from its device pixel: along an axis where
         /// the part's element keeps its static position it keeps that shift too
-        /// (CSS 2.2 §10.3.7 and §10.6.4), and along an axis with an inset none.
+        /// (CSS 2.2 §10.3.7 and §10.6.4), and along an axis with an inset none. The
+        /// element itself may have been that box before it left the flow, which
+        /// leaves none.
         pub fn shiftOf(part: @This(), shift: LineCache.Corner) LineCache.Corner {
+            if (shift.eql(.{}) or !isInsideWhole(part.tape, part.nodes[0])) return .{};
             return .{ .x = if (part.is_static[0]) shift.x else 0, .y = if (part.is_static[1]) shift.y else 0 };
         }
 
@@ -1709,7 +1727,7 @@ fn layOutPart(
     is_static: [2]bool,
 ) Error!geometry.Size {
     const part = &scratch.part;
-    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .is_static = is_static };
+    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .tape = tape, .is_static = is_static };
     const leaf = leaf_callback.given(&own);
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
@@ -1783,7 +1801,7 @@ fn leastWidthOfPart(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!f32 {
     const part = &scratch.part;
-    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch };
+    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .tape = tape };
     const leaf = leaf_callback.given(&own);
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
@@ -6355,6 +6373,41 @@ test "a sticky box stays inside a box that clips what overflows it and does not 
     const placed = try window.renderer.placed(testing.allocator);
     defer testing.allocator.free(placed);
     try testing.expectEqual(Rect{ .x = 30, .w = 60, .h = 20 }, placed[0].shown());
+}
+
+test "a sticky box takes along what hangs out of it, past its parent's content box too" {
+    const Hung = struct {
+        pub const Props = struct { opacity: f32 = 1, is_plane: bool = false };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(root);
+            var around: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 30 }, .display = .block };
+            if (props.is_plane) around.transform = .translation(.{ .x = 10, .y = 0, .z = 0 });
+            const plane = ui.open(around);
+            defer ui.close(plane);
+            const parent = ui.open(.{ .width = .fill, .height = .{ .fixed = 30 }, .display = .block, .opacity = props.opacity });
+            defer ui.close(parent);
+            const box = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .display = .block, .position = .sticky, .inset = &.{ .top = fixed(10) } });
+            defer ui.close(box);
+            declare(ui, sized(50, 60, red, .{}));
+        }
+    };
+    for ([_]Hung.Props{ .{}, .{ .opacity = 0.5 }, .{ .is_plane = true }, .{ .opacity = 0.5, .is_plane = true } }) |props| {
+        errdefer std.debug.print("{}\n", .{props});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Hung, props, .{ .size = .{ .w = 200, .h = 100 } });
+        defer window.deinit();
+        try window.frame();
+        const drawn = &window.core.scene;
+        const index = window.core.views.items(.segment)[0];
+        const bounds = drawn.segments.items[index].bounds;
+        try testing.expect(bounds.y + bounds.h >= 70);
+        // The group of an element that fades is as large as what it draws.
+        const segment = if (props.is_plane) drawn.spatial.items[index].segment else index;
+        const groups = if (segment < drawn.effects.items.len) drawn.effects.items[segment].groups.items else &.{};
+        try testing.expectEqual(@intFromBool(props.opacity != 1), groups.len);
+        for (groups) |group| try testing.expect(group.bounds.?.y + group.bounds.?.h >= 70);
+    }
 }
 
 test "a sticky header stays at the top of its scroll container, and a scroll moves it with no body, layout or paint (css-position-3 3.4)" {

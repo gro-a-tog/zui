@@ -166,7 +166,7 @@ pub const Use = union(enum) {
 };
 
 /// An element of a view that changes a counter or shows one, or that sets what
-/// quotes read, as its last restyle found it.
+/// quotes or markers read, as its last restyle found it.
 pub const Step = struct {
     /// The element, as an index into its tape's `nodes`.
     node: u32,
@@ -194,9 +194,12 @@ pub const Step = struct {
     /// What it sets that the quotes inside it read, as `quotingHash` has it,
     /// or 0.
     quoting: u64 = 0,
+    /// What it sets that the markers inside it read, as `markingHash` has it,
+    /// or 0.
+    marking: u64 = 0,
 
     fn isEmpty(step: Step) bool {
-        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none and step.quoting == 0;
+        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none and step.quoting == 0 and step.marking == 0;
     }
 };
 
@@ -567,16 +570,16 @@ pub fn winnersOf(counters: *const Counters, rules: *const Rules, entries: []cons
     return counters.winnersIn(rules, entries, null, subject);
 }
 
-/// `winnersOf` for the entries whose user action states hold in `now`, or
-/// for all of them where `now` is null.
-fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u32, now: ?Input.States, subject: ?*const Rules.Subject) Found {
+/// `winnersOf` for the entries that apply to `subject` now, as
+/// `Styles.isApplying` has it, or for all of them where `styles` is null.
+fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u32, styles: ?*const Styles, subject: ?*const Rules.Subject) Found {
     var found: Found = .{};
     var ranks: [@typeInfo(Declaration.Value).@"union".field_names.len]u64 = @splat(0);
     var is_set: [ranks.len]bool = @splat(false);
     for (entries) |entry| {
-        if (now) |states| if (!rules.index.entries[entry].requires.subsetOf(states)) continue;
         const run = counters.runs[rules.index.entries[entry].rule];
         if (run.len() == 0) continue;
+        if (styles) |of| if (!of.isApplying(subject.?.core, subject.?.element, entry)) continue;
         const entry_ranks = rules.ranksAt(entry, subject);
         for (counters.declarations[run.start..run.end]) |declaration| {
             var rank = if (declaration.is_important) entry_ranks.important else entry_ranks.normal;
@@ -605,24 +608,6 @@ pub fn statesOf(counters: *const Counters, rules: *const Rules, entries: []const
         if (filed.requires.count() != 0 and counters.runs[filed.rule].len() != 0) states = states.unionWith(filed.requires);
     }
     return states;
-}
-
-/// Whether an entry among `entries` that requires a user action state
-/// sets `list-style-type` or `list-style-position`, which the markers of
-/// the elements inside read, as they inherit.
-pub fn hasStatedListStyle(counters: *const Counters, rules: *const Rules, entries: []const u32) bool {
-    for (entries) |entry| {
-        const filed = rules.index.entries[entry];
-        if (filed.requires.count() == 0) continue;
-        const run = counters.runs[filed.rule];
-        for (counters.declarations[run.start..run.end]) |declaration| {
-            switch (declaration.value) {
-                .marker, .position, .image, .quotes => return true,
-                .reset, .increment, .set => {},
-            }
-        }
-    }
-    return false;
 }
 
 fn viewOf(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!*View {
@@ -663,8 +648,9 @@ pub const Noted = struct {
 
 /// Writes down what the restyle of view `row` gives element `noted.node`,
 /// whose rules are `entries` and which is `subject`: whether it is a list
-/// item, and what its box shows that the walk writes.
-pub fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
+/// item, and what its box shows that the walk writes. Out of line, so that
+/// the walk over the elements saves no register for it.
+pub noinline fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
     const view = &counters.views.items[row];
     if (noted.node < counters.hidden_end) return;
     if (!noted.has_box) {
@@ -695,12 +681,12 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
     const tape = &subject.core.views.items(.tape)[subject.element.view];
     const flow = flowOf(&styles.generated, tape, noted.node, noted.use);
     const has_quotes = styles.generated.has_quotes;
-    if (noted.is_contents and !has_quotes) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow };
     const rules = &styles.rules;
     var found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
-    if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, if (has_quotes) .initMany(&.{ .reset, .increment, .set, .quotes }) else .initMany(&.{ .reset, .increment, .set }), &found);
+    if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, if (has_quotes) .initMany(&.{ .reset, .increment, .set, .marker, .position, .quotes }) else .initMany(&.{ .reset, .increment, .set, .marker, .position }), &found);
     const quoting = if (has_quotes) quotingHash(found.quotes, tape.declaredBy(noted.node).attribute(lang)) else 0;
-    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow, .quoting = quoting };
+    const marking = markingHash(&found);
+    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow, .quoting = quoting, .marking = marking };
     return .{
         .node = noted.node,
         .reset = found.reset orelse .empty,
@@ -712,6 +698,7 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
         .use = noted.use,
         .flow = flow,
         .quoting = quoting,
+        .marking = marking,
     };
 }
 
@@ -722,6 +709,14 @@ fn quotingHash(quotes: ?lists.Quotes, language: ?[]const u8) u64 {
     var hasher: std.hash.Wyhash = .init(1);
     std.hash.autoHash(&hasher, quotes);
     if (language) |name| hasher.update(name);
+    return hasher.final();
+}
+
+/// A hash of the list style that `found` sets, or 0 where it sets none.
+fn markingHash(found: *const Found) u64 {
+    if (found.marker == null and found.position == null and found.image == null) return 0;
+    var hasher: std.hash.Wyhash = .init(1);
+    std.hash.autoHash(&hasher, .{ found.marker, found.position, found.image });
     return hasher.final();
 }
 
@@ -809,8 +804,9 @@ fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape:
 
 /// Writes down what a restyle of element `node` of view `row` alone gives
 /// it, in the place of what the view's restyle found, as `noteElement`
-/// writes it, and has the counters walk when it changed.
-pub fn noteAlone(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!void {
+/// writes it, and has the counters walk when it changed. Returns whether its
+/// marker comes or goes, or the markers inside it read another list style.
+pub fn noteAlone(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!bool {
     const view = try counters.viewOf(gpa, row);
     const node = noted.node;
     // The elements inside one that makes no box change no counter either
@@ -820,14 +816,15 @@ pub fn noteAlone(counters: *Counters, gpa: Allocator, styles: *Styles, row: u32,
     const step = try counters.stepOf(styles, entries, noted, subject);
     const at = std.sort.lowerBound(Step, view.steps.items, node, orderStep);
     const is_kept = at < view.steps.items.len and view.steps.items[at].node == node;
+    const last: Step = if (is_kept) view.steps.items[at] else .{ .node = node };
+    if (std.meta.eql(last, step)) return false;
     if (is_kept) {
-        if (std.meta.eql(view.steps.items[at], step)) return;
         if (step.isEmpty()) _ = view.steps.orderedRemove(at) else view.steps.items[at] = step;
     } else {
-        if (step.isEmpty()) return;
         try view.steps.insert(gpa, at, step);
     }
     counters.is_stale = true;
+    return last.marking != step.marking or last.is_item != step.is_item;
 }
 
 /// The element whose rules `subject`'s are, from which an entry inside
@@ -844,13 +841,25 @@ fn orderStep(node: u32, step: Step) std.math.Order {
     return std.math.order(node, step.node);
 }
 
-/// Forgets what was kept of view `row`, whose view was destroyed. The
+/// Forgets what was kept of view `row` of `core`, whose view was destroyed. The
 /// counters after it need a walk where it changed any.
-pub fn forget(counters: *Counters, row: u32) void {
+pub fn forget(counters: *Counters, core: *const Core, row: u32) void {
+    clearBullets(&core.views.items(.tape)[row]);
     if (row >= counters.views.items.len) return;
     const view = &counters.views.items[row];
     if (view.steps.items.len != 0) counters.is_stale = true;
     view.clear();
+}
+
+/// Has no text of `core` paint as a bullet, for a window whose next sheet may
+/// number and mark nothing.
+pub fn forgetBullets(counters: *const Counters, core: *const Core) void {
+    if (!counters.is_active) return;
+    for (core.views.items(.tape)) |*tape| clearBullets(tape);
+}
+
+fn clearBullets(tape: *const Tape) void {
+    if (tape.bullets) |bullets| bullets.clearRetainingCapacity();
 }
 
 /// Whether element `node` of view `row` was a list item at the last
@@ -891,7 +900,7 @@ pub fn markerOf(counters: *Counters, styles: *Styles, core: *const Core, element
         }
         const entries = styles.matched.rulesOf(at);
         if (entries.len == 0) continue;
-        var found = counters.winnersIn(rules, entries, styles.matched.input.of(at), &.{ .core = core, .element = at });
+        var found = counters.winnersIn(rules, entries, styles, &.{ .core = core, .element = at });
         if (found.waiting.count() != 0) try counters.settle(styles, core, at, styles.customsOf(at), .initMany(&.{ .marker, .position }), &found);
         if (marker == null) marker = found.marker;
         if (position == null) position = found.position;
@@ -951,7 +960,7 @@ fn quotingOf(counters: *Counters, styles: *Styles, core: *const Core, box: tree.
         const entries = styles.matched.rulesOf(element);
         if (entries.len == 0) continue;
         const stated = if (element.node == box.node) tree.parent(core, box) orelse box else element;
-        var found = counters.winnersIn(rules, entries, styles.matched.input.of(stated), &.{ .core = core, .element = stated });
+        var found = counters.winnersIn(rules, entries, styles, &.{ .core = core, .element = stated });
         if (found.waiting.count() != 0) try counters.settle(styles, core, element, styles.customsOf(element), .initOne(.quotes), &found);
         quotes = found.quotes;
     }
@@ -996,7 +1005,7 @@ fn walkView(counters: *Counters, styles: *Styles, core: *Core, row: u32) Allocat
         view.shown.clearRetainingCapacity();
         view.bytes.clearRetainingCapacity();
     }
-    if (views.items(.tape)[row].bullets) |bullets| bullets.clearRetainingCapacity();
+    clearBullets(&views.items(.tape)[row]);
     const children = views.items(.children)[row].items;
     const slots = views.items(.slot);
     // The views a body mounted are in no order.
@@ -1405,6 +1414,26 @@ test "a marker and counter() write a @counter-style with its prefix and suffix, 
     // `counter()` writes no prefix and no suffix.
     try testing.expectEqualStrings("Part \u{4E00} / i", shownBy(&window, .named("c1"), .before));
     try testing.expectEqualStrings("Part \u{4E8C} / ii", shownBy(&window, .named("c2"), .before));
+}
+
+test "a marker and a quote take no list style and no quotes of a rule whose media condition fails (css-conditional-5 §at-media)" {
+    const list: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"list"}) }, .children = &.{
+        listItem("one", &.{"item"}),
+        .{ .box = .{ .id = .named("quoted"), .classes = examples.classes(&.{"quoted"}) }, .text = "q" },
+    } };
+    var window = try examples.open(&list,
+        \\.item { display: list-item }
+        \\.list { list-style-type: decimal; quotes: "<" ">" }
+        \\.quoted::before { content: open-quote }
+        \\@media (max-width: 1px) { .list { list-style-type: upper-roman; quotes: "[" "]" } }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("1. ", shownBy(&window, .named("one"), .marker));
+    try testing.expectEqualStrings("<", shownBy(&window, .named("quoted"), .before));
+    try window.resize(.{ .w = 1, .h = 100 }, 1);
+    try window.frame();
+    try testing.expectEqualStrings("I. ", shownBy(&window, .named("one"), .marker));
+    try testing.expectEqualStrings("[", shownBy(&window, .named("quoted"), .before));
 }
 
 test "an element that an anonymous box holds has its counter's scope in the element around that box (css-lists-3 §4.4, CSS 2.2 §9.2.1.1)" {

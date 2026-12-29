@@ -313,6 +313,10 @@ pub const Plan = struct {
             const position: style.Position = if (computed.placement) |placement| placement.position else .static;
             var now: Display = .of(computed.display, computed.float, position);
             if (now.outer == .inline_box and isFiltered(&computed)) now.is_offset = true;
+            // An inline box that was declared in parts around its blocks, as an
+            // element of `display: contents`, stays whole once it is positioned.
+            if (now.outer == .contents and plan.is_inline_box[i] and plan.isBroken(@intCast(i)) and (position == .relative or position == .sticky or isFiltered(&computed)) and plan.hasPlainBlocks(@intCast(i)))
+                now = .{ .outer = .inline_box, .is_offset = true };
             const kind: Ruby = .of(computed.display);
             if (kind != plan.rubies[i]) is_changed = true;
             plan.rubies[i] = kind;
@@ -352,9 +356,15 @@ pub const Plan = struct {
                 is_changed = true;
             }
             // A box that turns out to be positioned in flow is declared
-            // again only where that changes how: the pass below says so.
+            // again only where that changes how: the pass below says so of one
+            // not known yet.
             if (!now.eql(display.*)) is_changed = true;
+            if (plan.is_known[i] and now.is_offset != display.is_offset and plan.hasBlockInside(@intCast(i))) is_changed = true;
             display.* = now;
+            if (plan.isBroken(@intCast(i)) and hasEdges(&computed) != plan.has_edges[i]) {
+                plan.has_edges[i] = !plan.has_edges[i];
+                is_changed = true;
+            }
             if (plan.trials[i] == .tried) {
                 plan.trials[i] = .settled;
                 if (!now.is_floating) is_changed = true;
@@ -389,8 +399,8 @@ pub const Plan = struct {
             plan.starts_with_block[i] = parts.starts_with_block;
         }
         // An inline box that holds a block was declared as a box, and is
-        // declared again as none now that the cascade has said it is one
-        // and whether it is positioned.
+        // declared again now that the cascade has said it is one, as none or,
+        // where it is positioned, in a paragraph that its blocks break.
         for (plan.tape_nodes, plan.is_known, 0..) |tape_node, *is_known, i| {
             if (tape_node == no_node or is_known.*) continue;
             const node: Document.Index = @intCast(i);
@@ -418,7 +428,7 @@ pub const Plan = struct {
                 plan.is_decorating[i] = isDecorating(&core.views.items(.tape)[0], tape_node);
                 plan.is_space[i] = computed.rare(.transforms).transform_style == .preserve_3d;
             }
-            if (plan.isBroken(node)) is_changed = true;
+            if (plan.isBroken(node) or (plan.isUnbroken(node) and plan.hasBlockInside(node))) is_changed = true;
         }
         if (!plan.is_viewport_known) {
             plan.is_viewport_known = true;
