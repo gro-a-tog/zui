@@ -683,6 +683,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-emphasis-position", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis-skip", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis-style", .target = .box, .fields = &.{} },
+    .{ .property = "text-fit", .target = .box, .fields = &.{} },
     .{ .property = "text-indent", .target = .box, .fields = &.{} },
     .{ .property = "text-justify", .target = .box, .fields = &.{} },
     .{ .property = "text-overflow", .target = .box, .fields = &.{} },

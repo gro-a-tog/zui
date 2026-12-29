@@ -1070,8 +1070,12 @@ pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, 
         if (may_shape and kept.limit != limit) {
             const node = turnParagraph(tape, index);
             defer if (node) |paragraph| css_flows.turnContent(tape, paragraph, true);
-            try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
-            try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .is_lifted = !kept.lines.wrapping.isClamped(), .trim = kept.lines.trim });
+            while (true) {
+                try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
+                try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .is_lifted = !kept.lines.wrapping.isClamped(), .trim = kept.lines.trim });
+                if (paragraphs.firsts.items.len == 0 or !typographic.isUnsettled(paragraphs, p, limit)) break;
+                if (run.spacing != .none) kept.lines.trim = try trimOf(system, gpa, tape, index, scale);
+            }
         }
         return kept.lines.natural_count;
     }
@@ -1114,18 +1118,21 @@ fn measureParagraph(
     const limit = if (width) |logical| paragraphs.kept.items[p].limitFor(logical * scale) else std.math.inf(f32);
     // A clamp of a block around the paragraph counts the lines of the
     // texts before it, which a paragraph with no width has not.
-    const clamped: Clamped = if (tape.texts.items[index].spacing != .none)
+    var clamped: Clamped = if (tape.texts.items[index].spacing != .none)
         try paragraphClamp(system, gpa, tape, index, scale, width != null)
     else
         .{};
-    // A first line whose look moves glyphs takes the content laid out more than
-    // once (`typographic.isLineEndMoved`). Each pass is inlined here: when LLVM
+    // A first line whose look moves glyphs, and lines that scale to their
+    // width, take the content laid out more than once
+    // (`typographic.isUnsettled`). Each pass is inlined here: when LLVM
     // left `shapeParagraph` out of line, a paragraph that did not change cost
     // about 380 instructions more a frame.
     while (true) {
         try @call(.always_inline, shapeParagraph, .{ system, gpa, tape, paragraphs, p, scale, limit });
         try @call(.always_inline, layOutParagraph, .{ tape, paragraphs, p, limit, scale, clamped });
-        if (paragraphs.firsts.items.len == 0 or !typographic.isLineEndMoved(paragraphs, p, limit)) break;
+        if (paragraphs.firsts.items.len == 0 or !typographic.isUnsettled(paragraphs, p, limit)) break;
+        // The edges follow the size of the first line and of the last.
+        if (tape.texts.items[index].spacing != .none) clamped.trim = try trimOf(system, gpa, tape, index, scale);
     }
     const size = paragraphs.kept.items[p].lines.size;
     return .{ .w = size.w / scale, .h = size.h / scale };
@@ -1151,7 +1158,8 @@ noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: 
 /// start where it holds the first formatted line of an element that trims
 /// its start, and the end for the last line and the end.
 /// `text-box-edge` names each edge's metric (§5.2), in whole pixels. The start
-/// takes the font a sheet's `::first-line` gives (css-pseudo-4 §2.3).
+/// takes the font a sheet's `::first-line` gives (css-pseudo-4 §2.3), and both
+/// the factor at which `text-fit` scales their line.
 fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale: f32) @TypeOf(system.*).Error!inline_layout.Trim {
     const run = tape.texts.items[index];
     const box = tape.spacings.?.get(run.spacing).text_box;
@@ -1160,11 +1168,12 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
     const trims_end = box.trims_end and holdsEdgeLine(tape, index, box.end_owner, .last);
     const in_columns = tape.columnScratch() != null;
     if (!trims_start and !trims_end and !in_columns) return .{};
+    const shown = typographic.edgeRuns(tape, index, run);
     return .{
-        .over = if (trims_start) .fromPixels(try edgeOf(system, gpa, tape, box, firstLineRun(tape, index, run), scale, .start)) else .none,
-        .under = if (trims_end) .fromPixels(try edgeOf(system, gpa, tape, box, run, scale, .end)) else .none,
-        .column_over = if (in_columns and box.trims_start) .fromPixels(try edgeOf(system, gpa, tape, box, run, scale, .start)) else .none,
-        .column_under = if (in_columns and box.trims_end) .fromPixels(try edgeOf(system, gpa, tape, box, run, scale, .end)) else .none,
+        .over = if (trims_start) .fromPixels(try edgeOf(system, gpa, tape, box, shown.first, scale, .start)) else .none,
+        .under = if (trims_end) .fromPixels(try edgeOf(system, gpa, tape, box, shown.last, scale, .end)) else .none,
+        .column_over = if (in_columns and box.trims_start) .fromPixels(try edgeOf(system, gpa, tape, box, shown.any, scale, .start)) else .none,
+        .column_under = if (in_columns and box.trims_end) .fromPixels(try edgeOf(system, gpa, tape, box, shown.any, scale, .end)) else .none,
     };
 }
 
@@ -1202,11 +1211,49 @@ fn underOf(system: anytype, gpa: Allocator, tape: *const Tape, box: style_text_s
 /// padding and its border go with the edge, and the line keeps its height
 /// (css-inline-3 §6.2).
 noinline fn trimBox(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, n: u32, scale: f32, made: *inline_layout.Box) @TypeOf(system.*).Error!void {
+    const cuts = try cutsOf(system, gpa, tape, run, n, scale, made.*);
+    made.padding.top -= cuts[0];
+    made.padding.bottom -= cuts[1];
+}
+
+/// How far `trimBox` moves the edges of `made` at the start of the block and at
+/// its end.
+fn cutsOf(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, n: u32, scale: f32, made: inline_layout.Box) @TypeOf(system.*).Error![2]f32 {
     const box = tape.spacings.?.get(run.spacing).text_box;
     const owner = style_text_spacing.TextBox.ownerOf(n);
     const start, const end = if (writingOf(tape, run).mode.hasFlippedLines()) .{ made.descent, made.ascent } else .{ made.ascent, made.descent };
-    if (box.trims_start and box.start_owner == owner) made.padding.top -= start - try edgeOf(system, gpa, tape, box, run, scale, .start);
-    if (box.trims_end and box.end_owner == owner) made.padding.bottom -= end - try edgeOf(system, gpa, tape, box, run, scale, .end);
+    return .{
+        if (box.trims_start and box.start_owner == owner) start - try edgeOf(system, gpa, tape, box, run, scale, .start) else 0,
+        if (box.trims_end and box.end_owner == owner) end - try edgeOf(system, gpa, tape, box, run, scale, .end) else 0,
+    };
+}
+
+/// Moves what follows the font of `made`, the inline box at element `n`, from
+/// where that of `run` with the metrics `before` put it to where that of
+/// `shown`, whose metrics it has, does: the edges of its own `text-box-trim`,
+/// and its baseline in a vertical line.
+pub noinline fn refitBox(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *const inline_layout.Scratch,
+    first: u32,
+    runs: struct { run: Tape.Text, shown: Tape.Text },
+    n: u32,
+    scale: f32,
+    before: inline_layout.Box,
+    boxes: []const inline_layout.Box,
+    made: *inline_layout.Box,
+) @TypeOf(system.*).Error!void {
+    if (tape.spacings.?.get(runs.run.spacing).text_box.isTrimmed()) {
+        const old = try cutsOf(system, gpa, tape, runs.run, n, scale, before);
+        const new = try cutsOf(system, gpa, tape, runs.shown, n, scale, made.*);
+        made.padding.top += old[0] - new[0];
+        made.padding.bottom += old[1] - new[1];
+    }
+    if (!writingOf(tape, runs.run).mode.isVertical() or inline_layout.isOutOfFlow(tape, n)) return;
+    made.vertical_align = paragraphs.alignmentOf(n);
+    try matchBaseline(system, gpa, tape, runs.shown, first, boxes, scale, made);
 }
 
 /// Moves `made`, an inline box with the font of `run`, to where its baseline
@@ -1225,18 +1272,6 @@ noinline fn matchBaseline(system: anytype, gpa: Allocator, tape: *const Tape, ru
     if (is_central == vertical.isCentral(writingOf(tape, around))) return;
     const drop = vertical.alphabeticDrop(system.fontMetrics(try faceOf(system, gpa, tape, run), run.size * scale));
     made.vertical_align = made.vertical_align.lowered(if (is_central) -drop else drop, boxes[made.parent], made.line_height, scale);
-}
-
-/// `run`, the anchor of the paragraph that text `index` of `tape` anchors,
-/// as the root inline box of the paragraph's first line has it: in the
-/// look a sheet's `::first-line` gives the paragraph, or as it is.
-fn firstLineRun(tape: *const Tape, index: u32, run: Tape.Text) Tape.Text {
-    const paragraphs = tape.paragraphScratch() orelse return run;
-    if (paragraphs.firsts.items.len == 0) return run;
-    const p = paragraphs.paragraphOfAnchor(index) orelse return run;
-    const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return run;
-    const line = firsts.line orelse return run;
-    return line.look.apply(run);
 }
 
 /// Whether text `index` of `tape` holds the first formatted line, or the
@@ -1892,8 +1927,10 @@ fn buildParagraph(
     if (firsts) |given| {
         try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
     } else {
-        // The paragraph before in this place may have had a floating letter.
+        // The paragraph before in this place may have had a floating letter, or
+        // lines that `text-fit` scaled.
         kept.typographic.letter_glyphs.clearRetainingCapacity();
+        if (kept.lines.fits) |fits| fits.close();
     }
     try resolveLevels(tape, paragraphs, p);
     if (paragraphs.byte_levels.items.len == 0 and startsOnRight(shaped.boxes.items)) try paragraphs.byte_levels.appendNTimes(own_gpa, 0, shaped.text.items.len);
@@ -2017,23 +2054,32 @@ fn buildParagraph(
 
 /// Keeps in the content of paragraph `p` each tab of a run that a sheet
 /// spaces, with the distance between its stops: its `tab-size`, in spaces of
-/// the paragraph's own font with their letter and word spacing (css-text-3
-/// §4.2). Out of line, as few paragraphs preserve a tab.
+/// the paragraph's own font, at the factor of its line, with their letter and
+/// word spacing (css-text-3 §4.2). Out of line, as few paragraphs preserve a
+/// tab.
 noinline fn gatherTabs(system: anytype, gpa: Allocator, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) @TypeOf(system.*).Error!void {
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
     const shaped = &paragraphs.kept.items[p].shaped;
     const anchor = tape.texts.items[declared.anchor];
-    const own: spacing.Device = if (anchor.spacing == .none) .{} else .of(tape.spacings.?.get(anchor.spacing), anchor.size, scale);
-    const px = anchor.size * scale;
-    const space = try advanceOf(system, gpa, " ", anchor.font, px);
-    const zero = try advanceOf(system, gpa, "0", anchor.font, px);
+    var factor = std.math.nan(f32);
+    var own: spacing.Device = .{};
+    var space: f32 = 0;
+    var zero: f32 = 0;
     const payloads = tape.nodes.items(.payload);
     for (shaped.glyphs.items, shaped.owners.items, 0..) |glyph, owner, g| {
         const unit = shaped.units.items[owner];
         if (unit.is_atomic or shaped.text.items[glyph.cluster] != '\t') continue;
         const run = tape.texts.items[payloads[declared.node + unit.element]];
         if (run.spacing == .none) continue;
+        const its = typographic.factorOf(tape, declared.node, unit);
+        if (its != factor) {
+            factor = its;
+            const px = anchor.size * factor * scale;
+            own = if (anchor.spacing == .none) .{} else .of(tape.spacings.?.get(anchor.spacing), anchor.size * factor, scale);
+            space = try advanceOf(system, gpa, " ", anchor.font, px);
+            zero = try advanceOf(system, gpa, "0", anchor.font, px);
+        }
         var device = own;
         const size = tape.spacings.?.get(run.spacing).tab_size;
         device.tab_spaces = !size.is_length;
@@ -2552,8 +2598,8 @@ const Words = struct {
 /// Shapes the marks paragraph `p`'s lines may end in, where its anchor's
 /// wrapping shows them: the ellipsis or the string of `line-clamp` and of
 /// `text-overflow`, and the hyphen, or the anchor's
-/// `hyphenate-character`, in the anchor's font and size. Out of line, as few
-/// paragraphs show any.
+/// `hyphenate-character`, in the anchor's font and size, or that at which
+/// `text-fit` shows their line. Out of line, as few paragraphs show any.
 noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) @TypeOf(system.*).Error!void {
     const kept = &paragraphs.kept.items[p];
     const anchor = tape.texts.items[paragraphs.declared.items[p].anchor];
@@ -2562,7 +2608,7 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
     if (anchor.spacing == .none) return;
     const value = tape.spacings.?.get(anchor.spacing);
     const wrapping = value.wrapping;
-    const px = anchor.size * scale;
+    const px = anchor.size * kept.lines.fitsOf().markFactor(wrapping.clamp.has_ellipsis) * scale;
     const direction: bidi.Direction = .ofLevel(kept.shaped.base_level);
     marks.size = system.keySize(px);
     const overflow = value.overflowAtEnd(direction == .right_to_left);
@@ -2599,7 +2645,8 @@ noinline fn shapeOwnHyphens(system: anytype, gpa: Allocator, tape: *const Tape, 
     const anchor = tape.texts.items[declared.anchor];
     for (kept.shaped.units.items) |unit| {
         if (unit.is_atomic or unit.first == unit.end) continue;
-        const run = tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]];
+        const own = tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]];
+        const run = if (unit.pseudo == .none) own else typographic.runOf(tape, declared, paragraphs.firstsOf(declared.node).?, unit);
         if (run.size == anchor.size and std.meta.eql(run.font, anchor.font) and run.spacing == anchor.spacing) continue;
         // A run with no spacing of its own has none, and the default string.
         const value: style.TextSpacing = if (run.spacing == .none) .{} else tape.spacings.?.get(run.spacing);
