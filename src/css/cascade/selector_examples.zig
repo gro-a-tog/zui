@@ -209,6 +209,24 @@ test "no selector sees an anonymous box, whose children stand in its place (CSS 
     try testing.expectEqual(style.Length{ .fixed = 4 }, examples.computed(&window, .named("a")).margin_right);
 }
 
+test "a selector that names nothing of its element styles no anonymous box (CSS 2.2 §9.2.1.1)" {
+    const inside: Element = .{ .box = .{ .id = .named("inside") } };
+    const root: Element = .{ .children = &.{ .{ .box = .{ .id = .named("before") } }, .{ .box = .{ .id = .named("around"), .tag = tree.anonymous }, .children = &.{inside} } } };
+    var window = try examples.open(&root,
+        \\* { padding: 1px }
+        \\:nth-child(2) { gap: 2px }
+        \\* + :not(.x) { margin-top: 3px }
+    );
+    defer window.deinit();
+    const around = examples.computed(&window, .named("around"));
+    try testing.expectEqual(Edges.all(0), around.padding);
+    try testing.expectEqual(style.Length{ .fixed = 0 }, around.margin_top);
+    const inner = examples.computed(&window, .named("inside"));
+    try testing.expectEqual(Edges.all(1), inner.padding);
+    try testing.expectEqual(2, inner.row_gap.px);
+    try testing.expectEqual(style.Length{ .fixed = 3 }, inner.margin_top);
+}
+
 test "the pointer over an element reaches its siblings into and out of an anonymous box (CSS 2.2 §9.2.1.1)" {
     const leaf = struct {
         fn of(comptime name: []const u8) Element {

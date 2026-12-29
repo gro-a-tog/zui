@@ -456,6 +456,8 @@ fn matchElement(
     if (declared.tag != .none and index.tags.count() != 0) try matched.matchBucket(gpa, context, element, index.bucket(&index.tags, @backingInt(declared.tag)), rules, filter, sibling);
     var states = declared.states.iterator();
     while (states.next()) |state| try matched.matchBucket(gpa, context, element, index.stateBucket(state), rules, filter, sibling);
+    // A selector that names nothing of its element sees no anonymous box.
+    if (tree.has_anonymous and declared.tag == tree.anonymous) return;
     try matched.matchBucket(gpa, context, element, index.universalBucket(), rules, filter, sibling);
 }
 
