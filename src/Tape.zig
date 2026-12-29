@@ -527,7 +527,7 @@ pub const RareLayout = struct {
     }
 
     /// Whether every field but `node` has its default, as `std.meta.eql`
-    /// compares them.
+    /// compares them, but for a negative zero, which a gap written as zero is.
     pub fn isPlain(record: *const RareLayout) bool {
         const plain: RareLayout = comptime .{ .node = none };
         inline for (@typeInfo(RareLayout).@"struct".field_names) |name| {
@@ -547,6 +547,10 @@ pub const RareLayout = struct {
                     if (!isDefault(&@field(value, name), @field(default, name))) return false;
                 }
                 return true;
+            },
+            .float => |info| {
+                const Bits = @Int(.unsigned, info.bits);
+                return @as(Bits, @bitCast(value.*)) == @as(Bits, @bitCast(default));
             },
             else => {},
         }
