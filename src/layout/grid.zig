@@ -85,6 +85,32 @@ pub const Length = union(enum) {
         }
     };
 
+    /// A length, a fraction, or both.
+    pub fn of(distance: style.Distance) Length {
+        if (distance.percent == 0) return .{ .fixed = distance.px };
+        return if (distance.px == 0) .{ .percent = distance.percent } else .{ .mixed = .{ .percent = distance.percent, .px = distance.px } };
+    }
+
+    /// A gap, `auto` for one that `style.columns.isNormal` finds `normal`.
+    pub fn ofGap(gap: style.paint.AnyDistance) Length {
+        if (gap.calculation) |calculation| return .{ .mixed = .{ .percent = 0, .px = 0, .calculation = calculation } };
+        return if (style.columns.isNormal(gap.distance)) .auto else .of(gap.distance);
+    }
+
+    /// What `of` or `ofGap` made it from. A length of zero is no gap of
+    /// `normal`.
+    pub fn toDistance(length: Length) style.paint.AnyDistance {
+        return switch (length) {
+            .fixed => |px| .pixels(if (px == 0) -0.0 else px),
+            .percent => |fraction| .share(fraction),
+            .mixed => |mixed| .{
+                .distance = if (mixed.calculation) |calculation| calculation.standIn() else .{ .px = mixed.px, .percent = mixed.percent },
+                .calculation = mixed.calculation,
+            },
+            .auto, .min_content, .max_content, .fit_content => .{},
+        };
+    }
+
     /// Its length against `basis`, or null where it is `auto`, a size of
     /// content, or a fraction of a length that is not known.
     pub fn resolve(length: Length, basis: ?f32) ?f32 {

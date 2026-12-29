@@ -272,7 +272,7 @@ fn scaleRadius(parent: *Styles.Parent, radius: geometry.Corners, factor: f32) Al
 /// Multiplies each length of `keyframe` by `factor`, as `scaleStyle` does
 /// those of a style.
 pub fn scaleKeyframe(arena: Allocator, keyframe: *style.Keyframe, factor: f32) Allocator.Error!void {
-    inline for (.{ "gap", "outline_width", "outline_offset" }) |name| {
+    inline for (.{ "outline_width", "outline_offset" }) |name| {
         if (@field(keyframe, name)) |*length| length.* *= factor;
     }
     inline for (@typeInfo(style.Keyframe).@"struct".field_names, @typeInfo(style.Keyframe).@"struct".field_types) |name, Field| {
