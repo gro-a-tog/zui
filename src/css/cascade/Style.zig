@@ -3274,7 +3274,10 @@ pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
     // Two comparisons keep the gutter off the path of a box that does not
     // clip, which most boxes are.
-    if (s.overflow_x != .visible or s.overflow_y != .visible) column.padding = s.withGutter(column.padding);
+    if (s.overflow_x != .visible or s.overflow_y != .visible) {
+        column.padding = s.withGutter(column.padding);
+        if (s.box_sizing == .content_box) column.width = s.withoutGutter(column.width);
+    }
     return column;
 }
 
@@ -3289,6 +3292,14 @@ noinline fn withGutter(s: *const Style, padding: geometry.Edges) geometry.Edges 
     result.right += room;
     if (s.rare(.scrollbars).scrollbar_gutter == .stable_both_edges) result.left += room;
     return result;
+}
+
+/// `width`, of the content box, without the room that `withGutter` adds to the
+/// padding: a scrollbar takes its room from the content box (css-overflow-3
+/// §3.2), whose width it is.
+noinline fn withoutGutter(s: *const Style, width: style.Sizing) style.Sizing {
+    const room = s.withGutter(.{});
+    return if (width == .fixed) .{ .fixed = @max(width.fixed - room.left - room.right, 0) } else width;
 }
 
 /// The room that css-overflow-4's `scrollbar-gutter: stable` keeps at the
