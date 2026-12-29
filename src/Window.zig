@@ -2773,13 +2773,15 @@ pub fn Window(comptime Backend: type) type {
 
         /// The shape the platform is to give the pointer now: what the elements
         /// under it declare, or where they declare none, an I-beam over a text
-        /// that a press would select from and an arrow elsewhere. A window
+        /// that a press would select from and an arrow elsewhere. A drag that
+        /// selects keeps the I-beam wherever it goes, as in Chrome. A window
         /// that waits for a frame looks for the text once it is drawn, so an
         /// app asks again after each frame.
         pub fn cursor(window: *@This()) style.Cursor {
             const pointer = &window.core.pointer;
             if (pointer.shape != .auto) return pointer.shape;
             const at = pointer.position orelse return .default;
+            if (text_selection.isDragging(&window.core)) return .text;
             if (!pointer.isFree()) return .default;
             // The arrow stands where no memory is left to look.
             const is_on_text = text_selection.isOnText(&window.core, &window.text, at) catch false;

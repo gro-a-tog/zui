@@ -439,6 +439,14 @@ pub fn clear(core: *Core) void {
     ask(core);
 }
 
+/// Whether the button that selects is down and has selected some text.
+pub fn isDragging(core: *Core) bool {
+    const held = core.pointer.held orelse return false;
+    if (!held.selects) return false;
+    const state = stateOf(core) orelse return false;
+    return state.isActive();
+}
+
 /// Whether `point` is on a line of a text that a press there would select
 /// from.
 pub fn isOnText(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!bool {
