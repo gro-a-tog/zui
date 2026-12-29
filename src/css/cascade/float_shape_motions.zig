@@ -329,11 +329,13 @@ fn isMovable(a: anytype, b: @TypeOf(a)) bool {
 /// each other, with its lists in `arena`.
 fn mix(arena: Allocator, a: anytype, b: @TypeOf(a), t: f32) Allocator.Error!@TypeOf(a) {
     if (@TypeOf(a) == AnyDistance) return style.Calculation.between(arena, a, b, t);
+    const from = a.?.shape.shape.?;
     const to = b.?.shape.shape.?;
     var lists: Shape.Lists = .{};
-    try lists.ensureRoom(arena, to);
+    for ([_]Shape{ from, to }) |end| try lists.ensureRoom(arena, end);
+    try lists.ensureParts(arena, from.countParts() + to.countParts());
     var mixed = a.?;
-    mixed.shape.shape = a.?.shape.shape.?.mix(to, t, &lists);
+    mixed.shape.shape = from.mix(to, t, &lists);
     return mixed;
 }
 

@@ -208,6 +208,14 @@ pub const Sides = struct {
         return sides.top != null or sides.right != null or sides.bottom != null or sides.left != null;
     }
 
+    /// Whether each calculation moves to any other length.
+    pub fn isMovable(sides: *const Sides) bool {
+        inline for (@typeInfo(Sides).@"struct".field_names) |side| {
+            if (@field(sides, side)) |calculation| if (!calculation.isMovable()) return false;
+        }
+        return true;
+    }
+
     /// `edges` with each side that has a calculation at what it comes to,
     /// where a percentage of `top` and `bottom` is of `basis.h` and one of
     /// `left` and `right` of `basis.w`. Out of line, as few sides have one.
