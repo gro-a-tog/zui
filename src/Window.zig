@@ -1038,11 +1038,13 @@ noinline fn damageChanged(core: *Self) void {
 }
 
 /// Sets aside the records and clips that segment `index`, the one of view
-/// `owner`, was drawn with, before a paint writes new ones, for `compose` to
-/// compare them, and its children where `keepOrder` says so. A segment
-/// painted again before a compose, or after a paint that failed, keeps what
-/// it set aside the first time, which is what was drawn.
-fn keepDrawn(core: *Self, owner: u32, index: u32) void {
+/// `owner` with `tape`, was drawn with, before a paint writes new ones, for
+/// `compose` to compare them, and its children where the paint may put them in
+/// another order: after a run of the body, or in a view whose elements a sheet
+/// may put over others. A segment painted again before a compose, or after a
+/// paint that failed, keeps what it set aside the first time, which is what
+/// was drawn.
+fn keepDrawn(core: *Self, owner: u32, tape: *const Tape, index: u32) Allocator.Error!void {
     const segment = &core.scene.segments.items[index];
     const drawn = &core.scene.drawn.items[index];
     if (drawn.state != .painted) {
@@ -1051,22 +1053,21 @@ fn keepDrawn(core: *Self, owner: u32, index: u32) void {
         drawn.state = .painted;
         drawn.has_order = false;
     }
-    if (segment.children.items.len + drawn.children.items.len != 0) core.keepOrder(owner, index);
+    if (segment.children.items.len == 0) return;
+    const renders: u16 = @truncate(core.columns.items(.renders)[owner]);
+    if (drawn.renders == renders and tape.positionScratch() == null) return;
+    if (!drawn.has_order) try core.keepOrder(index);
+    drawn.renders = renders;
 }
 
-/// Sets aside the children of segment `index`, the one of view `owner`, where a
-/// paint may put them in another order: after a run of the body, or in a view
-/// whose elements a sheet may put over others. Out of line, since a view that
-/// mounts none has no order.
-noinline fn keepOrder(core: *Self, owner: u32, index: u32) void {
+/// Sets aside the children of segment `index` for `keepDrawn`. Out of line, as
+/// few paints may put them in another order.
+noinline fn keepOrder(core: *Self, index: u32) Allocator.Error!void {
     const segment = &core.scene.segments.items[index];
-    const drawn = &core.scene.drawn.items[index];
-    const renders = core.columns.items(.renders)[owner];
-    const may_change = drawn.renders != renders or core.tapeOf(owner).positionScratch() != null;
-    drawn.renders = renders;
-    if (drawn.has_order or !may_change) return;
-    std.mem.swap(@TypeOf(segment.children), &segment.children, &drawn.children);
-    drawn.has_order = true;
+    const kept = &core.scene.drawn_children;
+    if (index >= kept.items.len) try kept.appendNTimes(core.gpa, .empty, index + 1 - kept.items.len);
+    std.mem.swap(@TypeOf(segment.children), &segment.children, &kept.items[index]);
+    core.scene.drawn.items[index].has_order = true;
 }
 
 /// Counts a paint of `tape` into segment `index` that ended, and takes the ink
@@ -1079,7 +1080,7 @@ fn notePainted(core: *Self, system: anytype, tape: *const Tape, index: u32) Allo
     if (tape.texts.items.len != 0 and system.overhang != 0) holdInk(&core.scene, index, system.overhang);
     try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
     try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
-    if (drawn.has_order) try drawn.children.ensureTotalCapacityPrecise(core.gpa, segment.children.capacity);
+    if (drawn.has_order) try core.scene.drawn_children.items[index].ensureTotalCapacityPrecise(core.gpa, segment.children.capacity);
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
 }
 
@@ -1998,7 +1999,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (!marks.paint) continue;
         const tape = &views.items(.tape)[index];
         const segment = segments[index];
-        if (core.scene.has_damage) core.keepDrawn(index, segment);
+        if (core.scene.has_damage) try core.keepDrawn(index, tape, segment);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
         if (core.scene.has_damage) {
             try core.notePainted(system, tape, segment);
@@ -2041,7 +2042,7 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         if (parent == at) return;
         const tape = &views.items(.tape)[parent];
         try readyHost(core.gpa, tape);
-        if (core.scene.has_damage) core.keepDrawn(parent, segments[parent]);
+        if (core.scene.has_damage) try core.keepDrawn(parent, tape, segments[parent]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
         if (core.scene.has_damage) try core.notePainted(system, tape, segments[parent]);
         core.askForGroups();
@@ -2094,7 +2095,7 @@ fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!
         try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, &core.views.items(.tape)[index], decor.effect, core.views.items(.key)[index]);
     }
     const segments = core.views.items(.segment);
-    if (core.scene.has_damage) core.keepDrawn(index, segments[index]);
+    if (core.scene.has_damage) try core.keepDrawn(index, tape, segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
     core.askForGroups();
@@ -2110,7 +2111,7 @@ fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*)
     core.nameImages();
     store.evictUnnamed(&system.atlas);
     const segments = core.views.items(.segment);
-    if (core.scene.has_damage) core.keepDrawn(index, segments[index]);
+    if (core.scene.has_damage) try core.keepDrawn(index, core.tapeOf(index), segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, core.tapeOf(index), segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(system, core.tapeOf(index), segments[index]);
     core.askForGroups();
@@ -2166,7 +2167,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
             if (tape.texts.items.len == 0 and tape.icons.items.len == 0 and !tape.hasImages()) continue;
-            if (core.scene.has_damage) core.keepDrawn(@intCast(index), segments[index]);
+            if (core.scene.has_damage) try core.keepDrawn(@intCast(index), tape, segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
             core.askForGroups();
@@ -2174,6 +2175,9 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         }
         if (system.atlas.generation == generation) {
             core.atlas_generation = generation;
+            // A glyph may be where the atlas held another, so that its record
+            // is the same as the one drawn before.
+            if (core.scene.has_damage) core.scene.damageAll();
             return;
         }
     }
@@ -2284,9 +2288,8 @@ fn destroyView(core: *Self, index: u32) void {
         core.scene.damageRect(drawn.covered);
         drawn.records.clearRetainingCapacity();
         drawn.clips.clearRetainingCapacity();
-        drawn.children.clearRetainingCapacity();
         drawn.origins.clearRetainingCapacity();
-        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips, .children = drawn.children, .origins = drawn.origins };
+        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips, .origins = drawn.origins };
     }
     core.free_views.appendAssumeCapacity(index);
 }
@@ -4767,12 +4770,16 @@ test "a transformed box that goes damages where it stuck" {
 /// Views at one place, each over those before it, in an order that the frames
 /// give.
 const Piled = struct {
-    pub const Props = struct { order: *const []const u8 };
+    /// Whether each stands in the flow, out of a slot with no height.
+    pub const Props = struct { order: *const []const u8, in_flow: bool };
 
     pub fn render(_: *Piled, ui: *Ui, props: Props) !void {
-        const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        const around = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(around);
-        for (props.order.*) |at| _ = ui.mount(PiledSheet, .{ .shade = at }, .{ .id = .index(at), .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } });
+        for (props.order.*) |at| _ = ui.mount(PiledSheet, .{ .shade = at }, if (props.in_flow)
+            .{ .id = .index(at), .height = .{ .fixed = 0 } }
+        else
+            .{ .id = .index(at), .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } });
     }
 };
 
@@ -4796,17 +4803,21 @@ const PiledShade = struct {
 };
 
 test "views that change places damage what they show, and those that keep their order show nothing new" {
-    var order: []const u8 = &.{ 1, 2, 3 };
-    var window: TestWindow = try .init(testing.allocator, testing.io, Piled, .{ .order = &order }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
-    defer window.deinit();
-    try window.frame();
-    for ([_]struct { []const u8, bool }{ .{ &.{ 1, 2, 3 }, false }, .{ &.{ 1, 3, 2 }, true }, .{ &.{ 2, 1, 3 }, true }, .{ &.{ 2, 1, 3 }, false } }) |step| {
-        order, const is_changed = step;
-        errdefer std.debug.print("{any}\n", .{order});
-        window.core.scene.damage.clear();
-        window.invalidate();
+    for ([_]bool{ false, true }) |in_flow| {
+        var order: []const u8 = &.{ 1, 2, 3 };
+        var window: TestWindow = try .init(testing.allocator, testing.io, Piled, .{ .order = &order, .in_flow = in_flow }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+        defer window.deinit();
         try window.frame();
-        try testing.expectEqual(is_changed, window.core.scene.damage.holds(.{ .x = 0, .y = 0, .w = 20, .h = 20 }));
+        for ([_]struct { []const u8, bool }{ .{ &.{ 1, 2, 3 }, false }, .{ &.{ 1, 3, 2 }, true }, .{ &.{ 2, 1, 3 }, true }, .{ &.{ 2, 1, 3 }, false } }) |step| {
+            order, const is_changed = step;
+            errdefer std.debug.print("{any}, in the flow: {}\n", .{ order, in_flow });
+            window.core.scene.damage.clear();
+            window.invalidate();
+            try window.frame();
+            try testing.expectEqual(is_changed, window.core.scene.damage.holds(.{ .x = 0, .y = 0, .w = 20, .h = 20 }));
+        }
+        // Views in the flow are set aside only when the body ran.
+        try testing.expectEqual(!in_flow, window.core.tapeOf(root).positionScratch() != null);
     }
 }
 

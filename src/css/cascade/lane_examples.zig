@@ -234,6 +234,26 @@ test "left and right are the edges of the lines of a subgrid that run across tho
     };
 }
 
+test "an item in a subgrid of lanes takes its height from the width of its column where its own is a share (css-grid-3 §subgrids, css-sizing-4 §5.1)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"lanes"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"first"}) } },
+        .{ .box = .{ .classes = classes(&.{"subgrid"}) }, .children = &.{
+            .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) } },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\.lanes { display: grid-lanes; grid-template-columns: 50px 100px; fit-tolerance: 0; width: 150px }
+        \\.first { display: block; grid-column: 1; height: 100px }
+        \\.subgrid { display: grid; writing-mode: vertical-rl; grid: subgrid / auto; grid-column: span 1; overflow: hidden }
+        \\.item { display: block; aspect-ratio: 1; height: 100% }
+    );
+    defer window.deinit();
+    const item = examples.rect(&window, .named("item"));
+    try testing.expectEqual(50, item.x);
+    try testing.expectEqual(100, item.w);
+    try testing.expectEqual(100, item.h);
+}
+
 test "an empty subgrid that finds its tracks has each of them hold the sides of its gaps" {
     const Case = struct {
         rules: []const u8,

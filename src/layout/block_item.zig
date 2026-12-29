@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const alignment = @import("alignment.zig");
 const block = @import("block.zig");
 const float = @import("float.zig");
+const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
 const phantom = @import("phantom.zig");
 const ruby = @import("ruby.zig");
@@ -33,6 +34,8 @@ pub const Item = struct {
     place: Place = .{},
     /// How many of the paragraph's floats stood before its line was cut.
     float_count: u32 = 0,
+    /// How many fragments of inline boxes stand on the lines before it.
+    fragment_count: u32 = 0,
 
     fn of(unit: u32, kept: *const Kept, offset: u32, scale: f32) Item {
         if (offset - 1 >= kept.block_places.items.len) return .{ .unit = unit };
@@ -238,11 +241,14 @@ pub noinline fn append(
     const shaped = &kept.shaped;
     const offset = n - first;
     const before: u32 = @intCast(shaped.text.items.len);
-    if (startsWithRoom(shaped, paragraphs.edges.items, box)) {
+    const edges = paragraphs.edges.items;
+    const holder = if (startsWithRoom(shaped, edges, box)) box else if (isLineEmpty(shaped)) boxWithRoom(shaped, edges) else null;
+    if (holder) |held| {
         // The start edge of a box stays on the line before (css-break-3 §5.4),
-        // where the break takes a glyph to hold it.
+        // as an empty box with an edge does (CSS 2.2 §9.4.2), where the break
+        // takes a glyph to hold it.
         try shaped.units.append(own_gpa, .{
-            .element = shaped.boxes.items[box].element,
+            .element = shaped.boxes.items[held].element,
             .box = box,
             .first = 0,
             .end = 0,
@@ -272,7 +278,37 @@ pub noinline fn append(
     try kept.atomics.append(own_gpa, offset);
 }
 
+/// Gives inline box `box`, which ends where the text of `kept` ends now, a
+/// glyph for an end edge that takes room where a block-level box comes right
+/// before it: the edge stands on a line below that box (CSS 2.2 §9.2.1.1).
+/// `last` is the offset of the last element in the inline box, whose unit this
+/// is too, since the units stand in the order of their elements.
+pub noinline fn holdEnd(gpa: Allocator, kept: *Kept, box: u32, last: u32) Allocator.Error!void {
+    const shaped = &kept.shaped;
+    if (!shaped.boxes.items[box].hasEndRoom() or !endsInBlock(kept)) return;
+    const start: u32 = @intCast(shaped.text.items.len);
+    try shaped.units.append(gpa, .{
+        .element = last,
+        .box = box,
+        .first = 0,
+        .end = 0,
+        .is_atomic = true,
+        .text_start = start,
+        .text_end = start + @as(u32, word_joiner.len),
+    });
+    try shaped.text.appendSlice(gpa, word_joiner);
+}
+
+/// Whether `unit` of `shaped` is one that `holdEnd` made, after which a space
+/// is the first of its line.
+pub fn isEnd(shaped: *const Shaped, unit: Unit) bool {
+    return unit.is_atomic and std.mem.eql(u8, shaped.text.items[unit.text_start..unit.text_end], word_joiner);
+}
+
 const object_replacement = "\u{fffc}";
+
+/// A character with no soft wrap opportunity on either side of it.
+const word_joiner = "\u{2060}";
 
 /// Whether `box` or a box around it starts where the text of `shaped` ends
 /// now, with an edge that takes room.
@@ -286,6 +322,18 @@ fn startsWithRoom(shaped: *const Shaped, edges: []const Edge, box: u32) bool {
         b = shaped.boxes.items[b].parent;
     }
     return false;
+}
+
+/// The inline box with an edge that takes room where the text of `shaped` ends
+/// now, or null for none.
+fn boxWithRoom(shaped: *const Shaped, edges: []const Edge) ?u32 {
+    var e = edges.len;
+    while (e != 0 and edges[e - 1].offset == shaped.text.items.len) {
+        e -= 1;
+        const box = shaped.boxes.items[edges[e].box];
+        if (if (edges[e].is_start) box.hasStartRoom() else box.hasEndRoom()) return edges[e].box;
+    }
+    return null;
 }
 
 /// Whether nothing but floats, outside markers and runs whose spaces all went
@@ -336,6 +384,27 @@ pub noinline fn keepsPlaces(kept: *const Kept, scale: f32) bool {
     return true;
 }
 
+/// The smallest rectangle around the block-level boxes of the paragraph at
+/// `paragraph` of `tape` that inline box `n` holds, each as wide as the
+/// anonymous box around it, which fills the paragraph (CSS 2.2 §9.2.1.1), or
+/// null where it holds none.
+pub noinline fn rectInside(kept: *const Kept, tape: *const Tape, paragraph: u32, n: u32, scale: f32) ?geometry.Rect {
+    const rects = tape.nodes.items(.rect);
+    const end = tape.nodes.items(.end)[n];
+    const padding = tape.nodes.items(.layout)[paragraph].padding;
+    var top = std.math.inf(f32);
+    var bottom = -std.math.inf(f32);
+    for (kept.lines.blocks.items) |item| {
+        const at = paragraph + kept.shaped.units.items[item.unit].element;
+        if (at < n or at >= end) continue;
+        top = @min(top, rects[at].y);
+        bottom = @max(bottom, rects[at].y + rects[at].h);
+    }
+    if (top > bottom) return null;
+    const around = rects[paragraph];
+    return .{ .x = around.x + padding.left * scale, .y = top, .w = @max(around.w - (padding.left + padding.right) * scale, 0), .h = bottom - top };
+}
+
 /// The index of the item on the line with the glyphs from `first` up to `end`,
 /// or null.
 fn find(items: []const Item, units: []const Unit, first: u32, end: u32) ?usize {
@@ -371,6 +440,7 @@ pub noinline fn stack(lines: *Lines, content: Content, line: *Line, above: []con
     const item = &items[index];
     const unit = content.units[item.unit];
     item.float_count = @intCast(if (lines.float_sizes.items.len != 0) lines.areas.items.len else lines.around.items.len);
+    item.fragment_count = @intCast(lines.fragments.items.len);
     if (flow.count != above.len) flow.passLines(line.top);
     const place = item.place;
     // How far floats of the part put the box below its margin.

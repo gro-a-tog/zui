@@ -794,6 +794,11 @@ noinline fn findStyled(
             device.breaks.is_nowrap = is_nowrap;
             device.autospace = value.autospaceIn();
             device.autospace_size = value.autospace_size;
+            if (!is_anchor and !value.text_indent.isZero()) {
+                // A share is of a width that the text's own size may decide.
+                device.indent = indentOf(value.text_indent, scale, 0).of(0, true, false);
+                device.indents_each = value.text_indent.each_line;
+            }
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
             const ends_clamp = value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis;
@@ -1731,6 +1736,7 @@ fn buildParagraph(
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
     const payloads = nodes.items(.payload);
+    const parents = nodes.items(.parent);
     const layouts = nodes.items(.layout);
     const first = declared.node;
 
@@ -1757,13 +1763,21 @@ fn buildParagraph(
     for (first + 2..ends[first]) |c| {
         const n: u32 = @intCast(c);
         if (n < floated_end) continue;
-        try closeBoxes(own_gpa, shaped, edges, open, ends, first, n);
+        try closeBoxes(own_gpa, kept, edges, open, ends, first, n);
         const box = open.items[open.items.len - 1];
         const offset: u32 = @intCast(shaped.text.items.len);
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                const metrics = try boxMetrics(system, gpa, tape, run, scale);
+                var metrics = try boxMetrics(system, gpa, tape, run, scale);
+                // The parent of a text makes no box where that around the text is
+                // another element's. The text then stretches no line past the
+                // height that box gives it (css-display-3 §2.5).
+                const around = &shaped.boxes.items[box];
+                if (parents[n] != first + around.element and !run.own.line_height and !around.is_normal) {
+                    metrics.line_height = 0;
+                    metrics.is_normal = false;
+                }
                 try shaped.units.append(own_gpa, .{
                     .element = n - first,
                     .box = box,
@@ -1871,7 +1885,7 @@ fn buildParagraph(
             },
         }
     }
-    try closeBoxes(own_gpa, shaped, edges, open, ends, first, ends[first]);
+    try closeBoxes(own_gpa, kept, edges, open, ends, first, ends[first]);
     if (paragraphs.has_rubies) ruby.dropForcedBreaks(shaped, paragraphs.unbroken.items);
     if (tape.spacings != null) trimLastSpace(tape, shaped, edges.items, first);
     if (kept.lines.rubies.items.len != 0) try ruby.wrapBases(own_gpa, tape, declared, kept, edges);
@@ -1910,7 +1924,7 @@ fn buildParagraph(
         if (unit.is_atomic) {
             const node = first + unit.element;
             const size: geometry.Size = if (unit.float != .none) .{} else if (kinds[node] == .icon) iconSize(layouts[node]) else kept.sizes.items[unit.element - 1];
-            const advance = if (unit.hang != 0) 0 else size.w * scale;
+            const advance = if (unit.hang != 0 or (kept.lines.blocks.items.len != 0 and block_item.isEnd(shaped, unit))) 0 else size.w * scale;
             const placeholder: text.ShapedGlyph = .{ .glyph = 0, .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = advance, .cluster = 0 };
             if (unit.float != .none) try builder.addFloat(own_gpa, unit.text_start, placeholder) else try builder.addItem(own_gpa, unit.text_start, &.{placeholder});
             u += 1;
@@ -2151,7 +2165,8 @@ noinline fn shapeSpaced(
     levels: []const bidi.Level,
 ) @TypeOf(system.*).Error!text.LineRef {
     const value = if (unit.pseudo != .none) typographic.spacingOf(tape, declared, firsts.?, unit) else tape.spacings.?.get(run.spacing);
-    const device: spacing.Device = .of(value, run.size, scale);
+    var device: spacing.Device = .of(value, run.size, scale);
+    device.is_spread = value.wrapping.justify == .inter_character and (declared.text_align == .justify or value.wrapping.align_last == .justify);
     // A run whose wrapping keeps its tabs advances them to the stops of
     // its tab size, which only a spaced item does.
     if (device.isNone() and value.wrapping.isNone()) return system.item(gpa, bytes, run.font, run.size * scale, opportunities, unit.text_start, levels);
@@ -2262,7 +2277,7 @@ fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
     const units = shaped.units.items;
     var end = shaped.text.items.len;
     var u = units.len - 1;
-    while (u > 0 and (units[u - 1].float != .none or units[u - 1].text_start == units[u - 1].text_end or units[u - 1].hang != 0)) : (u -= 1) end = units[u - 1].text_start;
+    while (u > 0 and (units[u - 1].float != .none or units[u - 1].text_start == units[u - 1].text_end or units[u - 1].hang != 0 or block_item.isEnd(shaped, units[u - 1]))) : (u -= 1) end = units[u - 1].text_start;
     return end;
 }
 
@@ -2837,16 +2852,19 @@ const object_replacement = inline_layout.object_replacement;
 /// innermost first, with an end edge where the text stands.
 fn closeBoxes(
     gpa: Allocator,
-    shaped: *inline_layout.Shaped,
+    kept: *inline_layout.Kept,
     edges: *std.ArrayList(inline_layout.Edge),
     open: *std.ArrayList(u32),
     ends: []const u32,
     first: u32,
     n: u32,
 ) Allocator.Error!void {
+    const shaped = &kept.shaped;
     while (open.items.len > 1) {
         const box = open.items[open.items.len - 1];
-        if (n < ends[first + shaped.boxes.items[box].element]) return;
+        const end = ends[first + shaped.boxes.items[box].element];
+        if (n < end) return;
+        if (kept.lines.blocks.items.len != 0) try block_item.holdEnd(gpa, kept, box, end - 1 - first);
         try edges.append(gpa, .{ .offset = @intCast(shaped.text.items.len), .box = box, .is_start = false });
         open.items.len -= 1;
     }
@@ -3199,7 +3217,7 @@ noinline fn shiftParts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p:
     }
     const units = kept.shaped.units.items;
     for (kept.atomics.items) |offset| {
-        const u = std.sort.binarySearch(inline_layout.Unit, units, offset, inline_layout.orderUnit) orelse continue;
+        const u = inline_layout.unitOf(units, offset) orelse continue;
         const corner = kept.lines.unit_rects.items[u];
         if (corner.w < 0) continue;
         try shiftPart(tape, paragraphs, p, offset, scale, .{ .x = corner.x + at.x, .y = corner.y + at.y });
@@ -3311,7 +3329,7 @@ pub fn paintRun(
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target, mode, is_vertical);
         if (target.has_damage) noteOverhang(system, kept, mode);
     }
-    if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
+    if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, .{ .target = target, .atlas = &system.atlas }, out);
     const element = n - paragraphs.declared.items[p].node;
     const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];

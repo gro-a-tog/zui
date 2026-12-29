@@ -1295,6 +1295,23 @@ pub const Stacking = struct {
         /// `noteStuckContexts` found it.
         reach: [2]Point = @splat(.{}),
 
+        /// Where the scroll of its clip, which is at `placed`, puts it. The
+        /// runs before it, `around`, are where they are now, and the origin of
+        /// each sticky element around it is in `runs`.
+        fn originAt(sticky: *const StickyRun, placed: Point, around: []const StickyRun, runs: []const Segment.Clip) Point {
+            var scroll = placed;
+            var outer = sticky.sticky.outer;
+            var i = around.len;
+            while (outer != position.none and i > 0) {
+                i -= 1;
+                if (around[i].sticky.node != outer) continue;
+                const moved = runs[around[i].run].origin;
+                scroll = .{ .x = scroll.x - moved.x, .y = scroll.y - moved.y };
+                outer = around[i].sticky.outer;
+            }
+            return sticky.sticky.offset(sticky.port, scroll, sticky.scale);
+        }
+
         /// How far the run may move what it holds, up and to the left and down
         /// and to the right. Null where a scroll container of its view moves
         /// it, which cuts it too.
@@ -1303,7 +1320,7 @@ pub const Stacking = struct {
             const ends: [2]Point = if (sticky.follow) |follow|
                 follow.extremes(tape)
             else if (stuck.clip == position.none)
-                @splat(sticky.offset(stuck.port, .{}, stuck.scale))
+                @splat(position.movedAround(tape, sticky.node, stuck.scale))
             else
                 return null;
             return .{
@@ -1399,21 +1416,19 @@ pub const Drawn = struct {
     /// How many paints of the segment ended since `compose` last placed it.
     /// Each moved its generation on by one, as each rewrite of a look does.
     paints: u32 = 0,
-    /// How often the body of the segment's view had run at its last paint,
-    /// for a view that mounts others.
-    renders: u32 = 0,
     state: State = .composed,
-    /// Whether `children` holds what the segment was drawn with, which it
-    /// does where the paints since then may have put its views in another
-    /// order.
+    /// Whether `Scene.drawn_children` holds the views the segment was drawn
+    /// with, which it does where the paints since then may have put them in
+    /// another order.
     has_order: bool = false,
-    /// The records, clips and children the segment was drawn with, which a
-    /// paint leaves here for `compose` to compare with what it wrote. Swapped
-    /// with the segment's own lists and never copied, so each keeps its
-    /// capacity.
+    /// How often the body of the segment's view had run at its last paint,
+    /// modulo 2^16, for a view that mounts others.
+    renders: u16 = 0,
+    /// The records and clips the segment was drawn with, which a paint
+    /// leaves here for `compose` to compare with what it wrote. Swapped with
+    /// the segment's own lists and never copied, so each keeps its capacity.
     records: std.ArrayList(Record) = .empty,
     clips: std.ArrayList(Segment.Clip) = .empty,
-    children: std.ArrayList(Segment.Child) = .empty,
     /// Where each run of the segment was moved to when `compose` last
     /// placed it, by the run's index, so that it finds a run that a scroll
     /// moved since. A paint gives it the room.
@@ -1429,6 +1444,12 @@ pub const Drawn = struct {
         /// covers, or what the planes of a view hold.
         held,
     };
+
+    comptime {
+        // A size that is a power of two saves `compose` and each look a step
+        // where they index by the segment. A debug build's lists are larger.
+        if (@sizeOf(usize) == 8 and @sizeOf(std.safety.Lock) == 0) std.safety.assert(@sizeOf(Drawn) == 128);
+    }
 };
 
 /// A rectangle of whole device pixels, from the window's top-left corner.
@@ -1872,6 +1893,10 @@ pub const Scene = struct {
     /// What damage keeps of each segment, by the segment's index. A
     /// renderer does not read it.
     drawn: std.ArrayList(Drawn) = .empty,
+    /// The views that each segment was drawn with, by the segment's index,
+    /// where its `Drawn.has_order` says so. Swapped with the segment's own list
+    /// as `Drawn.records` is, and no longer than the segments that needed one.
+    drawn_children: std.ArrayList(std.ArrayList(Segment.Child)) = .empty,
     /// Whether the core works out `damage`, which it does for a renderer
     /// that draws only the damage. Without, `damage` stays empty and no
     /// frame does any work for it.
@@ -2002,10 +2027,11 @@ pub const Scene = struct {
         for (scene.drawn.items) |*drawn| {
             drawn.records.deinit(gpa);
             drawn.clips.deinit(gpa);
-            drawn.children.deinit(gpa);
             drawn.origins.deinit(gpa);
         }
         scene.drawn.deinit(gpa);
+        for (scene.drawn_children.items) |*children| children.deinit(gpa);
+        scene.drawn_children.deinit(gpa);
         scene.reaches.deinit(gpa);
         scene.view_cuts.deinit(gpa);
         for (scene.spatial.items) |*spatial| spatial.deinit(gpa);
@@ -3118,14 +3144,14 @@ fn paintStacked(
                 if (curves) try curveRun(scene, gpa, tape, out, out_index, step.index);
                 out.stacking.sources.appendAssumeCapacity(step.index);
                 // What it holds shows inside it, wherever layout put that.
-                break :drawn if (movesWhatItHolds(scratch, tape, step.index)) rect else null;
+                break :drawn shownInCopy(scratch, tape, step.index);
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];
-                const port, const scroll = position.portOf(tape, sticky, scene.scale);
+                const port, _ = position.portOf(tape, sticky, scene.scale);
                 const run: u32 = @intCast(out.clips.items.len);
                 scratch.pending.appendAssumeCapacity(run);
-                openRun(out, if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale), everywhere);
+                openRun(out, position.offsetOf(tape, sticky, scene.scale), everywhere);
                 out.stacking.sources.appendAssumeCapacity(position.none);
                 out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .first = @intCast(out.records.items.len), .sticky = sticky, .port = port, .scale = scene.scale });
                 break :drawn null;
@@ -3830,10 +3856,9 @@ fn paintHeldStep(
         },
         .sticky => {
             const sticky = scratch.stickies.items[step.index];
-            const port, const scroll = position.portOf(tape, sticky, scene.scale);
+            const port, _ = position.portOf(tape, sticky, scene.scale);
             const run: u32 = @intCast(view.clips.items.len);
-            const offset = if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale);
-            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, offset, everywhere, position.none, false);
+            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, position.offsetOf(tape, sticky, scene.scale), everywhere, position.none, false);
             for ([2]*Segment{ view, held }) |segment| {
                 segment.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .first = @intCast(segment.records.items.len), .sticky = sticky, .port = port, .scale = scene.scale });
             }
@@ -4555,14 +4580,14 @@ noinline fn paintContoured(
     });
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     if (decor.image == null) return paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
-    const content = try contoured.openContent(scene, gpa, segment, index, &element);
     // The run cuts the picture, whose own cut by the radius would be another.
+    const content: ?u32 = if (image_element.isOpen(decor.effect.images)) null else try contoured.openContent(scene, gpa, segment, index, &element);
     const radius = &nodes.items(.paint)[n].radius;
     const kept = radius.*;
     radius.* = .{};
     defer radius.* = kept;
     const drawn = try paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
-    contoured.closeRun(scene, segment, content);
+    if (content) |opened| contoured.closeRun(scene, segment, opened);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return drawn;
 }
@@ -5696,7 +5721,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     }
     if (mask) |images| {
         var reached = maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds);
-        if (inline_fragments.iterate(tape, n, scene.scale)) |pieces| {
+        if (inline_fragments.iterateMask(tape, n, scene.scale)) |pieces| {
             var it = pieces;
             while (it.next()) |piece| reached = hull(reached, maskReach(images, piece.rect, nodes.items(.paint)[n].border_widths, bounds));
         }
@@ -5805,7 +5830,7 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     for (images.mask) |layer| is_folded = is_folded or layer.mode == .luminance;
     if (images.mask_border) |border| is_folded = is_folded or border.mode == .luminance;
     const room = 1 + nodes.len - n + tape.decors.items.len;
-    const pieces = inline_fragments.iterate(tape, n, scene.scale);
+    const pieces = inline_fragments.iterateMask(tape, n, scene.scale);
     var painter: MaskPainter = .{ .gpa = gpa, .tape = tape, .records = records, .n = n, .pictures = .{ .target = scene, .atlas = &system.atlas, .decor = decor, .tape = tape }, .bounds = bounds, .image = undefined };
     var i = images.mask.len;
     while (i > 0) {
@@ -6296,9 +6321,10 @@ noinline fn paintLinedText(
     return drawn;
 }
 
-/// Whether a text of the tape's window may have marks beside it or stand in a
-/// vertical line, which `paintLinedText` paints, so that a tape of any other
-/// window asks no text for them.
+/// Whether a text of the tape's window may have marks beside it, stand in a
+/// vertical line or start with a first line or first letter that draws lines,
+/// which `paintLinedText` paints, so that a tape of any other window asks no
+/// text for them.
 pub fn hasLinedTexts(tape: *const Tape) bool {
     return if (tape.spacings) |table| table.has_lined else false;
 }
@@ -6445,7 +6471,7 @@ noinline fn paintAnchor(
 ) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
     const room = nodes.len + tape.decors.items.len;
-    const line = try typographic.paintLine(gpa, tape, p, scene.scale, room, &segment.records);
+    const line = try typographic.paintLine(gpa, tape, p, .{ .target = scene, .atlas = &system.atlas }, room, &segment.records);
     const anchor = &tape.texts.items[nodes.items(.payload)[n]];
     anchor.first_record = @intCast(segment.records.items.len);
     anchor.end_record = anchor.first_record;
@@ -6787,7 +6813,7 @@ fn openCurvedClip(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment,
     const clip = &tape.clips.items[index];
     const shape: ClipShape = .of(tape, clip);
     clip.is_round = inlineBoxOf(tape, clip.node) == null and (shape.edge != null or hasPaddingCurve(shape.radii, shape.widths));
-    if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, segment_index, shape);
+    if (clip.is_round and !scene_fragments.hasBrokenCurve(tape, clip)) try appendCurveRecord(scene, gpa, tape, segment, segment_index, shape);
     return rect;
 }
 
@@ -6797,7 +6823,7 @@ fn openCurvedClip(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment,
 /// clip's own run.
 fn curveRun(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, segment_index: u32, index: u32) Allocator.Error!void {
     const clip = &tape.clips.items[index];
-    if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, segment_index, .of(tape, clip));
+    if (clip.is_round and !scene_fragments.hasBrokenCurve(tape, clip)) try appendCurveRecord(scene, gpa, tape, segment, segment_index, .of(tape, clip));
 }
 
 /// Adds the curve record of a clip of `tape` that cuts along `shape` to
@@ -7035,14 +7061,17 @@ pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     return clip.rect;
 }
 
-/// Whether clip `index` of `tape`, measured, may show what it holds elsewhere
-/// than layout put it: by a scroll, or by the inset of a sticky element.
-fn movesWhatItHolds(scratch: *const position.Scratch, tape: *const Tape, index: u32) bool {
-    const limit = tape.clips.items[index].limit();
-    if (limit.x != 0 or limit.y != 0) return true;
+/// The rectangle of clip `index` of `tape`, measured, where what it holds may
+/// show elsewhere than layout put it, by a scroll or by the inset of a sticky
+/// element, and null where it may not. Out of line, so that `paintStacked`
+/// keeps its registers.
+noinline fn shownInCopy(scratch: *const position.Scratch, tape: *const Tape, index: u32) ?Rect {
+    const clip = &tape.clips.items[index];
+    const limit = clip.limit();
+    if (limit.x != 0 or limit.y != 0) return clip.rect;
     return for (scratch.stickies.items) |*sticky| {
-        if (sticky.clip == index) break true;
-    } else false;
+        if (sticky.clip == index) break clip.rect;
+    } else null;
 }
 
 /// The rectangle that clip `index` of `tape` cuts at after the last layout,
@@ -7853,12 +7882,12 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
 noinline fn damageReordered(scene: *Scene, index: u32) void {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
-    if (std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(drawn.children.items))) return;
+    var before = scene.drawn_children.items[index].items;
+    if (std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(before))) return;
     // Where they differ, the segment is damaged whole.
     const has_same_records = segment.records.items.len == drawn.records.items.len;
     // How many views that went are passed over to find one that stays.
     const reach = 32;
-    var before = drawn.children.items;
     for (segment.children.items) |child| {
         const found = for (before[0..@min(reach, before.len)], 0..) |other, at| {
             if (other.segment == child.segment) break at;
@@ -8130,9 +8159,10 @@ fn moveStacked(segment: *Segment, index: u32, placed: Point) void {
     for (stacking.sources.items[0..len], runs[0..len]) |source, *run| {
         if (source == index) run.origin = .{ .x = -placed.x, .y = -placed.y };
     }
-    for (stacking.stickyRuns()) |sticky| {
+    const stickies = stacking.stickyRuns();
+    for (stickies, 0..) |*sticky, i| {
         if (sticky.clip != index or sticky.run >= len) continue;
-        runs[sticky.run].origin = sticky.sticky.offset(sticky.port, placed, sticky.scale);
+        runs[sticky.run].origin = sticky.originAt(placed, stickies[0..i], runs[0..len]);
     }
 }
 

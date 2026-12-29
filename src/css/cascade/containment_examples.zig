@@ -267,6 +267,25 @@ test "`content-visibility: hidden` lays a box out as empty, and what is inside i
     _ = try driver.findAccessible(.{ .role = .label, .name = "after" });
 }
 
+test "`content-visibility: hidden` hides nothing in a table or a cell, whose size is that of what they hold (css-contain-2 §content-visibility)" {
+    const gpa = testing.allocator;
+    inline for (.{ "table", "table-cell", "table-caption" }) |display| {
+        var harness: Harness = .init(gpa, testing.io, .{});
+        defer harness.deinit();
+        var log: Panel.Log = .{};
+        const driver = try harness.openWindow(Panel, .{ .log = &log }, .{
+            .size = .{ .w = 200, .h = 200 },
+            .sheet = ".panel { display: " ++ display ++ "; content-visibility: hidden }",
+        });
+        const records = try driver.records(gpa);
+        defer gpa.free(records);
+        const is_shown = for (records) |record| {
+            if (std.meta.eql(record.color, Panel.colors.inside)) break true;
+        } else false;
+        try testing.expectEqual(!std.mem.eql(u8, display, "table-caption"), is_shown);
+    }
+}
+
 test "`content-visibility` adds its containment to that of `contain`, and `auto` shows what is inside" {
     const root = box("root", &.{ box("automatic", &.{box("tall", &.{})}), box("both", &.{box("late", &.{})}) });
     var window = try examples.open(&root,
