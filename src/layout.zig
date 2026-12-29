@@ -5566,10 +5566,20 @@ fn Pass(
             const bound = if (std.math.isInf(limit.px))
                 room
             else if (inner) |known|
-                limit.resolve(known) + pass.extraAcross(c)
+                pass.fitLimit(c, limit, known) + pass.extraAcross(c)
             else
                 return most;
             return if (most <= bound) most else @min(most, @max(try pass.leastAcross(c), bound));
+        }
+
+        /// `limit`, that of the `fit-content()` width of element `c`, in a
+        /// content box `inner` wide.
+        fn fitLimit(pass: *const Self, c: usize, limit: style.Distance, inner: f32) f32 {
+            if (limit.percent == style.Calculation.placeholder) {
+                const columns = pass.columns;
+                if (columns.lengthsOf(columns.rareLayoutOf(c)).calculations.width) |calculation| if (calculation.* == .limit) return @max(calculation.resolve(inner, 0), 0);
+            }
+            return limit.resolve(inner);
         }
 
         /// `fitContentWidth` of an element whose width is a `calc-size()` over
@@ -5577,7 +5587,7 @@ fn Pass(
         noinline fn calculatedFit(pass: *const Self, c: usize, limit: style.Distance, inner: ?f32, room: f32) Error!f32 {
             // What the pass going up left is the calculation's already.
             const content = try pass.contentOf(.horizontal, c);
-            const width = if (isFixedLimit(limit)) limit.px + pass.extraAcross(c) else if (std.math.isInf(limit.px)) room else if (inner) |known| limit.resolve(known) + pass.extraAcross(c) else content;
+            const width = if (isFixedLimit(limit)) limit.px + pass.extraAcross(c) else if (std.math.isInf(limit.px)) room else if (inner) |known| pass.fitLimit(c, limit, known) + pass.extraAcross(c) else content;
             return pass.calculated(.horizontal, .width, c, inner, @min(content, @max(try pass.minContent(c), width)));
         }
 
@@ -9348,6 +9358,12 @@ fn gridLimit(comptime axis: Axis, comptime which: style.Calculations.Name, flexb
     };
 }
 
+/// `calculation` where it is the limit of a `fit-content()`, or null.
+fn fitLimitOf(calculation: ?*const style.Calculation) ?*const style.Calculation {
+    const found = calculation orelse return null;
+    return if (found.* == .limit) found else null;
+}
+
 /// An item's size along `axis` and its limits from zui's sizing: `fit`
 /// is `auto` within its own limits, `grow` is `auto`, which the grid
 /// stretches, `fixed` and `percent` are lengths, and a size of content is
@@ -9360,7 +9376,7 @@ fn gridSizing(comptime axis: Axis, layout: *const Tape.Layout, flexbox: *const T
         .percent => |fraction| gridPercent(axis, axis.names().size, flexbox, lengths, fraction, extra),
         .min_content => .min_content,
         .max_content => .max_content,
-        .fit_content => |limit| .{ .fit_content = .{ .percent = limit.percent, .px = limit.px + extra } },
+        .fit_content => |limit| .{ .fit_content = .{ .percent = limit.percent, .px = limit.px + extra, .calculation = fitLimitOf(@field(lengths.calculations, @tagName(axis.names().size))) } },
     };
     least.* = gridLimit(axis, axis.names().minimum, flexbox, lengths, extra);
     most.* = gridLimit(axis, axis.names().maximum, flexbox, lengths, extra);

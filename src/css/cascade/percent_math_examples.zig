@@ -1,0 +1,166 @@
+//! Every property that takes a length and a percentage takes a function of
+//! both, such as `min(50%, 40px)` (css-values-4 §10.9). Each example draws a
+//! page with the function, and beside it the page written with the argument
+//! that the function comes to, on both sides of where that turns.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../../geometry.zig");
+const Software = @import("../../software/Renderer.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const Tape = @import("../../Tape.zig");
+const examples = @import("examples.zig");
+const Element = examples.Element;
+const classes = examples.classes;
+
+const narrow: geometry.Size = .{ .w = 120, .h = 90 };
+const wide: geometry.Size = .{ .w = 480, .h = 260 };
+
+/// A window of a page beside the picture of its last frame.
+const Drawn = struct {
+    window: TestWindow,
+    software: Software,
+
+    fn init(drawn: *Drawn, root: *const Element, sheet: []const u8, size: geometry.Size) !void {
+        drawn.window = try .init(testing.allocator, testing.io, examples.Page, .{ .root = root }, .{ .sheet = sheet, .size = size, .background = .rgb(0xffffff) });
+        errdefer drawn.window.deinit();
+        drawn.software = try .init(testing.allocator, testing.io, .headless, drawn.window.core.scene.pixelSize());
+        errdefer drawn.software.deinit();
+        try drawn.draw();
+    }
+
+    fn deinit(drawn: *Drawn) void {
+        drawn.software.deinit();
+        drawn.window.deinit();
+    }
+
+    fn draw(drawn: *Drawn) !void {
+        const core = &drawn.window.core;
+        _ = try core.update(&drawn.window.text);
+        try drawn.software.draw(&core.scene);
+        core.scene.damage.clear();
+        core.scene.uploads.clearRetainingCapacity();
+        core.scene.upload_bytes.clearRetainingCapacity();
+    }
+
+    fn resize(drawn: *Drawn, size: geometry.Size) !void {
+        try drawn.window.resize(size, 1);
+        try drawn.software.resize(drawn.window.core.scene.pixelSize());
+        try drawn.draw();
+    }
+};
+
+/// A declaration of an element whose `*` stands for a value.
+const Case = struct {
+    []const u8,
+    /// The function, and what it comes to in the narrow window and in the
+    /// wide one.
+    [3][]const u8,
+};
+
+/// Fails unless each of `cases`, put for `*` in `sheet`, draws `root` as the
+/// argument does that its function comes to, in a window that starts narrow
+/// and grows, with no element styled again, and also in one that is zoomed.
+fn expectTurns(root: *const Element, sheet: []const u8, cases: []const Case) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    for (cases) |case| for ([_][]const u8{ "1", "1.5" }) |zoom| {
+        defer _ = arena_state.reset(.retain_capacity);
+        const arena = arena_state.allocator();
+        errdefer std.debug.print("{s} with {s} at zoom {s}\n", .{ case[0], case[1][0], zoom });
+        var sheets: [3][]const u8 = undefined;
+        for (&sheets, case[1]) |*written, value| {
+            const declaration = try std.mem.replaceOwned(u8, arena, case[0], "*", value);
+            written.* = try std.mem.replaceOwned(u8, arena, sheet, "*", try std.mem.concat(arena, u8, &.{ declaration, "; zoom: ", zoom }));
+        }
+        var tested: Drawn = undefined;
+        try tested.init(root, sheets[0], narrow);
+        defer tested.deinit();
+        try testing.expectEqual(0, tested.window.core.styles.?.rules.skipped.len);
+        try expectPicture(&tested, root, sheets[1], sheets[2], narrow);
+        tested.window.core.styles.?.stats = .{};
+        try tested.resize(wide);
+        const stats = &tested.window.core.styles.?.stats;
+        try testing.expectEqual(0, stats.elements + stats.rematched + stats.alone + stats.conditioned);
+        try expectPicture(&tested, root, sheets[2], sheets[1], wide);
+    };
+}
+
+/// Fails unless `tested` shows what `sheet` draws, and not what `other` does.
+fn expectPicture(tested: *const Drawn, root: *const Element, sheet: []const u8, other: []const u8, size: geometry.Size) !void {
+    errdefer std.debug.print("at {d} by {d}\n", .{ size.w, size.h });
+    for ([_][]const u8{ sheet, other }, [_]bool{ true, false }) |expected_sheet, is_same| {
+        var expected: Drawn = undefined;
+        try expected.init(root, expected_sheet, size);
+        defer expected.deinit();
+        try testing.expectEqual(is_same, std.mem.eql(u8, expected.software.pixels(), tested.software.pixels()));
+    }
+}
+
+/// An element of the classes `list` around `children`.
+fn box(comptime list: []const []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .classes = classes(list) }, .children = children };
+}
+
+const items = [_]Element{ box(&.{ "item", "red" }, &.{}), box(&.{ "item", "blue" }, &.{}), box(&.{ "item", "red" }, &.{}), box(&.{ "item", "blue" }, &.{}) };
+const page_sheet =
+    \\.page { width: 100%; height: 100%; font-size: 10px }
+    \\.red { background-color: #c00 }
+    \\.blue { background-color: #00c }
+    \\
+;
+
+test "the tracks of a grid" {
+    const root = comptime box(&.{ "page", "grid" }, &items);
+    try expectTurns(&root, page_sheet ++
+        \\.grid { display: grid; width: 80%; grid-auto-rows: 8px; gap: 2px; * }
+        \\.item { min-width: 5px }
+    , &.{
+        .{ "grid-template-columns: repeat(auto-fill, minmax(*, 1fr))", .{ "min(100%, 120px)", "100%", "120px" } },
+        .{ "grid-template-columns: minmax(10px, *) 1fr", .{ "max(20%, 40px)", "40px", "20%" } },
+        .{ "grid-template-columns: * auto", .{ "clamp(10px, 25%, 60px)", "25%", "60px" } },
+        .{ "grid-template-columns: * auto", .{ "min(50%, 10em)", "50%", "100px" } },
+        .{ "grid-template-columns: [a] * [b] auto", .{ "calc(2px + min(50%, 100px))", "calc(50% + 2px)", "102px" } },
+        .{ "grid-template-columns: 20px; grid-auto-flow: column; grid-auto-columns: *", .{ "min(20%, 40px)", "20%", "40px" } },
+        .{ "grid-template-columns: 20px; grid-auto-rows: *", .{ "min(20%, 30px)", "20%", "30px" } },
+        .{ "grid-template-rows: * 10px; grid-template-columns: 1fr 1fr", .{ "min(20%, 30px)", "20%", "30px" } },
+    });
+}
+
+test "the limit of a fit-content() track" {
+    const root = comptime box(&.{ "page", "grid" }, &.{ box(&.{ "item", "red" }, &.{box(&.{"wide"}, &.{})}), box(&.{ "item", "blue" }, &.{}) });
+    try expectTurns(&root, page_sheet ++
+        \\.grid { display: grid; grid-auto-rows: 8px; * }
+        \\.item { min-width: 0 }
+        \\.wide { width: 300px }
+    , &.{
+        .{ "grid-template-columns: fit-content(*) 1fr", .{ "min(50%, 100px)", "50%", "100px" } },
+        .{ "grid-template-columns: fit-content(*) 1fr", .{ "max(50%, 7em)", "70px", "50%" } },
+    });
+}
+
+test "the limit of a fit-content() width" {
+    // Two words of 30 pixels, which stand below each other in no more than 59.
+    const inside = comptime box(&.{ "fit", "blue" }, &.{box(&.{"words"}, &.{ box(&.{ "word", "red" }, &.{}), box(&.{ "word", "red" }, &.{}), box(&.{ "word", "red" }, &.{}) })});
+    const sheet = page_sheet ++
+        \\.fit { display: block; padding: 2px; * }
+        \\.words { display: flex; flex-flow: wrap }
+        \\.word { width: 30px; height: 10px; box-sizing: border-box }
+    ;
+    const cases = [_]Case{
+        .{ "width: fit-content(*)", .{ "min(30%, 7em)", "30%", "70px" } },
+        .{ "width: fit-content(*)", .{ "clamp(10px, 60% - 40px, 65px)", "calc(60% - 40px)", "65px" } },
+    };
+    inline for (.{ "block", "row", "column", "grid", "placed" }) |parent| {
+        errdefer std.debug.print("in {s}\n", .{parent});
+        const root = comptime box(&.{ "page", parent }, &.{inside});
+        try expectTurns(&root, sheet ++
+            \\.block { display: block }
+            \\.row { display: flex; flex-direction: row; align-items: flex-start }
+            \\.column { display: flex; flex-direction: column; align-items: flex-start }
+            \\.grid { display: grid; grid-template-columns: 100%; justify-items: start; align-items: start }
+            \\.placed { position: relative }
+            \\.placed > .fit { position: absolute; left: 0; top: 0 }
+        , &cases);
+    }
+}

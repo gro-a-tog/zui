@@ -293,7 +293,7 @@ fn scaleCalculation(arena: Allocator, calculation: ?*const style.Calculation, fa
     const found = calculation orelse return null;
     const scaled = try arena.create(style.Calculation);
     scaled.* = switch (found.*) {
-        .nodes => |nodes| .{ .nodes = try scaleNodes(arena, nodes, factor) },
+        inline .nodes, .limit => |nodes, tag| @unionInit(style.Calculation, @tagName(tag), try scaleNodes(arena, nodes, factor)),
         // The anchor functions give lengths that are drawn, zoom and all.
         .anchored => |anchored| .{ .anchored = .{
             .nodes = try scaleNodes(arena, anchored.nodes, factor),
@@ -320,7 +320,11 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
     if (!comptime holdsLength(T)) return value;
     var scaled = value;
     switch (T) {
-        style.Distance, grid.Length.Mixed => scaled.px *= factor,
+        style.Distance => scaled.px *= factor,
+        grid.Length.Mixed => {
+            scaled.px *= factor;
+            scaled.calculation = try scaleCalculation(arena, value.calculation, factor);
+        },
         VerticalAlign => if (value.kind == .length) {
             const amount = @round(@as(f32, @floatFromInt(value.amount)) * factor);
             scaled.amount = @intFromFloat(std.math.clamp(amount, std.math.minInt(i12), std.math.maxInt(i12)));

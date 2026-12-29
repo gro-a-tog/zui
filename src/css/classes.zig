@@ -6019,6 +6019,7 @@ const Values = struct {
     /// content of css-sizing-3 §3.2, or a `calc-size()` of css-sizing-4 §7
     /// that resolves to one of those.
     fn boxSize(v: *Values) ?style.Mixed(style.Sizing) {
+        if (v.calculatedFit()) |found| return found;
         if (v.sizeKeyword()) |found| return .{ .length = found orelse return null };
         if (v.opens("calc-size(")) {
             v.index += 1;
@@ -6026,6 +6027,19 @@ const Values = struct {
             return size.resolved(v.builder);
         }
         return v.resolvedSize(style.Sizing);
+    }
+
+    /// A `fit-content(limit)` whose limit is a calculation, or null, with
+    /// nothing read, for any other value.
+    fn calculatedFit(v: *Values) ?style.Mixed(style.Sizing) {
+        if (!v.opens("fit-content(")) return null;
+        const start = v.index;
+        v.index += 1;
+        if (v.calculation()) |limit| if (v.isClose()) {
+            return .calculatedOf(.{ .fit_content = .share(style.Calculation.placeholder) }, v.builder.keepOne(style.Calculation, .{ .limit = limit.nodes }) orelse return null);
+        };
+        v.index = start;
+        return null;
     }
 
     /// A keyword of a size of content, or `fit-content(limit)`, when the
@@ -9108,6 +9122,7 @@ const Values = struct {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("min-content")) return .min_content;
         if (v.isKeyword("max-content")) return .max_content;
+        if (v.calculation()) |found| return .{ .mixed = .{ .percent = 0, .px = 0, .calculation = found } };
         _ = v.next() orelse return null;
         if (flexible) {
             if (v.numericOf(css_values.Accepts.flex.nonNegative(), null)) |factor| return .{ .fr = @floatCast(factor.value) };

@@ -20,6 +20,8 @@ pub const Calculation = union(enum) {
     /// content, which stands beside the keyword of that size. A leaf of the
     /// unit `size` is what the keyword alone gives.
     of_content: []const values.Node,
+    /// The limit of a `fit-content()`, which stands beside that size.
+    limit: []const values.Node,
     /// A size on its way from one of these to another, as a motion shows it.
     mix: Mix,
     /// A math function or an anchor function over lengths of anchors. What
@@ -62,7 +64,7 @@ pub const Calculation = union(enum) {
     pub fn resolve(calculation: *const Calculation, basis: f32, around: f32) f32 {
         return switch (calculation.*) {
             .stretch => basis - around,
-            .nodes, .of_content => |nodes| @floatCast(values.inLayout(nodes, basis, 0)),
+            .nodes, .of_content, .limit => |nodes| @floatCast(values.inLayout(nodes, basis, 0)),
             .mix => |*mix| mix.resolve(basis),
             .anchored => |*anchored| @floatCast(values.inLayout(anchored.without orelse return 0, basis, 0)),
         };
@@ -71,7 +73,7 @@ pub const Calculation = union(enum) {
     /// Its length in pixels where the size of content comes to `size`.
     pub fn resolveContent(calculation: *const Calculation, basis: f32, size: f32) f32 {
         return switch (calculation.*) {
-            .stretch, .nodes, .mix, .anchored => size,
+            .stretch, .nodes, .limit, .mix, .anchored => size,
             .of_content => |nodes| @floatCast(values.inLayout(nodes, basis, size)),
         };
     }
