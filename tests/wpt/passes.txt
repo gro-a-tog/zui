@@ -6512,7 +6512,6 @@ css/css-anchor-position/anchor-scroll-chained-004.html
 css/css-anchor-position/anchor-scroll-chained-fallback.html
 css/css-anchor-position/anchor-scroll-composited-scrolling-paint-001.html
 css/css-anchor-position/anchor-scroll-position-try-012.html
-css/css-anchor-position/anchor-scroll-position-try-015.tentative.html
 css/css-anchor-position/anchor-scroll-scrollable-anchor.html
 css/css-anchor-position/anchor-scroll-to-sticky-001.html
 css/css-anchor-position/anchor-scroll-to-sticky-002.html
