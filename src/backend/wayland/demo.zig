@@ -74,8 +74,8 @@ pub fn main(init: std.process.Init) !void {
             // The board lays out at once, so the next event finds what is
             // under the pointer.
             if (board.needsFrame()) try board.frame();
-            if (board.core.pointer.shape != shape) {
-                shape = board.core.pointer.shape;
+            if (board.cursor() != shape) {
+                shape = board.cursor();
                 window.setCursor(shape);
                 try out.print("shape {t}\n", .{shape});
             }

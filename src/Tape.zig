@@ -1077,7 +1077,7 @@ pub const Target = struct {
                 .scrollable = box.scrollable,
                 .scrolls = box.scroll != .none,
                 .tints = box.hover.color != null or box.active.color != null or box.focus.color != null,
-                .handle = box.cursor != .default or box.draggable,
+                .handle = box.cursor != .auto or box.draggable,
             },
             .hover = .init(box.hover),
             .active = .init(box.active),
@@ -1398,7 +1398,7 @@ pub const Selectable = struct {
 
 /// What an element declared with `Ui.describe` for a tool that reads the
 /// window. A text and a slot need no record, as the tool finds them by
-/// kind. Records are written only while a tool listens.
+/// kind. While no tool listens, only what a copy of selected text reads has one.
 pub const Accessible = struct {
     /// The element, as an index into `nodes`.
     node: u32,

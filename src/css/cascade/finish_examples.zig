@@ -78,12 +78,14 @@ test "an important rule's cursor wins over the element's own, and the element's 
 test "an element keeps its own cursor where a rule makes it scroll and no rule sets a cursor" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("own"), .classes = examples.classes(&.{"scroller"}), .cursor = .pointer } },
+        .{ .box = .{ .id = .named("arrow"), .classes = examples.classes(&.{"scroller"}), .cursor = .default } },
     } };
     var window = try examples.open(&root,
         \\.scroller { overflow: scroll }
     );
     defer window.deinit();
     try testing.expectEqual(style.Cursor.pointer, cursorOf(&window, .named("own")));
+    try testing.expectEqual(style.Cursor.default, cursorOf(&window, .named("arrow")));
 }
 
 /// A view whose own element a sheet colors, and which reads what a text

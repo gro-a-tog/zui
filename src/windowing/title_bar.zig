@@ -210,14 +210,14 @@ fn expectNoEdgesUnlessFloating(owner: Owner) !void {
     try move(&window, 399, 150);
     try testing.expectEqual(.e_resize, window.core.pointer.shape);
     try move(&window, 200, 150);
-    try testing.expectEqual(.default, window.core.pointer.shape);
+    try testing.expectEqual(.default, window.cursor());
 
     for ([_]windowing.State{ .{ .maximized = true }, .{ .tiled_right = true } }) |kept| {
         var state = kept;
         state.decorations = .client;
         try setState(&window, state);
         try move(&window, 399, 150);
-        try testing.expectEqual(.default, window.core.pointer.shape);
+        try testing.expectEqual(.default, window.cursor());
         try press(&window, 399, 150, true);
         try move(&window, 420, 150);
         try press(&window, 420, 150, false);
