@@ -14,7 +14,7 @@ const Page = @import("Page.zig");
 test {
     _ = @import("Document.zig");
     _ = @import("Dom.zig");
-    _ = @import("Live.zig");
+    _ = @import("live.zig");
     _ = @import("Script.zig");
     _ = @import("Syntax.zig");
     _ = @import("calls.zig");

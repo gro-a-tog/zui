@@ -20,7 +20,7 @@ const declare = @import("declare.zig");
 const namespaces = @import("namespaces.zig");
 const positions = @import("positions.zig");
 const cuts = @import("cuts.zig");
-const Live = @import("Live.zig");
+const live = @import("live.zig");
 const fuzzy = @import("fuzzy.zig");
 const Calls = @import("calls.zig").Calls;
 const Script = @import("Script.zig");
@@ -680,23 +680,23 @@ pub fn Renderer(comptime Backend: type) type {
         /// page that zui does not run or whose scripts change it. For a person
         /// to look at, it keeps the pictures and names each change on stderr
         /// before it is made.
-        pub fn findLive(renderer: *Self, arena: Allocator, path: []const u8, limit: usize, is_shown: bool) !?[]const Live.Fault {
+        pub fn findLive(renderer: *Self, arena: Allocator, path: []const u8, limit: usize, is_shown: bool) !?[]const live.Fault {
             const gpa = renderer.gpa;
             var page = try renderer.open(path) orelse return null;
             defer page.deinit();
             if (page.blocker != null or page.earlier.len != 0) return null;
-            const changes = try Live.changesOf(arena, &page.document, std.hash.Wyhash.hash(0, path), limit);
+            const changes = try live.changesOf(arena, &page.document, std.hash.Wyhash.hash(0, path), limit);
             const stages = try arena.alloc(Script.Stage, changes.len + 1);
             for (stages, 0..) |*stage, i| {
                 errdefer for (stages[0..i]) |*made| made.document.deinit(gpa);
-                const change: Live.Change = if (i < changes.len) changes[i] else .{ .kind = .resize };
-                stage.* = .{ .document = try Live.changed(arena, gpa, &page.document, change), .time = 0 };
+                const change: live.Change = if (i < changes.len) changes[i] else .{ .kind = .resize };
+                stage.* = .{ .document = try live.changed(arena, gpa, &page.document, change), .time = 0 };
             }
             var last = try Page.initStages(gpa, renderer.io, renderer.root, path, stages, 0);
             defer last.deinit();
             if (last.blocker != null) return null;
 
-            var faults: std.ArrayList(Live.Fault) = .empty;
+            var faults: std.ArrayList(live.Fault) = .empty;
             for ([_]bool{ false, true }) |is_cut| {
                 var first: Showing = undefined;
                 try first.init(renderer, &last, size, is_cut);

@@ -17,7 +17,7 @@
 //!
 //! `live` makes at most `<changes>` changes of its own to the page of each
 //! recorded test that has no script, undoes each, and writes to `<out>` where
-//! the window then shows something else than a new one (`Live.zig`). It fails
+//! the window then shows something else than a new one (`live.zig`). It fails
 //! on nothing but a crash.
 //!
 //! A worker prints one line per test as it finishes, so the driver knows
@@ -725,7 +725,7 @@ fn runBatch(shared: *Shared, first: usize, stop: usize) !usize {
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, &.{ shared.options.self_path, "worker", shared.options.root_path });
     var number: [10]u8 = undefined;
-    if (shared.options.changes != 0) try argv.appendSlice(gpa, &.{ "--live", std.fmt.bufPrint(&number, "{d}", .{shared.options.changes}) catch unreachable });
+    if (shared.options.changes != 0) try argv.appendSlice(gpa, &.{ "--live", std.mem.print(&number, "{d}", .{shared.options.changes}) catch unreachable });
     for (shared.tests[first..stop]) |item| try argv.append(gpa, item.path);
 
     var child = try std.process.spawn(io, .{
