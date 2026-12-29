@@ -324,7 +324,7 @@ fn readRun(generated: *Generated, gpa: Allocator, rules: *const Rules, range: Sh
         }
         if (declaration.property != names.content) continue;
         var reader: Reader = .{ .gpa = gpa, .generated = generated, .sheet = sheet, .source = sheet.source };
-        const content: Content = try reader.read(tokens) orelse if (has_substitution) .{ .substituted = declaration.value } else continue;
+        const content: Content = try reader.read(tokens) orelse if (has_substitution and Rules.areSubstitutionsWhole(tokens, sheet.source)) .{ .substituted = declaration.value } else continue;
         try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .content = content });
     }
 }
@@ -503,7 +503,7 @@ const Reader = struct {
                 },
                 // What follows the slash is the alternative text, which a
                 // tool that reads the window would take.
-                .delim => if (source[token.loc.start] == '/' and pieces != 0) break else return reader.unread(start, first_part),
+                .delim => if (source[token.loc.start] == '/' and pieces != 0 and try reader.isAlternative(tokens[i..])) break else return reader.unread(start, first_part),
                 else => return reader.unread(start, first_part),
             }
         }
@@ -512,6 +512,28 @@ const Reader = struct {
         if (parts.items.len == first_part) return .{ .text = .{ .start = start, .end = end } };
         if (end > run) try parts.append(gpa, .{ .text = .{ .start = run, .end = end } });
         return .{ .parts = .{ .start = first_part, .end = @intCast(parts.items.len) } };
+    }
+
+    /// Whether `tokens` are an alternative text: strings, counters and
+    /// attributes, at least one (css-content-3 §alt).
+    fn isAlternative(reader: *Reader, tokens: []const Token) Allocator.Error!bool {
+        const generated = reader.generated;
+        const start = generated.bytes.items.len;
+        defer generated.bytes.shrinkRetainingCapacity(start);
+        var pieces: u32 = 0;
+        var i: usize = 0;
+        while (i < tokens.len) : (i += 1) switch (tokens[i].tag) {
+            .whitespace => {},
+            .string => pieces += 1,
+            .function => {
+                const close = closeOf(tokens, i + 1) orelse return false;
+                _ = try reader.readFunction(tokens[i].loc.slice(reader.source), tokens[i + 1 .. close]) orelse return false;
+                pieces += 1;
+                i = close;
+            },
+            else => return false,
+        };
+        return pieces != 0;
     }
 
     /// Appends the string before the image that `tokens` name, whose bytes
@@ -639,6 +661,8 @@ const Arguments = struct {
     /// A counter style: a name, or `symbols()` and its arguments.
     fn style(args: *Arguments, counter_styles: *const lists.Registry) ?lists.Style {
         const token = args.peek() orelse return null;
+        // `none` is no name of a style (css-counter-styles-3 §typedef-counter-style-name).
+        if (token.tag == .ident and tokenizer.eqlKeyword(token.loc.slice(args.source), "none")) return null;
         const found = counter_styles.styleOf(args.source, token) orelse return null;
         args.at += 1;
         if (token.tag == .function) args.at = (closeOf(args.tokens, args.at) orelse return null) + 1;

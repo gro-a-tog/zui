@@ -288,6 +288,7 @@ pub const names = [_][]const u8{
     "flex-direction",
     "flex-flow",
     "flex-grow",
+    "flex-line-count",
     "flex-shrink",
     "flex-wrap",
     "float",

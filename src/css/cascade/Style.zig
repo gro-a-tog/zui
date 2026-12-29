@@ -542,6 +542,7 @@ pub const Columns = struct {
     orphans: ?i32 = null,
     widows: ?i32 = null,
     box_decoration_break: style.columns.Decoration = .slice,
+    flex_line_count: i32 = 1,
 
     /// What a tape keeps of them, for a box whose `column-gap` is `gap` and
     /// whose `row-gap` is `row_gap`.
@@ -562,6 +563,7 @@ pub const Columns = struct {
             .orphans = c.orphans,
             .widows = c.widows,
             .box_decoration_break = c.box_decoration_break,
+            .flex_line_count = c.flex_line_count,
         };
     }
 };
@@ -687,6 +689,8 @@ pub noinline fn settleBox(s: *Style, arena: Allocator) Allocator.Error!void {
     if (is_box) {
         s.display = if (applies) (if (is_inline) .inline_block else .flow_root) else if (is_inline) .inline_flex else .flex;
         if (!applies) s.direction = if (orient == .vertical) .column else .row;
+        // The browsers balance no such box.
+        if (s.wrap.isBalanced()) s.wrap = .nowrap;
     }
     try s.setRare(arena, .text_wrap, group);
 }
@@ -1025,6 +1029,7 @@ pub const Property = enum(u16) {
     orphans,
     widows,
     box_decoration_break,
+    flex_line_count,
     shape_outside,
     shape_margin,
     shape_image_threshold,

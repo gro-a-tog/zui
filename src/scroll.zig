@@ -49,6 +49,17 @@ pub const Overscroll = enum(u2) {
     /// The scroll ends here, and the container shows no effect of its own
     /// at its end. zui draws none, so it is `contain`.
     none,
+    /// The scroll goes on, and the container shows no effect of its own at
+    /// its end. zui draws none, so it is `auto`.
+    chain,
+
+    /// Whether a scroll goes on to the container around it.
+    pub fn isChained(overscroll: Overscroll) bool {
+        return switch (overscroll) {
+            .auto, .chain => true,
+            .contain, .none => false,
+        };
+    }
 };
 
 /// The axes a container snaps along, and how strictly: css-scroll-snap-1's
@@ -328,7 +339,7 @@ pub fn styleOf(core: *const Core, key: Tape.Key) ?*const Properties {
 /// its end, along each axis, as its `overscroll-behavior` says.
 pub fn contains(core: *const Core, key: Tape.Key) Kept {
     const properties = styleOf(core, key) orelse return .{ .x = false, .y = false };
-    return .{ .x = properties.overscroll_behavior_x != .auto, .y = properties.overscroll_behavior_y != .auto };
+    return .{ .x = !properties.overscroll_behavior_x.isChained(), .y = !properties.overscroll_behavior_y.isChained() };
 }
 
 /// As `contains`, for the container that a walk of the elements under the

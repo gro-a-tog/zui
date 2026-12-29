@@ -100,6 +100,13 @@ test "a color may be as far off as the page allows" {
     });
 }
 
+test "what the page writes after a check holds over what the check left" {
+    try expectEach(target, &.{
+        .{ "test_computed_value('color', 'red'); document.getElementById('target').style.color = 'blue'; test_computed_value('background-color', 'currentcolor', 'blue')", &.{ .pass, .pass } },
+        .{ "test_computed_value('color', 'red'); test_computed_value('background-color', 'currentcolor', 'red')", &.{ .pass, .pass } },
+    });
+}
+
 test "a shorthand sets each longhand, over a value that it had, and nothing else" {
     try expectEach("", &.{
         .{ "test_shorthand_value('padding-inline', '1px 2px', { 'padding-left': '1px', 'padding-right': '2px' })", &.{ .pass, .pass, .pass } },
@@ -158,6 +165,11 @@ test "what lies between two values" {
         .{ "test_interpolation({ property: 'width', from: '10px', to: '20px' }, [{ at: 0.3, expect: '14px' }])", &.{ .wrong, .wrong, .wrong, .unread } },
         .{ "test_composition({ property: 'width', underlying: '1px', replaceFrom: '10px', replaceTo: '20px' }, [{ at: 0.5, expect: '15px' }])", &.{ .pass, .unread } },
         .{ "test_composition({ property: 'width', underlying: '1px', replaceFrom: '10px', replaceTo: '20px' }, [{ at: 0.5, expect: '16px' }])", &.{ .wrong, .unread } },
+        // One side and one corner move as the whole does, and a line has a width.
+        .{ "test_interpolation({ property: 'border-left-width', from: '10px', to: '20px' }, [{ at: 0.3, expect: '13px' }])", &.{ .pass, .pass, .pass, .unread } },
+        .{ "test_interpolation({ property: 'border-top-left-radius', from: '20px', to: '10px 30px' }, [{ at: 0.6, expect: '14px 26px' }])", &.{ .pass, .pass, .pass, .unread } },
+        .{ "test_interpolation({ property: 'border-top-left-radius', from: '20px', to: '10px 30px' }, [{ at: 0.6, expect: '14px 25px' }])", &.{ .wrong, .wrong, .wrong, .unread } },
+        .{ "test_interpolation({ property: 'border-top-left-radius', from: '10px', to: '100%' }, [{ at: 0.6, expect: 'calc(4px + 60%)' }])", &.{ .pass, .pass, .pass, .unread } },
     });
 }
 

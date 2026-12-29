@@ -9814,10 +9814,46 @@ css/css-flexbox/auto-height-column-with-border-and-padding.html
 css/css-flexbox/auto-height-with-flex.html
 css/css-flexbox/auto-margins-002.html
 css/css-flexbox/auto-margins-003.html
+css/css-flexbox/balance/balance-001.html
+css/css-flexbox/balance/balance-002.html
+css/css-flexbox/balance/balance-003.html
 css/css-flexbox/balance/balance-004.html
+css/css-flexbox/balance/balance-005.html
+css/css-flexbox/balance/balance-available-size-001.html
+css/css-flexbox/balance/balance-available-size-002.html
+css/css-flexbox/balance/balance-complex.html
+css/css-flexbox/balance/balance-dynamic-001.html
+css/css-flexbox/balance/balance-dynamic-002.html
+css/css-flexbox/balance/balance-dynamic-003.html
+css/css-flexbox/balance/balance-dynamic-004.html
 css/css-flexbox/balance/balance-dynamic-005.html
+css/css-flexbox/balance/balance-dynamic-006.html
+css/css-flexbox/balance/balance-dynamic-007.html
+css/css-flexbox/balance/balance-flex-grow.html
+css/css-flexbox/balance/balance-line-break-overflowing-item.html
+css/css-flexbox/balance/balance-line-count-intrinsic-001.html
+css/css-flexbox/balance/balance-line-count-intrinsic-002.html
+css/css-flexbox/balance/balance-line-count-intrinsic-003.html
+css/css-flexbox/balance/balance-line-count-intrinsic-004.html
+css/css-flexbox/balance/balance-line-count-intrinsic-005.html
+css/css-flexbox/balance/balance-line-count-intrinsic-006.html
+css/css-flexbox/balance/balance-line-count-intrinsic-007.html
+css/css-flexbox/balance/balance-min-line-count-001.html
+css/css-flexbox/balance/balance-min-line-count-002.html
+css/css-flexbox/balance/balance-min-line-count-003.html
+css/css-flexbox/balance/balance-min-line-count-004.html
+css/css-flexbox/balance/balance-min-line-count-005.html
+css/css-flexbox/balance/balance-min-line-count-006.html
 css/css-flexbox/balance/balance-min-line-count-007.html
 css/css-flexbox/balance/balance-min-line-count-008.html
+css/css-flexbox/balance/balance-negative-margin-001.html
+css/css-flexbox/balance/balance-negative-margin-002.html
+css/css-flexbox/balance/balance-percentage-size-001.html
+css/css-flexbox/balance/balance-percentage-size-002.html
+css/css-flexbox/balance/balance-start-bias-001.html
+css/css-flexbox/balance/balance-start-bias-002.html
+css/css-flexbox/balance/balance-start-bias-003.html
+css/css-flexbox/balance/balance-zero-size.html
 css/css-flexbox/balance/webkit-box-no-balance.html
 css/css-flexbox/baseline-outside-flex-item.html
 css/css-flexbox/baseline-synthesis-001.html
@@ -12278,6 +12314,8 @@ css/css-grid/grid-definition/grid-repeat-integer-004.html
 css/css-grid/grid-definition/grid-repeat-integer-005.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-002.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-003.html
+css/css-grid/grid-definition/grid-template-columns-fit-content-001.html
+css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 css/css-grid/grid-flex-spanning-items-001.html
 css/css-grid/grid-flexible-track-fractional-flex-factor.html
 css/css-grid/grid-flexible-track-free-space-distribution.html
@@ -13436,6 +13474,7 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-026.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-027.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-028.html
 css/css-grid/grid-lanes/track-sizing/column-track-sizing-001.html
+css/css-grid/grid-lanes/track-sizing/column-track-sizing-002.html
 css/css-grid/grid-lanes/track-sizing/column-track-sizing-003.html
 css/css-grid/grid-lanes/track-sizing/column-track-sizing-004.html
 css/css-grid/grid-lanes/track-sizing/column-track-sizing-005.html
@@ -13609,6 +13648,7 @@ css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-l
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-rl.html # positions
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim.html # positions
 css/css-grid/layout-algorithm/grid-minmax-content-tracks-multiple-items-001.html # positions
+css/css-grid/layout-algorithm/grid-minmax-spanning-items-columns-001.html # positions
 css/css-grid/layout-algorithm/grid-minmax-spanning-items-rows-001.html # positions
 css/css-grid/layout-algorithm/grid-percent-cols-filled-shrinkwrap-001.html
 css/css-grid/layout-algorithm/grid-percent-cols-spanned-shrinkwrap-001.html

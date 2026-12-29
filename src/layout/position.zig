@@ -2875,7 +2875,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     const free: [2]f32 = .{ content.w - outer.w, content.h - outer.h };
     // The one item of a flexbox with one line (css-flexbox-1 §4.1).
     const is_main_mirrored = flexbox.reverse != (is_row and flexbox.is_rtl);
-    const is_cross_mirrored = (flexbox.wrap == .wrap_reverse) != (!is_row and flexbox.is_rtl);
+    const is_cross_mirrored = flexbox.wrap.isReversed() != (!is_row and flexbox.is_rtl);
     const item = rareLayoutOf(tape, n);
     const is_self_reversed = if (turnedFlows(tape) == null) !is_row and item.is_rtl else startsReversed(tape, n)[if (is_row) 1 else 0];
     // A box out of flow that does not fit stays centered under these, where
@@ -2897,7 +2897,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
         else => |declared| declared,
     };
     const cross = alignment.ofCross(align_cross, .{
-        .is_reversed = flexbox.wrap == .wrap_reverse,
+        .is_reversed = flexbox.wrap.isReversed(),
         .is_self_reversed = is_self_reversed != is_cross_mirrored,
     }).offset(free[if (is_row) 1 else 0]);
     return if (is_row) .{

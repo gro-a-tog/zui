@@ -667,6 +667,7 @@ test "overscroll-behavior keeps a scroll that reached a container's end from the
         .{ ".inner { overscroll-behavior: auto contain }", false },
         .{ ".inner { overscroll-behavior-x: contain }", true },
         .{ ".inner { overscroll-behavior: contain auto }", true },
+        .{ ".inner { overscroll-behavior: contain; overscroll-behavior: chain }", true },
         .{ ".outer { overscroll-behavior: contain }", true },
     }) |case| {
         const chains = case[1];
