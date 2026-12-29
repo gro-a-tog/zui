@@ -277,3 +277,16 @@ test "the rules of a first line behind @media and @container apply while their c
     try testing.expectEqual(0, firstsOf(&window).len);
     try testing.expectEqual(renders, window.core.views.items(.renders)[Core.root]);
 }
+
+test "the nearest container of a first letter is the element that has it (css-conditional-5 §5)" {
+    var window = try open(
+        \\.outer { container-type: inline-size; width: 300px } .outer > * { container-type: inline-size; width: 100px }
+        \\@container (width < 200px) { .outer > *::first-letter { color: #0000ff } .outer > * { color: #ff0000 } }
+        \\@container (width > 200px) { .outer > *::first-line { color: #00ff00 } }
+    );
+    defer window.deinit();
+    const firsts = firstsOf(&window);
+    try testing.expectEqual(1, firsts.len);
+    try testing.expectEqual(null, firsts[0].line);
+    try testing.expectEqual(Color.rgb(0x0000ff), firsts[0].letter.?.look.color.?);
+}

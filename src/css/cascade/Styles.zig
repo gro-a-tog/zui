@@ -1844,7 +1844,7 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
 /// container.
 pub fn keepOpen(styles: *const Styles, core: *const Core, element: tree.Element, entries: *std.ArrayList(u32)) bool {
     if (styles.rules.typographic_reach == 0) return false;
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder = .{ .styles = styles, .core = core, .element = element, .is_pseudo = true };
     var kept: usize = 0;
     for (entries.items) |entry| {
         const gate = styles.rules.gateOf(entry);
@@ -1894,13 +1894,17 @@ const Finder = struct {
     styles: *const Styles,
     core: *const Core,
     element: tree.Element,
+    /// Whether the query is one for a pseudo-element of `element`, which then
+    /// is the nearest of its ancestors.
+    is_pseudo: bool = false,
     has_asked: bool = false,
 
     pub fn find(finder: *Finder, wanted: query.Node.Container) ?query.evaluate.Found {
         finder.has_asked = true;
         const views = finder.styles.views.items;
         var ancestors: tree.Ancestors = .init(finder.core, finder.element);
-        while (ancestors.next()) |up| {
+        var next = if (finder.is_pseudo) finder.element else ancestors.next();
+        while (next) |up| : (next = ancestors.next()) {
             if (wanted.isStyleOnly()) return .{ .element = pack(up) };
             if (up.view >= views.len) continue;
             const list = views[up.view].containers.items;
