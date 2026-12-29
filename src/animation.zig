@@ -552,7 +552,7 @@ pub const Moving = struct {
     /// Whether it moves a size that has pixels and a share on its way, or a
     /// padding or a gap that has a share, of which `style.Lengths` holds a part.
     fn isMixed(moving: *const Moving, property: Property) bool {
-        const has_shares = property == .padding or gap_properties.contains(property);
+        const has_shares = share_properties.contains(property);
         if (!isSize(property) and !has_shares) return false;
         if (moving.target.class == .lengths or moving.stored != null) return true;
         if (has_shares) {
@@ -797,6 +797,9 @@ pub const Table = struct {
     /// Whether one of `stored` may have lost its motion since the last
     /// take-in.
     may_prune: bool = false,
+    /// The properties that a take-in has found a motion of, but for the
+    /// transform, so that nothing looks for an entry of another.
+    properties: Property.Set = .empty,
     /// What the views that asked to hear of an element's motions are told,
     /// or null in a window where no view asked.
     hearing: ?*Hearing = null,
@@ -1336,8 +1339,8 @@ fn orderRow(row: u32, at: u32) std.math.Order {
 /// the take-in under way did not find.
 noinline fn dropUnfound(core: *Core, row: u32, key: Tape.Key) void {
     const table = &core.scene.animations;
-    for (std.enums.values(Property)) |property| {
-        if (property == .transform) continue;
+    var each = table.properties.iterator();
+    while (each.next()) |property| {
         const at = table.entries.getIndex(.{ .element = key, .property = property }) orelse continue;
         if (table.entries.values()[at].seen != table.pass) table.removeAt(at);
     }
@@ -1360,17 +1363,12 @@ const Motions = struct {
     functions: ?*const style.TransformList = null,
     starting: ?*const Starting = null,
     sizes: style.InterpolateSize = .numeric_only,
-    /// Whether the sheet gives it one of them, which then moves from what the
-    /// sheet makes of the element.
-    is_sheet: bool = false,
 
     /// Those of element `node` of the view at row `row`.
     fn of(core: *const Core, row: u32, node: u32) Motions {
         const tape = &core.views.items(.tape)[row];
-        const sheet = sheetOf(core, row);
         const record = if (tape.transformOf(node)) |found| &tape.declaredTransforms()[found] else null;
-        const given = if (std.sort.binarySearch(Declared, sheet, node, orderDeclared)) |found| &sheet[found] else null;
-        return .from(node, record, given);
+        return .from(node, record, givenOf(core, row, node));
     }
 
     fn from(node: u32, record: ?*const Tape.Transform, given: ?*const Declared) Motions {
@@ -1385,7 +1383,6 @@ const Motions = struct {
             motions.functions = found.transform;
             motions.starting = found.starting;
             motions.sizes = found.sizes;
-            motions.is_sheet = true;
         }
         return motions;
     }
@@ -1452,6 +1449,13 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
 fn sheetOf(core: *const Core, row: u32) []const Declared {
     const styles = core.styles orelse return &.{};
     return styles.motionsOf(row);
+}
+
+/// What the window's sheet gives element `node` of the view at row `row`, or
+/// null.
+fn givenOf(core: *const Core, row: u32, node: u32) ?*const Declared {
+    const sheet = sheetOf(core, row);
+    return if (std.sort.binarySearch(Declared, sheet, node, orderDeclared)) |found| &sheet[found] else null;
 }
 
 /// Takes in the element of the view at row `row` that declares `motions`, and
@@ -1536,6 +1540,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         }
         try declareFunctions(core, row, key, rest, rest_functions, functions);
     };
+    table.properties.setUnion(wanted);
     var fresh: [property_count]Shown = undefined;
     var wanted_each = wanted.iterator();
     while (wanted_each.next()) |property| {
@@ -1544,16 +1549,11 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         shown.* = if (inherited.contains(property)) computed(core, row, node, property) else read(tape, node, property, &list);
         if (shown.class == .lengths) try keepLengths(table, gpa, key, property, shown);
     }
-    const gaps = wanted.intersectWith(gap_properties);
-    if (gaps.count() != 0) {
-        try keepTemplate(table, tape, gpa, key, node);
-        var gaps_each = gaps.iterator();
-        if (motions.is_sheet) while (gaps_each.next()) |gap| fixNormal(&fresh[@backingInt(gap)]);
-    }
+    if (wanted.intersectWith(gap_properties).count() != 0) try keepGaps(core, row, key, node, wanted, &fresh);
     if (animated != null and wanted.intersectWith(length_properties).count() != 0) try reserveLengths(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.contains(.radius) and table.stored.count() != 0) try keepCorners(table, tape, gpa, key, node, fresh[@backingInt(Property.radius)]);
     if (wanted.intersectWith(size_properties).count() != 0) if (mixesSizes(animated, &fresh)) try ensureOffsets(tape, gpa, node);
-    if (animated != null and wanted.intersectWith(comptime gap_properties.unionWith(.initOne(.padding))).count() != 0) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
+    if (animated != null and wanted.intersectWith(share_properties).count() != 0) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
     if (wanted.intersectWith(shadow_properties).count() != 0) try keepShadows(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.contains(.outline_color)) inkOutline(core, row, node, &fresh[@backingInt(Property.outline_color)]);
     if (wanted.contains(.clip_path)) try keepClips(core, row, key, .clip_path, animated, &fresh[@backingInt(Property.clip_path)]);
@@ -1587,8 +1587,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             // §defining-before-change-style).
             var held: length_lists.List = undefined;
             var start = if (declared.isShadow()) try startOfShadows(core, row, key, node, property, starting, is_hidden) else if (bare.was and !is_hidden and outline_properties.contains(property)) outlineShown(null, property) else startOf(core, row, key, node, property, starting, declared, is_hidden, &held);
-            if (property == .outline_color) if (start) |*from| inkOutline(core, row, node, from);
-            if (motions.is_sheet and gap_properties.contains(property)) if (start) |*from| fixNormal(from);
+            if (start) |*from| if (fitted_properties.contains(property)) fitStart(core, row, node, property, from);
             if (start) |*from| if (from.class == .lengths) try keepLengthsBeside(table, gpa, key, property, from, after);
             if (holdsShape(property)) if (start) |*from| {
                 from.* = try keepClipOf(table, gpa, key, property, from.*, &.{after.outer()});
@@ -1864,6 +1863,9 @@ fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
 /// The gaps, which a flexbox, a grid and columns each hold in a place of its
 /// own.
 const gap_properties: Property.Set = .initMany(&.{ .row_gap, .column_gap });
+
+/// The gaps and the padding, which hold a share beside their pixels.
+const share_properties: Property.Set = gap_properties.unionWith(.initOne(.padding));
 
 /// The properties that a calculation may stand in for.
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
@@ -3742,6 +3744,7 @@ pub fn step(core: *Core) Allocator.Error!void {
             else => {},
         }
     }
+    if (table.properties.intersectWith(origin_properties).count() != 0) moved = try moveOrigins(core, moved);
     for (table.moved.items) |element| {
         if (!element.plane) continue;
         const segment = movePlane(core, element) orelse continue;
@@ -3939,6 +3942,25 @@ inline fn noteMoved(table: *Table, view: u32, node: u32) *Moved {
     return added;
 }
 
+/// Gives the planes of each view in which an origin moved the origins of now,
+/// and returns the segment of the last, which waits for `scene.sortPlanes`.
+/// `last` is one that waits for it already. Out of line, as few motions move
+/// one.
+noinline fn moveOrigins(core: *Core, last: u32) Allocator.Error!u32 {
+    const views = core.views.slice();
+    var moved = last;
+    var row: ?u32 = null;
+    for (core.scene.animations.moved.items) |element| {
+        if (!element.origin or element.view == row) continue;
+        row = element.view;
+        const segment = views.items(.segment)[element.view];
+        if (moved != segment) try scene.sortPlanes(&core.scene, moved);
+        moved = segment;
+        scene.setOrigins(&core.scene, segment, &views.items(.tape)[element.view]);
+    }
+    return moved;
+}
+
 /// Draws the plane of `element` where it shows now, its individual
 /// transforms and its transform as they move, and returns the segment of
 /// its view, or null when the last paint left it no plane.
@@ -3953,8 +3975,7 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
     if (table.entries.getPtr(.{ .element = tape.nodes.items(.key)[element.node], .property = .transform })) |entry| {
         if (entry.value == .transform) entry.value.transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
     }
-    if (element.origin) scene.setOrigins(&core.scene, segment, tape);
-    if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared)) and !element.origin) return null;
+    if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared))) return null;
     return segment;
 }
 
@@ -5124,7 +5145,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .width => sizeShown(tape, node, layout.width, .width, list),
         .height => sizeShown(tape, node, layout.height, .height, list),
         .padding => paddingShown(tape, node, list),
-        .row_gap, .column_gap => distanceShown(gapOf(tape, node, property), list),
+        .row_gap, .column_gap => gapShown(tape, node, property, list),
         .border_widths => edgesShown(paint.border_widths),
         .color => textColorShown(tape, node),
         .translate => translateShown(individualOf(tape, node).translate, list),
@@ -5143,7 +5164,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .visibility => visibilityShown(visibility.visibilityOf(tape, node)),
         .outline_color, .outline_width, .outline_offset, .outline_style => outlineShown(outlineOf(decor), property),
         .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto),
-        inline .transform_origin, .perspective_origin => |origin| pivotShown(if (tape.transformOf(node)) |found| pivotOf(&tape.declaredTransforms()[found], origin).* else .{}, list),
+        .transform_origin, .perspective_origin => originShown(tape, node, property, list),
     };
 }
 
@@ -5457,13 +5478,29 @@ fn paddingShown(tape: *const Tape, node: u32, list: *length_lists.List) Shown {
 /// A gap of `normal`, which moves to no length (css-align-3 §column-row-gap).
 const normal: Shown = .{ .class = .discrete };
 
+/// The properties whose start takes more than what showed of them.
+const fitted_properties: Property.Set = gap_properties.unionWith(.initOne(.outline_color));
+
+/// Makes `start`, where one of `fitted_properties` of element `node` of the
+/// view at row `row` starts, the value that it moves from.
+noinline fn fitStart(core: *const Core, row: u32, node: u32, property: Property, start: *Shown) void {
+    if (property == .outline_color) return inkOutline(core, row, node, start);
+    if (givenOf(core, row, node) != null) fixNormal(start);
+}
+
 /// Makes `shown`, a gap that a sheet gives its element, `normal` where it is.
 /// A body has no such gap, and its gap of zero moves as a length.
 fn fixNormal(shown: *Shown) void {
     if (shown.class == .number and style.columns.isNormal(.{ .px = shown.vector[0], .percent = shown.vector[1] })) shown.* = normal;
 }
 
-/// The gap `property` of element `node` of `tape`.
+/// The gap `property` of element `node` of `tape`. Out of line, as few motions
+/// move one.
+noinline fn gapShown(tape: *const Tape, node: u32, property: Property, list: *length_lists.List) Shown {
+    return distanceShown(gapOf(tape, node, property), list);
+}
+
+/// The gap `property` of element `node` of `tape`, as its records hold it.
 fn gapOf(tape: *const Tape, node: u32, property: Property) style.paint.AnyDistance {
     if (gridOf(tape, node)) |record| return (if (property == .row_gap) record.template.?.row_gap else record.template.?.column_gap).toDistance();
     const layout = tape.nodes.items(.layout)[node];
@@ -5493,10 +5530,18 @@ fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
     return std.math.order(node, record.node);
 }
 
+/// Readies the gaps among `wanted` of element `node` of the view at row `row`,
+/// whose values are in `fresh`, to move. Out of line, as few motions move one.
+noinline fn keepGaps(core: *Core, row: u32, key: Tape.Key, node: u32, wanted: Property.Set, fresh: *[property_count]Shown) Allocator.Error!void {
+    try keepTemplate(&core.scene.animations, &core.views.items(.tape)[row], core.gpa, key, node);
+    if (givenOf(core, row, node) == null) return;
+    var each = wanted.intersectWith(gap_properties).iterator();
+    while (each.next()) |property| fixNormal(&fresh[@backingInt(property)]);
+}
+
 /// Keeps the template that element `node` of `tape` declares where it is a
-/// grid, beside a copy that its record points at while a gap moves. Out of
-/// line, as few motions move one.
-noinline fn keepTemplate(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32) Allocator.Error!void {
+/// grid, beside a copy that its record points at while a gap moves.
+fn keepTemplate(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32) Allocator.Error!void {
     const record = gridOf(tape, node) orelse {
         // The template of a grid that it was may go.
         if (table.stored.get(.{ .element = key, .property = .row_gap })) |stored| stored.own = .{ .template = null };
@@ -5656,9 +5701,29 @@ fn translateShown(translate: ?style.Translate, list: *length_lists.List) Shown {
     return numbers(5, .{ found.x.px, found.x.percent, found.y.px, found.y.percent, found.z });
 }
 
-/// The origin `property` of the element whose 3D record is `declared`.
-fn pivotOf(declared: *Tape.Transform, comptime property: Property) *style.Pivot {
+/// The properties that a plane turns or is seen about.
+const origin_properties: Property.Set = .initMany(&.{ .transform_origin, .perspective_origin });
+
+/// The origin `property` of element `node` of `tape`, or null for one with no
+/// 3D record.
+fn originOf(tape: *const Tape, node: u32, property: Property) ?*style.Pivot {
+    const declared = &tape.declaredTransforms()[tape.transformOf(node) orelse return null];
     return if (property == .transform_origin) &declared.origin else &declared.perspective_origin;
+}
+
+/// The origin `property` of element `node` of `tape`. Out of line, as few
+/// motions move one.
+noinline fn originShown(tape: *const Tape, node: u32, property: Property, list: *length_lists.List) Shown {
+    return pivotShown(if (originOf(tape, node, property)) |origin| origin.* else .{}, list);
+}
+
+/// Gives element `node` of `tape` the origin `v` as `property`, and returns
+/// whether only a paint can show it. Out of line, as `originShown` is.
+noinline fn writeOrigin(tape: *const Tape, node: u32, property: Property, v: Vector) bool {
+    const origin = originOf(tape, node, property) orelse return false;
+    origin.* = .{ .at = .{ .x = .{ .px = v[0], .percent = v[1] }, .y = .{ .px = v[2], .percent = v[3] } }, .z = v[4] };
+    // A paint places the origin of each fragment of a broken box.
+    return tape.columnScratch() != null;
 }
 
 /// An origin by its place across and down and its depth, as `translateShown`
@@ -6127,12 +6192,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             record.moved_pointer_events = next;
             return was != next;
         },
-        inline .transform_origin, .perspective_origin => |origin| {
-            const found = tape.transformOf(node) orelse return false;
-            pivotOf(&tape.declaredTransforms()[found], origin).* = .{ .at = .{ .x = .{ .px = v[0], .percent = v[1] }, .y = .{ .px = v[2], .percent = v[3] } }, .z = v[4] };
-            // Only a paint places the origin of each fragment of a broken box.
-            return tape.columnScratch() != null;
-        },
+        .transform_origin, .perspective_origin => return writeOrigin(tape, node, property, v),
     }
     return false;
 }
@@ -6282,11 +6342,11 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
             const found = tape.transformOf(node) orelse return;
             tape.declaredTransforms()[found].individual.distance = items[0];
         },
-        inline .transform_origin, .perspective_origin => |origin| {
-            const found = tape.transformOf(node) orelse return;
+        .transform_origin, .perspective_origin => {
+            const origin = originOf(tape, node, property) orelse return;
             const stored = table.stored.get(.{ .element = tape.nodes.items(.key)[node], .property = property }) orelse return;
             stored.place = .{ .x = items[0], .y = items[1] };
-            pivotOf(&tape.declaredTransforms()[found], origin).* = .{ .z = items[2].distance.px, .calculated = &stored.place };
+            origin.* = .{ .z = items[2].distance.px, .calculated = &stored.place };
         },
         else => unreachable,
     }

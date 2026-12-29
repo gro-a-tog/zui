@@ -8869,7 +8869,7 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .role = declared.role,
         .transform = animation.shownOf(animations, tape, declared),
         .origin = declared.origin.in(rect),
-        .perspective = perspectiveOf(tape, index),
+        .perspective = perspectiveOf(true, tape, index),
         .outline = .{},
         .context = context,
         .backface = declared.backface,
@@ -8905,7 +8905,9 @@ pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *Spatial, index: u
 /// context. Each is `perspective()` about the element's
 /// `perspective_origin`, and a length under one pixel takes one, as CSS's
 /// used value of `perspective` does.
-fn perspectiveOf(tape: *const Tape, index: u32) space.Mat4 {
+fn perspectiveOf(comptime opens: bool, tape: *const Tape, index: u32) space.Mat4 {
+    // Each caller has a copy of its own, which the compiler then inlines.
+    _ = opens;
     const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
@@ -9163,7 +9165,7 @@ pub noinline fn setOrigins(scene: *Scene, index: u32, tape: *const Tape) void {
     for (tape.declaredTransforms(), 0..) |*declared, i| {
         if (declared.plane >= planes.len) continue;
         planes[declared.plane].origin = declared.origin.in(animation.referenceBox(tape, declared));
-        planes[declared.plane].perspective = perspectiveOf(tape, @intCast(i));
+        planes[declared.plane].perspective = perspectiveOf(false, tape, @intCast(i));
     }
 }
 
