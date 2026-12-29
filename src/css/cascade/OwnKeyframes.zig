@@ -241,22 +241,23 @@ test "var(), em, currentcolor and calc() of a keyframe are those of each element
     try testing.expectEqual(@as(Color, .rgb(0x0000ff)), background(&window, .named("b")));
 }
 
-test "a later declaration at the same offset wins, an invalid var() sets nothing, and an important declaration holds" {
+test "a later declaration at the same offset wins, an invalid var() is unset, and an important declaration holds" {
     var window = try examples.open(&pair,
         \\@keyframes grow {
-        \\  from { width: 0px; height: 10px }
-        \\  to { width: var(--to); height: var(--none); min-width: 8em }
+        \\  from { width: 0px; height: 10px; padding-top: 10px }
+        \\  to { width: var(--to); height: var(--none); padding-top: var(--none); min-width: 8em }
         \\  100% { width: 40px }
         \\}
-        \\.box { height: 30px; font-size: 10px; --to: 100px; animation: grow 4s linear -2s paused }
+        \\.box { height: 30px; padding-top: 30px; font-size: 10px; --to: 100px; animation: grow 4s linear -2s paused }
         \\.b { min-width: 0px !important }
         \\.a { min-width: 0px }
     );
     defer window.deinit();
     const a = examples.rect(&window, .named("a"));
     const b = examples.rect(&window, .named("b"));
-    try testing.expectEqual(@as([2]f32, .{ 40, 20 }), .{ a.w, a.h });
-    try testing.expectEqual(@as([2]f32, .{ 20, 20 }), .{ b.w, b.h });
+    // The height is `auto` from half way on, and the padding is half way to 0.
+    try testing.expectEqual(@as([2]f32, .{ 40, 5 }), .{ a.w, a.h });
+    try testing.expectEqual(@as([2]f32, .{ 20, 5 }), .{ b.w, b.h });
 }
 
 test "a keyframe in vw follows the window, and a memo that filled up is made again" {
