@@ -133,6 +133,7 @@ fn momentOf(window: *const TestWindow) !u64 {
         // A keyword gives a transform as a matrix, so what shows is compared.
         from.transform = null;
         from.functions = null;
+        from.is_listed = false;
         figure.hashValue(&hasher, from);
     }
     for (window.core.scene.spatial.items) |spatial| for (spatial.planes.items) |plane| {

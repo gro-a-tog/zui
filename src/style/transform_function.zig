@@ -98,6 +98,38 @@ pub const TransformFunction = union(enum) {
         }
     }
 
+    /// `value` accumulated on `under`, which are of one kind, for a reference
+    /// box of `size`: their numbers add, a scale adds what it is past 1, and a
+    /// matrix that cannot be decomposed replaces (css-transforms-2
+    /// §combining-transform-lists).
+    fn accumulated(under: TransformFunction, value: TransformFunction, size: geometry.Size) TransformFunction {
+        switch (under) {
+            .translate => |from| {
+                const sum = from.vector(size).plus(value.translate.vector(size));
+                return .{ .translate = .{ .x = .pixels(sum.x), .y = .pixels(sum.y), .z = sum.z } };
+            },
+            .rotate => |from| {
+                const to = value.rotate;
+                if (from.angle == 0 or to.angle == 0 or from.axis.normalized().innerProd(to.axis.normalized()) > 1 - 1e-6) {
+                    return .{ .rotate = .{ .axis = if (to.angle == 0) from.axis else to.axis, .angle = from.angle + to.angle } };
+                }
+                const turn = quaternionOf(from).times(quaternionOf(to)).log();
+                return .{ .rotate = .{ .axis = turn, .angle = std.math.radiansToDegrees(2 * turn.mag()) } };
+            },
+            .scale => |from| return .{ .scale = .{ .x = from.x + value.scale.x - 1, .y = from.y + value.scale.y - 1, .z = from.z + value.scale.z - 1 } },
+            inline .skew, .skew_x, .skew_y => |from, tag| {
+                const to = @field(value, @tagName(tag));
+                return @unionInit(TransformFunction, @tagName(tag), .{ .along_x = from.along_x + to.along_x, .along_y = from.along_y + to.along_y });
+            },
+            .perspective => |from| return .{ .perspective = from + value.perspective },
+            .matrix => |from| {
+                const a = motion.matrix.decompose(from) orelse return value;
+                const b = motion.matrix.decompose(value.matrix) orelse return value;
+                return .{ .matrix = motion.matrix.recompose(motion.matrix.accumulate(a, b)) };
+            },
+        }
+    }
+
     /// The translation `t` of the way between two of which a function gives one,
     /// in a reference box of `size`.
     noinline fn calculatedBetween(from: style.Translate, to: style.Translate, t: f32, size: geometry.Size) style.Translate {
@@ -146,6 +178,15 @@ pub const Between = struct {
         var pairs: Pairs = .{ .between = between };
         var len: usize = 0;
         while (pairs.next()) |pair| : (len += 1) buffer[len] = pair[0].mix(pair[1], t, between.size);
+        return buffer[0..len];
+    }
+
+    /// `to` accumulated on `from`, in `buffer`, which holds as many functions as
+    /// the longer list.
+    pub fn accumulate(between: Between, buffer: []TransformFunction) []TransformFunction {
+        var pairs: Pairs = .{ .between = between };
+        var len: usize = 0;
+        while (pairs.next()) |pair| : (len += 1) buffer[len] = pair[0].accumulated(pair[1], between.size);
         return buffer[0..len];
     }
 

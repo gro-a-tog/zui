@@ -603,6 +603,8 @@ pub const Keyframed = struct {
     /// How the value of a keyframe that says nothing of it goes with the
     /// element's own.
     composition: style.Animation.Composition = .replace,
+    /// The functions of the element's own transform, where a sheet gives them.
+    functions: ?*const style.TransformList = null,
     /// The element's plane, as the last paint numbered them, for an
     /// animation of its transform.
     plane: u32 = std.math.maxInt(u32),
@@ -1733,6 +1735,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.easing = item.easing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
+        keyframed.functions = functions;
         keyframed.has_views = keyframed.sets.contains(.color) and text_color.hasViews(core, row, node);
         table.hands_color = table.hands_color or keyframed.has_views;
         if (item.timeline) |attachment| {
@@ -3218,33 +3221,6 @@ fn composeTurns(first: Vector, second: Vector) Shown {
     return numbers(4, .{ axis.x, axis.y, axis.z, 2 * std.math.atan2(length, w) * 180 / std.math.pi });
 }
 
-/// A transform at a keyframe: the functions it lists, or, for the element's
-/// own transform, a matrix.
-const Turn = union(enum) {
-    functions: style.Transforms,
-    /// Functions that no `Transforms` holds, or that stand beside such.
-    list: []const style.TransformFunction,
-    matrix: Mat4,
-
-    fn toMatrix(turn: Turn, size: geometry.Size) Mat4 {
-        return switch (turn) {
-            .functions => |functions| functions.matrix(),
-            .list => |list| style.transform_function.matrixOf(list, size),
-            .matrix => |matrix| matrix,
-        };
-    }
-
-    /// The functions of a list, none for those of a `Transforms`, which
-    /// beside a list is the identity, or null for a matrix.
-    fn listOf(turn: Turn) ?[]const style.TransformFunction {
-        return switch (turn) {
-            .functions => &.{},
-            .list => |list| list,
-            .matrix => null,
-        };
-    }
-};
-
 /// `transforms` with its translation in fractions of the border box added
 /// to its translation in pixels, for a box of `size`.
 fn inBox(transforms: style.Transforms, size: geometry.Size) style.Transforms {
@@ -3256,59 +3232,97 @@ fn inBox(transforms: style.Transforms, size: geometry.Size) style.Transforms {
 }
 
 /// The transform that `keyframed` gives at `at` to an element whose reference
-/// box is of `size`, over `under`. Two lists of functions move function by
-/// function, and a list and a matrix as css-transforms-2 interpolates
-/// matrices.
+/// box is of `size`, over `under`.
 fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, under: Mat4) Mat4 {
     var stops: [max_stops]css.Stop = undefined;
-    var values: [max_stops]Turn = undefined;
+    var frames: [max_stops]?*const style.Keyframe = undefined;
     var len: usize = 0;
-    const own = under;
-    const base: Turn = if (std.meta.eql(own, Mat4.identity)) .{ .functions = .identity } else .{ .matrix = own };
     for (keyframed.keyframes.frames) |*frame| {
-        const functions = frame.transform orelse continue;
+        if (frame.transform == null) continue;
         if (len == 0 and frame.offset > 0) {
             stops[0] = .{ .offset = 0, .easing = keyframed.easing };
-            values[0] = base;
+            frames[0] = null;
             len = 1;
         }
         if (len == max_stops - 1) break;
         stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
-        const turn: Turn = if (frame.functions) |list| .{ .list = list } else .{ .functions = inBox(functions, size) };
-        // A keyframe that adds goes after the element's own transform
-        // (css-transforms-2 §combining-transform-lists). zui accumulates a
-        // matrix as it adds one.
-        values[len] = if (keyframed.compositionOf(frame) == .replace or base == .functions) turn else .{ .matrix = own.times(turn.toMatrix(size)) };
+        frames[len] = frame;
         len += 1;
     }
-    if (len == 0) return own;
+    if (len == 0) return under;
     if (stops[len - 1].offset < 1) {
         stops[len] = .{ .offset = 1, .easing = keyframed.easing };
-        values[len] = base;
+        frames[len] = null;
         len += 1;
     }
-    if (len == 1) return values[0].toMatrix(size);
-    const interval = css.between(stops[0..len], at);
-    const from = values[interval.first];
-    const to = values[interval.second];
+    const interval: css.Interval = if (len == 1) .{ .first = 0, .second = 0, .fraction = 0 } else css.between(stops[0..len], at);
+    const ends = [2]?*const style.Keyframe{ frames[interval.first], frames[interval.second] };
     const t = interval.fraction;
-    if (from == .functions and to == .functions) {
-        const a = from.functions;
-        const b = to.functions;
-        const lerp = motion.interpolate.lerp;
-        return (style.Transforms{
-            .translate = lerp(space.Vec3, a.translate, b.translate, t),
-            .rotate = lerp(space.Vec3, a.rotate, b.rotate, t),
-            .scale = lerp(space.Vec3, a.scale, b.scale, t),
-        }).matrix();
+    const has_own = !std.meta.eql(under, Mat4.identity) or (if (keyframed.functions) |list| list.functions.len != 0 else false);
+    if (has_own) for (ends) |end| {
+        const frame = end orelse return transformOver(keyframed, &ends, t, size, under);
+        if (keyframed.compositionOf(frame) != .replace) return transformOver(keyframed, &ends, t, size, under);
+    };
+    var lists: [2][]const style.TransformFunction = undefined;
+    var numbers_of: [2]style.Transforms = undefined;
+    var is_listed = false;
+    for (ends, &lists, &numbers_of) |end, *list, *transforms| {
+        list.* = &.{};
+        transforms.* = .identity;
+        const frame = end orelse continue;
+        if (frame.is_listed) list.* = frame.functions.? else transforms.* = inBox(frame.transform.?, size);
+        is_listed = is_listed or frame.is_listed;
     }
-    if (from == .list or to == .list) if (from.listOf()) |a| if (to.listOf()) |b| return (style.transform_function.Between{ .from = a, .to = b, .size = size }).at(t);
-    const matrix = motion.matrix;
-    const start = from.toMatrix(size);
-    const end = to.toMatrix(size);
-    const a = matrix.decompose(start) orelse return if (t < 0.5) start else end;
-    const b = matrix.decompose(end) orelse return if (t < 0.5) start else end;
-    return matrix.recompose(matrix.interpolate(a, b, t));
+    // The frames of one animation all move by lists or all by numbers.
+    if (is_listed) return (style.transform_function.Between{ .from = lists[0], .to = lists[1], .size = size }).at(t);
+    const lerp = motion.interpolate.lerp;
+    return (style.Transforms{
+        .translate = lerp(space.Vec3, numbers_of[0].translate, numbers_of[1].translate, t),
+        .rotate = lerp(space.Vec3, numbers_of[0].rotate, numbers_of[1].rotate, t),
+        .scale = lerp(space.Vec3, numbers_of[0].scale, numbers_of[1].scale, t),
+    }).matrix();
+}
+
+/// `keyframeTransform` where one of `ends` is the element's own transform,
+/// which null stands for, or goes over `under` (css-transforms-2
+/// §combining-transform-lists). A transform of no known functions counts as one
+/// matrix. Out of line, as few keyframes leave an end out or compose.
+noinline fn transformOver(keyframed: *const Keyframed, ends: *const [2]?*const style.Keyframe, t: f32, size: geometry.Size, under: Mat4) Mat4 {
+    const TransformFunction = style.TransformFunction;
+    const matrixOf = style.transform_function.matrixOf;
+    const whole = [1]TransformFunction{.{ .matrix = under }};
+    const own: []const TransformFunction = if (keyframed.functions) |list| (if (isListOf(list, under, size)) list.functions else &whole) else &whole;
+    var buffers: [2][2 * Running.Functions.max_len]TransformFunction = undefined;
+    var lists: [2][]const TransformFunction = undefined;
+    for (ends, &buffers, &lists) |end, *buffer, *list| {
+        const frame = end orelse {
+            list.* = own;
+            continue;
+        };
+        const single = [1]TransformFunction{.{ .matrix = if (frame.functions == null) inBox(frame.transform.?, size).matrix() else undefined }};
+        const value = frame.functions orelse &single;
+        const composition = keyframed.compositionOf(frame);
+        const longest = if (composition == .add) own.len + value.len else @max(own.len, value.len);
+        if (longest > buffer.len) {
+            const matrix = matrixOf(value, size);
+            buffer[0] = .{ .matrix = if (composition == .replace) matrix else under.times(matrix) };
+            list.* = buffer[0..1];
+        } else switch (composition) {
+            .replace => {
+                @memcpy(buffer[0..value.len], value);
+                list.* = buffer[0..value.len];
+            },
+            .add => {
+                @memcpy(buffer[0..own.len], own);
+                @memcpy(buffer[own.len..][0..value.len], value);
+                list.* = buffer[0..longest];
+            },
+            .accumulate => list.* = (style.transform_function.Between{ .from = own, .to = value, .size = size }).accumulate(buffer),
+        }
+    }
+    const between: style.transform_function.Between = .{ .from = lists[0], .to = lists[1], .size = size };
+    // A matrix that cannot be decomposed has the whole transform flip half way.
+    return if (between.isContinuous()) between.at(t) else matrixOf(lists[@intFromBool(t >= 0.5)], size);
 }
 
 /// The transform of the element with `key`, whose own is `own` and whose
