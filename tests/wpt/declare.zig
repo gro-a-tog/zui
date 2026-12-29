@@ -112,6 +112,8 @@ const tag_displays = std.StaticStringMap(ComputedDisplay).initComptime(.{
 /// each to display as.
 pub const Plan = struct {
     page: *const Page,
+    /// The page's, with those that `update` turned as the file has them.
+    pictures: @FieldType(Page, "pictures"),
     /// Each node's box, with what selectors read; a text's is unused.
     boxes: []style.Box,
     displays: []Display,
@@ -284,7 +286,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .pictures = try page.pictures.clone(arena), .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -377,7 +379,7 @@ pub const Plan = struct {
                 if (computed.display != .list_item) plan.line_heights[i] = computed.line_height;
                 is_changed = true;
             }
-            if (plan.page.pictures.getPtr(node)) |bytes| if (isStored(&core.views.items(.tape)[0], tape_node)) {
+            if (plan.pictures.getPtr(node)) |bytes| if (isStored(&core.views.items(.tape)[0], tape_node)) {
                 bytes.* = try storedPicture(plan.arena, bytes.*);
                 is_changed = true;
             };
@@ -1162,7 +1164,7 @@ const Walk = struct {
         }
         const display = walk.plan.displays[node];
         if (display.outer == .none or walk.isHidden(node)) return walk.unboxed(node);
-        if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
+        if (walk.plan.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         switch (display.inner) {
             .flow => walk.flow(node),
             .direct, .table => {
@@ -1544,7 +1546,7 @@ const Walk = struct {
             walk.block(node);
             return;
         }
-        if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
+        if (walk.plan.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         // An inline box, or an element with no box of its own.
         const opened = walk.open(node);
         defer walk.ui.close(opened);

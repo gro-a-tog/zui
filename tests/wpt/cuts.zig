@@ -69,7 +69,7 @@ fn revisionOf(plan: *const Plan, revisions: []const u64, top: Document.Index) u6
             hash(&hasher, field[node]);
         }
         if (document.kind(node) == .text) hash(&hasher, document.text(node)) else hash(&hasher, document.name(node));
-        if (plan.page.pictures.get(node)) |bytes| hash(&hasher, bytes);
+        if (plan.pictures.get(node)) |bytes| hash(&hasher, bytes);
         node += 1;
     }
     return hasher.final() | 1;
