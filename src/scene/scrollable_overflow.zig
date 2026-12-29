@@ -160,7 +160,8 @@ fn sizeTo(near: Point, far: Point) geometry.Size {
 }
 
 /// The far corner of the boxes out of flow whose containing block is element
-/// `n` or a box inside it, those left out that end short of `far`.
+/// `n` or a box inside it, as far as no clip inside `n` cuts them, those left
+/// out that end short of `far`.
 fn farCornerOut(tape: *const Tape, n: u32, near: Point, far: Point, corner: anytype) Point {
     var reached = near;
     const positions = tape.positionScratch() orelse return reached;
@@ -172,11 +173,32 @@ fn farCornerOut(tape: *const Tape, n: u32, near: Point, far: Point, corner: anyt
         if (out >= ends[n]) break;
         const placed = positions.positionOf(out);
         if (placed != .absolute and placed != .fixed) continue;
-        const around = position.containerAround(positions, tape, out, placed) orelse continue;
-        if (around < n or position.isInContained(tape, out, n)) continue;
-        if (reachPast(nodes.items(.rect)[out..ends[out]], far)) reached = farther(reached, farCorner(tape, n, out, ends[out], near, corner));
+        if (!reachPast(nodes.items(.rect)[out..ends[out]], far)) continue;
+        const limit = limitOut(tape, positions, n, out, corner) orelse continue;
+        if (position.isInContained(tape, out, n)) continue;
+        const own = farCorner(tape, n, out, out, near, corner);
+        reached = farther(reached, .{ .x = @min(own.x, limit.x), .y = @min(own.y, limit.y) });
     }
     return reached;
+}
+
+/// How far from `corner` the clips inside element `n` let what is in `out` be
+/// seen, a box out of flow, or null for one that such a clip cuts at its box or
+/// that `n` does not hold: one of the containing blocks from `out` up is
+/// around `n`.
+fn limitOut(tape: *const Tape, positions: *const position.Scratch, n: u32, out: u32, corner: anytype) ?Point {
+    const parents = tape.nodes.items(.parent);
+    var limit: Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
+    var at = out;
+    while (true) {
+        const placed = positions.positionOf(at);
+        at = if (placed.isOutOfFlow()) position.containerAround(positions, tape, at, placed) orelse return null else parents[at];
+        if (at <= n) return if (at == n) limit else null;
+        const clip = &tape.clips.items[tape.clipOf(at) orelse continue];
+        if (clip.edge.kind != .margin and !clip.edge.isOpen()) return null;
+        const own = clipLimit(tape, n, clip, corner) orelse return null;
+        limit = .{ .x = @min(limit.x, own.x), .y = @min(limit.y, own.y) };
+    }
 }
 
 /// How far past its padding box the margin boxes of what element `n` of
@@ -209,7 +231,7 @@ pub noinline fn insidePast(tape: *const Tape, index: u32, corner: Corner, before
     const port = corner.rect(position.paddingBoxOf(tape, n));
     const near: Point = .{ .x = port.x - before.x, .y = port.y - before.y };
     const far = farther(
-        farCorner(tape, n, n + 1, tape.nodes.items(.end)[n], near, corner),
+        farCorner(tape, n, n + 1, n, near, corner),
         farCornerOut(tape, n, near, nowhere, corner),
     );
     return .{ .x = @max(far.x - port.x - port.w, 0), .y = @max(far.y - port.y - port.h, 0) };
@@ -570,17 +592,17 @@ const Children = struct {
 /// §unreachable-scrollable-overflow-region).
 pub noinline fn farCornerInside(tape: *const Tape, index: u32, near: Point) Point {
     const n = tape.clips.items[index].node;
-    return farCorner(tape, n, n + 1, tape.nodes.items(.end)[n], near, Near{});
+    return farCorner(tape, n, n + 1, n, near, Near{});
 }
 
-/// The far corner of the boxes in flow from element `begin` up to `end`, all
-/// inside `around`, in whose plane it is, that end past `near` both ways, seen
-/// from `corner`.
-fn farCorner(tape: *const Tape, around: u32, begin: u32, end: u32, near: Point, corner: anytype) Point {
-    return if (hasMoved(tape, around)) farCornerOf(true, tape, around, begin, end, near, corner) else farCornerOf(false, tape, around, begin, end, near, corner);
+/// The far corner of element `root` and the boxes in its flow, from element
+/// `begin` on, all inside `around`, in whose plane it is, that end past `near`
+/// both ways, seen from `corner`.
+fn farCorner(tape: *const Tape, around: u32, begin: u32, root: u32, near: Point, corner: anytype) Point {
+    return if (hasMoved(tape, around)) farCornerOf(true, tape, around, begin, root, near, corner) else farCornerOf(false, tape, around, begin, root, near, corner);
 }
 
-noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, begin: u32, end: u32, near: Point, corner: anytype) Point {
+noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, begin: u32, root: u32, near: Point, corner: anytype) Point {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
@@ -601,9 +623,10 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
     var lines_end: u32 = 0;
     // Where what `map` moves ends.
     var map_end: u32 = 0;
+    const end = ends[root];
     var at = begin;
     while (at < end) {
-        if (positions) |scratch| if (at != begin and scratch.positionOf(at).isOutOfFlow()) {
+        if (positions) |scratch| if (at != root and scratch.positionOf(at).isOutOfFlow()) {
             at = ends[at];
             continue;
         };
@@ -821,14 +844,21 @@ fn linesSpan(tape: *const Tape, n: u32) ?Span {
 /// boxes that end past `near`.
 noinline fn farCornerPast(tape: *const Tape, index: u32, near: Point, corner: anytype) Point {
     const clip = &tape.clips.items[index];
-    if (clip.edge.kind == .nothing) return if (@TypeOf(corner) == Near) .{} else near;
     const n = clip.node;
-    const far = farCorner(tape, n, n + 1, tape.nodes.items(.end)[n], near, corner);
+    const limit = clipLimit(tape, n, clip, corner) orelse return if (@TypeOf(corner) == Near) .{} else near;
+    const far = farCorner(tape, n, n + 1, n, near, corner);
+    return .{ .x = @min(far.x, limit.x), .y = @min(far.y, limit.y) };
+}
+
+/// How far from `corner` `clip` lets what is inside it be seen, in the plane of
+/// element `around`, or null for one that cuts all of it away.
+fn clipLimit(tape: *const Tape, around: u32, clip: *const Tape.Clip, corner: anytype) ?Point {
+    if (clip.edge.kind == .nothing) return null;
     const shape: scene.ClipShape = .of(tape, clip);
-    const rect = corner.rect(shape.rect);
+    const rect = corner.rect(drawnRect(tape, around, clip.node, shape.rect));
     const widths = corner.edges(shape.widths);
     return .{
-        .x = if (clip.edge.is_open_across) far.x else @min(far.x, rect.x + rect.w - widths.right),
-        .y = if (clip.edge.is_open_down) far.y else @min(far.y, rect.y + rect.h - widths.bottom),
+        .x = if (clip.edge.is_open_across) std.math.inf(f32) else rect.x + rect.w - widths.right,
+        .y = if (clip.edge.is_open_down) std.math.inf(f32) else rect.y + rect.h - widths.bottom,
     };
 }

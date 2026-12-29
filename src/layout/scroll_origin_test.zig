@@ -357,3 +357,45 @@ test "a warm frame of a container that starts elsewhere allocates nothing, and a
     }
     try testing.expectEqual(runs, state.runs);
 }
+
+/// A box out of flow in a box in a scroll container.
+const Nested = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Nested, ui: *Ui, _: Props) !void {
+        const outer = ui.open(.{ .classes = classes(&.{"outer"}) });
+        defer ui.close(outer);
+        const inner = ui.open(.{ .classes = classes(&.{"inner"}) });
+        defer ui.close(inner);
+        ui.close(ui.open(.{ .classes = classes(&.{"out"}) }));
+    }
+};
+
+test "a scroll container scrolls to a box out of flow as far as no box between the two cuts it (css-overflow-3 §scrollable)" {
+    for ([_]struct { []const u8, []const u8, f32, ?f32 }{
+        // How high the content of the outer and of the inner box is.
+        .{ "", "position: relative", 1010, null },
+        .{ "", "position: relative; overflow: auto", 100, 1010 },
+        .{ "", "position: relative; overflow: auto; transform: translate(0px, 10px)", 110, 1010 },
+        .{ "", "position: relative; overflow: clip", 100, null },
+        .{ "", "position: relative; overflow: clip; overflow-clip-margin: 20px", 120, null },
+        .{ "", "position: relative; overflow-x: clip", 1010, null },
+        .{ "position: relative", "overflow: auto", 1010, 100 },
+        .{ "position: relative", "overflow: clip", 1010, null },
+    }) |case| {
+        const outer, const inner, const around, const inside = case;
+        errdefer std.debug.print("{s} | {s}\n", .{ outer, inner });
+        const sheet = try testing.allocator.printSentinel(
+            \\.outer {{ display: block; width: 100px; height: 100px; overflow: auto; {s} }}
+            \\.inner {{ display: block; height: 100px; {s} }}
+            \\.out {{ display: block; position: absolute; top: 1000px; width: 10px; height: 10px }}
+        , .{ outer, inner }, 0);
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Nested, .{}, .{ .sheet = sheet });
+        const clips = driver.window.core.views.items(.tape)[0].clips.items;
+        try testing.expectEqual(around, clips[0].content.h);
+        if (inside) |height| try testing.expectEqual(height, clips[1].content.h);
+    }
+}
