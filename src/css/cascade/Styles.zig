@@ -3666,7 +3666,7 @@ fn takenBy(styles: *Styles, core: *const Core, element: tree.Element) Allocator.
         if (!Style.eqlDeep(held.?.inheritedOf(application.property), handed)) return .other;
     };
     // So may its keyframes and its starting style.
-    if (rules.has_words) if (std.sort.binarySearch(animation.Declared, view.motions.items, node, orderMotion)) |at| if (view.motions.items[at].animation != null or view.motions.items[at].starting != null) return .other;
+    if (rules.motions_take) if (std.sort.binarySearch(animation.Declared, view.motions.items, node, orderMotion)) |at| if (view.motions.items[at].animation != null or view.motions.items[at].starting != null) return .other;
     return if (held == null) .nothing else .same;
 }
 

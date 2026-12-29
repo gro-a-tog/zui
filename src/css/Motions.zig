@@ -2338,10 +2338,10 @@ const Builder = struct {
         }
         const word: ?Style.Value = Customs.keywordOf(tokens, sheet.source) orelse if (needs.contains(.customs)) .unset else null;
         if (word == null and std.ascii.eqlIgnoreCase(name, "transform")) {
-            for (targets.items) |*target| if (target.frame == index) target.properties.remove(.transform);
             var functions: std.ArrayList(style.TransformFunction) = .empty;
             defer functions.deinit(b.gpa);
             if (try readFunctions(b.gpa, b.arena.allocator(), &cursor, &functions)) {
+                for (targets.items) |*target| if (target.frame == index) target.properties.remove(.transform);
                 frame.transform = if (Sum.of(functions.items)) |sum| sum.transforms else .identity;
                 frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
                 return;
@@ -2396,10 +2396,7 @@ const Builder = struct {
             const is_valid = for (compiled.unmapped) |unmapped| {
                 if (unmapped.declaration >= own.start and unmapped.declaration < own.end and unmapped.reason == .value) break false;
             } else true;
-            // A starting style reaches an element with no value that is not valid
-            // but by a `var()` (css-variables-1 §invalid-at-computed-value-time).
-            const word: ?Style.Value = target.word orelse if (b.element != null and target.layer != null and !is_valid) .unset else null;
-            const given: keyframe_words.Given = if (word) |value|
+            const given: keyframe_words.Given = if (target.word) |value|
                 if (b.element) |element| try element.read(.{ .name = target.name, .value = value, .layer = target.layer }, b.flow) else try .standIn(arena)
             else if (target.waits and is_valid)
                 try .standIn(arena)
@@ -2414,7 +2411,9 @@ const Builder = struct {
             var each = target.properties.iterator();
             while (each.next()) |property_set| switch (property_set) {
                 .background => frame.background = box.background,
-                .border_color => frame.border_color = box.border.color,
+                // `border` resets the color that it names none of to
+                // `currentcolor`.
+                .border_color => frame.border_color = box.border.color orelse if (is_valid and target.word == null) b.current else null,
                 .border_widths => frame.border_widths = box.border.widths,
                 .radius => {
                     frame.radius = box.radius orelse continue;

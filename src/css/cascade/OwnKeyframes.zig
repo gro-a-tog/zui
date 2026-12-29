@@ -11,6 +11,7 @@ const style = @import("../../style.zig");
 const figure = @import("../../style/figure.zig");
 const animations = @import("../../animation.zig");
 const logical = @import("../logical.zig");
+const css_values = @import("../values.zig");
 const keyframe_words = @import("keyframe_words.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
@@ -162,26 +163,35 @@ fn writeRule(gpa: Allocator, out: *std.Io.Writer.Allocating, styles: *Styles, pa
 }
 
 /// Writes the declaration `d` of the sheet, which has one of `needs`, with what
-/// `parent`'s element knows in place, or `unset` where a `var()` makes it nothing
-/// (css-variables-1 §invalid-at-computed-value-time). It adds to `hasher` what a
-/// CSS-wide keyword gives `element`, in the layer at `layer` for a starting style.
+/// `parent`'s element knows in place, after an `unset` that stands where a `var()`
+/// makes it no value of its property (css-variables-1
+/// §invalid-at-computed-value-time). It adds to `hasher` what a CSS-wide keyword
+/// gives `element`, in the layer at `layer` for a starting style.
 fn writeValue(gpa: Allocator, out: *std.Io.Writer.Allocating, parent: *Styles.Parent, d: u32, needs: Rules.Needs, layer: ?u32, flow: logical.Flow, hasher: *std.hash.Wyhash, element: *const keyframe_words.Element) Allocator.Error!void {
     const styles = element.styles;
     const sheet = &styles.rules.sheet;
-    const name = sheet.propertyName(sheet.declarations[d]);
+    const declaration = sheet.declarations[d];
+    const name = sheet.propertyName(declaration);
+    const known = declaration.property.text() orelse return;
     // `currentcolor` in `color` is the parent's color.
     const contextual: Rules.Contextual = .{ .declaration = d, .property = if (std.ascii.eqlIgnoreCase(name, "color")) .color else .background, .needs = needs };
+    const may_be_unset = css_values.hasVar(sheet.tokens[declaration.value.start..declaration.value.end], sheet.source);
+    if (may_be_unset) out.writer.print("{s}: unset; ", .{name}) catch return error.OutOfMemory;
     const start = out.written().len;
     try styles.resolver.writeDeclaration(gpa, out, sheet, &styles.customs, contextual, parent.contextOf(styles, contextual), parent.around.font.weight);
     const written = std.mem.trim(u8, out.written()[@min(start + name.len + 1, out.written().len)..], " ;");
     // No property that moves takes a block, which would read as a rule.
-    const is_nothing = written.len == 0 or std.mem.findScalar(u8, written, '{') != null;
-    const word = if (is_nothing) .unset else Style.Value.keyword(written) orelse return;
-    if (is_nothing) {
-        out.shrinkRetainingCapacity(start);
-        out.writer.print("{s}: unset; ", .{name}) catch return error.OutOfMemory;
-    }
-    figure.hashValue(hasher, try element.read(.{ .name = sheet.declarations[d].property.text() orelse return, .value = word, .layer = layer }, flow));
+    if (std.mem.findScalar(u8, written, '{') != null) out.shrinkRetainingCapacity(start);
+    const word = Style.Value.keyword(written) orelse if (may_be_unset and isInherited(known)) .unset else return;
+    figure.hashValue(hasher, try element.read(.{ .name = known, .value = word, .layer = layer }, flow));
+}
+
+/// Whether `unset` gives a property that `name` sets what the parent has.
+fn isInherited(name: []const u8) bool {
+    if (std.mem.eql(u8, name, "all")) return true;
+    return for (Style.propertiesOf(name)) |property| {
+        if (property.isInherited()) break true;
+    } else false;
 }
 
 /// A copy of `animation` whose items that wait run through the keyframes of

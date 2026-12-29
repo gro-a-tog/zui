@@ -167,28 +167,42 @@ test "a CSS-wide keyword in @starting-style gives each property what it stands f
 }
 
 test "a value that needs the element gives a keyframe and @starting-style what it computes to (css-transitions-2 §defining-before-change-style)" {
-    const beside = "color: #102030; font-size: 20px; --length: 40px; --color: #0a141e";
-    const Read = struct { name: []const u8, value: []const u8, written: []const u8 };
-    for ([_]Read{
-        .{ .name = "transform", .value = "translateX(2em)", .written = "translateX(40px)" },
-        .{ .name = "transform", .value = "translateX(8px); transform: translateX(var(--length))", .written = "translateX(40px)" },
-        .{ .name = "transform", .value = "translateX(8px); transform: translateX(2em) 2em", .written = "translateX(8px)" },
-        .{ .name = "background-color", .value = "light-dark(var(--color), red)", .written = "#0a141e" },
-        .{ .name = "background-color", .value = "currentcolor", .written = "#102030" },
-        .{ .name = "border-color", .value = "var(--color)", .written = "#0a141e" },
-        .{ .name = "border-inline-width", .value = "thin medium", .written = "1px 3px" },
-        .{ .name = "box-shadow", .value = "1px 2px", .written = "#102030 1px 2px" },
-        .{ .name = "text-shadow", .value = "1px 2px 1em currentcolor", .written = "#102030 1px 2px 20px" },
-        .{ .name = "outline", .value = "1em solid", .written = "20px solid #102030" },
-        .{ .name = "width", .value = "calc(100% - 1em)", .written = "calc(100% - 20px)" },
-        .{ .name = "clip-path", .value = "inset(1em)", .written = "inset(20px)" },
-    }) |read| for ([_]bool{ false, true }) |is_start| {
+    const beside = "color: #102030; font-size: 20px; --length: 40px; --color: #0a141e; --bare: 4px solid";
+    for (reads) |read| for ([_]bool{ false, true }) |is_start| {
         errdefer std.debug.print("{s}: {s}, in a starting style: {}\n", .{ read.name, read.value, is_start });
-        const row: Row = .{ .name = read.name, .own = "initial", .around = "initial", .initial = "", .to = "initial", .beside = beside };
+        const row: Row = .{ .name = read.name, .own = "initial", .around = read.around, .initial = "", .to = "initial", .beside = beside };
         try testing.expectEqual(try startOf(&row, read.written, is_start), try startOf(&row, read.value, is_start));
         try testing.expect(try startOf(&row, "initial", is_start) != try startOf(&row, read.value, is_start));
     };
 }
+
+/// A value that needs the element, and one written out that is the same there.
+/// WebKitGTK takes the two for the same.
+const Read = struct { name: []const u8, value: []const u8, written: []const u8, around: []const u8 = "initial" };
+
+const reads = [_]Read{
+    .{ .name = "transform", .value = "translateX(2em)", .written = "translateX(40px)" },
+    .{ .name = "transform", .value = "translateX(8px); transform: translateX(var(--length))", .written = "translateX(40px)" },
+    .{ .name = "transform", .value = "translateX(8px); transform: translateX(2em) 2em", .written = "translateX(8px)" },
+    .{ .name = "background-color", .value = "light-dark(var(--color), red)", .written = "#0a141e" },
+    .{ .name = "background-color", .value = "currentcolor", .written = "#102030" },
+    .{ .name = "border-color", .value = "var(--color)", .written = "#0a141e" },
+    .{ .name = "border-inline-width", .value = "thin medium", .written = "1px 3px" },
+    .{ .name = "box-shadow", .value = "1px 2px", .written = "#102030 1px 2px" },
+    .{ .name = "text-shadow", .value = "1px 2px 1em currentcolor", .written = "#102030 1px 2px 20px" },
+    .{ .name = "outline", .value = "1em solid", .written = "20px solid #102030" },
+    .{ .name = "width", .value = "calc(100% - 1em)", .written = "calc(100% - 20px)" },
+    .{ .name = "clip-path", .value = "inset(1em)", .written = "inset(20px)" },
+    .{ .name = "border", .value = "4px solid", .written = "4px solid #102030" },
+    .{ .name = "border", .value = "var(--bare)", .written = "4px solid #102030" },
+    .{ .name = "border", .value = "var(--bare) var(--color)", .written = "4px solid #0a141e" },
+    .{ .name = "border", .value = "4px solid #0a141e; border: 8px nothing", .written = "4px solid #0a141e" },
+    .{ .name = "outline", .value = "8px none", .written = "8px none #102030" },
+    .{ .name = "box-shadow", .value = "1px var(--length)", .written = "#102030 1px 40px" },
+    .{ .name = "color", .value = "#0a141e; color: var(--length)", .written = "inherit", .around = "#c86432" },
+    .{ .name = "transform", .value = "translateX(8px); transform: var(--color) translateX(4px); rotate: 8deg", .written = "none; rotate: 8deg" },
+    .{ .name = "transform", .value = "inherit; transform: 2em", .written = "inherit", .around = "translateX(40px)" },
+};
 
 const page: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{.{ .box = .{ .id = .named("shown"), .classes = classes(&.{"shown"}) }, .text = "a" }} };
 
@@ -218,6 +232,10 @@ const keyframe_cases = [_]Case{
     .{ "@keyframes move { from { padding-left: inherit; padding: 12px } to { padding: 100px } }", .{ 34, 34 } },
     .{ "@keyframes move { from { padding: var(--none, inherit) } to { padding: 100px } }", .{ 55, 55 } },
     .{ "@keyframes move { from { padding: 12px; padding: var(--none) } to { padding: 100px } }", .{ 25, 25 } },
+    .{ "@keyframes move { from { padding: 12px; padding: var(--p) } to { padding: 100px } } .shown { --p: red }", .{ 25, 25 } },
+    .{ "@keyframes move { from { padding: 40px; padding-left: var(--p) } to { padding: 100px } } .shown { --p: red }", .{ 55, 25 } },
+    .{ "@keyframes move { from { padding: var(--p); padding-left: 40px } to { padding: 100px } } .shown { --p: red }", .{ 25, 55 } },
+    .{ "@keyframes move { from { padding: var(--p); padding: 2em foo } to { padding: 100px } } .shown { --p: 40px }", .{ 55, 55 } },
     .{ "@keyframes move { from { padding: 12px; padding-top: var(--p) } to { padding: 100px } } .shown { --p: {a{b:c}} }", .{ 25, 34 } },
     .{ "@keyframes move { from { padding: 40px; animation-timing-function: var(--none) } to { padding: 100px } }", .{ 55, 55 } },
     .{ "@keyframes move { from { all: inherit; padding-top: 0 } to { padding: 100px } }", .{ 25, 55 } },
@@ -286,8 +304,19 @@ fn paddingOf(window: *const TestWindow, id: Tape.Id) [2]f32 {
 /// The element `shown` inside an element that no rule names.
 const deep: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{.{ .box = .{}, .children = page.children }} };
 
-test "a keyword in a keyframe follows a state that changes a color, a shadow or a visibility alone, of the element and of one far around it" {
-    const Followed = struct { root: *const Element, name: []const u8, word: []const u8, on: []const u8, off: []const u8, rule: []const u8 };
+test "a keyword, a var() and a color left out in a keyframe follow a state that changes a color, a shadow or a visibility alone, of the element and of one far around it" {
+    const Followed = struct {
+        root: *const Element,
+        /// What the state changes.
+        name: []const u8,
+        word: []const u8,
+        on: []const u8,
+        off: []const u8,
+        rule: []const u8,
+        /// The shorthand that the keyframe declares, and what it says beside the
+        /// color, where that is not `name`.
+        shorthand: ?struct { []const u8, []const u8 } = null,
+    };
     for ([_]Followed{
         .{ .root = &page, .name = "color", .word = "inherit", .on = "#c86432", .off = "#102030", .rule = ".around:hover" },
         .{ .root = &deep, .name = "color", .word = "unset", .on = "#c86432", .off = "#102030", .rule = ".around:hover" },
@@ -296,23 +325,30 @@ test "a keyword in a keyframe follows a state that changes a color, a shadow or 
         .{ .root = &page, .name = "background-color", .word = "revert-layer", .on = "#c86432", .off = "transparent", .rule = ".shown:hover" },
         .{ .root = &deep, .name = "text-shadow", .word = "inherit", .on = "#c86432 1px 2px 3px", .off = "none", .rule = ".around:hover" },
         .{ .root = &deep, .name = "visibility", .word = "inherit", .on = "hidden", .off = "visible", .rule = ".around:has(.shown:hover)" },
+        .{ .root = &deep, .name = "color", .word = "var(--none)", .on = "#c86432", .off = "#102030", .rule = ".around:hover" },
+        .{ .root = &deep, .name = "text-shadow", .word = "var(--none)", .on = "#c86432 1px 2px 3px", .off = "none", .rule = ".around:hover" },
+        .{ .root = &deep, .name = "visibility", .word = "var(--none)", .on = "hidden", .off = "visible", .rule = ".around:has(.shown:hover)" },
+        .{ .root = &page, .name = "color", .word = "currentcolor", .on = "#c86432", .off = "#102030", .rule = ".shown:hover", .shorthand = .{ "background-color", "" } },
+        .{ .root = &page, .name = "color", .word = "", .on = "#c86432", .off = "#102030", .rule = ".shown:hover", .shorthand = .{ "border", "4px solid" } },
+        .{ .root = &deep, .name = "color", .word = "", .on = "#c86432", .off = "#102030", .rule = ".around:hover", .shorthand = .{ "border", "4px solid" } },
     }) |case| {
+        const name, const beside = case.shorthand orelse .{ case.name, "" };
         var wanted: [2]u64 = undefined;
-        for (&wanted, [_][]const u8{ case.off, case.on }) |*moment, from| moment.* = try followedBy(case.root, case.name, from, "", null);
+        for (&wanted, [_][]const u8{ case.off, case.on }) |*moment, from| moment.* = try followedBy(case.root, name, beside, from, "", null);
         const rule = try testing.allocator.print("{s} {{ {s}: {s} }}", .{ case.rule, case.name, case.on });
         defer testing.allocator.free(rule);
         errdefer std.debug.print("{s}: {s} of {s}\n", .{ case.name, case.word, case.rule });
-        for ([_]usize{ 0, 1 }) |i| try testing.expectEqual(wanted[i], try followedBy(case.root, case.name, case.word, rule, i == 1));
+        for ([_]usize{ 0, 1 }) |i| try testing.expectEqual(wanted[i], try followedBy(case.root, name, beside, case.word, rule, i == 1));
     }
 }
 
-/// What the first keyframe of `shown`, which gives `name` the value `from`,
-/// holds by a hash, once the pointer went where `is_over` says.
-fn followedBy(root: *const Element, name: []const u8, from: []const u8, rule: []const u8, is_over: ?bool) !u64 {
+/// What the first keyframe of `shown`, which gives `name` the value `from` after
+/// `beside`, holds by a hash, once the pointer went where `is_over` says.
+fn followedBy(root: *const Element, name: []const u8, beside: []const u8, from: []const u8, rule: []const u8, is_over: ?bool) !u64 {
     const sheet = try testing.allocator.print(
         \\{s} .around, .shown {{ width: 300px; height: 300px; border-width: 1px }} {s}
-        \\.shown {{ visibility: visible; animation: move 4s linear -1s paused }} @keyframes move {{ from {{ {s}: {s} }} }}
-    , .{ page_sheet, rule, name, from });
+        \\.shown {{ visibility: visible; animation: move 4s linear -1s paused }} @keyframes move {{ from {{ {s}: {s} {s} }} }}
+    , .{ page_sheet, rule, name, beside, from });
     defer testing.allocator.free(sheet);
     var window = try examples.open(root, sheet);
     defer window.deinit();
