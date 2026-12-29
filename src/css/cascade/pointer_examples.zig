@@ -5,7 +5,9 @@
 const std = @import("std");
 const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
+const rect = @import("examples.zig").rect;
 const change_examples = @import("change_examples.zig");
+const stepTo = @import("font_size_examples.zig").stepTo;
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 
@@ -21,7 +23,7 @@ const Page = struct {
         const box = ui.open(.{ .classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"}) });
         defer ui.close(box);
         ui.write("some words", .{});
-        ui.close(ui.open(.{ .classes = classesOf(&.{"inner"}) }));
+        ui.close(ui.open(.{ .id = .named("inner"), .classes = classesOf(&.{"inner"}) }));
         if (props.has_view) _ = ui.mount(Inside, .{}, .{ .id = .named("inside") });
     }
 };
@@ -131,6 +133,48 @@ test "a box shows a marker while a rule for the pointer makes it a list item, an
         \\.inner { width: 90px; height: 70px }
         \\.box:has(> .inner:hover), .box.held { display: list-item }
     );
+}
+
+test "a box out of flow goes to the box around it for as long as a rule for the pointer gives that a filter (filter-effects-1 §5)" {
+    inline for (.{ "filter", "backdrop-filter" }) |property| {
+        inline for (.{ "", "position: relative; " }) |position| {
+            try expectHeld(
+                \\.box { width: 100px; height: 100px; margin: 20px 40px;
+            ++ position ++ "}\n" ++
+                \\.inner { position: absolute; left: 0; top: 0; width: 20px; height: 10px; background-color: red }
+                \\.box:hover, .box.held {
+            ++ property ++ ": brightness(0.5) }");
+        }
+        try expectPointed(property ++ ": brightness(0.5); position: absolute", property ++ ": brightness(0.8)");
+        try expectPointed(property ++ ": brightness(0.5); position: absolute", property ++ ": none");
+    }
+}
+
+test "a box out of flow stays with the box around it while a filter goes from it over time, and only its start and its end lay out" {
+    const sheet = ".box { width: 100px; height: 100px; margin: 20px 40px } .inner { width: 20px; height: 10px; background-color: red }\n";
+    // An animation that goes lays its view out in any case.
+    const Step = struct { i96, ?bool, f32, ?u32 };
+    inline for (.{
+        ".box { transition: filter 1s linear } .box:hover { filter: brightness(0.5) }",
+        ".box { transition: backdrop-filter 1s linear } .box:hover { backdrop-filter: brightness(0.5) }",
+        "@keyframes dim { to { filter: brightness(0.5) } } .box:hover { animation: dim 1s linear forwards }",
+    }, .{ [3]Step{ .{ 1100, false, 40, 1 }, .{ 1600, null, 40, 0 }, .{ 2100, null, 0, 1 } }, [3]Step{ .{ 1100, false, 40, 1 }, .{ 1600, null, 40, 0 }, .{ 2100, null, 0, 1 } }, [3]Step{ .{ 1100, false, 0, null }, .{ 1600, null, 0, 0 }, .{ 2100, null, 0, 0 } } }, .{ 1, 1, 0 }) |rules, gone, starts| {
+        errdefer std.debug.print("{s}\n", .{rules});
+        for ([_][]const u8{ "", ".inner { position: absolute; left: 0; top: 0 }" }) |position| {
+            var buffer: [512]u8 = undefined;
+            var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_held = false, .has_view = false }, .{ .sheet = try std.mem.print(&buffer, "{s}{s}{s}", .{ sheet, rules, position }) });
+            defer window.deinit();
+            try window.frame();
+            for ([_]Step{ .{ 0, true, 0, starts }, .{ 400, null, 40, 1 }, .{ 700, null, 40, 0 }, .{ 1000, null, 40, 0 } } ++ gone) |step| {
+                const ms, const is_over, const left, const layouts = step;
+                errdefer std.debug.print("at {d} ms {s}\n", .{ ms, position });
+                if (is_over) |over| try window.dispatch(if (over) .{ .pointer_move = .{ .x = 90, .y = 90 } } else .pointer_leave);
+                try stepTo(&window, ms);
+                try testing.expectEqual(if (position.len == 0) 40 else left, rect(&window, .named("inner")).x);
+                if (layouts) |count| try testing.expectEqual(if (position.len == 0) 0 else count, window.core.stats.layouts);
+            }
+        }
+    }
 }
 
 /// A box of the class `box` before one of the class `inner` around a text.

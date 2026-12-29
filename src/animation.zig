@@ -981,6 +981,9 @@ pub const Stored = struct {
     own: Kept = .{ .filters = &.{} },
     /// The lengths of a property that functions give some of, or null.
     lengths: ?*length_lists.Lists = null,
+    /// Whether the last frame that showed it had a filter in the list, which
+    /// places what is positioned inside the element. Null before the first.
+    was_filter: ?bool = null,
     /// The place of x and y of a translation with such a length, which the
     /// element's transform record points at.
     translate: style.paint.AnyPosition = .{},
@@ -1726,9 +1729,31 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const shows = if (tape.decors.items[at].effect.outline) |outline| !outline.style.isNone() else false;
         if (shows or setsOutline(animated)) try tape.markOutline(gpa);
     };
+    if (stores.contains(.filter) or stores.contains(.backdrop_filter)) {
+        if (try moveFilter(core, row, node)) inherit.markLayout(core, row);
+    }
     if (steps_record and tape.targetOf(node) == null) try keepRecord(core, row, node);
     // The views inside took what the sheet declares.
     if (wanted.contains(.text_shadow) and tape.text_shadows != null) try handShadows(core, row, node);
+}
+
+/// Notes whether a motion shows a filter on element `node` of the view at row
+/// `row`, and returns whether that is new, which moves what is positioned
+/// inside the element (filter-effects-1 §5). Out of line, as few filters move.
+noinline fn moveFilter(core: *Core, row: u32, node: u32) Allocator.Error!bool {
+    const tape = &core.views.items(.tape)[row];
+    if (!tape.isPlacedByFilters()) return false;
+    const effect = &tape.decors.items[tape.decorOf(node) orelse return false].effect;
+    const key = tape.nodes.items(.key)[node];
+    var is_new = false;
+    for ([_]Property{ .filter, .backdrop_filter }, [_][]const style.Filter{ effect.filter, effect.backdrop_filter }) |property, filters| {
+        const stored = core.scene.animations.stored.get(.{ .element = key, .property = property }) orelse continue;
+        const was_filter = stored.was_filter orelse (stored.own.filters.len != 0);
+        stored.was_filter = filters.len != 0;
+        is_new = is_new or was_filter != stored.was_filter.?;
+    }
+    if (is_new and effect.isFilter()) try tape.markFilter(core.gpa, effect.*);
+    return is_new;
 }
 
 /// Writes what `moving`, a transition of the text color of an element of the
@@ -3607,6 +3632,8 @@ pub fn step(core: *Core) Allocator.Error!void {
             relayout(core, element.view);
         } else if (rewrite(core, element)) {
             rewritten += 1;
+        } else if (try moveFilter(core, element.view, element.node)) {
+            relayout(core, element.view);
         } else {
             try repaint(core, element.view);
         }

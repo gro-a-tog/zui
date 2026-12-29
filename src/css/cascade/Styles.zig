@@ -5221,8 +5221,11 @@ fn putAlone(
         if (saved_at) |at| _ = view.saved.orderedRemove(at);
     }
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
-    const is_moved = !std.meta.eql(next_layout, layout.*);
+    var is_moved = !std.meta.eql(next_layout, layout.*);
     if (!is_moved and std.meta.eql(next_paint, paint.*) and Style.eqlDecor(decor, next_decor)) return .none;
+    if (rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter)) {
+        if (isFilter(decor) != isFilter(next_decor) and tape.isPlacedByFilters()) is_moved = true;
+    }
     layout.* = next_layout;
     paint.* = next_paint;
     if (next_decor) |record| {
@@ -5236,6 +5239,11 @@ fn putAlone(
         _ = tape.decors.orderedRemove(index);
     }
     return if (is_moved) .layout else .paint;
+}
+
+/// Whether `decor` filters its element or what is behind it.
+fn isFilter(decor: ?*const Tape.Decor) bool {
+    return if (decor) |found| found.effect.isFilter() else false;
 }
 
 /// Asks the window's store for each picture that the layers and the mask
