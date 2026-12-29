@@ -316,11 +316,6 @@ pub fn ShapeOf(comptime Length: type) type {
         /// A shape and how much of it a sum takes.
         pub const Term = struct { shape: Self, weight: f32 };
 
-        /// The shape `t` of the way from `a` to `b`, as `sum` gives it.
-        pub fn mix(a: Self, b: Self, t: f32, lists: *Lists) Self {
-            return sum(&.{ .{ .shape = a, .weight = 1 - t }, .{ .shape = b, .weight = t } }, lists);
-        }
-
         /// The numbers of `terms`, at most `most_terms`, each times its weight,
         /// together. Its lists are in `lists`, which has room for them, until two
         /// more are made, and a term may be the last one made. Asserts that
@@ -737,6 +732,10 @@ test "two insets longer than the box together shrink in proportion (css-shapes-1
     try std.testing.expectEqual(Rect{ .x = 15, .y = 20 + 120, .w = 90, .h = 0 }, left);
 }
 
+fn mixed(a: Shape, b: Shape, t: f32, lists: *Shape.Lists) Shape {
+    return .sum(&.{ .{ .shape = a, .weight = 1 - t }, .{ .shape = b, .weight = t } }, lists);
+}
+
 test "two shapes of a kind move into each other number by number, and others do not (css-shapes-1 §basic-shape-interpolation)" {
     const gpa = std.testing.allocator;
     var lists: Shape.Lists = .{};
@@ -744,7 +743,7 @@ test "two shapes of a kind move into each other number by number, and others do 
     const small: Shape = .{ .circle = .{ .radius = .{ .length = .pixels(10) } } };
     const large: Shape = .{ .circle = .{ .radius = .{ .length = .share(1) }, .center = .top_left } };
     try std.testing.expect(small.isMovable(large) and !small.isMovable(.{ .circle = .{} }) and !small.isMovable(.{ .inset = .{} }));
-    const half = small.mix(large, 0.5, &lists).circle;
+    const half = mixed(small, large, 0.5, &lists).circle;
     try std.testing.expectEqual(Distance{ .px = 5, .percent = 0.5 }, half.radius.length);
     try std.testing.expectEqual(Position{ .x = .share(0.25), .y = .share(0.25) }, half.center.?);
 
@@ -753,7 +752,7 @@ test "two shapes of a kind move into each other number by number, and others do 
     const from: Shape = .{ .polygon = .{ .points = &line } };
     try std.testing.expect(!from.isMovable(.{ .polygon = .{ .points = &lower, .rule = .even_odd } }) and !from.isMovable(.{ .polygon = .{ .points = lower[0..1] } }));
     try lists.ensureRoom(gpa, from);
-    const quarter = from.mix(.{ .polygon = .{ .points = &lower } }, 0.25, &lists);
+    const quarter = mixed(from, .{ .polygon = .{ .points = &lower } }, 0.25, &lists);
     try std.testing.expectEqual(Position{ .x = .pixels(8), .y = .pixels(1) }, quarter.polygon.points[1]);
 
     const arc: Shape.Command.Arc = .{ .to = .top_left, .radii = .{ .x = .pixels(4), .y = .pixels(4) } };
@@ -764,6 +763,6 @@ test "two shapes of a kind move into each other number by number, and others do 
     const b: Shape = .{ .path = .{ .commands = &.{ .{ .move = .top_left }, .{ .arc = turned } } } };
     try std.testing.expect(a.isMovable(b) and !a.isMovable(.{ .path = .{ .commands = &.{ .{ .move = .top_left }, .close } } }));
     try std.testing.expect(!a.eql(b) and a.eql(try lists.hold(gpa, a)));
-    const moved = a.mix(b, 0.5, &lists).path.commands[1].arc;
+    const moved = mixed(a, b, 0.5, &lists).path.commands[1].arc;
     try std.testing.expect(moved.degrees == 45 and moved.is_clockwise and !moved.is_large);
 }
