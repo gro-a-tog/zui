@@ -1397,11 +1397,13 @@ pub const Drawn = struct {
     /// Each moved its generation on by one, as each rewrite of a look does.
     paints: u32 = 0,
     state: State = .composed,
-    /// The records and clips the segment was drawn with, which a paint
-    /// leaves here for `compose` to compare with what it wrote. Swapped with
-    /// the segment's own lists and never copied, so each keeps its capacity.
+    /// The records, clips and children the segment was drawn with, which a
+    /// paint leaves here for `compose` to compare with what it wrote. Swapped
+    /// with the segment's own lists and never copied, so each keeps its
+    /// capacity.
     records: std.ArrayList(Record) = .empty,
     clips: std.ArrayList(Segment.Clip) = .empty,
+    children: std.ArrayList(Segment.Child) = .empty,
     /// Where each run of the segment was moved to when `compose` last
     /// placed it, by the run's index, so that it finds a run that a scroll
     /// moved since. A paint gives it the room.
@@ -1990,6 +1992,7 @@ pub const Scene = struct {
         for (scene.drawn.items) |*drawn| {
             drawn.records.deinit(gpa);
             drawn.clips.deinit(gpa);
+            drawn.children.deinit(gpa);
             drawn.origins.deinit(gpa);
         }
         scene.drawn.deinit(gpa);
@@ -7707,6 +7710,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     if (is_whole) {
         scene.damageRect(drawn.covered);
         scene.damageRect(covered);
+        if (is_moved and drawn.state == .painted) damageReordered(scene, index);
     }
     drawn.placement = placement;
     drawn.covered = covered;
@@ -7796,6 +7800,7 @@ pub fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
 fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
+    if (!std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(drawn.children.items))) damageReordered(scene, index);
     const records = segment.records.items;
     const before = drawn.records.items;
     if (records.len != before.len or segment.clips.items.len != drawn.clips.items.len) return false;
@@ -7818,6 +7823,37 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
         scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(before[record]))));
     }
     return true;
+}
+
+/// Adds to the damage what each view in painted segment `index` covers, with
+/// the views inside it, that draws after another view or fewer or more of the
+/// segment's records than when the segment was last drawn, which neither its
+/// records nor its own say. One that was not drawn covers nothing yet.
+noinline fn damageReordered(scene: *Scene, index: u32) void {
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    // Where they differ, the segment is damaged whole.
+    const has_same_records = segment.records.items.len == drawn.records.items.len;
+    // How many views that went are passed over to find one that stays.
+    const reach = 32;
+    var before = drawn.children.items;
+    for (segment.children.items) |child| {
+        const found = for (before[0..@min(reach, before.len)], 0..) |other, at| {
+            if (other.segment == child.segment) break at;
+        } else {
+            damageWithin(scene, child.segment);
+            continue;
+        };
+        if (has_same_records and before[found].before != child.before) damageWithin(scene, child.segment);
+        before = before[found + 1 ..];
+    }
+}
+
+/// Adds to the damage what segment `index` and the views inside it covered when
+/// `compose` last placed them.
+fn damageWithin(scene: *Scene, index: u32) void {
+    scene.damageRect(scene.drawn.items[index].covered);
+    for (scene.segments.items[index].children.items) |child| damageWithin(scene, child.segment);
 }
 
 /// The first record from `start` on where `a` and `b` differ, or null when

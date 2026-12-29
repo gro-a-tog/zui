@@ -701,3 +701,43 @@ test "each transformed element knows the one around it while a rule for the poin
         try window.frame();
     }
 }
+
+/// A box, and a box after it that a margin pulls back over it, in a view of its
+/// own where `has_view` says so.
+const Pulled = struct {
+    pub const Props = struct { is_held: bool, has_view: bool };
+
+    pub fn render(_: *Pulled, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"});
+        ui.close(ui.open(.{ .id = .named("box"), .classes = classes }));
+        if (props.has_view) _ = ui.mount(Next, .{}, .{}) else ui.close(ui.open(.{ .classes = classesOf(&.{"next"}) }));
+    }
+
+    const Next = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Next, ui: *Ui, _: Next.Props) !void {
+            ui.close(ui.open(.{ .classes = classesOf(&.{"next"}) }));
+        }
+    };
+};
+
+test "a view that a rule for the pointer puts over or under what is beside it is drawn again (CSS 2.2 Appendix E)" {
+    const plain = ".box { width: 120px; height: 40px; background-color: teal } .next { width: 100px; height: 60px; margin-top: -40px; background-color: red } ";
+    for ([_][]const u8{ "position: relative", "isolation: isolate", "opacity: 0.99" }) |hovered| {
+        errdefer std.debug.print("{s}\n", .{hovered});
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, "{s}.box, .next {{ display: block }} .box:hover {{ {s} }}", .{ plain, hovered });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Pulled, .{ .is_held = false, .has_view = true }, .{ .has_damage = true, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for ([_]bool{ true, false }) |is_over| {
+            window.core.scene.damage.clear();
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = 110, .y = 20 } } else .pointer_leave);
+            try window.frame();
+            try testing.expect(window.core.scene.damage.holds(.{ .x = 0, .y = 0, .w = 100, .h = 40 }));
+        }
+    }
+}
