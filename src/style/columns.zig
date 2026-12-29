@@ -23,6 +23,8 @@ pub const Columns = struct {
     column_height: ?f32 = null,
     column_wrap: Wrap = .auto,
     row_gap: style.Distance = .{},
+    /// What `normal` is as either gap, 1em (§4.1), for a motion to or from it.
+    em: f32 = 0,
     column_span: Span = .none,
     break_before: Break = .auto,
     break_after: Break = .auto,
