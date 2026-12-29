@@ -1729,9 +1729,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const shows = if (tape.decors.items[at].effect.outline) |outline| !outline.style.isNone() else false;
         if (shows or setsOutline(animated)) try tape.markOutline(gpa);
     };
-    if (stores.contains(.filter) or stores.contains(.backdrop_filter)) {
-        if (try moveFilter(core, row, node)) inherit.markLayout(core, row);
-    }
+    if (stores.count() != 0) if (try moveFilter(core, row, node)) inherit.markLayout(core, row);
     if (steps_record and tape.targetOf(node) == null) try keepRecord(core, row, node);
     // The views inside took what the sheet declares.
     if (wanted.contains(.text_shadow) and tape.text_shadows != null) try handShadows(core, row, node);
@@ -1739,8 +1737,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
 
 /// Notes whether a motion shows a filter on element `node` of the view at row
 /// `row`, and returns whether that is new, which moves what is positioned
-/// inside the element (filter-effects-1 §5). Out of line, as few filters move.
-noinline fn moveFilter(core: *Core, row: u32, node: u32) Allocator.Error!bool {
+/// inside the element (filter-effects-1 §5).
+fn moveFilter(core: *Core, row: u32, node: u32) Allocator.Error!bool {
     const tape = &core.views.items(.tape)[row];
     if (!tape.isPlacedByFilters()) return false;
     const effect = &tape.decors.items[tape.decorOf(node) orelse return false].effect;
@@ -3632,10 +3630,8 @@ pub fn step(core: *Core) Allocator.Error!void {
             relayout(core, element.view);
         } else if (rewrite(core, element)) {
             rewritten += 1;
-        } else if (try moveFilter(core, element.view, element.node)) {
-            relayout(core, element.view);
         } else {
-            try repaint(core, element.view);
+            try repaintMoved(core, element);
         }
     }
     count(table);
@@ -3861,6 +3857,13 @@ noinline fn rewrite(core: *Core, element: Moved) bool {
     }
     drawn.generation +%= segment.generation -% was;
     return is_rewritten;
+}
+
+/// Has the view of `element`, whose records `rewrite` could not write, paint
+/// again, after a layout where a filter came or went.
+noinline fn repaintMoved(core: *Core, element: Moved) Allocator.Error!void {
+    if (try moveFilter(core, element.view, element.node)) return relayout(core, element.view);
+    try repaint(core, element.view);
 }
 
 /// Rewrites the records of the texts and icons from element `first` to the end

@@ -112,6 +112,9 @@ has_calc_size: bool = false,
 /// Whether a rule sets `zoom`, by which the cascade then multiplies the
 /// lengths of each element inside one (`cascade/zoom.zig`).
 has_zoom: bool = false,
+/// Whether a rule sets `filter` or `backdrop-filter`, which places what is
+/// positioned inside its element (filter-effects-1 §5).
+has_filters: bool = false,
 /// Whether a rule sets `border-spacing` or `border-collapse`, which a table
 /// inherits.
 hands_table: bool = false,
@@ -970,6 +973,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     } else false;
     rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
+    rules.has_filters = rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.hands_look = rules.sets.contains(.image_rendering) or rules.sets.contains(.image_orientation);
     rules.has_legacy_box = hasLegacyBox(rules);
