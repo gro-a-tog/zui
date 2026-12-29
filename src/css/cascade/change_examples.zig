@@ -798,3 +798,33 @@ test "a view that is columns with a percent height asks a slot that follows its 
         }
     }.declare);
 }
+
+/// A box of class "beside", or "changed" once it is changed, before a column
+/// that holds a word.
+fn besideColumn(ui: *Ui, is_changed: bool) void {
+    const around = ui.open(.{ .display = .block, .width = .fill });
+    defer ui.close(around);
+    ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{"changed"}) else classesOf(&.{"beside"}) }));
+    const column = ui.openParagraph(.{ .classes = classesOf(&.{"column"}) }, .{});
+    defer ui.closeParagraph(column);
+    ui.write("a", .{});
+}
+
+test "a column keeps its text from sight where an element beside it is positioned or has a writing mode of its own, and after (css-tables-3 §2.1)" {
+    for ([_][]const u8{ "position: relative", "position: absolute", "writing-mode: vertical-rl" }) |css| {
+        errdefer std.debug.print("{s}\n", .{css});
+        const sheet = try testing.allocator.print(".beside, .changed {{ width: 10px; height: 10px }} .changed {{ {s} }} .column {{ display: table-column }}", .{css});
+        defer testing.allocator.free(sheet);
+        var is_changed = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .declare = besideColumn, .is_changed = &is_changed }, .{ .sheet = sheet });
+        defer window.deinit();
+        for ([_]bool{ false, true, false }) |change| {
+            is_changed = change;
+            window.invalidate();
+            try window.frame();
+            const records = try window.renderer.records(testing.allocator);
+            defer testing.allocator.free(records);
+            for (records) |record| try testing.expect(record.kind != .glyph);
+        }
+    }
+}
