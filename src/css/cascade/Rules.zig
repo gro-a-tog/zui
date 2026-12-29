@@ -2431,6 +2431,9 @@ const Builder = struct {
     /// Whether a declaration sets a part of the border image, which `border`
     /// then resets.
     has_border_image: bool = false,
+    /// Whether a declaration sets a part of the mask's border, which `mask`
+    /// then resets.
+    has_mask_border: bool = false,
     /// Whether the sheet names `grid-lanes`, without which no container
     /// reads its font size for `fit-tolerance`.
     names_lanes: bool = false,
@@ -2862,8 +2865,9 @@ const Builder = struct {
             if (isTrimming(sheet, d)) b.is_trimming = true;
             if (!b.is_anchoring and anchors.isAnchoring(sheet, d)) b.is_anchoring = true;
             if (isAligningLast(sheet, d)) b.aligns_last = true;
-            if (!b.has_border_image) if (d.property.text()) |name| {
-                b.has_border_image = std.mem.startsWith(u8, name, "border-image");
+            if (!b.has_border_image or !b.has_mask_border) if (d.property.text()) |name| {
+                if (std.mem.startsWith(u8, name, "border-image")) b.has_border_image = true;
+                if (std.mem.startsWith(u8, name, "mask-border")) b.has_mask_border = true;
             };
             if (!b.names_lanes and isNamingLanes(sheet, d)) b.names_lanes = true;
             if (d.property != .custom) continue;
@@ -3239,11 +3243,19 @@ const Builder = struct {
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
                 },
             }
-            // `border` resets what it cannot set (css-backgrounds-3
-            // §border-shorthands).
-            if (b.has_border_image and b.applications.items.len != first) if (declaration.property.text()) |name| if (std.mem.eql(u8, name, "border")) {
-                const value: Style.Value = if (plans[d] == .keyword) plans[d].keyword else .initial;
-                for (Style.propertiesOf("border-image")) |property| try b.add(property, declaration.important, order, value);
+            // `border` and `mask` reset what they cannot set
+            // (css-backgrounds-3 §border-shorthands, css-masking-1 §the-mask).
+            if ((b.has_border_image or b.has_mask_border) and b.applications.items.len != first) if (declaration.property.text()) |name| {
+                const reset: ?[]const u8 = if (b.has_border_image and std.mem.eql(u8, name, "border"))
+                    "border-image"
+                else if (b.has_mask_border and std.mem.eql(u8, name, "mask"))
+                    "mask-border"
+                else
+                    null;
+                if (reset) |shorthand| {
+                    const value: Style.Value = if (plans[d] == .keyword) plans[d].keyword else .initial;
+                    for (Style.propertiesOf(shorthand)) |property| try b.add(property, declaration.important, order, value);
+                }
             };
             try b.markFlow(declaration, first);
         }

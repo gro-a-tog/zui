@@ -236,6 +236,17 @@ test "the slices and the widths of a border's image are none of them negative (c
     try expectRefused(&.{ "border-image-slice: -1", "border-image-slice: -10%", "border-image-width: -1", "border-image-width: -1px" });
 }
 
+test "mask resets the mask's border, which it can not set (css-masking-1 §the-mask)" {
+    try expectSame(&.{
+        .{ "mask-border: linear-gradient(red, blue) 3 / 2 / 1 round luminance; mask: none", "mask: none" },
+        .{ "mask-border-source: linear-gradient(red, blue); mask: linear-gradient(red, blue)", "mask: linear-gradient(red, blue)" },
+        .{ "mask-border: linear-gradient(red, blue) 3; mask: linear-gradient(red, blue 1em)", "mask: linear-gradient(red, blue 1em)" },
+        .{ "mask-border: linear-gradient(red, blue) 3; mask: unset", "mask: unset" },
+        // A longhand of `mask` resets nothing, nor does a value it refuses.
+        .{ "mask-border: linear-gradient(red, blue) 3; mask-image: none; mask: 3", "mask-border: linear-gradient(red, blue) 3" },
+    });
+}
+
 test "the lines of a grid and the rows of its areas (css-grid-2 §line-placement, §grid-template-areas-property)" {
     try expectSame(&.{
         .{ "grid-row-start: span calc(-1)", "grid-row-start: span 1" },
