@@ -3000,7 +3000,7 @@ const Builder = struct {
             return .{ .skip = .starting };
         }
         if (b.sheet.rules[r].at == .position_try) if (anchors.skipOfPositionTry(d)) |reason| return .{ .skip = reason };
-        if (d.property == .custom) return .{ .skip = .custom };
+        if (d.property == .custom) return .{ .skip = if (areSubstitutionsWhole(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source)) .custom else .value };
         if (isColorScheme(d)) {
             const value = b.sheet.tokens[d.value.start..d.value.end];
             const is_keyword = value.len == 1 and value[0].tag == .ident and Style.Value.keyword(value[0].loc.slice(b.sheet.source)) != null;

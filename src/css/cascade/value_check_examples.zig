@@ -97,6 +97,12 @@ test "a var() and an attr() have an argument, which one block may hold (css-valu
         .{ "width: var(--none ( ), { 7px } )", "width: 7px" },
         .{ "width: attr(none px, {7px})", "width: 7px" },
         .{ "font-family: var(--none, {a, serif})", "font-family: a, serif" },
+        .{ "width: var( { --none } , {{ 7px }})", "width: 1px; width: var(--none)" },
+        // A custom property whose value is none keeps the one before.
+        .{ "--b: 7px; --b: var(--none, 1px {2px}); width: var(--b)", "width: 7px" },
+        .{ "--b: 7px; --b: var(); width: var(--b)", "width: 7px" },
+        .{ "--b: 7px; --b: var({--none} --none, 1px); width: var(--b)", "width: 7px" },
+        .{ "--b: var({--none}, {7px}); width: var(--b)", "width: 7px" },
     });
 }
 
