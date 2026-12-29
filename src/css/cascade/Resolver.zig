@@ -547,9 +547,15 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
 /// `writeValue` for no element in particular, which tells whether a property
 /// takes `tokens`, where they need no custom property.
 pub fn writeSample(writer: *std.Io.Writer, source: []const u8, tokens: []const Token) std.Io.Writer.Error!bool {
+    return writeSampleOf(writer, source, .background, tokens);
+}
+
+/// `writeSample` for a value of `property`, whose keywords and percentages an
+/// element may compute too.
+pub fn writeSampleOf(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token) std.Io.Writer.Error!bool {
     const font: css_values.Font = .fallback(16, 15, 20);
     const context: Context = .{ .font = font, .root = font, .viewport = .init(.{ .width = 1000, .height = 1000 }), .color = .transparent, .customs = .empty };
-    return writeValue(writer, source, .background, tokens, context, &.{}, .regular);
+    return writeValue(writer, source, property, tokens, context, &.{}, .regular);
 }
 
 /// Writes a sheet of one class that declares `tokens`, which point into
@@ -564,7 +570,8 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
     if (contextual.property == .vertical_align) if (context.font.line_height) |line_height| {
         try writer.print("font-size: {d}px; line-height: {d}px; ", .{ context.font.size, line_height });
     };
-    if (Rules.takesOwnColor(contextual.property)) {
+    // A `drop-shadow()` of no color takes the element's.
+    if (Rules.takesOwnColor(contextual.property) or contextual.property == .filter or contextual.property == .backdrop_filter) {
         try writer.writeAll("color: ");
         try writeColor(writer, context.color);
         try writer.writeAll("; ");
