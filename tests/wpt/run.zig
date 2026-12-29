@@ -459,6 +459,10 @@ pub fn Renderer(comptime Backend: type) type {
                 errdefer shown.arena.deinit();
                 const arena = shown.arena.allocator();
                 shown.plan = try .init(arena, page);
+                // zui presses what a program made clickable and no more.
+                for (shown.plan.boxes, 0..) |*box, i| {
+                    if (page.document.attribute(@intCast(i), live.pressed) != null) box.* = box.with(.{ .clickable = true });
+                }
                 try shown.open(renderer, page, area, background);
                 const window = &shown.window;
                 errdefer window.deinit();
@@ -500,15 +504,17 @@ pub fn Renderer(comptime Backend: type) type {
                 shown.arena = .init(renderer.gpa);
                 shown.is_unscrolled = false;
                 errdefer shown.arena.deinit();
+                const arena = shown.arena.allocator();
                 shown.plan = whole.plan;
-                shown.plan.revisions = try cuts.revisionsOf(shown.arena.allocator(), &whole.plan);
-                shown.sheet = whole.sheet;
-                shown.sheet_start = whole.sheet_start;
+                shown.plan.revisions = try cuts.revisionsOf(arena, &whole.plan);
+                shown.plan.boxes = try cuts.boxesOf(arena, &whole.plan, shown.plan.revisions);
+                shown.sheet = try std.mem.concat(arena, u8, &.{ cuts.sheet, whole.sheet });
+                shown.sheet_start = cuts.sheet.len + whole.sheet_start;
                 shown.is_redrawn = false;
                 const window = &shown.window;
                 try shown.open(renderer, whole.plan.page, whole.window.core.scene.viewport, whole.window.core.scene.background);
                 errdefer window.deinit();
-                try window.setSheet(whole.sheet, null);
+                try window.setSheet(shown.sheet, null);
                 try window.frame();
             }
 
@@ -581,6 +587,14 @@ pub fn Renderer(comptime Backend: type) type {
                 shown.is_redrawn = false;
             }
 
+            /// Gives the window the color of the canvas of `next`.
+            fn takeCanvas(shown: *Shown, next: *const Shown) void {
+                const scene = &shown.window.core.scene;
+                if (std.meta.eql(scene.background, next.window.core.scene.background)) return;
+                scene.background = next.window.core.scene.background;
+                scene.damageAll();
+            }
+
             /// Makes the page of `next`, a new window whose plan holds, the page
             /// of this one, as a program's change of what it shows does.
             fn change(shown: *Shown, renderer: *Self, next: *const Shown) !void {
@@ -591,10 +605,7 @@ pub fn Renderer(comptime Backend: type) type {
                 if (!std.mem.eql(u8, next.sheet, shown.sheet)) try window.setSheet(next.sheet, null);
                 shown.sheet = next.sheet;
                 shown.plan = next.plan;
-                if (!std.meta.eql(window.core.scene.background, next.window.core.scene.background)) {
-                    window.core.scene.background = next.window.core.scene.background;
-                    window.core.scene.damageAll();
-                }
+                shown.takeCanvas(next);
                 window.invalidate();
                 try window.frame();
                 try shown.scroll(page.scrolls);
@@ -606,16 +617,69 @@ pub fn Renderer(comptime Backend: type) type {
             fn turn(shown: *Shown, next: *const Shown) !void {
                 const window = &shown.window;
                 shown.plan = next.plan;
-                if (!std.meta.eql(window.core.scene.background, next.window.core.scene.background)) {
-                    window.core.scene.background = next.window.core.scene.background;
-                    window.core.scene.damageAll();
-                }
+                shown.takeCanvas(next);
                 if (!std.meta.eql(window.core.scene.viewport, next.window.core.scene.viewport)) try window.resize(next.window.core.scene.viewport, 1);
                 window.invalidate();
-                try window.frame();
-                window.core.scrollbars.bars.clearRetainingCapacity();
-                try window.frame();
+                try shown.settle();
+            }
+
+            /// Moves the pointer to `place`, or out of the window for null.
+            fn point(shown: *Shown, place: ?zui.geometry.Point) !void {
+                try shown.window.dispatch(if (place) |at| .{ .pointer_move = at } else .pointer_leave);
+            }
+
+            /// Draws what the last events changed, and no bar that shows for
+            /// them.
+            fn settle(shown: *Shown) !void {
+                try shown.window.frame();
+                shown.window.core.scrollbars.bars.clearRetainingCapacity();
+                shown.window.core.is_stale = true;
+                try shown.window.frame();
                 shown.is_redrawn = true;
+            }
+
+            /// Moves the pointer onto the element `number` of `marked`, and
+            /// returns whether it is over it then. Where others cover it or it
+            /// has no box, the pointer is out of the window.
+            fn pointAt(shown: *Shown, marked: []const ?live.Marked, number: usize) !bool {
+                // A window that waits for a layout finds nothing at a point.
+                try shown.leave();
+                try shown.settle();
+                const found = marked[number] orelse return false;
+                var node = found.node;
+                const rect = zui.element_rect.placedRect(&shown.window.core, found.view, found.key, &node) orelse return false;
+                const points = [_]zui.geometry.Point{ .{ .x = rect.x + (rect.w / 2), .y = rect.y + (rect.h / 2) }, .{ .x = rect.x + 2, .y = rect.y + 2 } };
+                for (points) |at| {
+                    try shown.point(at);
+                    if (shown.window.core.pointer.isOver(found.key)) return true;
+                    try shown.leave();
+                    try shown.settle();
+                }
+                return false;
+            }
+
+            /// Presses the left button where the pointer is, or lets it go.
+            fn press(shown: *Shown, is_pressed: bool) !void {
+                try shown.window.dispatch(.{ .pointer_button = .{ .position = shown.window.core.pointer.position orelse .{}, .button = .left, .pressed = is_pressed } });
+            }
+
+            /// Lets the button go and moves the pointer out of the window.
+            fn leave(shown: *Shown) !void {
+                if (shown.window.core.pointer.held != null) try shown.press(false);
+                try shown.point(null);
+            }
+
+            /// Which rules of `hovers`, for the elements `marks`, hold where the
+            /// pointer is, in `arena`. Null where it is over a part of an element,
+            /// for which a rule may hold in the window and not in CSS.
+            fn rulesHeld(shown: *const Shown, arena: Allocator, marks: live.Marks, hovers: []const live.Hover) Allocator.Error!?[]const bool {
+                const pointer = &shown.window.core.pointer;
+                for (marks.parts) |key| if (pointer.isOver(key)) return null;
+                const are_held = try arena.alloc(bool, hovers.len);
+                for (are_held, marks.whole, hovers) |*is_held, of, hover| {
+                    is_held.* = of != null and pointer.isOver(of.?.key) and (hover.state == .hover or pointer.held != null);
+                }
+                return are_held;
             }
 
             /// Whether CSS has the window show what follows from its past: a
@@ -701,9 +765,10 @@ pub fn Renderer(comptime Backend: type) type {
             return .{ .picture = try copied(gpa, shown.picture()), .renewed = renewed, .is_unscrolled = shown.is_unscrolled };
         }
 
-        /// Makes at most `limit` changes of its own to the page at `path`, each
-        /// in a window that shows the whole page as one view and in one that
-        /// cuts it into views, and undoes each. Returns what a change left
+        /// Makes at most `limit` changes of its own to the page at `path` and
+        /// moves the pointer to half as many elements, each in a window that
+        /// shows the whole page as one view and in one that cuts it into
+        /// views, and undoes each. Returns what a change left
         /// there that a new window does not show, in `arena`, or null for a
         /// page that zui does not run or whose scripts change it. For a person
         /// to look at, it keeps the pictures and names each change on stderr
@@ -765,7 +830,117 @@ pub fn Renderer(comptime Backend: type) type {
                     }
                 }
             }
+            try renderer.findHovers(arena, path, &page.document, try live.hoversOf(arena, &page.document, std.hash.Wyhash.hash(1, path), limit / 2), is_shown, &faults);
             return faults.items;
+        }
+
+        /// Moves the pointer onto the element of each of `hovers` and off
+        /// again in windows of `document`, the page at `path`, and adds to
+        /// `faults` what they show that a new window does not, where the rules
+        /// hold with no pointer.
+        fn findHovers(renderer: *Self, arena: Allocator, path: []const u8, document: *const Document, hovers: []const live.Hover, is_shown: bool, faults: *std.ArrayList(live.Fault)) !void {
+            if (hovers.len == 0) return;
+            const is_none = try arena.alloc(bool, hovers.len);
+            @memset(is_none, false);
+            var page = try renderer.hoverPage(arena, path, document, hovers, is_none);
+            defer page.deinit();
+            // A rule of the page's own holds in no window without a pointer.
+            var rules: usize = 0;
+            for ([_][]const u8{ ":hover", ":active", ":focus" }) |name| rules += std.mem.count(u8, page.sheet, name);
+            if (page.blocker != null or rules != hovers.len) return;
+            // Which rules hold while the pointer is over the element of each, or
+            // null where one of them moves it away from the pointer or changes
+            // what the loader declares, which only a page of one view tells.
+            const helds = try arena.alloc(?[]const bool, hovers.len);
+            for ([_]bool{ false, true }) |is_cut| {
+                var first: Showing = undefined;
+                try first.init(renderer, &page, size, is_cut);
+                defer first.deinit();
+                var living: ?Showing = null;
+                defer if (living) |*pair| pair.deinit();
+                for (hovers, helds, 0..) |_, *held, number| {
+                    if (is_cut and held.* == null) continue;
+                    if (living == null) {
+                        living = @as(Showing, undefined);
+                        errdefer living = null;
+                        try living.?.init(renderer, &page, size, is_cut);
+                    }
+                    const shown = living.?.top();
+                    const marks = try live.marksIn(arena, &shown.window.core, hovers.len);
+                    const is_over = try shown.pointAt(marks.whole, number);
+                    if (is_over and hovers[number].state == .active) try shown.press(true);
+                    const found = if (is_over) try shown.rulesHeld(arena, marks, hovers) else null;
+                    if (!is_cut) held.* = if (found != null and !stylesPart(&shown.plan, hovers, found.?)) found else null;
+                    const holds = found orelse continue;
+                    if (held.* == null or !std.mem.eql(bool, holds, held.*.?)) continue;
+                    try shown.settle();
+                    const core = &shown.window.core;
+                    // Of two presses in a row at one place the second selects a
+                    // word.
+                    const is_kept = !core.hasWork() and !(core.after_paint.is_selection_made and core.selection.isActive()) and std.mem.eql(bool, holds, try shown.rulesHeld(arena, marks, hovers) orelse &.{});
+                    if (!is_kept or (!is_cut and try shown.plan.update(shown.arena.allocator(), core))) {
+                        held.* = null;
+                        living.?.deinit();
+                        living = null;
+                        continue;
+                    }
+                    var what: Io.Writer.Allocating = .init(arena);
+                    try live.Hover.describeAll(hovers, held.*.?, document, &what.writer);
+                    if (is_shown) std.debug.print("{s}{s}\n", .{ if (is_cut) "in views, " else "", what.written() });
+                    var next = try renderer.hoverPage(arena, path, document, hovers, held.*.?);
+                    defer next.deinit();
+                    var other: Showing = undefined;
+                    try other.init(renderer, &next, size, is_cut);
+                    defer other.deinit();
+                    // A scrollbar shows where the pointer is beside it.
+                    try other.top().point(shown.window.core.pointer.position);
+                    try other.top().settle();
+                    for ([_]bool{ false, true }) |is_undone| {
+                        const pair = if (is_undone) &first else &other;
+                        if (is_undone) try shown.leave();
+                        // The canvas takes its color from the page, which the
+                        // loader reads.
+                        shown.takeCanvas(pair.top());
+                        try shown.settle();
+                        if (shown.keepsPast()) return;
+                        const difference = fuzzy.measure(shown.picture(), pair.top().picture());
+                        if (difference.isRounding()) continue;
+                        try faults.append(arena, .{
+                            .what = what.written(),
+                            .is_cut = is_cut,
+                            .is_undone = is_undone,
+                            .difference = difference,
+                            .shown = if (is_shown) try copied(arena, shown.picture()) else null,
+                            .renewed = if (is_shown) try copied(arena, pair.top().picture()) else null,
+                        });
+                        living.?.deinit();
+                        living = null;
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// Whether one of `hovers` that `is_held` names styles the element around
+        /// its own or the one after it, and the loader declares the one around in
+        /// parts: the selector then finds the part that holds its own alone, or
+        /// nothing after it where that part ends. So too where one makes a block
+        /// of an element that the loader declares in parts, which make no box.
+        fn stylesPart(plan: *const declare.Plan, hovers: []const live.Hover, is_held: []const bool) bool {
+            for (hovers, is_held) |hover, is_one| {
+                if (is_one and (hover.relation == .around or hover.relation == .after) and plan.isBroken(plan.page.document.parent(hover.node).?)) return true;
+                if (is_one and hover.blockifies()) for (hover.node..plan.page.document.end(hover.node)) |node| {
+                    if (plan.isBroken(@intCast(node))) return true;
+                };
+            }
+            return false;
+        }
+
+        /// The page that `document` at `path` is with the rules of `hovers`,
+        /// of which those in `is_held` hold with no pointer.
+        fn hoverPage(renderer: *Self, arena: Allocator, path: []const u8, document: *const Document, hovers: []const live.Hover, is_held: []const bool) !Page {
+            const gpa = renderer.gpa;
+            return .init(gpa, renderer.io, renderer.root, path, try live.withHovers(arena, gpa, document, hovers, is_held));
         }
 
         /// A new window of a page, and where the page is cut into views, the

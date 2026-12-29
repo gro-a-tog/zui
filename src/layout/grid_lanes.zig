@@ -489,7 +489,7 @@ pub noinline fn prepare(layout: *Layout, template: *const Template, spaces: [2]S
         stack.is_counted = false;
         repeats[across] = stack.repeats;
     } else stack.repeats = 0;
-    return key *% 3 +% 1 +% @backingInt(axis);
+    return (key +% stack.repeats) *% 3 +% 1 +% @backingInt(axis);
 }
 
 /// Whether the items size a track of the automatic repeat in `parts`.

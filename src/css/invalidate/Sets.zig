@@ -188,14 +188,15 @@ pub fn collect(
 /// Appends the siblings of `element` that `siblings` names and the elements
 /// inside its siblings that `inside` names.
 inline fn collectBeside(sets: *const Sets, gpa: Allocator, core: *const Core, siblings: Targets, inside: Targets, element: tree.Element, out: *std.ArrayList(tree.Element)) Allocator.Error!void {
-    const nodes = core.views.items(.tape)[element.view].nodes.slice();
-    const up = nodes.items(.parent)[element.node];
+    const tape = &core.views.items(.tape)[element.view];
+    const nodes = tape.nodes.slice();
+    const up = tree.parentNode(tape, nodes.items(.parent), element.node);
     // The first element of a view is the only child of its slot.
     if (up == element.node) return;
     const ends = nodes.items(.end);
     var at = up + 1;
-    while (at < ends[up]) : (at = ends[at]) {
-        if (at == element.node or nodes.items(.kind)[at] == .text) continue;
+    while (at < ends[up]) : (at = tree.nodeAfter(tape, ends, at)) {
+        if (at == element.node or nodes.items(.kind)[at] == .text or tree.isAnonymous(tape, at)) continue;
         const sibling: tree.Element = .{ .view = element.view, .node = at };
         if (sets.passes(core, siblings, sibling)) try out.append(gpa, sibling);
         if (!inside.isEmpty()) try sets.collectInside(gpa, core, inside, sibling, out);
