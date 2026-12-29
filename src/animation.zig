@@ -883,12 +883,15 @@ pub const Table = struct {
         table.* = undefined;
     }
 
-    /// Copies the lists of functions that the transforms hold and the points
-    /// of the easings they run along, for a sheet that is about to free them.
-    /// A list there is no memory for goes: its transform is known by its
-    /// matrix alone, and its easing is `linear`.
-    pub fn keepLists(table: *Table, gpa: Allocator) void {
+    /// Copies the lists of functions that the transforms and the tapes of
+    /// `core` hold and the points of the easings they run along, for a sheet
+    /// that is about to free them. A list there is no memory for goes: its
+    /// transform is known by its matrix alone, and its easing is `linear`.
+    pub fn keepLists(table: *Table, core: *Core) void {
+        const gpa = core.gpa;
         var arena: std.heap.ArenaAllocator = .init(gpa);
+        for (core.views.items(.tape)) |*tape| keepFunctions(arena.allocator(), tape);
+        for (core.spares.items) |spare| if (spare.tape) |tape| keepFunctions(arena.allocator(), tape);
         for (table.entries.values()) |*entry| switch (entry.value) {
             .transform => |*transform| {
                 transform.functions = copyOf(arena.allocator(), transform.functions);
@@ -902,6 +905,10 @@ pub const Table = struct {
         };
         table.lists.promote(gpa).deinit();
         table.lists = arena.state;
+    }
+
+    fn keepFunctions(arena: Allocator, tape: *Tape) void {
+        for (tape.declaredTransforms()) |*record| record.functions = copyOf(arena, record.functions);
     }
 
     fn copyOf(arena: Allocator, list: ?*const style.TransformList) ?*const style.TransformList {
@@ -1247,11 +1254,17 @@ pub const Before = struct {
     pub const Showed = union(enum) {
         /// A property other than `transform`.
         shown: Shown,
-        transform: Mat4,
+        transform: Rest,
         /// It has no before-change style: it was not there, or its
         /// `display` was `none` (css-transitions-2
         /// §defining-before-change-style).
         none,
+    };
+
+    /// A transform at rest, with its functions where a sheet gave a list.
+    pub const Rest = struct {
+        matrix: Mat4,
+        functions: ?*const style.TransformList,
     };
 };
 
@@ -1275,18 +1288,19 @@ pub const Declared = struct {
     node: u32,
     transition: ?*const style.Transition = null,
     animation: ?*const style.Animation = null,
-    /// The functions of its `transform` as the sheet declares them, when
-    /// its transition moves the transform.
+    /// The functions of its `transform` as the sheet declares them, when a
+    /// transition or an animation of the sheet may move them.
     transform: ?*const style.TransformList = null,
     /// What the sheet's `@starting-style` gives it.
     starting: ?*const Starting = null,
     /// The `interpolate-size` it has, which it declares or inherits.
     sizes: style.InterpolateSize = .numeric_only,
 
-    /// Whether the table holds anything that it moves. The cascade steps a
-    /// font size and custom properties by itself.
+    /// Whether a take-in has work with it: the table holds something that it
+    /// moves, or its element's 3D record keeps its functions. The cascade
+    /// steps a font size and custom properties by itself.
     pub fn isTakenIn(declared: *const Declared) bool {
-        return declared.animation != null or (if (declared.transition) |list| list.movesAny() else false);
+        return declared.animation != null or declared.transform != null or (if (declared.transition) |list| list.movesAny() else false);
     }
 };
 
@@ -1420,6 +1434,7 @@ fn takeInTouched(core: *Core) Allocator.Error!void {
         }
         const motions: Motions = .of(core, element.view, element.node);
         if (!motions.isNone()) try takeInElement(core, element.view, motions, isHidden(tape, element.node));
+        if (tape.transformOf(element.node)) |found| tape.declaredTransforms()[found].functions = motions.functions;
         if (element.has_new_motion) dropUnfound(core, element.view, tape.nodes.items(.key)[element.node]);
     }
 }
@@ -1512,6 +1527,7 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
         const motions: Motions = .from(node, record, given);
         r += @intFromBool(record != null);
         s += @intFromBool(given != null);
+        if (record) |found| found.functions = motions.functions;
         if (motions.isNone()) continue;
         try takeInElement(core, row, motions, isHiddenAmong(table.hidden_nodes.items, tape, node));
         // A record given to an element that a sheet moves the transform of
@@ -1621,19 +1637,20 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         (if (animated) |list| list.setsPlane() else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
     if (transition) |list| if (list.moves(.transform)) {
-        var rest = ownTransform(tape, node);
+        const own = ownTransform(tape, node);
+        var rest = own;
         var rest_functions = functions;
         if (!table.entries.contains(.{ .element = key, .property = .transform })) {
             const before = beforeOf(core, row, key, .transform);
             if (before != null and before.? == .transform) {
-                rest = before.?.transform;
-                rest_functions = null;
+                rest = before.?.transform.matrix;
+                rest_functions = before.?.transform.functions;
             } else if (starting) |found| if (found.transform) |list_shown| if (!is_hidden) {
                 rest = style.transform_function.matrixOf(list_shown.functions, .{});
                 rest_functions = list_shown;
             };
         }
-        try declareFunctions(core, row, key, rest, rest_functions, functions);
+        try declareFunctions(core, row, key, own, functions, rest, rest_functions);
     };
     table.properties.setUnion(wanted);
     var wanted_each = wanted.iterator();
@@ -2419,10 +2436,10 @@ fn takeMotion(tape: *Tape, declared: *const Declared) void {
 }
 
 /// Notes the functions `functions` that the element with `key` declares its
-/// transform with, for the paint after the take-in, which starts its
+/// transform `own` with, for the paint after the take-in, which starts its
 /// transition. An element with no transition of its transform yet rests at
 /// `rest`, of the functions `rest_functions`.
-fn declareFunctions(core: *Core, row: u32, key: Tape.Key, rest: Mat4, rest_functions: ?*const style.TransformList, functions: ?*const style.TransformList) Allocator.Error!void {
+fn declareFunctions(core: *Core, row: u32, key: Tape.Key, own: Mat4, functions: ?*const style.TransformList, rest: Mat4, rest_functions: ?*const style.TransformList) Allocator.Error!void {
     const table = &core.scene.animations;
     const segment = core.views.items(.segment)[row];
     const found = try table.put(core.gpa, .{ .element = key, .property = .transform }, segment);
@@ -2445,6 +2462,7 @@ fn declareFunctions(core: *Core, row: u32, key: Tape.Key, rest: Mat4, rest_funct
         .functions = rest_functions,
         .declared = functions,
     } } };
+    if (isChanged(&found.value_ptr.value.transform, own, functions)) try inherit.mark(core, row, .paint);
 }
 
 /// Where the transition of `property` of element `key`, which has no entry,
@@ -2508,7 +2526,7 @@ fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?
     const node = nodeOf(old, key) orelse return .none;
     if (isHidden(old, node)) return .none;
     return switch (property) {
-        .transform => .{ .transform = ownTransform(old, node) },
+        .transform => .{ .transform = restingTransform(old, node) },
         .color => .{ .shown = textColorAmong(old, node, core.views.items(.tape)[row].last_texts.items) },
         // `startOfShadows` reads those of a text.
         .text_shadow => .{ .shown = .{ .class = .discrete } },
@@ -2605,7 +2623,7 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
         const hidden = is_hidden orelse isHidden(tape, node);
         is_hidden = hidden;
         const value: Before.Showed = if (hidden) .none else switch (property) {
-            .transform => .{ .transform = ownTransform(tape, node) },
+            .transform => .{ .transform = restingTransform(tape, node) },
             .shadow => .{ .shown = try keepShown(table, tape, core.gpa, key, node) },
             .text_shadow => .{ .shown = if (tape.text_shadows) |declared| try keepTexts(table, core.gpa, key, switch (reach) {
                 .whole => declared.before(tape, node),
@@ -2629,7 +2647,19 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
     }
 }
 
-/// The transform the element at `node` of `tape` declares, or identity.
+/// The transform that element `node` of `tape` declares, or identity, with the
+/// functions that a sheet gave it.
+fn restingTransform(tape: *const Tape, node: u32) Before.Rest {
+    const found = tape.transformOf(node) orelse return .{ .matrix = .identity, .functions = null };
+    const record = &tape.declaredTransforms()[found];
+    const box = referenceBox(tape, record);
+    const matrix = declaredMatrix(tape, record);
+    // The body may set the transform over the sheet's.
+    const functions = if (record.functions) |list| (if (isListOf(list, matrix, .{ .w = box.w, .h = box.h })) list else null) else null;
+    return .{ .matrix = matrix, .functions = functions };
+}
+
+/// The matrix of the transform that element `node` of `tape` declares.
 fn ownTransform(tape: *const Tape, node: u32) Mat4 {
     const found = tape.transformOf(node) orelse return .identity;
     return declaredMatrix(tape, &tape.declaredTransforms()[found]);

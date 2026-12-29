@@ -80,6 +80,9 @@ keyframe_rules: []u32 = &.{},
 has_transitions: bool = false,
 /// Whether an animation may show the functions of an element's own transform.
 shows_transforms: bool = false,
+/// Whether a transition may move `transform`, which starts from the functions
+/// an element had before its transition came.
+moves_transforms: bool = false,
 /// Whether an item of `transition-property` names a custom property, or
 /// one of `transition-behavior` allows discrete motion, which may move
 /// custom properties where the sheet registers none, or a keyframe declares
@@ -584,6 +587,10 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
     motions.has_stated = for (rules.index.entries, 0..) |entry, i| {
         if (entry.requires.count() != 0 and motions.isMotion(rules, @intCast(i))) break true;
     } else false;
+    // A delay alone moves every property too.
+    motions.moves_transforms = motions.mayTransition(.initOne(.transform)) or for (reads) |read| {
+        if (read.sets.contains(.transition_delay) and !read.sets.contains(.transition_property)) break true;
+    } else false;
     return motions;
 }
 
@@ -673,9 +680,10 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     if (motions.asks_element) try motions.settleWinners(gpa, rules, winners, subject);
     // Only a transition or an animation moves the functions of a transform, and
     // only a transition starts from a starting style, so an element with none
-    // builds what its other winners make.
+    // builds what its other winners make, but in a sheet whose transitions
+    // may move its transform later.
     const has_transition = hasTransition(winners.*);
-    if (!has_transition and !(motions.shows_transforms and winners[@backingInt(Longhand.animation_name)] != none)) winners[@backingInt(Longhand.transform)] = none;
+    if (!motions.moves_transforms and !(motions.shows_transforms and winners[@backingInt(Longhand.animation_name)] != none)) winners[@backingInt(Longhand.transform)] = none;
     const parts: Parts = .{
         .starting = has_transition and motions.startings.len != 0,
         .animation = motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none,
@@ -957,6 +965,11 @@ pub fn mayMove(motions: *const Motions, moved: style.Animatable.Set) bool {
     for (motions.keyframes) |*keyframes| {
         if (keyframes.properties().intersectWith(moved).count() != 0) return true;
     }
+    return motions.mayTransition(moved);
+}
+
+/// `mayMove` for the transitions alone.
+fn mayTransition(motions: *const Motions, moved: style.Animatable.Set) bool {
     for (motions.reads.items) |read| {
         if (!read.sets.contains(.transition_property)) {
             if (read.sets.contains(.transition_duration)) return true;
@@ -1343,10 +1356,6 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             }
         }
         if (list.len != 0) built.transition = &list[0];
-        const moves_transform = for (list) |item| {
-            if (item.properties.contains(.transform)) break true;
-        } else false;
-        if (moves_transform) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
         built.customs = try customTransitions(arena, names, list, behaviors);
         if (motions.stepping.len != 0) built.steps = try motions.addStepTransitions(gpa, names, list);
     }
@@ -1411,8 +1420,8 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         }
         built.animation = first;
         built.custom_animations = custom_animations.items;
-        if (motions.shows_transforms) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
     }
+    built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
     return built;
 }
 
@@ -3921,8 +3930,20 @@ test "a transform is read as its functions only in a sheet that declares a trans
     try testing.expectEqualDeep(&[_]style.TransformFunction{ .{ .translate = .{ .x = .pixels(5) } }, .{ .rotate = .{ .angle = 360 } } }, list.functions);
     // A length in `em` wins over the rule below it, and gives no list.
     try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2], null)).transform);
-    // A transition that does not move the transform hands no list.
-    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[2..3], null)).transform);
+    // Where a transition of the sheet may move the transform later, an element
+    // hands the list it would start from.
+    const c = try motions.resolve(testing.allocator, &rules, of_rule[2..3], null);
+    try testing.expectEqualDeep(&[_]style.TransformFunction{.{ .rotate = .{ .angle = 90 } }}, c.transform.?.functions);
+}
+
+test "a sheet whose transitions move no transform hands no list of its functions" {
+    var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf(".a { transition: opacity 1s; transform: rotate(90deg); }", &rules, &points);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, &.{0}, null)).transform);
 }
 
 test "@starting-style gives a value where its declaration wins the cascade among the rules that match, css-transitions-2 §defining-before-change-style" {
