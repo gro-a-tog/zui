@@ -1,25 +1,30 @@
 //! Drag and drop, inside a window and between programs: a card that carries
 //! a value of the app's own type, a bin that takes cards, a zone that takes
-//! files from any program, and a chip of text for other programs. Each drop
-//! is logged. `--file <path>` opens instead a small window with a chip that
+//! files from any program, and a chip of text for other programs and for the
+//! field below it. Each drop is logged. `--file <path>` opens instead a small window with a chip that
 //! carries that file out as a `text/uri-list`.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const zui = @import("zui");
 const Native = @import("native");
 const Ui = zui.Ui;
 const Color = zui.geometry.Color;
 const log = std.log.scoped(.drag);
 
+const keymap = zui.input.default_keymap ++ zui.field.keymap;
+
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    var note: Note = .{};
+    defer note.text.deinit(init.gpa);
     var app: zui.App(Native) = try .init(init.gpa, init.io, .{ .app_id = "dev.zui.drag" });
     defer app.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--file")) {
         const paths = try std.mem.concat(init.arena.allocator(), u8, &.{ args[2], "\x00" });
         _ = try app.openWindow(Source, .{ .files = .{ .bytes = paths } }, .{ .title = "File source", .size = .{ .w = 360, .h = 200 }, .is_resizable = false });
     } else {
-        _ = try app.openWindow(Board, .{}, .{ .title = "Drag and drop", .size = .{ .w = 1000, .h = 640 } });
+        _ = try app.openWindow(Board, .{ .note = &note, .gpa = init.gpa }, .{ .title = "Drag and drop", .size = .{ .w = 1000, .h = 640 }, .keymap = &keymap });
     }
     try app.run();
 }
@@ -41,6 +46,12 @@ const theme = struct {
 /// What a card carries.
 const Card = struct { number: u32 };
 
+/// The text of the field, with its caret and selection.
+const Note = struct {
+    text: std.ArrayList(u8) = .empty,
+    field: zui.edit.Field = .{},
+};
+
 /// The main window.
 const Board = struct {
     /// The number of the card dropped last on the bin.
@@ -49,9 +60,9 @@ const Board = struct {
     files: [512]u8 = undefined,
     files_len: usize = 0,
 
-    pub const Props = struct {};
+    pub const Props = struct { note: *Note, gpa: Allocator };
 
-    pub fn render(self: *Board, ui: *Ui, _: Props) !void {
+    pub fn render(self: *Board, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(32), .gap = 24, .background = theme.page });
         defer ui.close(root);
         ui.write("Drag the card onto the bin, and files from another program onto the zone.", .{ .size = 18, .color = theme.text });
@@ -67,6 +78,9 @@ const Board = struct {
             self.zone(ui);
             textChip(ui);
         }
+        const note = props.note;
+        const result = ui.textField(.named("note"), &note.field, .{ .text = &note.text, .gpa = props.gpa, .placeholder = "Drop text here", .width = .{ .fixed = 420 } });
+        if (result.changed) log.info("the note is \"{s}\"", .{note.text.items});
     }
 
     /// A card that carries `Card{ .number = 7 }`, with a ghost of it under
