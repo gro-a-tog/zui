@@ -4706,6 +4706,40 @@ test "a positioned box that goes damages where it stuck or a scroll put it, in a
     };
 }
 
+/// A transformed box that sticks 10 pixels below the top of a view with no
+/// scroll container.
+const StuckTurned = struct {
+    pub const Props = struct { is_shown: *const bool };
+
+    pub fn render(_: *StuckTurned, ui: *Ui, props: Props) !void {
+        const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(around);
+        _ = ui.mount(Boxes, .{ .is_shown = props.is_shown.* }, .{});
+    }
+
+    const Boxes = struct {
+        pub const Props = struct { is_shown: bool };
+
+        pub fn render(_: *Boxes, ui: *Ui, props: Boxes.Props) !void {
+            const around = ui.open(.{ .display = .block, .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 } });
+            defer ui.close(around);
+            ui.close(ui.open(.{ .display = if (props.is_shown) .block else .none, .position = .sticky, .inset = &.{ .top = .{ .fixed = 10 } }, .transform = .translation(.{ .x = 50, .y = 0, .z = 1 }), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080) }));
+        }
+    };
+};
+
+test "a transformed box that goes damages where it stuck" {
+    var is_shown = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, StuckTurned, .{ .is_shown = &is_shown }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    window.core.scene.damage.clear();
+    is_shown = false;
+    window.invalidate();
+    try window.frame();
+    try testing.expect(window.core.scene.damage.holds(.{ .x = 50, .y = 10, .w = 20, .h = 20 }));
+}
+
 test "a view that goes damages what it showed" {
     const Shelf = struct {
         pub const Props = struct { shows: *const bool };
