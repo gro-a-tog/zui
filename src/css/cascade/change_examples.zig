@@ -828,3 +828,42 @@ test "a column keeps its text from sight where an element beside it is positione
         }
     }
 }
+
+/// A box of class "room", and of "low" too once it is changed, around two
+/// items, the first of which holds a part.
+fn partInRoom(ui: *Ui, is_changed: bool) void {
+    const table = ui.open(.{ .classes = classesOf(&.{"table"}) });
+    defer ui.close(table);
+    const row = ui.open(.{ .classes = classesOf(&.{"row"}) });
+    defer ui.close(row);
+    const room = ui.open(.{ .classes = if (is_changed) classesOf(&.{ "room", "low" }) else classesOf(&.{"room"}) });
+    defer ui.close(room);
+    for (0..2) |i| {
+        const item = ui.openParagraph(.{ .id = .index(i), .classes = classesOf(&.{"item"}) }, .{});
+        defer ui.closeParagraph(item);
+        if (i == 0) ui.close(ui.open(.{ .classes = classesOf(&.{"part"}) }));
+        ui.write("a", .{});
+    }
+}
+
+test "a part of a line as high as its item takes the height that the item has after a change, where what is in the item may leave it another than it declares (css-grid-2 §12.5, css-flexbox-1 §4.5, css-tables-3 §3.10)" {
+    for ([_][]const u8{
+        ".room { display: grid } .item { height: 100% }",
+        ".room { display: flex; flex-direction: column } .item { height: 100% }",
+        ".room { display: flex; flex-direction: column } .item { height: 150px }",
+        ".table { display: table } .row { display: table-row } .room { display: table-cell } .item { height: 100% }",
+    }) |css| {
+        for ([_][]const u8{ "display: inline-block", "float: left" }) |part| {
+            errdefer std.debug.print("{s} {s}\n", .{ css, part });
+            const sheet = try testing.allocator.print(
+                \\.table, .row, .item {{ display: block }}
+                \\{s}
+                \\.room {{ width: 100px; height: 200px }}
+                \\.low {{ height: 30px }}
+                \\.part {{ {s}; width: 20px; height: 100%; background: green }}
+            , .{ css, part });
+            defer testing.allocator.free(sheet);
+            try expectRenewed(sheet, partInRoom);
+        }
+    }
+}
