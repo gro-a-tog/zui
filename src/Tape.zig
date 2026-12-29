@@ -3119,6 +3119,29 @@ pub fn appendTransform(tape: *Tape, gpa: Allocator, transform: Transform) Alloca
     try transforms.append(gpa, transform);
 }
 
+/// `appendTransform` for an element that others may follow, as a restyle
+/// declares it. Each record keeps the one around it, whose place moves.
+pub fn insertTransform(tape: *Tape, gpa: Allocator, transform: Transform) Allocator.Error!void {
+    try tape.appendTransform(gpa, transform);
+    const records = tape.declaredTransforms();
+    const at = std.sort.lowerBound(Transform, records[0 .. records.len - 1], transform.node, orderTransform);
+    std.mem.rotate(Transform, records[at..], records.len - 1 - at);
+    for (records[at + 1 ..]) |*record| {
+        if (record.outer != Transform.none and record.outer >= at) record.outer += 1;
+    }
+}
+
+/// Takes away what the element at `node` declares of CSS's 3D space, which it
+/// does. The records inside it have the one around it around them.
+pub fn removeTransform(tape: *Tape, node: u32) void {
+    const at = tape.transformOf(node).?;
+    const around = tape.transforms.?.orderedRemove(at).outer;
+    for (tape.declaredTransforms()[at..]) |*record| {
+        if (record.outer == Transform.none or record.outer < at) continue;
+        record.outer = if (record.outer == at) around else record.outer - 1;
+    }
+}
+
 /// Whether an element of the tape draws a picture or a path, whose texels
 /// are in the atlas.
 pub fn hasImages(tape: *const Tape) bool {
