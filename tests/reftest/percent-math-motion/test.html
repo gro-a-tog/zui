@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="240x640 560x640">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Keyframes between a function of a length and a percentage and another value
+   of its property (css-values-4 §combine-math), paused at 0.5 and 1.5 seconds
+   of 2: of corners, clip paths, a margin, a padding, a gap and an inset. The
+   narrow page takes one argument of a function, and the wide page the other. */
+@keyframes corners { from { border-radius: min(20%, 30px); } to { border-radius: 2px max(10%, 14px); } }
+@keyframes shares { from { border-radius: 50%; } to { border-radius: min(4%, 6px); } }
+@keyframes cut { from { clip-path: inset(0 round 4px); } to { clip-path: inset(min(10%, 8px) max(10%, 24px) round min(20%, 16px)); } }
+@keyframes disc { from { clip-path: circle(min(30%, 14px) at 20% 50%); } to { clip-path: circle(30px at max(60%, 90px) 50%); } }
+@keyframes wedge { from { clip-path: polygon(0 0, min(80%, 120px) 0, 0 100%); } to { clip-path: polygon(20px 0, 100% max(20%, 10px), 40% 100%); } }
+@keyframes shift { from { margin-left: min(10%, 40px); } to { margin-left: 40%; } }
+@keyframes fill { from { padding: 4px; } to { padding: 8px min(20%, 48px); } }
+@keyframes spread { from { gap: min(10%, 32px); } to { gap: 60px; } }
+@keyframes place { from { inset: 0 auto auto min(20%, 80px); } to { inset: 8px auto auto 50%; } }
+.page { display: block; width: 100%; padding: 10px; }
+.row { display: block; position: relative; height: 32px; margin-bottom: 2px; background-color: #e5e7eb; }
+.box { width: 50%; height: 32px; background-color: #2563eb; }
+.dots { display: flex; flex-direction: row; width: 100%; }
+.dot { width: 16px; height: 16px; background-color: #f59e0b; }
+.corners { animation: corners 2s linear paused; }
+.shares { animation: shares 2s linear paused; }
+.cut { animation: cut 2s linear paused; }
+.disc { animation: disc 2s linear paused; }
+.wedge { animation: wedge 2s linear paused; }
+.shift { animation: shift 2s linear paused; }
+.fill { animation: fill 2s linear paused; }
+.spread { animation: spread 2s linear paused; }
+.place { position: absolute; height: 20px; animation: place 2s linear paused; }
+.q1 { animation-delay: -500ms; }
+.q3 { animation-delay: -1500ms; }
+</style>
+<div class="page">
+  <div class="row"><div class="box corners q1"></div></div>
+  <div class="row"><div class="box corners q3"></div></div>
+  <div class="row"><div class="box shares q1"></div></div>
+  <div class="row"><div class="box shares q3"></div></div>
+  <div class="row"><div class="box cut q1"></div></div>
+  <div class="row"><div class="box cut q3"></div></div>
+  <div class="row"><div class="box disc q1"></div></div>
+  <div class="row"><div class="box disc q3"></div></div>
+  <div class="row"><div class="box wedge q1"></div></div>
+  <div class="row"><div class="box wedge q3"></div></div>
+  <div class="row"><div class="box shift q1"></div></div>
+  <div class="row"><div class="box shift q3"></div></div>
+  <div class="row"><div class="box fill q1"><div class="dot"></div></div></div>
+  <div class="row"><div class="box fill q3"><div class="dot"></div></div></div>
+  <div class="row"><div class="dots spread q1"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div></div>
+  <div class="row"><div class="dots spread q3"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div></div>
+  <div class="row"><div class="box place q1"></div></div>
+  <div class="row"><div class="box place q3"></div></div>
+</div>

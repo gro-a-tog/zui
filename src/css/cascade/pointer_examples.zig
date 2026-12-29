@@ -166,7 +166,7 @@ test "a press finds each text where it stands while a rule for the pointer waits
         try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 50 } });
         for (0..2) |_| {
             try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = true } });
-            const is_out = std.mem.indexOf(u8, rules, "absolute") != null;
+            const is_out = std.mem.find(u8, rules, "absolute") != null;
             try testing.expectEqual(is_out, window.core.tapeOf(0).positionScratch().?.positionOf(2).isOutOfFlow());
             try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = false } });
         }

@@ -2182,8 +2182,9 @@ const Builder = struct {
                 .background => frame.background = box.background orelse frame.background,
                 .border_color => frame.border_color = box.border.color orelse frame.border_color,
                 .border_widths => frame.border_widths = box.border.widths orelse frame.border_widths,
-                .radius => if (longhands.corner_radii == null) {
-                    frame.radius = box.radius orelse frame.radius;
+                .radius => {
+                    frame.radius = box.radius orelse continue;
+                    try setOffset(arena, frame, "radii", if (longhands.corner_radii) |*radii| try deep.dupe(arena, @as(?*const [4]style.paint.Contour.AnyRadius, radii)) else null);
                 },
                 .shadow => if (box.shadow) |shadow| {
                     const later: []const style.Shadow = if (box.more_shadows) |more| (if (more) |found| found.list else &.{}) else &.{};
@@ -2201,8 +2202,17 @@ const Builder = struct {
                     try setOffset(arena, frame, name, @field(lengths, name));
                     try setCalculation(arena, frame, name, calculation);
                 },
-                .padding => frame.padding = box.padding orelse frame.padding,
-                .gap => frame.gap = box.gap orelse frame.gap,
+                .padding => {
+                    frame.padding = box.padding orelse continue;
+                    const lengths = classes.lengthsOf(box);
+                    try setOffset(arena, frame, "padding_share", lengths.padding);
+                    try setCalculation(arena, frame, "padding", lengths.calculations.padding);
+                },
+                .gap => {
+                    frame.gap = box.gap orelse continue;
+                    try setOffset(arena, frame, "gap_share", box.gap_percent orelse 0);
+                    try setCalculation(arena, frame, "column_gap", classes.lengthsOf(box).calculations.column_gap);
+                },
                 .color => frame.color = inherited.color orelse frame.color,
                 // A decoration's `currentcolor` names no color a keyframe
                 // holds, and sets none.
@@ -2225,13 +2235,20 @@ const Builder = struct {
                 .scale => if (longhands.scale) |found| {
                     frame.scale = found orelse .{};
                 },
-                .margin => if (!classes.lengthsOf(box).calculations.margin.isAny()) {
+                .margin => {
+                    const lengths = classes.lengthsOf(box);
+                    // Nor has it one for a side that an anchor gives.
+                    if (!lengths.calculations.margin.isMovable()) continue;
                     frame.margin = box.margin orelse continue;
-                    try setOffset(arena, frame, "margin", classes.lengthsOf(box).margin);
+                    try setOffset(arena, frame, "margin", lengths.margin);
+                    try setCalculation(arena, frame, "margin", lengths.calculations.margin);
                 },
-                .inset => if (box.inset) |found| if (!classes.lengthsOf(box).calculations.inset.isAny()) {
+                .inset => if (box.inset) |found| {
+                    const lengths = classes.lengthsOf(box);
+                    if (!lengths.calculations.inset.isMovable()) continue;
                     frame.inset = if (found) |inset| inset.* else .{};
-                    try setOffset(arena, frame, "inset", classes.lengthsOf(box).inset);
+                    try setOffset(arena, frame, "inset", lengths.inset);
+                    try setCalculation(arena, frame, "inset", lengths.calculations.inset);
                 },
                 // What the compiled sheet holds goes with it, so the
                 // keyframe keeps a copy.
@@ -2270,8 +2287,8 @@ const Builder = struct {
         }
     }
 
-    /// Sets what the percentage of the size or the sides `name` of `frame` adds
-    /// to `offset`, in `arena` where that is something.
+    /// Sets `name` of the lengths of `frame`, what a percentage adds or what gives
+    /// its radii, to `offset`, in `arena` where that is something.
     fn setOffset(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, offset: @FieldType(style.Keyframe.Lengths, name)) Allocator.Error!void {
         if (std.meta.eql(@field(frame.lengthsOf(), name), offset)) return;
         const lengths = try arena.create(style.Keyframe.Lengths);
@@ -2280,11 +2297,11 @@ const Builder = struct {
         frame.lengths = lengths;
     }
 
-    /// Sets the calculation of the size `name` of `frame` to a copy of
-    /// `calculation` in `arena`, since what the compiled sheet holds goes with
-    /// it, or to none.
-    fn setCalculation(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, calculation: ?*const style.Calculation) Allocator.Error!void {
-        if (calculation == null and @field(frame.lengthsOf().calculations, name) == null) return;
+    /// Sets the calculation of the size, the sides or the gap `name` of `frame` to a
+    /// copy of `calculation` in `arena`, since what the compiled sheet holds
+    /// goes with it, or to none.
+    fn setCalculation(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, calculation: @FieldType(style.Calculations, name)) Allocator.Error!void {
+        if (std.meta.eql(@field(frame.lengthsOf().calculations, name), calculation)) return;
         const lengths = try arena.create(style.Keyframe.Lengths);
         lengths.* = frame.lengthsOf().*;
         @field(lengths.calculations, name) = try deep.dupe(arena, calculation);

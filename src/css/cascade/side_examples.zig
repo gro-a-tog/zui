@@ -260,7 +260,7 @@ const Moving = struct {
     }
 };
 
-test "a side that only layout works out moves to no other, and a motion over one shows its own value" {
+test "a side that a function gives moves to a length, one that an anchor gives moves to no other, and a motion over one shows its own value" {
     const sheet =
         \\.page { display: flow-root; position: relative; width: 400px; height: 300px }
         \\.page > * { height: 10px; transition: margin 1s linear allow-discrete, left 1s linear allow-discrete }
@@ -268,7 +268,7 @@ test "a side that only layout works out moves to no other, and a motion over one
         \\.from.on { margin-left: 100px }
         \\.framed { margin-left: max(10%, 5px) }
         \\.framed.on { animation: slide 1s linear }
-        \\.placed { position: absolute; width: 10px; left: max(10%, 5px) }
+        \\.placed { position: absolute; width: 10px; left: anchor(--none right, 40px) }
         \\.placed.on { left: 0 }
         \\@keyframes slide { from { margin-left: 0px } to { margin-left: 100px } }
     ;
@@ -285,7 +285,7 @@ test "a side that only layout works out moves to no other, and a motion over one
     try window.runTimers(.fromNanoseconds(std.time.ns_per_s / 4));
     try window.runFrameTimers();
     try window.frame();
-    try expectRect(&window, "from", .{ 100, 0, 300, 10 });
+    try expectRect(&window, "from", .{ 55, 0, 345, 10 });
     try expectRect(&window, "framed", .{ 25, 10, 375, 10 });
     try expectRect(&window, "placed", .{ 0, 20, 10, 10 });
 }

@@ -8,6 +8,7 @@ const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const deep = @import("deep.zig");
+const Calculation = @import("calculation.zig").Calculation;
 const paint = @import("paint.zig");
 const Distance = paint.Distance;
 const AnyDistance = paint.AnyDistance;
@@ -174,19 +175,29 @@ pub fn ShapeOf(comptime Length: type) type {
         /// Whether a motion between `a` and `b` goes through shapes of their
         /// kind (css-shapes-1 §basic-shape-interpolation).
         pub fn isMovable(a: Self, b: Self) bool {
-            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            if (a == .calculated) return if (b == .calculated) areAlike(a.calculated.*, b.calculated.*) else areAlike(a.calculated.*, b);
+            return if (b == .calculated) areAlike(a, b.calculated.*) else areAlike(a, b);
+        }
+
+        /// `isMovable` for two of either type, neither of them calculated.
+        fn areAlike(a: anytype, b: anytype) bool {
             return switch (a) {
-                .inset => true,
-                .circle => |circle| circle.radius == .length and b.circle.radius == .length,
-                .ellipse => |ellipse| ellipse.x == .length and ellipse.y == .length and b.ellipse.x == .length and b.ellipse.y == .length,
-                .polygon => |polygon| polygon.points.len == b.polygon.points.len and polygon.rule == b.polygon.rule,
-                .path => |path| path.commands.len == b.path.commands.len and path.rule == b.path.rule and
+                .inset => b == .inset,
+                .circle => |circle| b == .circle and circle.radius == .length and b.circle.radius == .length,
+                .ellipse => |ellipse| b == .ellipse and ellipse.x == .length and ellipse.y == .length and b.ellipse.x == .length and b.ellipse.y == .length,
+                .polygon => |polygon| b == .polygon and polygon.points.len == b.polygon.points.len and polygon.rule == b.polygon.rule,
+                .path => |path| b == .path and path.commands.len == b.path.commands.len and path.rule == b.path.rule and
                     for (path.commands, b.path.commands) |from, to| {
-                        if (std.meta.activeTag(from) != std.meta.activeTag(to)) break false;
+                        if (@backingInt(from) != @backingInt(to)) break false;
                         if (from == .arc and from.arc.is_shared != to.arc.is_shared) break false;
                     } else true,
-                .calculated => false,
+                .calculated => unreachable,
             };
+        }
+
+        /// How many trees the functions in it hold together.
+        pub fn countParts(shape: Self) usize {
+            return if (shape == .calculated) partsIn(shape.calculated.*) else 0;
         }
 
         /// Whether `a` and `b` are one shape, whatever lists they point at.
@@ -215,23 +226,60 @@ pub fn ShapeOf(comptime Length: type) type {
         pub const Lists = struct {
             points: std.ArrayList(Place) = .empty,
             commands: std.ArrayList(Command) = .empty,
-            /// What a calculated shape and all it points at are in.
-            calculated: std.heap.ArenaAllocator.State = .{},
+            /// What calculated shapes are made of, or null before the first.
+            functions: if (Length == Distance) ?*Functions else void = if (Length == Distance) null else {},
+
+            const Functions = struct {
+                /// What a copy and all it points at are in.
+                arena: std.heap.ArenaAllocator.State = .init,
+                /// Shapes on their way, made in turn, as one may start from the
+                /// other.
+                moving: [2]struct {
+                    shape: Calculated = .{ .inset = .{} },
+                    lists: Calculated.Lists = .{},
+                    sums: Calculation.Sums = .{},
+                } = @splat(.{}),
+                next: u1 = 0,
+            };
 
             pub fn deinit(lists: *Lists, gpa: Allocator) void {
                 lists.points.deinit(gpa);
                 lists.commands.deinit(gpa);
-                lists.calculated.promote(gpa).deinit();
+                if (Length == Distance) if (lists.functions) |functions| {
+                    functions.arena.promote(gpa).deinit();
+                    for (&functions.moving) |*moving| {
+                        moving.lists.deinit(gpa);
+                        moving.sums.deinit(gpa);
+                    }
+                    gpa.destroy(functions);
+                };
                 lists.* = undefined;
             }
 
             /// Makes room for the lists of `shape`, or of one that moves to it.
+            /// One that moves to a calculated shape needs `ensureParts` too.
             pub fn ensureRoom(lists: *Lists, gpa: Allocator, shape: Self) Allocator.Error!void {
                 switch (shape) {
                     .polygon => |polygon| try lists.points.ensureTotalCapacity(gpa, polygon.points.len),
                     .path => |path| try lists.commands.ensureTotalCapacity(gpa, path.commands.len),
-                    .inset, .circle, .ellipse, .calculated => {},
+                    .inset, .circle, .ellipse => {},
+                    .calculated => |calculated| for (&(try lists.functionsIn(gpa)).moving) |*moving| try moving.lists.ensureRoom(gpa, calculated.*),
                 }
+            }
+
+            /// Makes room for shapes on their way whose functions hold `parts`
+            /// trees together.
+            pub fn ensureParts(lists: *Lists, gpa: Allocator, parts: usize) Allocator.Error!void {
+                if (parts == 0) return;
+                for (&(try lists.functionsIn(gpa)).moving) |*moving| try moving.sums.ensureRoom(gpa, parts, parts);
+            }
+
+            fn functionsIn(lists: *Lists, gpa: Allocator) Allocator.Error!*Functions {
+                if (lists.functions) |functions| return functions;
+                const functions = try gpa.create(Functions);
+                functions.* = .{};
+                lists.functions = functions;
+                return functions;
             }
 
             /// `shape` with its lists copied over these.
@@ -251,10 +299,13 @@ pub fn ShapeOf(comptime Length: type) type {
                     },
                     .inset, .circle, .ellipse => {},
                     .calculated => |calculated| {
-                        var arena = lists.calculated.promote(gpa);
-                        defer lists.calculated = arena.state;
-                        _ = arena.reset(.retain_capacity);
+                        const functions = lists.functions.?;
+                        var arena: std.heap.ArenaAllocator = .init(gpa);
+                        errdefer arena.deinit();
                         held = .{ .calculated = try deep.dupe(arena.allocator(), calculated) };
+                        // Only now, as one on its way may point into it.
+                        functions.arena.promote(gpa).deinit();
+                        functions.arena = arena.state;
                     },
                 }
                 return held;
@@ -262,54 +313,106 @@ pub fn ShapeOf(comptime Length: type) type {
         };
 
         /// The shape `t` of the way from `a` to `b`, whose lists are in `lists`,
-        /// which has room for them. Asserts that `isMovable` says that one moves
-        /// into the other.
+        /// which has room for them, until two more are made. Asserts that
+        /// `isMovable` says that one moves into the other.
         pub fn mix(a: Self, b: Self, t: f32, lists: *Lists) Self {
-            switch (a) {
-                .polygon => |polygon| {
-                    assert(lists.points.capacity >= polygon.points.len);
-                    lists.points.items.len = polygon.points.len;
-                    for (lists.points.items, polygon.points, b.polygon.points) |*point, from, to| point.* = between(from, to, t);
-                    return .{ .polygon = .{ .points = lists.points.items, .rule = polygon.rule, .round = between(polygon.round, b.polygon.round, t) } };
-                },
-                .path => |path| {
-                    assert(lists.commands.capacity >= path.commands.len);
-                    lists.commands.items.len = path.commands.len;
-                    for (lists.commands.items, path.commands, b.path.commands) |*command, from, to| command.* = between(from, to, t);
-                    return .{ .path = .{ .commands = lists.commands.items, .rule = path.rule } };
-                },
-                inline .inset, .circle, .ellipse => |from, tag| return @unionInit(Self, @tagName(tag), between(from, @field(b, @tagName(tag)), t)),
-                .calculated => unreachable,
-            }
-        }
-
-        /// Every number of `a` moved `t` of the way to that of `b`. An arc whose
-        /// flags differ is the clockwise and the large one on the way
-        /// (css-shapes-1 §interpolating-shape).
-        fn between(a: anytype, b: @TypeOf(a), t: f32) @TypeOf(a) {
-            const T = @TypeOf(a);
-            switch (@typeInfo(T)) {
-                .float => return a + (b - a) * t,
-                .bool => return if (t <= 0) a else if (t >= 1) b else a or b,
-                .void => return,
-                .optional => return if (a == null and b == null) null else between(a orelse Place.center, b orelse Place.center, t),
-                .@"struct" => |info| {
-                    var result: T = undefined;
-                    inline for (info.field_names) |name| @field(result, name) = between(@field(a, name), @field(b, name), t);
-                    return result;
-                },
-                .@"union" => switch (a) {
-                    inline else => |from, tag| return @unionInit(T, @tagName(tag), between(from, @field(b, @tagName(tag)), t)),
-                },
-                .array => {
-                    var result: T = undefined;
-                    for (&result, a, b) |*to, from, target| to.* = between(from, target, t);
-                    return result;
-                },
-                else => comptime unreachable,
-            }
+            if (a != .calculated and b != .calculated) return mixInto(Self, a, b, t, lists, {});
+            const functions = lists.functions.?;
+            const moving = &functions.moving[functions.next];
+            functions.next +%= 1;
+            moving.sums.clear();
+            moving.shape = if (a != .calculated)
+                mixInto(Calculated, a, b.calculated.*, t, &moving.lists, &moving.sums)
+            else if (b != .calculated)
+                mixInto(Calculated, a.calculated.*, b, t, &moving.lists, &moving.sums)
+            else
+                mixInto(Calculated, a.calculated.*, b.calculated.*, t, &moving.lists, &moving.sums);
+            return .{ .calculated = &moving.shape };
         }
     };
+}
+
+/// `Shape.mix` into an `R` of two of either type, neither of them calculated.
+/// `sums` holds the lengths that functions give, or is void where none does.
+fn mixInto(comptime R: type, a: anytype, b: anytype, t: f32, lists: *R.Lists, sums: anytype) R {
+    switch (a) {
+        .polygon => |polygon| {
+            assert(lists.points.capacity >= polygon.points.len);
+            lists.points.items.len = polygon.points.len;
+            for (lists.points.items, polygon.points, b.polygon.points) |*point, from, to| point.* = between(R.Place, from, to, t, sums);
+            return .{ .polygon = .{ .points = lists.points.items, .rule = polygon.rule, .round = between(@FieldType(R.Polygon, "round"), polygon.round, b.polygon.round, t, sums) } };
+        },
+        .path => |path| {
+            assert(lists.commands.capacity >= path.commands.len);
+            lists.commands.items.len = path.commands.len;
+            for (lists.commands.items, path.commands, b.path.commands) |*command, from, to| command.* = between(R.Command, from, to, t, sums);
+            return .{ .path = .{ .commands = lists.commands.items, .rule = path.rule } };
+        },
+        inline .inset, .circle, .ellipse => |from, tag| {
+            const name = @tagName(tag);
+            return @unionInit(R, name, between(@FieldType(R, name), from, @field(b, name), t, sums));
+        },
+        .calculated => unreachable,
+    }
+}
+
+/// Every number of `a` moved `t` of the way to that of `b`, as an `R`. An arc
+/// whose flags differ is the clockwise and the large one on the way
+/// (css-shapes-1 §interpolating-shape).
+fn between(comptime R: type, a: anytype, b: anytype, t: f32, sums: anytype) R {
+    if (R == AnyDistance) return sums.add(&.{ .{ .of = anyOf(a), .weight = 1 - t }, .{ .of = anyOf(b), .weight = t } });
+    switch (@typeInfo(R)) {
+        .float => return a + (b - a) * t,
+        .bool => return if (t <= 0) a else if (t >= 1) b else a or b,
+        .void => return,
+        .optional => |optional| {
+            if (a == null and b == null) return null;
+            const from = a orelse @typeInfo(@TypeOf(a)).optional.child.center;
+            return between(optional.child, from, b orelse @typeInfo(@TypeOf(b)).optional.child.center, t, sums);
+        },
+        .@"struct" => |info| {
+            var result: R = undefined;
+            inline for (info.field_names, info.field_types) |name, Field| @field(result, name) = between(Field, @field(a, name), @field(b, name), t, sums);
+            return result;
+        },
+        .@"union" => switch (a) {
+            inline else => |from, tag| {
+                const name = @tagName(tag);
+                return @unionInit(R, name, between(@FieldType(R, name), from, @field(b, name), t, sums));
+            },
+        },
+        .array => |array| {
+            var result: R = undefined;
+            for (&result, a, b) |*to, from, target| to.* = between(array.child, from, target, t, sums);
+            return result;
+        },
+        else => comptime unreachable,
+    }
+}
+
+fn anyOf(length: anytype) AnyDistance {
+    return if (@TypeOf(length) == AnyDistance) length else .{ .distance = length };
+}
+
+/// How many trees the functions in `value`, a part of a calculated shape, hold.
+fn partsIn(value: anytype) usize {
+    const T = @TypeOf(value);
+    if (T == AnyDistance) return if (value.calculation) |calculation| calculation.countParts() else 0;
+    var parts: usize = 0;
+    switch (@typeInfo(T)) {
+        .optional => return if (value) |held| partsIn(held) else 0,
+        .@"struct" => |info| inline for (info.field_names) |name| {
+            parts += partsIn(@field(value, name));
+        },
+        .@"union" => switch (value) {
+            inline else => |held| return partsIn(held),
+        },
+        .array, .pointer => for (value) |held| {
+            parts += partsIn(held);
+        },
+        else => {},
+    }
+    return parts;
 }
 
 /// A radius of a circle or an ellipse, as css-shapes-1
