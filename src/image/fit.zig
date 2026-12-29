@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
+const AnyPosition = @import("../style/paint.zig").AnyPosition;
 const Rect = geometry.Rect;
 const Size = geometry.Size;
 
@@ -76,6 +77,16 @@ pub fn place(fit: Fit, position: Position, size: Size, box: Rect) Rect {
         .y = box.y + position.y.resolve(box.h, h),
         .w = w,
         .h = h,
+    };
+}
+
+/// The position that comes to `position` for a picture of `size` in `box`,
+/// where math functions resolve against the room that the picture leaves.
+pub fn positionIn(fit: Fit, position: *const AnyPosition, size: Size, box: Rect) Position {
+    const covered = place(fit, .top_left, size, box);
+    return .{
+        .x = .{ .fixed = position.x.resolve(box.w - covered.w) },
+        .y = .{ .fixed = position.y.resolve(box.h - covered.h) },
     };
 }
 

@@ -137,7 +137,7 @@ test "a frame of a size with a share or a calculation runs no body and allocates
     try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
 
-test "a calculation on its way turns around, jumps to a third, and outlives the sheet it came from" {
+test "a calculation on its way turns around, goes on to a third, and outlives the sheet it came from" {
     const from = ".card { width: 400px; height: 200px } .inner { width: min(100%, 200px); height: 10px; transition: width 1s linear } ";
     const to = from ++ ".on .inner { width: max(10%, 100px) }";
     var dial: Dial = .{};
@@ -159,6 +159,10 @@ test "a calculation on its way turns around, jumps to a third, and outlives the 
     try expectInner(&dial, 170, 10);
     try dial.window.setSheet(from ++ ".card .inner { width: min(50%, 160px) }", null);
     try dial.window.frame();
+    try expectInner(&dial, 170, 10);
+    try dial.step(1400);
+    try expectInner(&dial, 165, 10);
+    try dial.step(2000);
     try expectInner(&dial, 160, 10);
     try testing.expect(!animation.isRunning(&dial.window.core.scene.animations));
 }

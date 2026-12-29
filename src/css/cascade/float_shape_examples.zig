@@ -42,7 +42,7 @@ test "a float's shape is a basic shape, a box or both, or an image (css-shapes-1
     const circle = shapeOf(&window, "circle").?;
     try testing.expectEqual(style.shape.Box.margin_box, circle.outside.shape.box);
     try testing.expectEqual(style.Distance.share(0.4), circle.outside.shape.shape.?.circle.radius.length);
-    try testing.expectEqual(style.Distance{ .px = 2, .percent = 0.1 }, circle.margin);
+    try testing.expectEqual(style.Distance{ .px = 2, .percent = 0.1 }, circle.margin.distance);
     try testing.expectEqual(FloatShape.Corners{}, circle.corners);
 
     const edge = shapeOf(&window, "edge").?;
@@ -61,7 +61,7 @@ test "a float's shape is a basic shape, a box or both, or an image (css-shapes-1
     try testing.expectEqual(1, image.threshold);
 
     inline for (.{ "none", "svg", "two" }) |name| try testing.expectEqual(null, shapeOf(&window, name));
-    try testing.expectEqual(3, shapeOf(&window, "negative").?.margin.px);
+    try testing.expectEqual(3, shapeOf(&window, "negative").?.margin.distance.px);
 }
 
 test "a float takes the shape of its parent where it asks for it, and a restyle keeps it" {

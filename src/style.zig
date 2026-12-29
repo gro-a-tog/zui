@@ -11,6 +11,7 @@ const Tape = @import("Tape.zig");
 const text = @import("text.zig");
 const grid = @import("layout/grid.zig");
 pub const paint = @import("style/paint.zig");
+const deep = @import("style/deep.zig");
 const Color = geometry.Color;
 
 pub const BorderStyle = paint.BorderStyle;
@@ -681,10 +682,10 @@ pub const Lengths = struct {
     /// WebKit does, it adds nothing. The share of a side with a calculation
     /// is `Calculation.placeholder`.
     padding: geometry.Edges = .{},
-    /// What the shares of `transform_origin` and `perspective_origin` add
-    /// across the box and down it.
-    transform_origin: geometry.Point = .{},
-    perspective_origin: geometry.Point = .{},
+    /// What gives `transform_origin` and `perspective_origin` in place of
+    /// their shares where a length or a function is part of it, or null.
+    transform_origin: ?*const paint.AnyPosition = null,
+    perspective_origin: ?*const paint.AnyPosition = null,
     /// Whether `aspect_ratio` came with `auto`, as `aspect-ratio: auto 2/1`
     /// declares it: the ratio is then of the content box, whatever
     /// `box_sizing` says, and a picture's own ratio wins over it
@@ -773,9 +774,9 @@ pub const Lengths = struct {
         return if (ratio == 0 and lengths.calculations.areOverContent()) Tape.RareLayout.calculated_ratio else ratio;
     }
 
-    /// Whether an origin of a transform or of a perspective adds a length.
+    /// Whether an origin of a transform or of a perspective is more than a share.
     pub fn hasOrigin(lengths: *const Lengths) bool {
-        return !std.meta.eql(lengths.transform_origin, geometry.Point{}) or !std.meta.eql(lengths.perspective_origin, geometry.Point{});
+        return lengths.transform_origin != null or lengths.perspective_origin != null;
     }
 
     /// Whether `partial`, a class whose fields hold no sum, leaves each
@@ -796,8 +797,8 @@ pub const Lengths = struct {
         if (lengths.max_height != 0 and partial.max_height != null) return false;
         if (lengths.basis != 0 and partial.flex != null) return false;
         if ((lengths.calculations.row_gap != null or lengths.calculations.column_gap != null) and (partial.gap != null or partial.line_gap != null)) return false;
-        if (!std.meta.eql(lengths.transform_origin, geometry.Point{}) and partial.transform_origin != null) return false;
-        if (!std.meta.eql(lengths.perspective_origin, geometry.Point{}) and partial.perspective_origin != null) return false;
+        if (lengths.transform_origin != null and partial.transform_origin != null) return false;
+        if (lengths.perspective_origin != null and partial.perspective_origin != null) return false;
         if (lengths.is_ratio_auto and partial.aspect_ratio != null) return false;
         return true;
     }
@@ -1201,33 +1202,25 @@ pub const Origin = struct {
     z: f32 = 0,
 };
 
-/// An `Origin` with the lengths that `Lengths` keeps for it: where a
-/// transform turns, or where the viewer of a perspective stands.
+/// An `Origin` with what `Lengths` keeps for it: where a transform turns, or
+/// where the viewer of a perspective stands.
 pub const Pivot = struct {
     at: paint.Position = .center,
     z: f32 = 0,
+    /// What gives the point in place of `at`, where a function gives a side
+    /// of it, or null.
+    calculated: ?*const paint.AnyPosition = null,
 
-    /// The pivot whose shares are `origin` and whose lengths are `lengths`.
-    pub fn init(origin: Origin, lengths: geometry.Point) Pivot {
-        return .{
-            .at = .{ .x = .{ .px = lengths.x, .percent = origin.x }, .y = .{ .px = lengths.y, .percent = origin.y } },
-            .z = origin.z,
-        };
-    }
-
-    /// The shares of the box, which `Box` holds.
-    pub fn shares(pivot: Pivot) Origin {
-        return .{ .x = pivot.at.x.percent, .y = pivot.at.y.percent, .z = pivot.z };
-    }
-
-    /// The lengths past the shares, which `Lengths` holds.
-    pub fn offset(pivot: Pivot) geometry.Point {
-        return .{ .x = pivot.at.x.px, .y = pivot.at.y.px };
+    /// The pivot that `origin` gives, or `placed` in place of its shares.
+    pub fn init(origin: Origin, placed: ?*const paint.AnyPosition) Pivot {
+        const found = placed orelse return .{ .at = .{ .x = .share(origin.x), .y = .share(origin.y) }, .z = origin.z };
+        return .{ .at = found.distances(), .z = origin.z, .calculated = if (found.isCalculated()) found else null };
     }
 
     /// The point in the coordinates that `box` is in.
     pub fn in(pivot: Pivot, box: geometry.Rect) space.Vec3 {
-        return .{ .x = box.x + pivot.at.x.resolve(box.w), .y = box.y + pivot.at.y.resolve(box.h), .z = pivot.z };
+        const at = if (pivot.calculated) |calculated| calculated.in(.{ .w = box.w, .h = box.h }) else pivot.at;
+        return .{ .x = box.x + at.x.resolve(box.w), .y = box.y + at.y.resolve(box.h), .z = pivot.z };
     }
 };
 
@@ -1468,10 +1461,7 @@ pub const TransformList = struct {
 
     /// Whether the two lists name the same functions with the same values.
     pub fn eql(a: TransformList, b: TransformList) bool {
-        if (a.functions.len != b.functions.len) return false;
-        return for (a.functions, b.functions) |x, y| {
-            if (!std.meta.eql(x, y)) break false;
-        } else true;
+        return deep.eql(a.functions, b.functions);
     }
 };
 
@@ -1483,10 +1473,30 @@ pub const Translate = struct {
     x: Distance = .{},
     y: Distance = .{},
     z: f32 = 0,
+    /// What gives x and y in place of the two, where a function gives one, or
+    /// null.
+    calculated: ?*const paint.AnyPosition = null,
+
+    /// The translation by `by`, which it points at where a function gives one of
+    /// the two, and by `z` toward the viewer.
+    pub fn init(by: *const paint.AnyPosition, z: f32) Translate {
+        if (by.isCalculated()) return .{ .z = z, .calculated = by };
+        const at = by.distances();
+        return .{ .x = at.x, .y = at.y, .z = z };
+    }
 
     /// The translation in a reference box of `size`.
     pub fn vector(translate: Translate, size: geometry.Size) space.Vec3 {
+        if (translate.calculated) |calculated| {
+            @branchHint(.cold);
+            return calculatedVector(calculated, translate.z, size);
+        }
         return .{ .x = translate.x.resolve(size.w), .y = translate.y.resolve(size.h), .z = translate.z };
+    }
+
+    /// Out of line, as few translations have a function.
+    noinline fn calculatedVector(by: *const paint.AnyPosition, z: f32, size: geometry.Size) space.Vec3 {
+        return .{ .x = by.x.resolve(size.w), .y = by.y.resolve(size.h), .z = z };
     }
 };
 
@@ -1513,15 +1523,14 @@ pub const SizedTransform = struct {
     first: space.Mat4,
     steps: []const Step,
 
-    /// A translation by `x` widths and `y` heights of the box, and the
-    /// functions after it.
-    pub const Step = struct { x: f32, y: f32, next: space.Mat4 };
+    /// A translation by `by`, and the functions after it.
+    pub const Step = struct { by: paint.AnyPosition, next: space.Mat4 };
 
     /// The matrix for a reference box of `size`.
     pub fn matrix(sized: SizedTransform, size: geometry.Size) space.Mat4 {
         var result = sized.first;
         for (sized.steps) |step| {
-            result = result.times(.translation(.{ .x = step.x * size.w, .y = step.y * size.h, .z = 0 })).times(step.next);
+            result = result.times(.translation(.{ .x = step.by.x.resolve(size.w), .y = step.by.y.resolve(size.h), .z = 0 })).times(step.next);
         }
         return result;
     }
@@ -1567,7 +1576,7 @@ pub const Individual = struct {
     offset: ?*const Offset = null,
     /// How far along the path: CSS's `offset-distance`, a share of the
     /// path's length, which a motion moves.
-    distance: paint.Distance = .{},
+    distance: paint.AnyDistance = .{},
     /// What `will-change` makes the element, which transforms nothing.
     will_change: WillChange = .none,
 
@@ -1714,7 +1723,7 @@ pub const Keyframe = struct {
     clip_path: ?ClipPath = null,
     /// A null inside is `none`, which jumps.
     border_shape: ??*const paint.BorderShape = null,
-    offset_distance: ?paint.Distance = null,
+    offset_distance: ?paint.AnyDistance = null,
     offset_rotate: ?Offset.Rotation = null,
     text_decoration_color: ?Color = null,
     /// The shadows as `text-shadow` lists them, as `shadow` holds a box's.

@@ -2892,7 +2892,7 @@ noinline fn shapeAlike(tape: *const Tape, ids: [2]style_text_spacing.Id) bool {
     const a = if (ids[0] == .none) none else spacings.get(ids[0]);
     const b = if (ids[1] == .none) none else spacings.get(ids[1]);
     if (a.wrapping.isNone() != b.wrapping.isNone()) return false;
-    inline for (.{ "letter_spacing", "letter_share", "word_spacing", "tab_size", "variant", "writing" }) |name| {
+    inline for (.{ "letter_spacing", "letter_share", "letter_calculation", "word_spacing", "tab_size", "variant", "writing" }) |name| {
         if (!std.meta.eql(@field(a, name), @field(b, name))) return false;
     }
     return true;
@@ -3017,7 +3017,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     kept.lines.trim = clamped.trim;
     kept.lines.is_unbalanced = clamped.is_unbalanced;
     if (anchor_spacing != .none) {
-        setStyled(kept, tape.spacings.?.get(anchor_spacing), scale);
+        setStyled(kept, tape.spacings.?.get(anchor_spacing), scale, limit);
         kept.lines.is_flipped = tape.spacings.?.writingOf(anchor_spacing).mode.hasFlippedLines();
         if (kept.lines.is_flipped) kept.lines.is_rare = true;
         if (clamped.is_lifted) kept.lines.wrapping.clamp = .none;
@@ -3090,11 +3090,11 @@ pub fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
 
 /// Gives the lines of a paragraph the indent and the wrapping of its
 /// anchor's spacing `value`, at `scale`, with the widths of the marks its
-/// lines may end in. Content with emergency breaks that the anchor's own
+/// lines may end in, in a paragraph `limit` device pixels wide. Content with emergency breaks that the anchor's own
 /// wrapping does not ask for wraps as `overflow-wrap: anywhere` does,
 /// since a run inside asked for them.
-fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, scale: f32) void {
-    kept.lines.indent = indentOf(value.text_indent, scale);
+fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, scale: f32, limit: f32) void {
+    kept.lines.indent = indentOf(value.text_indent, scale, limit);
     var wrapping = value.wrappingAtEnd(kept.shaped.base_level & 1 == 1);
     if (kept.shaped.tailored.emergency and wrapping.rules().emergency == .none) wrapping.overflow_wrap = .anywhere;
     kept.lines.wrapping = wrapping;
@@ -3108,10 +3108,15 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone() or kept.shaped.is_phantom;
 }
 
-/// `indent` in device pixels at `scale`, with its share as it is.
-fn indentOf(indent: style_text_spacing.Indent, scale: f32) style_text_spacing.Indent {
+/// `indent` in device pixels at `scale`, with its share as it is, and what a
+/// calculation gives in a paragraph `limit` device pixels wide.
+fn indentOf(indent: style_text_spacing.Indent, scale: f32, limit: f32) style_text_spacing.Indent {
     var result = indent;
-    result.length.px *= scale;
+    if (indent.length.calculation) |calculation| {
+        @branchHint(.unlikely);
+        result.length = .pixels(calculation.resolve(if (std.math.isInf(limit)) 0 else limit / scale, 0));
+    }
+    result.length.distance.px *= scale;
     return result;
 }
 

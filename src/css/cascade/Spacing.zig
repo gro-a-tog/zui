@@ -16,8 +16,8 @@ const Wrapping = @import("Wrapping.zig");
 const text_spacing = style.text_spacing;
 const Spacing = @This();
 
-letter_spacing: ?style.Distance = null,
-word_spacing: ?style.Distance = null,
+letter_spacing: ?style.paint.AnyDistance = null,
+word_spacing: ?style.paint.AnyDistance = null,
 text_autospace: ?text.autospace.Autospace = null,
 text_autospace_size: ?f32 = null,
 hanging_punctuation: ?text_spacing.Hanging = null,
@@ -144,8 +144,9 @@ pub fn isSpacing(spacing: Spacing) bool {
 pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
     const letter = spacing.letter_spacing orelse inherited.letterSpacing();
     return .{
-        .letter_spacing = letter.px,
-        .letter_share = letter.percent,
+        .letter_spacing = letter.distance.px,
+        .letter_share = letter.distance.percent,
+        .letter_calculation = letter.calculation,
         .word_spacing = spacing.word_spacing orelse inherited.word_spacing,
         .autospace = spacing.text_autospace orelse inherited.autospace,
         .autospace_size = spacing.text_autospace_size orelse inherited.autospace_size,

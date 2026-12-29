@@ -167,7 +167,7 @@ fn isTight(tape: *const Tape, run: *const Tape.Text) bool {
 /// its rectangle says: in a plane, in a scroll container, or in one that
 /// sticks to one. The element `n` moves with all that it holds.
 fn movesInside(tape: *const Tape, n: u32, end: u32) bool {
-    for (tape.declaredTransforms()) |declared| {
+    for (tape.declaredTransforms()) |*declared| {
         if (declared.node > n and declared.node < end and declared.role != .none) return true;
     }
     for (tape.clips.items) |clip| {

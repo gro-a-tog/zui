@@ -511,6 +511,7 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
         .length => |length| @round(length * span.scale),
         .percent => |share| @round(share * span.size),
         .sum => |sum| @round(sum.px * span.scale + sum.percent * span.size),
+        .calculation => |calculation| @max(0, @round(calculation.resolve(span.size / span.scale, 0) * span.scale)),
     };
     const gap = @max(1, @ceil(auto / 2));
     const y: f32 = switch (kind) {
@@ -521,6 +522,7 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
                 .length => |length| @round(length * span.scale),
                 .percent => |share| @round(share * span.size),
                 .sum => |sum| @round(sum.px * span.scale + sum.percent * span.size),
+                .calculation => |calculation| @round(calculation.resolve(span.size / span.scale, 0) * span.scale),
             };
             if (span.underline_side) |side| break :underline switch (side) {
                 .over => span.baseline - span.ascent - (offset orelse gap),

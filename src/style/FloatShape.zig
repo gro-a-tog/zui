@@ -9,7 +9,7 @@ const shapes = @import("shape.zig");
 outside: Outside,
 /// How far the shape grows on every side. A share is of the width of the
 /// float's containing block.
-margin: paint.Distance = .{},
+margin: paint.AnyDistance = .{},
 /// The alpha past which a pixel of an image is part of the shape.
 threshold: f32 = 0,
 /// The corners of the float's border box, which the edge of each of its boxes

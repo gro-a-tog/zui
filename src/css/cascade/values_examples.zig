@@ -456,7 +456,7 @@ test "a sum of a length and a percentage resolves along a row, across it, in a b
 }
 
 test "vertical-align takes a length and a percentage of the element's line height in one calculation (CSS 2.2 §10.8.1)" {
-    const names = [_][]const u8{ "sum", "own", "custom", "alone", "normal", "unit" };
+    const names = [_][]const u8{ "sum", "own", "custom", "alone", "normal", "unit", "least", "most" };
     var children: [names.len]Element = undefined;
     inline for (names, &children) |name, *child| child.* = .{ .box = .{ .id = .named(name), .classes = classes(&.{name}) }, .text = "a" };
     const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"tall"}) }, .children = &children }} };
@@ -468,6 +468,8 @@ test "vertical-align takes a length and a percentage of the element's line heigh
         \\.alone { vertical-align: var(--share) }
         \\.normal { vertical-align: calc(5px + 100%); line-height: normal }
         \\.unit { vertical-align: calc(5px + 1lh); line-height: normal }
+        \\.least { vertical-align: min(50%, 25px) }
+        \\.most { vertical-align: max(50%, 2em); font-size: 10px; line-height: 3 }
     );
     defer window.deinit();
     const VerticalAlign = @FieldType(Tape.InlineAlign, "vertical_align");
@@ -475,6 +477,8 @@ test "vertical-align takes a length and a percentage of the element's line heigh
     try testing.expectEqual(VerticalAlign.length(40), computed(&window, .named("own")).vertical_align);
     try testing.expectEqual(VerticalAlign.length(-25), computed(&window, .named("custom")).vertical_align);
     try testing.expectEqual(VerticalAlign.percent(50), computed(&window, .named("alone")).vertical_align);
+    try testing.expectEqual(VerticalAlign.length(25), computed(&window, .named("least")).vertical_align);
+    try testing.expectEqual(VerticalAlign.length(20), computed(&window, .named("most")).vertical_align);
     try testing.expectEqual(computed(&window, .named("unit")).vertical_align, computed(&window, .named("normal")).vertical_align);
     try testing.expect(computed(&window, .named("normal")).vertical_align.amount > VerticalAlign.length(5).amount);
 }

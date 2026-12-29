@@ -7,7 +7,9 @@
 const std = @import("std");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
-const Distance = @import("paint.zig").Distance;
+const paint = @import("paint.zig");
+const Distance = paint.Distance;
+const Calculation = @import("calculation.zig").Calculation;
 
 /// Which lines an element draws: CSS's `text-decoration-line`, whose
 /// `none` is no line at all.
@@ -63,6 +65,8 @@ pub const Thickness = union(enum) {
     percent: f32,
     /// Both, as a `calc()` adds them.
     sum: Distance,
+    /// What a math function of the two gives.
+    calculation: *const Calculation,
 };
 
 /// How far an underline moves down from where it would go: CSS's
@@ -77,6 +81,8 @@ pub const Offset = union(enum) {
     percent: f32,
     /// Both, as a `calc()` adds them.
     sum: Distance,
+    /// What a math function of the two gives.
+    calculation: *const Calculation,
 };
 
 /// Where an underline goes: CSS's `text-underline-position`
@@ -127,7 +133,7 @@ pub const SkipInk = enum(u2) {
 pub const Inset = union(enum) {
     /// So far that the lines of two elements side by side stay apart.
     auto,
-    ends: struct { start: Distance = .{}, end: Distance = .{} },
+    ends: struct { start: paint.AnyDistance = .{}, end: paint.AnyDistance = .{} },
 
     pub const zero: Inset = .{ .ends = .{} };
 };

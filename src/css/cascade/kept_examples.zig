@@ -80,7 +80,7 @@ const Page = struct {
     fn marginOf(window: *const TestWindow, n: u32) ?f32 {
         const tape = &window.core.views.items(.tape)[0];
         for (tape.rare_layouts.items) |*record| {
-            if (record.node == n) return (tape.lengthsOf(record) orelse return null).float_shape.?.margin.px;
+            if (record.node == n) return (tape.lengthsOf(record) orelse return null).float_shape.?.margin.distance.px;
         }
         return null;
     }

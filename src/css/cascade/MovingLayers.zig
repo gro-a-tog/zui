@@ -270,7 +270,7 @@ pub fn forgetUnnamed(moving: *MovingLayers, gpa: Allocator, rules: *Rules) void 
             i += 1;
             continue;
         }
-        gpa.destroy(rules.images.swapRemove(i).group);
+        rules.images.swapRemove(i).deinit(gpa);
     }
     const least: Limits = .{};
     moving.limits = .{ .pairs = @max(least.pairs, 2 * moving.count()), .painted = @max(least.painted, 2 * rules.painted.items.len) };

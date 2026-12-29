@@ -3635,7 +3635,7 @@ fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index:
 /// a backdrop filter inside it sees.
 fn mayRootBackdrops(tape: *const Tape) bool {
     if (!tape.hasFilter()) return false;
-    return for (tape.declaredTransforms()) |declared| {
+    return for (tape.declaredTransforms()) |*declared| {
         if (declared.individual.will_change.roots_backdrop) break true;
     } else false;
 }
@@ -4352,8 +4352,8 @@ noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Elem
 /// slot of a video. Out of line, so that `paintDecorated` holds none of
 /// its code: inlined there, it costs each element with a decor eight
 /// instructions of saved registers, whether or not a window shows a video.
-noinline fn paintVideo(scene: *Scene, gpa: Allocator, picture: Tape.Image, tape: *Tape, segment: *Segment, n: usize, view_box: ?*const style.Shape, drawn: ?Rect) Allocator.Error!?Rect {
-    const video_rect = try video.element.paint(scene, gpa, picture, tape, segment, n, view_box) orelse return drawn;
+noinline fn paintVideo(scene: *Scene, gpa: Allocator, picture: Tape.Image, tape: *Tape, segment: *Segment, n: usize, look: ?*const style.Images, drawn: ?Rect) Allocator.Error!?Rect {
+    const video_rect = try video.element.paint(scene, gpa, picture, tape, segment, n, look) orelse return drawn;
     return if (drawn) |inside| hull(inside, video_rect) else video_rect;
 }
 
@@ -4410,13 +4410,13 @@ inline fn paintHeld(
     switch (nodes.items(.kind)[n]) {
         .box => if (decor.image) |picture| {
             const first = segment.records.items.len;
-            const view_box = if (decor.effect.images) |images| images.view_box else null;
-            if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n, view_box)) |image_rect| {
+            const look = if (decor.effect.images) |images| (if (images.placesPicture()) images else null) else null;
+            if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n, look)) |image_rect| {
                 if (picture.rendering.isNearest()) sampleNearest(segment.records.items[first..]);
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
             } else if (scene.videos.entries.items.len != 0) {
                 @branchHint(.cold);
-                drawn = try paintVideo(scene, gpa, picture, tape, segment, n, view_box, drawn);
+                drawn = try paintVideo(scene, gpa, picture, tape, segment, n, look, drawn);
             }
         } else if (decor.path != Tape.Decor.none) {
             if (try path.element.paint(scene, gpa, system, tape, decor.path, segment, n)) |path_rect| {
@@ -8843,7 +8843,7 @@ fn forgetPlanes(gpa: Allocator, tape: *Tape, spatial: *Spatial) Allocator.Error!
 /// says the element shows.
 pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
     const declared = &tape.declaredTransforms()[index];
-    const rect = animation.referenceBox(tape, declared.*);
+    const rect = animation.referenceBox(tape, declared);
     const plane: u32 = @intCast(spatial.planes.items.len);
     const outer = if (declared.outer == Tape.Transform.none) Plane.none else tape.declaredTransforms()[declared.outer].plane;
     var context: u32 = Plane.none;
@@ -8865,7 +8865,7 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .run = @intCast(spatial.runs.items.len),
         .outer = outer,
         .role = declared.role,
-        .transform = animation.shownOf(animations, tape, declared.*),
+        .transform = animation.shownOf(animations, tape, declared),
         .origin = declared.origin.in(rect),
         .perspective = perspectiveOf(tape, index),
         .outline = .{},
@@ -8887,7 +8887,7 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
 /// Closes the run of the plane of 3D record `index` of `tape`, and measures
 /// what the plane draws of its own.
 pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *Spatial, index: u32) void {
-    const declared = tape.declaredTransforms()[index];
+    const declared = &tape.declaredTransforms()[index];
     const plane = &spatial.planes.items[declared.plane];
     const run = &spatial.runs.items[plane.run];
     run.end = @intCast(held.records.items.len);
@@ -8907,14 +8907,14 @@ fn perspectiveOf(tape: *const Tape, index: u32) space.Mat4 {
     const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
-    const declared = tape.declaredTransforms()[index];
+    const declared = &tape.declaredTransforms()[index];
     var result: space.Mat4 = .identity;
     if (parents[declared.node] == declared.node) return result;
     const top = if (declared.role == .participant) tape.declaredTransforms()[declared.outer].node else parents[declared.node];
     var at = parents[declared.node];
     while (true) {
         if (tape.transformOf(at)) |found| {
-            const holder = tape.declaredTransforms()[found];
+            const holder = &tape.declaredTransforms()[found];
             if (holder.perspective) |distance| if (!isUntransformable(tape, at)) {
                 result = space.Mat4.perspective(@max(distance, 1)).about(holder.perspective_origin.in(rects[at])).times(result);
             };
@@ -8967,7 +8967,7 @@ fn outlineOf(tape: *const Tape, held: *const Segment, spatial: *const Spatial, i
     var n = node;
     while (n < ends[node]) {
         if (n != node) if (tape.transformOf(n)) |found| {
-            const declared = tape.declaredTransforms()[found];
+            const declared = &tape.declaredTransforms()[found];
             if (declared.role == .participant and declared.outer != Tape.Transform.none and tape.declaredTransforms()[declared.outer].plane == index) {
                 n = ends[n];
                 continue;

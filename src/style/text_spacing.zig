@@ -6,7 +6,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Distance = @import("paint.zig").Distance;
+const paint = @import("paint.zig");
+const AnyDistance = paint.AnyDistance;
+const Calculation = @import("calculation.zig").Calculation;
+const deep = @import("deep.zig");
 const text = @import("../text.zig");
 const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
@@ -29,9 +32,12 @@ pub const TextSpacing = struct {
     /// The share of the font size that the letter spacing adds to that,
     /// CSS's percentage.
     letter_share: f32 = 0,
+    /// What gives the letter spacing in place of the two, or null. A value
+    /// from the window's table points into the table, which keeps it.
+    letter_calculation: ?*const Calculation = null,
     /// The room added to each word separator, in logical pixels and as a
     /// share of the font size: CSS's `word-spacing` (css-text-4 §8.1).
-    word_spacing: Distance = .{},
+    word_spacing: AnyDistance = .{},
     /// Where the text opens room between an ideograph and a letter or a
     /// numeral, and that room as a share of the advance of an ideograph:
     /// CSS's `text-autospace`, whose initial value opens it, and its
@@ -111,15 +117,16 @@ pub const TextSpacing = struct {
     }
 
     /// The letter spacing as one distance, whose share is of the font size.
-    pub fn letterSpacing(spacing: TextSpacing) Distance {
-        return .{ .px = spacing.letter_spacing, .percent = spacing.letter_share };
+    pub fn letterSpacing(spacing: TextSpacing) AnyDistance {
+        return .{ .distance = .{ .px = spacing.letter_spacing, .percent = spacing.letter_share }, .calculation = spacing.letter_calculation };
     }
 
     /// `spacing` with the letter spacing `letter`.
-    pub fn withLetterSpacing(spacing: TextSpacing, letter: Distance) TextSpacing {
+    pub fn withLetterSpacing(spacing: TextSpacing, letter: AnyDistance) TextSpacing {
         var result = spacing;
-        result.letter_spacing = letter.px;
-        result.letter_share = letter.percent;
+        result.letter_spacing = letter.distance.px;
+        result.letter_share = letter.distance.percent;
+        result.letter_calculation = letter.calculation;
         return result;
     }
 
@@ -131,12 +138,16 @@ pub const TextSpacing = struct {
         return autospace;
     }
 
+    /// Whether a calculation gives one of its lengths.
+    pub fn isCalculated(spacing: TextSpacing) bool {
+        return spacing.letter_calculation != null or spacing.word_spacing.calculation != null or spacing.text_indent.length.calculation != null;
+    }
+
     /// Whether it moves a glyph from where shaping put it: whether its
     /// letter spacing, its word spacing or its tab size is not the initial
     /// one. A transform changes the text itself, and an indent the line.
     pub fn movesGlyphs(spacing: TextSpacing) bool {
-        return spacing.letter_spacing != 0 or spacing.letter_share != 0 or !std.meta.eql(spacing.word_spacing, Distance{}) or
-            !std.meta.eql(spacing.tab_size, TabSize{});
+        return !spacing.letterSpacing().isNothing() or !spacing.word_spacing.isNothing() or !std.meta.eql(spacing.tab_size, TabSize{});
     }
 };
 
@@ -207,7 +218,7 @@ pub const TextBox = struct {
 /// CSS's `text-indent`: a length and a share of the width of the paragraph,
 /// which may be negative, with its two keywords.
 pub const Indent = struct {
-    length: Distance = .{},
+    length: AnyDistance = .{},
     /// Every line but the first is indented in its place: `hanging`.
     hanging: bool = false,
     /// The first line after each forced break is indented too, and not
@@ -216,7 +227,7 @@ pub const Indent = struct {
 
     /// Whether it moves no line.
     pub fn isZero(indent: Indent) bool {
-        return indent.length.px == 0 and indent.length.percent == 0;
+        return indent.length.isNothing();
     }
 
     /// How far it moves the line that `is_first` says is first, or follows
@@ -225,7 +236,7 @@ pub const Indent = struct {
     pub fn of(indent: Indent, width: f32, is_first: bool, is_after_break: bool) f32 {
         const starts = is_first or (indent.each_line and is_after_break);
         if (starts == indent.hanging) return 0;
-        return indent.length.px + indent.length.percent * if (std.math.isInf(width)) 0 else width;
+        return indent.length.resolve(if (std.math.isInf(width)) 0 else width);
     }
 };
 
@@ -311,6 +322,10 @@ pub const Table = struct {
     strings: std.array_hash_map.Auto(text_overflow.Sides, void) = .empty,
     /// The emphasis marks of the values that have some, each kept once.
     emphases: std.array_hash_map.Auto(Emphasis, void) = .empty,
+    /// The calculations of the values that have some, each kept once, in
+    /// `arena`.
+    calculations: std.ArrayList(*const Calculation) = .empty,
+    arena: std.heap.ArenaAllocator.State = .init,
     /// Whether a value it met opens room between characters, and whether one
     /// opens any around punctuation.
     has_autospace: bool = false,
@@ -329,6 +344,8 @@ pub const Table = struct {
         table.values.deinit(gpa);
         table.strings.deinit(gpa);
         table.emphases.deinit(gpa);
+        table.calculations.deinit(gpa);
+        table.arena.promote(gpa).deinit();
         table.* = undefined;
     }
 
@@ -339,6 +356,12 @@ pub const Table = struct {
         var result = key.value();
         if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
         if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
+        if (key.flags & Key.is_calculated != 0) {
+            @branchHint(.unlikely);
+            inline for (Key.lengths) |name| {
+                if (@field(key, name[1]) == Key.calculated) Key.setLength(&result, name[0], .{ .calculation = table.calculations.items[@field(key, name[0])] });
+            }
+        }
         return result;
     }
 
@@ -360,6 +383,7 @@ pub const Table = struct {
             // Past as many as an id counts, a text shows no marks.
             key.emphasis = std.math.cast(u16, index) orelse 0;
         }
+        if (value.isCalculated()) try table.keyCalculations(gpa, &key, value);
         if (std.meta.eql(key, Key.of(.none))) return .none;
         if (value.autospace != Autospace.none) {
             table.has_autospace = true;
@@ -374,6 +398,26 @@ pub const Table = struct {
             break :made table.values.count() - 1;
         };
         return @fromBackingInt(@as(u16, @intCast(index + 1)));
+    }
+
+    /// Puts into `key` the index of each calculation of `value`, which the
+    /// table keeps when it is new. Out of line, as few values have one.
+    noinline fn keyCalculations(table: *Table, gpa: Allocator, key: *Key, value: TextSpacing) Allocator.Error!void {
+        const all = [_]?*const Calculation{ value.letter_calculation, value.word_spacing.calculation, value.text_indent.length.calculation };
+        inline for (Key.lengths, all) |name, any| if (any) |calculation| {
+            const index = for (table.calculations.items, 0..) |held, i| {
+                if (deep.eql(held.*, calculation.*)) break i;
+            } else made: {
+                try table.calculations.ensureUnusedCapacity(gpa, 1);
+                var arena = table.arena.promote(gpa);
+                defer table.arena = arena.state;
+                table.calculations.appendAssumeCapacity(try deep.dupe(arena.allocator(), calculation));
+                break :made table.calculations.items.len - 1;
+            };
+            @field(key, name[0]) = @intCast(index);
+            @field(key, name[1]) = Key.calculated;
+            key.flags |= Key.is_calculated;
+        };
     }
 
     fn asEllipsis(wrapping: Wrapping) Wrapping {
@@ -398,7 +442,8 @@ const Key = extern struct {
     case: u8,
     language: u8,
     /// One bit each: `full-width`, a tab size that is a length, `hanging`,
-    /// `each-line`, `full-size-kana`, `math-auto` and `ruby-overhang: spaces`.
+    /// `each-line`, `full-size-kana`, `math-auto`, `ruby-overhang: spaces` and
+    /// `is_calculated`.
     flags: u8,
     /// One bit each for a trimmed start and a trimmed end, then two bits
     /// of the over edge and one of the under edge, then `ruby`'s position and
@@ -417,6 +462,24 @@ const Key = extern struct {
     emphasis: u16 = 0,
     variant: text.Variant,
 
+    /// The flag of a value that has a calculation.
+    const is_calculated: u8 = 1 << 7;
+    /// The share of a length that a calculation gives, whose index in the
+    /// table its pixels then are. It is the bits of no number.
+    const calculated = std.math.maxInt(u32);
+    /// The pixels and the share of each length that may have one.
+    const lengths = [_][2][]const u8{ .{ "letter_spacing", "letter_share" }, .{ "word_px", "word_percent" }, .{ "indent_px", "indent_percent" } };
+
+    fn setLength(spacing: *TextSpacing, comptime name: []const u8, length: AnyDistance) void {
+        if (comptime std.mem.eql(u8, name, "letter_spacing")) {
+            spacing.* = spacing.withLetterSpacing(length);
+        } else if (comptime std.mem.eql(u8, name, "word_px")) {
+            spacing.word_spacing = length;
+        } else {
+            spacing.text_indent.length = length;
+        }
+    }
+
     fn of(spacing: TextSpacing) Key {
         const indent = spacing.text_indent;
         const transform = spacing.text_transform;
@@ -426,10 +489,10 @@ const Key = extern struct {
             .hyphenation = spacing.hyphenation,
             .letter_spacing = bits(spacing.letter_spacing),
             .letter_share = bits(spacing.letter_share),
-            .word_px = bits(spacing.word_spacing.px),
-            .word_percent = bits(spacing.word_spacing.percent),
-            .indent_px = bits(indent.length.px),
-            .indent_percent = bits(indent.length.percent),
+            .word_px = bits(spacing.word_spacing.distance.px),
+            .word_percent = bits(spacing.word_spacing.distance.percent),
+            .indent_px = bits(indent.length.distance.px),
+            .indent_percent = bits(indent.length.distance.percent),
             .tab_amount = bits(spacing.tab_size.amount),
             .case = @backingInt(transform.case),
             .language = @backingInt(transform.language),
@@ -455,9 +518,9 @@ const Key = extern struct {
         return .{
             .letter_spacing = @bitCast(key.letter_spacing),
             .letter_share = @bitCast(key.letter_share),
-            .word_spacing = .{ .px = @bitCast(key.word_px), .percent = @bitCast(key.word_percent) },
+            .word_spacing = .{ .distance = .{ .px = @bitCast(key.word_px), .percent = @bitCast(key.word_percent) } },
             .text_indent = .{
-                .length = .{ .px = @bitCast(key.indent_px), .percent = @bitCast(key.indent_percent) },
+                .length = .{ .distance = .{ .px = @bitCast(key.indent_px), .percent = @bitCast(key.indent_percent) } },
                 .hanging = key.flags & 4 != 0,
                 .each_line = key.flags & 8 != 0,
             },
@@ -536,6 +599,23 @@ test Table {
     try testing.expectEqualStrings(">", table.get(ids[0]).overflowAtEnd(true).string);
     try testing.expectEqualStrings("[...]", table.get(ids[1]).overflowAtEnd(false).string);
     try testing.expectEqual(.clip, table.get(ids[1]).overflowAtEnd(true));
+}
+
+test "a table keeps the calculations of its values, each once" {
+    var table: Table = .empty;
+    defer table.deinit(testing.allocator);
+    const Node = @import("../css/values.zig").Node;
+    var ids: [3]Id = undefined;
+    for (&ids, [_]f32{ 20, 20, 30 }) |*id, most| {
+        const nodes = [_]Node{ .{ .tag = .min, .first = @fromBackingInt(1) }, .{ .tag = .value, .value = .init(50, .percent), .next = @fromBackingInt(2) }, .{ .tag = .value, .value = .init(most, .px) } };
+        const least: Calculation = .{ .nodes = &nodes };
+        id.* = try table.intern(testing.allocator, .{ .letter_calculation = &least, .word_spacing = .{ .calculation = &least }, .text_indent = .{ .length = .{ .calculation = &least }, .hanging = true } });
+    }
+    try testing.expect(ids[0] == ids[1] and ids[0] != ids[2]);
+    try testing.expectEqual(2, table.calculations.items.len);
+    const kept = table.get(ids[2]);
+    try testing.expect(kept.isCalculated() and kept.movesGlyphs() and kept.text_indent.hanging);
+    try testing.expectEqual([3]f32{ 25, 30, 30 }, .{ kept.letterSpacing().resolve(50), kept.word_spacing.resolve(70), kept.text_indent.length.resolve(90) });
 }
 
 test Indent {
