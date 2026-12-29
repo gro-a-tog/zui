@@ -246,7 +246,11 @@ pub fn hoversOf(arena: Allocator, document: *const Document, seed: u64, limit: u
     for (body + 1..document.end(body)) |i| {
         const node: Document.Index = @intCast(i);
         if (document.kind(node) != .element or isUnseen(document.name(node))) continue;
-        try hovers.append(arena, .{ .node = node, .relation = r.enumValue(Hover.Relation), .restyle = r.uintLessThan(u8, restyles.len), .state = r.enumValue(Hover.State) });
+        const hover: Hover = .{ .node = node, .relation = r.enumValue(Hover.Relation), .restyle = r.uintLessThan(u8, restyles.len), .state = r.enumValue(Hover.State) };
+        // The root of a page paints the background of its body, which a program
+        // has no word for, so only the declaration of a page moves it.
+        if (hover.relation == .around and document.parent(node) == body and std.mem.startsWith(u8, restyles[hover.restyle], "background")) continue;
+        try hovers.append(arena, hover);
     }
     r.shuffle(Hover, hovers.items);
     return hovers.items[0..@min(limit, hovers.items.len)];
@@ -450,4 +454,20 @@ test "a rule holds where the pointer would be, and each names its element" {
     var out: Io.Writer.Allocating = .init(arena);
     try Hover.describeAll(&hovers, &.{ false, true }, &page, &out.writer);
     try testing.expectEqualStrings("pointer over b#x:active (around, font-size: 150%)", out.written());
+}
+
+test "no rule for the pointer gives a body a background, which its page's root paints" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const page = try html.parse(arena, "<!DOCTYPE html><body><p><b>t</b></p></body>");
+    var backgrounds: std.EnumSet(Hover.Relation) = .empty;
+    var has_inner_around = false;
+    for (0..2000) |seed| for (try hoversOf(arena, &page, seed, 2)) |hover| {
+        if (!std.mem.startsWith(u8, restyles[hover.restyle], "background")) continue;
+        if (hover.node == page.find("p").?) backgrounds.insert(hover.relation);
+        if (hover.node == page.find("b").? and hover.relation == .around) has_inner_around = true;
+    };
+    try testing.expect(backgrounds.eql(.initMany(&.{ .itself, .inside, .child, .after })));
+    try testing.expect(has_inner_around);
 }
