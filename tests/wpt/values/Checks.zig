@@ -1,11 +1,10 @@
 //! The functions of `css/support/*-testcommon.js` of web-platform-tests, given
 //! to the script of a page by the host. Each records what the page checks of a
 //! value, on which element and in which state of the page, and
-//! `Judge.zig` decides it once the script is over. Modelled on
+//! `judge.zig` decides it once the script is over. Modelled on
 //! std/testing/FailingAllocator.zig, which counts what goes through it.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const Document = @import("../Document.zig");
 const Dom = @import("../Dom.zig");
 const Script = @import("../Script.zig");

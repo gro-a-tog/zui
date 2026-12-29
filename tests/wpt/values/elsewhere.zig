@@ -10,7 +10,6 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const zui = @import("zui");
 const css = zui.css;
-const Rules = css.cascade.Rules;
 const Styles = css.cascade.Styles;
 const meaning = @import("meaning.zig");
 
@@ -148,9 +147,18 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Wri
     } else if (std.mem.eql(u8, name, "user-select")) {
         const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
         try meaning.write(out, zui.selection.user_select.valueOf(tokens, sheet.source));
-    } else for ([_][]const u8{ "hyphenate-", "view-transition-", "color-scheme" }) |prefix| {
-        if (std.mem.startsWith(u8, name, prefix)) try writeTokens(out, sheet, declaration.value);
-    }
+    } else if (std.mem.eql(u8, name, "color-scheme")) {
+        // The scheme that a user of each preference is shown.
+        const preferred = core.preferences.color_scheme;
+        defer core.preferences.color_scheme = preferred;
+        for (std.enums.values(@TypeOf(preferred))) |scheme| {
+            core.preferences.color_scheme = scheme;
+            try out.print("{t} ", .{styles.schemeOf(core, 0, node)});
+        }
+    } else if (std.mem.startsWith(u8, name, "hyphenate-")) {
+        const spacing = core.groups.spacingOf(core.groups.get(styles.groupAt(0, node).?).spacing);
+        if (std.mem.eql(u8, name, "hyphenate-character")) try out.writeAll(spacing.hyphenation.character.slice() orelse "auto") else try meaning.write(out, spacing.hyphenation.limits);
+    } else if (std.mem.startsWith(u8, name, "view-transition-")) try writeTokens(out, sheet, declaration.value);
 }
 
 /// Whether `only`, the name of a property or null for every one, is the longhand
@@ -163,8 +171,15 @@ fn isNamed(only: ?[]const u8, field: []const u8) bool {
     } else true;
 }
 
+/// Writes the tokens of `range` as they stand, with no space beside a comma or
+/// inside a bracket.
 fn writeTokens(out: *Writer, sheet: *const css.Sheet, range: css.Sheet.Range) Writer.Error!void {
-    for (sheet.tokens[range.start..range.end]) |token| {
-        if (token.tag == .whitespace) try out.writeAll(" ") else for (token.loc.slice(sheet.source)) |c| try out.writeByte(std.ascii.toLower(c));
+    const tokens = sheet.tokens[range.start..range.end];
+    for (tokens, 0..) |token, i| {
+        if (token.tag == .whitespace) {
+            const opens = i == 0 or tokens[i - 1].tag == .comma or tokens[i - 1].tag == .function or tokens[i - 1].tag == .l_paren;
+            const closes = i + 1 == tokens.len or tokens[i + 1].tag == .comma or tokens[i + 1].tag == .r_paren;
+            if (!opens and !closes) try out.writeAll(" ");
+        } else for (token.loc.slice(sheet.source)) |c| try out.writeByte(std.ascii.toLower(c));
     }
 }

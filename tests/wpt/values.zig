@@ -20,7 +20,7 @@ const zui = @import("zui");
 const NativeText = @import("text");
 const Checks = @import("values/Checks.zig");
 const Document = @import("Document.zig");
-const Judge = @import("values/Judge.zig");
+const judge = @import("values/judge.zig");
 const Record = @import("values/Record.zig");
 const Script = @import("Script.zig");
 const html = @import("html.zig");
@@ -122,7 +122,7 @@ fn runPage(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, path: []const
     };
     var checks: Checks = .{};
     const why = try Script.runChecks(gpa, arena, io, root, path, &document, &checks);
-    const results = try Judge.judge(Backend, arena, .{ .gpa = gpa, .io = io, .root = root, .path = path }, .{ .stack = .{ .stem_darkening = false } }, &checks);
+    const results = try judge.judge(Backend, arena, .{ .gpa = gpa, .io = io, .root = root, .path = path }, .{ .stack = .{ .stem_darkening = false } }, &checks);
     for (checks.list.items, results) |*check, result| {
         try out.print(check_mark ++ "{t}\t{t}\t{s}\t", .{ result.verdict, check.kind, if (check.property.len == 0) "-" else check.property });
         try writePlain(out, try names.nameOf(arena, check));
@@ -325,13 +325,13 @@ const Driver = struct {
         var out_dir = try Io.Dir.cwd().createDirPathOpen(io, driver.out_path, .{});
         defer out_dir.close(io);
         var tsv: Io.Writer.Allocating = .init(arena);
-        var counts: std.EnumArray(Judge.Verdict, usize) = .initFill(0);
+        var counts: std.EnumArray(judge.Verdict, usize) = .initFill(0);
         var unread: usize = 0;
         var crashed: usize = 0;
         for (driver.pages, driver.outcomes) |path, *outcome| {
             for (outcome.checks, 0..) |check, i| {
                 try tsv.writer.print("{s}\t{d}\t{s}\n", .{ path, i, check });
-                counts.getPtr(std.meta.stringToEnum(Judge.Verdict, check[0..std.mem.findScalar(u8, check, '\t').?]).?).* += 1;
+                counts.getPtr(std.meta.stringToEnum(judge.Verdict, check[0..std.mem.findScalar(u8, check, '\t').?]).?).* += 1;
             }
             if (outcome.why.len == 0) continue;
             try tsv.writer.print("{s}\t-\t{s}\t{s}\n", .{ path, if (outcome.is_crash) "crash" else "script", outcome.why });
@@ -347,7 +347,7 @@ const Driver = struct {
         var total: usize = 0;
         for (counts.values) |count| total += count;
         try out.print("{d} checks of values on {d} pages in {d}s:", .{ total, driver.pages.len, start.durationTo(Io.Clock.awake.now(io)).toSeconds() });
-        for (std.enums.values(Judge.Verdict)) |verdict| try out.print(" {d} {t}", .{ counts.get(verdict), verdict });
+        for (std.enums.values(judge.Verdict)) |verdict| try out.print(" {d} {t}", .{ counts.get(verdict), verdict });
         try out.print("; {d} pages not read to their end, {d} crashed\n", .{ unread, crashed });
 
         var lost: usize = 0;

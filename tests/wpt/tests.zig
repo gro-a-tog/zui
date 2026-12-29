@@ -32,7 +32,7 @@ test {
     _ = @import("rewrite.zig");
     _ = @import("shadow.zig");
     _ = @import("values/Checks.zig");
-    _ = @import("values/Judge.zig");
+    _ = @import("values/judge.zig");
     _ = @import("values/Record.zig");
     _ = @import("values/examples.zig");
     _ = @import("values/meaning.zig");

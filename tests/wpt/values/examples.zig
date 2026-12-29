@@ -1,4 +1,4 @@
-//! Tests of `Checks.zig` and `Judge.zig`: small pages, and what each of their
+//! Tests of `Checks.zig` and `judge.zig`: small pages, and what each of their
 //! checks comes to. Every kind of check has a value that is right beside one
 //! made wrong. Modelled on std/zon/parse.zig, whose tests give a text and what
 //! comes of it.
@@ -7,10 +7,10 @@ const std = @import("std");
 const testing = std.testing;
 const zui = @import("zui");
 const Checks = @import("Checks.zig");
-const Judge = @import("Judge.zig");
+const judge = @import("judge.zig");
 const Script = @import("../Script.zig");
 const html = @import("../html.zig");
-const Verdict = Judge.Verdict;
+const Verdict = judge.Verdict;
 
 /// Checks what the page whose body is `body` and whose script is `script` comes
 /// to, check by check.
@@ -24,7 +24,7 @@ fn expectOf(body: []const u8, script: []const u8, expected: []const Verdict) !vo
         std.debug.print("unread: {s}\n", .{why});
         return error.TestUnexpectedResult;
     }
-    const results = try Judge.judge(zui.testing.Backend, arena, .{ .gpa = testing.allocator, .io = testing.io, .root = .cwd(), .path = "css/a/b.html" }, .{}, &checks);
+    const results = try judge.judge(zui.testing.Backend, arena, .{ .gpa = testing.allocator, .io = testing.io, .root = .cwd(), .path = "css/a/b.html" }, .{}, &checks);
     const verdicts = try arena.alloc(Verdict, results.len);
     for (verdicts, results) |*verdict, result| verdict.* = result.verdict;
     testing.expectEqualSlices(Verdict, expected, verdicts) catch |err| {
@@ -67,6 +67,18 @@ test "a value computes on the target of the page" {
         .{ "test_computed_value('text-indent', '2em', '32px')", &.{.wrong} },
         .{ "test_computed_value('width', '50%', '392px')", &.{.pass} },
         .{ "test_computed_value('width', '50%', '391px')", &.{.wrong} },
+    });
+}
+
+test "a value that zui keeps outside the style of an element" {
+    try expectEach(target, &.{
+        .{ "test_computed_value('transition-delay', 'calc(1s + 2s)', '3s')", &.{.pass} },
+        .{ "test_computed_value('transition-delay', 'calc(1s + 2s)', '4s')", &.{.wrong} },
+        .{ "test_computed_value('counter-reset', 'a', 'a 0')", &.{.pass} },
+        .{ "test_computed_value('counter-reset', 'a', 'a 1')", &.{.wrong} },
+        .{ "test_valid_value('color-scheme', 'only light', 'light only')", &.{.pass} },
+        .{ "test_valid_value('color-scheme', 'light', 'dark')", &.{.wrong} },
+        .{ "test_invalid_value('list-style-type', '1px')", &.{.pass} },
     });
 }
 

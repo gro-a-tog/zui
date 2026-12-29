@@ -122,6 +122,8 @@ pub fn Stage(comptime Backend: type) type {
         moving: ?Dom.Index = null,
         /// Rules beside the page's own.
         rules_added: std.ArrayList(u8) = .empty,
+        /// What `isKnown` found, by the property.
+        known: std.array_hash_map.String(bool) = .empty,
         /// What `supports` found, by the declaration.
         supported: std.array_hash_map.String(bool) = .empty,
 
@@ -508,14 +510,22 @@ pub fn Stage(comptime Backend: type) type {
             return if (value.start == value.end) "" else sheet.source[sheet.tokens[value.start].loc.start..sheet.tokens[value.end - 1].loc.end];
         }
 
-        /// Whether zui knows the property `name`, and does something with it.
+        /// Whether zui knows the property `name`, and does something with it: its
+        /// cascade lists each other one among the errors of the sheet.
         pub fn isKnown(stage: *Self, name: []const u8) Allocator.Error!bool {
             const property = css.properties.lookup(name) orelse return false;
-            return switch (property) {
-                .custom => true,
-                .vendor, .descriptor => false,
-                _ => css.properties.mapping(property) != null or try stage.supports(name, "initial"),
-            };
+            if (property == .custom) return true;
+            if (property == .vendor or property == .descriptor) return false;
+            const arena = stage.arena;
+            const entry = try stage.known.getOrPut(arena, name);
+            if (entry.found_existing) return entry.value_ptr.*;
+            errdefer _ = stage.known.pop();
+            const rules = try arena.create(css.cascade.Rules);
+            try rules.init(arena, try arena.print("a {{ {s}: initial }}", .{name}), null);
+            entry.value_ptr.* = for (rules.sheet.errors) |one| {
+                if (one.tag == .unmapped_property) break false;
+            } else true;
+            return entry.value_ptr.*;
         }
 
         /// What `@supports (name: value)` says.

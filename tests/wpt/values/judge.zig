@@ -15,10 +15,9 @@ const Document = @import("../Document.zig");
 const Dom = @import("../Dom.zig");
 const Checks = @import("Checks.zig");
 const Check = Checks.Check;
-const Motion = Checks.Motion;
 const meaning = @import("meaning.zig");
 const rules = @import("rules.zig");
-const stages = @import("Stage.zig");
+const stages = @import("stage.zig");
 const texts = @import("texts.zig");
 const Copy = stages.Copy;
 const Tolerance = meaning.Tolerance;
@@ -227,11 +226,11 @@ fn Judged(comptime Backend: type) type {
             const motion = check.motion.?;
             const name = check.property;
             if (!try stage.isKnown(name)) return .{ .verdict = .unknown };
+            const measured = check.longhand;
+            if (!stages.Stage(Backend).isTransform(measured) and Style.propertiesOf(measured).len == 0) return .{ .verdict = .unknown, .why = "a property that no motion moves" };
             for ([_]?[]const u8{ motion.from, motion.to, motion.underlying }) |given| if (given) |text| {
                 if (text.len != 0 and !try stage.supports(name, text)) return .{ .verdict = .refused, .why = text };
             };
-            const measured = check.longhand;
-            if (!stages.Stage(Backend).isTransform(measured) and Style.propertiesOf(measured).len == 0) return .{ .verdict = .unread, .why = "the motion of what is in no style" };
             const none = try stage.movingOf("", null);
             const right = try stage.movingOf(try declarationOf(arena, "", measured, check.expected[0]), null);
             const timing = try easingOf(arena, motion.at);
