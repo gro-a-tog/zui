@@ -103,7 +103,9 @@ fn shapeRun(
             offset += 2;
             continue;
         }
-        const decoded = decode(line[offset..]);
+        // Inlined by force: two forms of this loop call it, and LLVM then
+        // calls it for each glyph.
+        const decoded = @call(.always_inline, decode, .{line[offset..]});
         try out.append(gpa, .{
             .glyph = decoded.code_point,
             .font = font,
