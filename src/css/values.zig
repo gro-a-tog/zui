@@ -2094,12 +2094,18 @@ pub const Substitution = struct {
     }
 
     /// "Replace a var() function", given its arguments: the name, and the
-    /// fallback after the first comma.
+    /// fallback after the first comma. Whether each is a `freeForm` was asked
+    /// when the value was parsed, so only one in braces is read for it here.
     fn replaceVar(s: *Substitution, arguments: []const Token) Error!Range {
         var comma: ?usize = null;
         var depth: usize = 0;
+        var is_braced = false;
         for (arguments, 0..) |token, i| switch (token.tag) {
-            .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+            .function, .l_paren, .l_bracket => depth += 1,
+            .l_brace => {
+                is_braced = true;
+                depth += 1;
+            },
             .r_paren, .r_bracket, .r_brace => depth -|= 1,
             .comma => if (depth == 0) {
                 comma = i;
@@ -2107,15 +2113,20 @@ pub const Substitution = struct {
             },
             else => {},
         };
-        const first = freeForm(arguments[0 .. comma orelse arguments.len]) orelse return error.Invalid;
-        const name_range = try s.expand(first);
+        const first = arguments[0 .. comma orelse arguments.len];
+        const name_range = try s.expand(if (is_braced) freeForm(first) orelse return error.Invalid else first);
         // Anything but a name, `--` among it, refers to the
         // guaranteed-invalid value, which the fallback stands in for.
         const value: Error!Range = if (customName(s.buffer[name_range.start..][0..name_range.len], s.source)) |name| s.property(name) else error.Invalid;
         return value catch |err| switch (err) {
-            error.Invalid => if (comma) |c| s.expand(freeForm(arguments[c + 1 ..]) orelse &.{}) else err,
+            error.Invalid => if (comma) |c| s.expand(fallbackOf(arguments[c + 1 ..])) else err,
             error.Context => err,
         };
+    }
+
+    fn fallbackOf(argument: []const Token) []const Token {
+        const all = trimmed(argument);
+        return if (all.len != 0 and all[0].tag == .l_brace) freeForm(all) orelse &.{} else all;
     }
 
     /// "Replace an if() function" (§if), given its arguments: the value of
