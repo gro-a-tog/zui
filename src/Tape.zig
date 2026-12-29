@@ -1805,7 +1805,10 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.decors.clearRetainingCapacity();
     if (tape.transforms) |transforms| {
         transforms.clearRetainingCapacity();
-        if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
+        if (tape.positionScratch()) |positions| {
+            positions.records.clearRetainingCapacity();
+            tape.layout_scratch.?.detours.has_old_positions = true;
+        }
         if (tape.paragraphScratch()) |paragraphs| {
             paragraphs.declared.clearRetainingCapacity();
             paragraphs.alignments.clearRetainingCapacity();
@@ -2312,9 +2315,8 @@ pub const LayoutScratch = struct {
     /// Written by layout: a copy of `lengths` in which each calculation of an
     /// item's size stands resolved, and empty for a tape that never had one.
     resolved_lengths: std.ArrayList(style.Lengths) = .empty,
-    /// Whether a rare layout record lays its content out in columns, and
-    /// whether the passes lay the tape out now, which layout writes.
-    columns_use: ColumnsUse = .none,
+    /// What takes the next layout off its shortest path.
+    detours: Detours = .{},
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
@@ -2449,9 +2451,17 @@ pub const LayoutScratch = struct {
         }
     };
 
-    /// What a tape does with columns. A number, so that layout asks for grids
-    /// and columns in one test.
-    pub const ColumnsUse = enum(u32) { none, declared, running };
+    /// What few tapes have that a layout looks for. One number, so that layout
+    /// asks for all of it and for grids in one test.
+    pub const Detours = bitpack struct(u32) {
+        /// Whether a rare layout record lays its content out in columns, and
+        /// whether the passes lay the tape out now, which layout writes.
+        columns: enum(u2) { none, declared, running } = .none,
+        /// Whether what `position` notes of its elements may be of an older
+        /// layout once this one positions nothing.
+        has_old_positions: bool = false,
+        _: u29 = 0,
+    };
 
     /// The rare layout record of a picture, and what it and its element
     /// declared.
@@ -2606,7 +2616,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         scratch.lengths.clearRetainingCapacity();
         scratch.has_natural_width = false;
         scratch.apart.has_shape_image = false;
-        scratch.columns_use = .none;
+        scratch.detours.columns = .none;
     }
     // Room first, so that the record is written once, into the list.
     try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
@@ -2668,14 +2678,14 @@ noinline fn markGaps(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator
 noinline fn markColumns(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator.Error!void {
     if (record.display == .block) record.display = .flow_root;
     try tape.markTable(gpa);
-    tape.layout_scratch.?.columns_use = .declared;
+    tape.layout_scratch.?.detours.columns = .declared;
 }
 
 /// What layout and paint keep for the columns of the tape, or null for a
 /// tape that has none.
 pub fn columnScratch(tape: *const Tape) ?*css_columns.Scratch {
     const scratch = tape.layout_scratch orelse return null;
-    if (scratch.columns_use == .none or tape.rare_layouts.items.len == 0) return null;
+    if (scratch.detours.columns == .none or tape.rare_layouts.items.len == 0) return null;
     return scratch.columns;
 }
 

@@ -397,10 +397,11 @@ inline fn runWith(
     // and runs passes that never look.
     if (tape.layout_scratch) |scratch| {
         if (comptime leaf_callback.isNested(@TypeOf(context))) if (css_flows.hasRegions(scratch)) return runRegions(positioned, Error, tape, space, context, leafSize);
-        // Grids and columns share a test, so that the others pay for one.
-        if ((tape.grids.items.len | @backingInt(scratch.columns_use)) != 0) {
+        // Grids and the detours share a test, so that the others pay for one.
+        if ((tape.grids.items.len | @as(u32, @bitCast(scratch.detours))) != 0) {
             @branchHint(.unlikely);
-            if (positioned and scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
+            if (positioned and scratch.detours.has_old_positions) try forgetPositions(tape);
+            if (positioned and scratch.detours.columns == .declared and tape.rare_layouts.items.len != 0) return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
             if (tape.declaredParagraphs().len != 0) return runLines(positioned, Error, tape, space, context, leafSize);
             if (positioned and tape.declaredPositions().len != 0) return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
             if (isGridded(tape)) return runScratch(positioned, true, Error, tape, space, context, leafSize);
@@ -417,7 +418,6 @@ inline fn runWith(
             @branchHint(.unlikely);
             return runScratch(positioned, false, Error, tape, space, context, leafSize);
         }
-        if (positioned) try forgetPositions(tape, scratch);
     }
     // A tape with no text keeps no corner, and runs passes that never look
     // for one. A part that `position.run` lays out has no texts of its own
@@ -451,7 +451,8 @@ fn runRegions(
     const scratch = tape.layout_scratch.?;
     const frames: css_flows.Frames = .{ .uniform = scratch.flows.?.frame };
     if (!positioned) return css_regions.run(Error, tape, frames, tape.declaredParagraphs().len != 0, space, context, leafSize);
-    if (scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return runColumns(Error, tape, space, context, leafSize);
+    if (scratch.detours.has_old_positions) try forgetPositions(tape);
+    if (scratch.detours.columns == .declared and tape.rare_layouts.items.len != 0) return runColumns(Error, tape, space, context, leafSize);
     if (tape.declaredPositions().len != 0) return runPositioned(Error, tape, space, context, leafSize);
     try forgetLast(tape);
     try prepareCorners(Error, tape, context);
@@ -496,7 +497,7 @@ inline fn runLines(
 /// Whether the passes of `tape`, which has scratch, are those that look for
 /// grids. They alone look for columns too, so that the others pay for neither.
 inline fn isGridded(tape: *const Tape) bool {
-    return tape.grids.items.len != 0 or tape.layout_scratch.?.columns_use == .running;
+    return tape.grids.items.len != 0 or tape.layout_scratch.?.detours.columns == .running;
 }
 
 /// `run` for a tape that lays an element's content out in columns: as one
@@ -514,10 +515,10 @@ fn runColumns(
     const scratch = tape.layout_scratch.?;
     columns.is_running = true;
     columns.scale = space.scale;
-    scratch.columns_use = .running;
+    scratch.detours.columns = .running;
     defer {
         columns.is_running = false;
-        scratch.columns_use = .declared;
+        scratch.detours.columns = .declared;
     }
     var rounds: u32 = 0;
     while (true) : (rounds += 1) {
@@ -591,12 +592,13 @@ fn forgetLast(tape: *Tape) Allocator.Error!void {
     }
     if (scratch.floats) |floats| floats.forgetTexts();
     if (scratch.clamp) |clamp| clamp.start();
-    try forgetPositions(tape, scratch);
 }
 
-/// Forgets which elements of `tape`, which keeps `scratch`, the last layout
-/// found positioned, where the tape positions none now.
-inline fn forgetPositions(tape: *const Tape, scratch: *const Tape.LayoutScratch) Allocator.Error!void {
+/// Forgets which elements of `tape` an older layout found positioned, where the
+/// tape positions none now. The layout of one that does writes them all anew.
+inline fn forgetPositions(tape: *Tape) Allocator.Error!void {
+    const scratch = tape.layout_scratch.?;
+    scratch.detours.has_old_positions = false;
     const positions = scratch.position orelse return;
     if (positions.records.items.len == 0 and positions.hasNotes(tape.nodes.len)) try css_position.forgetRecords(positions, tape.nodes.len);
 }

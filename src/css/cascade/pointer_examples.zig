@@ -406,13 +406,17 @@ test "a rule for the pointer that positions an element of a view with no other f
         try window.frame();
     }
     try testing.expectEqual(0, window.core.tapeOf(0).declaredPositions().len);
-    // The rule is in force and no layout has followed it yet.
-    try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 80 } });
-    const tape = window.core.tapeOf(0);
-    try testing.expectEqual(1, tape.declaredPositions().len);
-    for (0..tape.nodes.len) |n| try testing.expectEqual(.static, tape.positionScratch().?.positionOf(@intCast(n)));
-    try window.frame();
-    try testing.expectEqual(.relative, tape.positionScratch().?.positionOf(2));
+    for (0..2) |_| {
+        // The rule is in force and no layout has followed it yet.
+        try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 80 } });
+        const tape = window.core.tapeOf(0);
+        try testing.expectEqual(1, tape.declaredPositions().len);
+        for (0..tape.nodes.len) |n| try testing.expectEqual(.static, tape.positionScratch().?.positionOf(@intCast(n)));
+        try window.frame();
+        try testing.expectEqual(.relative, tape.positionScratch().?.positionOf(2));
+        try window.dispatch(.pointer_leave);
+        try window.frame();
+    }
 }
 
 /// A box of the class `box` around one of the class `inner`, and around many
