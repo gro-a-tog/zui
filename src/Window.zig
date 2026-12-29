@@ -986,7 +986,7 @@ fn damageLooks(core: *Self, patched: u32) void {
         // so `compose` would find no difference in them. It damages a lift
         // painted since the last one whole, by its generation.
         for (segments, drawn) |segment, *was| {
-            if (was.state == .painted or was.paints != 0 or segment.generation == was.generation) continue;
+            if (segment.generation == was.generation or was.paints != 0 or was.state == .painted) continue;
             core.scene.damageRect(was.covered);
             was.generation = segment.generation;
         }
@@ -4567,8 +4567,8 @@ const Handed = struct {
 };
 
 test "a box that a view hands to the one around it is damaged when it fills beside a look" {
-    // The pointer comes before the change, or after it in an event that lays
-    // the window out before its frame.
+    // The pointer comes before the change or after it. The paint leaves the
+    // element at rest, so the look is applied again in the same frame.
     for ([_]bool{ true, false }) |is_early| {
         var is_filled = false;
         var window: TestWindow = try .init(testing.allocator, testing.io, Handed, .{ .is_filled = &is_filled }, .{ .has_damage = true, .size = .{ .w = 100, .h = 20 } });
