@@ -225,7 +225,7 @@ test "changes of the runner's own leave a page as a new window shows it, whole a
     var renderer: run.Renderer(Backend) = try .init(gpa, testing.io, tmp.dir, load, .{});
     defer renderer.deinit();
     for ([_][]const u8{ "broken.html", "white.html", "viewport-both.html", "glass.html", "annotated.html" }) |name| {
-        const faults = try renderer.findLive(state.allocator(), name, 6, false);
+        const faults = try renderer.findLive(state.allocator(), name, 12, false);
         for (faults.?) |fault| std.debug.print("{s}: {f}\n", .{ name, fault });
         try testing.expectEqual(0, faults.?.len);
     }
