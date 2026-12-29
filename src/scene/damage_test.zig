@@ -102,3 +102,45 @@ test "an effect that comes, goes or changes damages all that it changed of the v
         try expectPicture(Around("wide"), sheet ++ ".around { display: block; " ++ effects[0] ++ " } .changed { clip-path: none; mask-image: none; filter: none; " ++ effects[1] ++ " }");
     }
 }
+
+/// A box with the change's class that holds a view with a view in it, whose
+/// own class changes with it.
+const Nested = struct {
+    pub const Props = struct { is_changed: *const bool };
+
+    pub fn render(_: *Nested, ui: *Ui, props: Props) !void {
+        const around = ui.open(.{ .classes = if (props.is_changed.*) classesOf(&.{ "around", "changed" }) else classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Outer, .{ .is_changed = props.is_changed.* }, .{});
+    }
+
+    const Outer = struct {
+        pub const Props = struct { is_changed: bool };
+
+        pub fn render(_: *Outer, ui: *Ui, props: Outer.Props) !void {
+            const outer = ui.open(.{ .classes = classesOf(&.{"outer"}) });
+            defer ui.close(outer);
+            _ = ui.mount(Inside, .{ .is_changed = props.is_changed }, .{});
+        }
+    };
+
+    const Inside = struct {
+        pub const Props = struct { is_changed: bool };
+
+        pub fn render(_: *Inside, ui: *Ui, props: Inside.Props) !void {
+            ui.close(ui.open(.{ .classes = if (props.is_changed) classesOf(&.{ "wide", "red" }) else classesOf(&.{"wide"}) }));
+        }
+    };
+};
+
+test "a view inside a view in a plane damages all that it draws past the plane" {
+    const sheet =
+        \\.around { width: 20px; height: 20px; transform: translateX(20px); will-change: transform }
+        \\.outer { width: 10px; height: 10px }
+        \\.wide { width: 100px; height: 40px; background: green }
+        \\.red { background: red }
+        \\
+    ;
+    try expectPicture(Nested, sheet);
+    try expectPicture(Nested, sheet ++ ".outer { overflow: auto; width: 60px }");
+}
