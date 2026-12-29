@@ -15,6 +15,7 @@ const Index = @import("match/Index.zig");
 const properties = @import("properties.zig");
 const Rules = @import("cascade/Rules.zig");
 const Styles = @import("cascade/Styles.zig");
+const css_values = @import("values.zig");
 const tokenizer = @import("tokenizer.zig");
 const tree = @import("tree.zig");
 const Declarations = @import("../view_transition/names.zig").Declarations;
@@ -41,9 +42,12 @@ pub fn Declared(comptime T: type) type {
 pub fn parseLimits(tokens: []const Token, source: []const u8) ?Declared(Limits) {
     var found: [3]u8 = undefined;
     var count: usize = 0;
-    for (tokens) |token| switch (token.tag) {
-        .whitespace => {},
-        .ident => {
+    var reader: css_values.Reader = .{ .tokens = tokens, .source = source };
+    while (reader.index < tokens.len) {
+        const token = tokens[reader.index];
+        if (token.tag == .whitespace) {
+            reader.index += 1;
+        } else if (token.tag == .ident) {
             const raw = token.loc.slice(source);
             if (!tokenizer.eqlKeyword(raw, "auto")) {
                 if (count != 0 or !isAlone(tokens)) return null;
@@ -52,18 +56,20 @@ pub fn parseLimits(tokens: []const Token, source: []const u8) ?Declared(Limits) 
             if (count == found.len) return null;
             found[count] = 0;
             count += 1;
-        },
-        .number => {
-            if (!token.flags.is_integer or count == found.len) return null;
-            const number = tokenizer.numberValue(token.loc.slice(source));
-            if (number < 0) return null;
+            reader.index += 1;
+        } else {
+            if (count == found.len) return null;
+            const accepts: css_values.Accepts = .{ .numbers = true, .integer = true, .min = 0 };
+            var nodes: [css_values.max_nodes]css_values.Node = undefined;
+            var table: css_values.Table = .{ .nodes = &nodes };
+            const value = css_values.parse(&reader, accepts, &table) orelse return null;
+            const number = value.resolve(nodes[0..@min(table.len, nodes.len)], .{}, accepts) orelse return null;
             // 0 means `auto` in `Limits`, so the least is 1, which limits nothing
             // either.
-            found[count] = @intFromFloat(std.math.clamp(number, 1, Limits.max));
+            found[count] = @intFromFloat(std.math.clamp(number.value, 1, Limits.max));
             count += 1;
-        },
-        else => return null,
-    };
+        }
+    }
     return switch (count) {
         0 => null,
         1 => .{ .value = .{ .word = found[0] } },
@@ -152,7 +158,8 @@ pub fn isUsedBy(rules: *const Rules) bool {
 /// its texts' language for shaping and for choosing faces.
 ///
 /// Returns `own` where nothing differs, and else a spacing in the arena of
-/// the rare groups. Out of line: only the extended restyle calls it, for a
+/// the rare groups, where a `lang` also gives the rules of case that
+/// `text-transform` follows. Out of line: only the extended restyle calls it, for a
 /// sheet whose `isUsedBy` holds or a tape with a `lang` (`Tape.hasLanguage`).
 pub noinline fn over(
     styles: *Styles,
@@ -185,6 +192,7 @@ pub noinline fn over(
     result.* = base;
     result.hyphenation = made;
     result.variant.language = language;
+    if (lang) |tag| result.text_transform.language = .ofTag(tag);
     return result;
 }
 

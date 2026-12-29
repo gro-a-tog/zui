@@ -90,6 +90,39 @@ test "a rounded box that clips shows its child inside its curve and nothing outs
     try testing.expect(share > 0 and share < 255);
 }
 
+/// A box 80 high with corners of 20 that clips, in two columns 40 wide and 50
+/// high, which a blue child fills.
+const Broken = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Broken, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 80 }, .height = .{ .fixed = 50 }, .lengths = &.{ .columns = .{ .column_count = 2, .column_fill = .auto, .gap = .{ .px = 0 } } } });
+        defer ui.close(page);
+        const box = ui.open(.{ .classes = comptime &.{.fromName("cut")}, .display = .block, .height = .{ .fixed = 80 }, .radius = .all(20) });
+        defer ui.close(box);
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 80 }, .background = blue }));
+    }
+};
+
+test "a rounded clip that columns break cuts each part by the corners that the part has (css-break-3 §5.4)" {
+    var window: Window = try .init(testing.allocator, testing.io, Broken, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = ".cut { overflow: clip }" });
+    defer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[0];
+    const clip = &tape.clips.items[0];
+    // The top corners are in the first column and the bottom ones in the
+    // second, 30 high.
+    for ([_][2]usize{ .{ 1, 1 }, .{ 38, 1 }, .{ 41, 28 }, .{ 78, 28 } }) |at| {
+        try expectPixel(&window, at[0], at[1], white);
+        try testing.expect(!clip.isInCurve(tape, .{ .x = @floatFromInt(at[0]), .y = @floatFromInt(at[1]) }));
+    }
+    for ([_][2]usize{ .{ 20, 1 }, .{ 1, 48 }, .{ 38, 48 }, .{ 41, 1 }, .{ 78, 1 }, .{ 60, 28 } }) |at| {
+        try expectPixel(&window, at[0], at[1], blue);
+        try testing.expect(clip.isInCurve(tape, .{ .x = @floatFromInt(at[0]), .y = @floatFromInt(at[1]) }));
+    }
+}
+
 test "a rounded clip cuts what it holds when its view paints again" {
     var window: Window = try .init(testing.allocator, testing.io, Rounded, .{}, .{ .size = .{ .w = 60, .h = 60 } });
     defer window.deinit();

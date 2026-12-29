@@ -151,8 +151,6 @@ fn Judged(comptime Backend: type) type {
                 else => {},
             }
             const target = if (check.target) |node| try nodeOf(state, node) else try stage.looseOf();
-            // A width of a line is 0 where the line has no style.
-            const lines = "border-style: solid; outline-style: solid; column-rule-style: solid; row-rule-style: solid";
             const before = switch (check.kind) {
                 .valid, .longhand, .unrelated => if (hasLines(check.property)) try arena.print("{s}; {s}", .{ check.before, lines }) else check.before,
                 else => check.before,
@@ -231,23 +229,27 @@ fn Judged(comptime Backend: type) type {
             for ([_]?[]const u8{ motion.from, motion.to, motion.underlying }) |given| if (given) |text| {
                 if (text.len != 0 and !try stage.supports(name, text)) return .{ .verdict = .refused, .why = text };
             };
-            const none = try stage.movingOf("", null);
-            const right = try stage.movingOf(try declarationOf(arena, "", measured, check.expected[0]), null);
+            const before = if (hasLines(name) and std.mem.find(u8, name, "style") == null) lines else "";
+            // Only a layer and a picture stand anywhere in a box.
+            if (std.mem.startsWith(u8, measured, "background-position")) stage.layer_rule = ":where(.target) { background-image: linear-gradient(red, red) }\n";
+            const element = if (std.mem.eql(u8, measured, "object-position")) "canvas" else "div";
+            const none = try stage.movingOf(element, before, null);
+            const right = try stage.movingOf(element, try declarationOf(arena, before, measured, check.expected[0]), null);
             const timing = try easingOf(arena, motion.at);
-            const first = try declarationOf(arena, "", name, motion.underlying orelse "");
+            const first = try declarationOf(arena, before, name, motion.underlying orelse "");
             const own = if (motion.method == .animations) moved: {
                 const number = stage.copies.items.len;
                 try stage.rules_added.print(arena, "@keyframes wpt-{d} {{", .{number});
                 if (motion.from) |text| try stage.rules_added.print(arena, " from {{ {s}: {s}; animation-composition: {t} }}", .{ name, text, motion.from_composition });
                 if (motion.to) |text| try stage.rules_added.print(arena, " to {{ {s}: {s}; animation-composition: {t} }}", .{ name, text, motion.to_composition });
                 try stage.rules_added.appendSlice(arena, " }\n");
-                break :moved try stage.movingOf(first, try arena.print("{s}; animation: wpt-{d} 100s -50s {s}", .{ first, number, timing }));
+                break :moved try stage.movingOf(element, first, try arena.print("{s}; animation: wpt-{d} 100s -50s {s}", .{ first, number, timing }));
             } else moved: {
                 const is_of_all = motion.method == .transitions_of_all or motion.method == .discrete_transitions_of_all;
                 const behavior = if (motion.method == .discrete_transitions or motion.method == .discrete_transitions_of_all) "allow-discrete" else motion.behavior orelse "normal";
                 const from = try declarationOf(arena, first, name, motion.from orelse "");
                 const to = try arena.print("{s}; transition: {s} 100s -50s {s} {s}", .{ first, if (is_of_all) "all" else name, timing, behavior });
-                break :moved try stage.movingOf(from, try declarationOf(arena, to, name, motion.to orelse ""));
+                break :moved try stage.movingOf(element, from, try declarationOf(arena, to, name, motion.to orelse ""));
             };
             try judged.asks.append(arena, .{ .check = index, .own = own, .right = try arena.dupe(u32, &.{right}), .none = none });
             return .{ .verdict = .unread, .why = "not shown" };
@@ -504,6 +506,9 @@ fn decideRule(arena: Allocator, check: *const Check) Allocator.Error!Result {
     for (check.expected) |text| if (try rules.isSameRule(arena, check.value, text)) return .{ .verdict = .pass };
     return .{ .verdict = .unread, .why = "another text of the rule" };
 }
+
+/// The styles that lines need, since the width of one with no style is 0.
+const lines = "border-style: solid; outline-style: solid; column-rule-style: solid; row-rule-style: solid";
 
 /// Whether the property `name` may set the width of a line that shows only with
 /// a style.

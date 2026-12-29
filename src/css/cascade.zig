@@ -33,11 +33,14 @@ test {
     _ = @import("cascade/contour_examples.zig");
     _ = @import("cascade/float_shape_examples.zig");
     _ = @import("cascade/float_shape_motion_examples.zig");
+    _ = @import("cascade/shape_motion_examples.zig");
+    _ = @import("cascade/size_motion_examples.zig");
     _ = @import("cascade/kept_examples.zig");
     _ = @import("cascade/containment_examples.zig");
     _ = @import("cascade/overflow_examples.zig");
     _ = @import("cascade/percent_math_examples.zig");
     _ = @import("cascade/percent_math_motion_examples.zig");
+    _ = @import("cascade/value_check_examples.zig");
     _ = @import("cascade/flow_examples.zig");
     _ = @import("cascade/counter_examples.zig");
     _ = @import("cascade/examples.zig");
@@ -54,7 +57,9 @@ test {
     _ = @import("cascade/keyframe_side_examples.zig");
     _ = @import("cascade/keyframe_word_examples.zig");
     _ = @import("cascade/origin_motion_examples.zig");
+    _ = @import("cascade/keyframe_composition_examples.zig");
     _ = @import("cascade/gap_motion_examples.zig");
+    _ = @import("cascade/layer_motion_examples.zig");
     _ = @import("cascade/replaced_examples.zig");
     _ = @import("cascade/inherited_motion_examples.zig");
     _ = @import("cascade/border_examples.zig");
@@ -69,6 +74,7 @@ test {
     _ = @import("cascade/scheme_examples.zig");
     _ = @import("cascade/selector_examples.zig");
     _ = @import("cascade/shadow_motion_examples.zig");
+    _ = @import("cascade/text_fit_examples.zig");
     _ = @import("cascade/text_spacing_examples.zig");
     _ = @import("cascade/typographic_examples.zig");
     _ = @import("cascade/side_examples.zig");

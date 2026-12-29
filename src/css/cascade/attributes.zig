@@ -80,11 +80,11 @@ const Substitution = struct {
     /// as the type says, or the fallback after the first comma.
     fn replace(s: Substitution, arguments: []const Token, depth: u32) Error!void {
         const comma = css_values.atTop(arguments, .comma);
-        const notation = Notation.read(css_values.trimmed(arguments[0 .. comma orelse arguments.len]), s.source) orelse return s.w.writeAll(invalid);
+        const notation = Notation.read(css_values.freeForm(arguments[0 .. comma orelse arguments.len]) orelse &.{}, s.source) orelse return s.w.writeAll(invalid);
         const name = try notation.attributeName(s.arena, s.sheet, s.source);
         const value = if (name) |known| s.declared.attribute(known) else null;
         if (value) |text| if (try s.writeAs(notation.kind, text)) return;
-        if (comma) |at| return s.write(css_values.trimmed(arguments[at + 1 ..]), depth + 1);
+        if (comma) |at| return s.write(css_values.freeForm(arguments[at + 1 ..]) orelse &.{}, depth + 1);
         try s.w.writeAll(if (value == null and notation.kind == .omitted) "\"\"" else invalid);
     }
 

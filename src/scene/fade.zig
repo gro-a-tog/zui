@@ -8,6 +8,8 @@ const std = @import("std");
 const geometry = @import("../geometry.zig");
 const filter_reach = @import("filter_reach.zig");
 const scene = @import("../scene.zig");
+const text_decoration = @import("text_decoration.zig");
+const typographic = @import("../text/typographic.zig");
 const Tape = @import("../Tape.zig");
 const Rect = geometry.Rect;
 
@@ -125,7 +127,6 @@ noinline fn overlaps(tape: *const Tape, n: u32) bool {
     const paddings = nodes.items(.layout);
     const tables = scene.substitutesOf(tape);
     const columns = tape.columnScratch();
-    const is_text_plain = tape.decorations == null and tape.text_shadows == null and !scene.hasLinedTexts(tape);
     var buffer: [Parts.most]Part = undefined;
     var parts: Parts = .{ .tape = tape, .list = .initBuffer(&buffer) };
     for (nodes.items(.kind)[n..end], n..) |kind, at| {
@@ -142,7 +143,8 @@ noinline fn overlaps(tape: *const Tape, n: u32) bool {
             .slot => unreachable,
             .box => if (decor) |own| own.image != null or own.path != Tape.Decor.none else false,
             .text => is_text: {
-                if (!is_text_plain or isTight(tape, &tape.texts.items[nodes.items(.payload)[m]])) return true;
+                const run = &tape.texts.items[nodes.items(.payload)[m]];
+                if (isTight(tape, run) or isLined(tape, m, run)) return true;
                 break :is_text true;
             },
             .icon => true,
@@ -161,6 +163,21 @@ noinline fn overlaps(tape: *const Tape, n: u32) bool {
 fn isTight(tape: *const Tape, run: *const Tape.Text) bool {
     if (run.spacing == .none) return false;
     return tape.spacings.?.get(run.spacing).letterSpacing().resolve(run.size) < -run.size / 20;
+}
+
+/// Whether `run`, the text of element `n` of `tape`, may draw a line, a shadow,
+/// emphasis marks or the box of a first line or a first letter beside its
+/// glyphs, or stands in a vertical line. The tape keeps its lists of them after
+/// the last text that had any, so each text is asked.
+fn isLined(tape: *const Tape, n: u32, run: *const Tape.Text) bool {
+    if (run.spacing != .none) {
+        const spacing = tape.spacings.?.get(run.spacing);
+        if (spacing.emphasis != null or spacing.writing.mode.isVertical()) return true;
+    }
+    if (tape.decorations != null and text_decoration.isAround(tape, n)) return true;
+    if (typographic.hasDrawnFirsts(tape, n)) return true;
+    const shadows = tape.text_shadows orelse return false;
+    return shadows.around(tape, n).list().len != 0;
 }
 
 /// Whether what an element from `n` up to `end` holds stands elsewhere than

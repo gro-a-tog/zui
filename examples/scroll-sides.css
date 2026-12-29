@@ -1,0 +1,25 @@
+/* The window of examples/scroll-sides.zig. Each area starts where its flow
+   does: the chat at its bottom, by `column-reverse`, the shelf at its right, by
+   `direction: rtl`, and the strip at its left, which hides what it does not
+   show and glides where a button sends it. */
+
+.page { display: flex; flex-direction: row; align-items: stretch; width: 100%; height: 100%; padding: 24px; gap: 24px; background: #f1f5f9; color: #0f172a; font-size: 16px; }
+.column { display: flex; flex-direction: column; align-items: stretch; flex: 1; min-width: 0; gap: 12px; }
+.area { border-radius: 12px; background: #ffffff; border: 1px solid #cbd5e1; }
+
+.chat { display: flex; flex-direction: column-reverse; flex: 1; min-height: 0; gap: 8px; padding: 16px; overflow: auto; }
+.message { flex: none; max-width: 75%; padding: 8px 12px; border-radius: 12px; align-self: flex-start; background: #e2e8f0; }
+.own { align-self: flex-end; background: #2563eb; color: #ffffff; }
+
+.shelf { display: flex; flex-direction: row; direction: rtl; flex: none; gap: 12px; padding: 16px; overflow: auto; }
+.card { display: flex; flex-direction: column; flex: none; width: 120px; height: 120px; padding: 12px; border-radius: 8px; background: linear-gradient(#0ea5e9, #1e3a8a); color: #ffffff; }
+.card:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+
+.strip { display: flex; flex-direction: row; flex: none; align-self: flex-start; width: 300px; height: 120px; overflow: hidden; scroll-behavior: smooth; border: none; }
+.step { display: flex; flex: none; width: 300px; height: 120px; align-items: center; justify-content: center; background: #fde68a; font-size: 24px; }
+.step:nth-child(even) { background: #fca5a5; }
+
+.buttons { display: flex; flex-direction: row; gap: 12px; }
+.button { padding: 8px 16px; border-radius: 8px; background: #0f172a; color: #ffffff; }
+.button:hover { background: #334155; }
+.button:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }

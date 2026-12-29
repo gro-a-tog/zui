@@ -542,6 +542,7 @@ pub const Columns = struct {
     orphans: ?i32 = null,
     widows: ?i32 = null,
     box_decoration_break: style.columns.Decoration = .slice,
+    flex_line_count: i32 = 1,
 
     /// What a tape keeps of them, for a box whose `column-gap` is `gap` and
     /// whose `row-gap` is `row_gap`.
@@ -562,6 +563,7 @@ pub const Columns = struct {
             .orphans = c.orphans,
             .widows = c.widows,
             .box_decoration_break = c.box_decoration_break,
+            .flex_line_count = c.flex_line_count,
         };
     }
 };
@@ -687,6 +689,8 @@ pub noinline fn settleBox(s: *Style, arena: Allocator) Allocator.Error!void {
     if (is_box) {
         s.display = if (applies) (if (is_inline) .inline_block else .flow_root) else if (is_inline) .inline_flex else .flex;
         if (!applies) s.direction = if (orient == .vertical) .column else .row;
+        // The browsers balance no such box.
+        if (s.wrap.isBalanced()) s.wrap = .nowrap;
     }
     try s.setRare(arena, .text_wrap, group);
 }
@@ -710,8 +714,9 @@ pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
 /// are those of its text (css-lists-3 §3.1.1), and the rest as `base` has
 /// them, copied into `arena`. Where `collapses`, an element around the marker
 /// may collapse white space, and the marker keeps its own unless it sets that
-/// itself, as the `::marker` of CSS's own style sheet does.
-pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses: bool) Allocator.Error!Style {
+/// itself, as the `::marker` of CSS's own style sheet does. Where `indents`,
+/// it inherits a `text-indent`, which browsers take from it.
+pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses: bool, indents: bool) Allocator.Error!Style {
     var result = base.*;
     inline for (.{ "color", "font_size", "font_weight", "line_height", "text_direction", "unicode_bidi", "text_spacing" }) |name| {
         @field(result, name) = @field(s, name);
@@ -720,6 +725,8 @@ pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses
     if (collapses and result.rare(.text_wrap).white_space_collapse == null) {
         try result.set(arena, .white_space_collapse, .{ .white_space_collapse = .preserve });
     }
+    const sets_indent = if (s.text_spacing) |group| group.text_indent != null else false;
+    if (indents or sets_indent) try result.set(arena, .text_indent, .{ .text_indent = .{} });
     return result;
 }
 
@@ -933,6 +940,7 @@ pub const Property = enum(u16) {
     text_autospace,
     text_autospace_size,
     hanging_punctuation,
+    text_fit,
     ruby_position,
     ruby_align,
     ruby_overhang,
@@ -1022,6 +1030,7 @@ pub const Property = enum(u16) {
     orphans,
     widows,
     box_decoration_break,
+    flex_line_count,
     shape_outside,
     shape_margin,
     shape_image_threshold,
@@ -1109,7 +1118,7 @@ pub const Property = enum(u16) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .border_collapse, .border_spacing, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright, .visibility, .pointer_events => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .text_fit, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright, .visibility, .pointer_events => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => true,
             .scrollbar_color => true,
@@ -1538,6 +1547,7 @@ pub const Value = union(enum) {
     word_spacing: ?style.paint.AnyDistance,
     text_autospace: ?text.autospace.Autospace,
     hanging_punctuation: ?style.text_spacing.Hanging,
+    text_fit: ?style.text_spacing.Fit,
     ruby_position: ?style.text_spacing.Ruby.Position,
     ruby_align: ?style.text_spacing.Ruby.Align,
     ruby_overhang: ?style.text_spacing.Ruby.Overhang,
@@ -1832,6 +1842,7 @@ pub const Value = union(enum) {
             .{ style.gap_rules.List(?Color), .rule_colors },                    .{ style.gap_rules.Break, .rule_break },
             .{ style.gap_rules.Visibility, .rule_visibility },                  .{ style.gap_rules.Inset, .rule_inset },
             .{ style.gap_rules.Overlap, .rule_overlap },                        .{ classes.FitTolerance, .fit_tolerance },
+            .{ ?style.text_spacing.Fit, .text_fit },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -2596,7 +2607,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
             result.row_gap.percent = flexbox.gap_percent;
             result.column_gap.percent = flexbox.gap_percent;
         }
-        if (flexbox.line_gap != 0 or flexbox.line_gap_percent != 0) {
+        if (!std.math.isPositiveZero(flexbox.line_gap) or flexbox.line_gap_percent != 0) {
             const along = if (s.direction == .row) result.column_gap else result.row_gap;
             result.setGaps(along, .{ .px = flexbox.line_gap, .percent = flexbox.line_gap_percent });
         }
@@ -2719,7 +2730,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
         .padding_bottom => .ofPadding(.bottom, s.padding, s.lengths),
         .padding_left => .ofPadding(.left, s.padding, s.lengths),
         inline .row_gap, .column_gap => |tag| .ofGap(s.gapOf(tag)),
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => s.getText(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .text_fit, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => s.getText(property),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => s.getWrap(property),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => s.getEmphasis(property),
         else => unreachable,
@@ -2731,7 +2742,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
 fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .text_fit, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2798,7 +2809,7 @@ noinline fn setEmphasis(s: *Style, arena: Allocator, property: Property, value: 
 /// as `set` does. Out of line, so that its arms add nothing to `set`.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .text_fit, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -3006,7 +3017,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         inline .orphans, .widows => |tag| if (@field(s.rare(.columns), @tagName(tag))) |count| .{ .level = count } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color, .padding => s.getWide(property),
+        .hanging_punctuation, .text_fit, .block_ellipsis, .continues, .wrap_inside, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color, .padding => s.getWide(property),
         .transform => {
             const transforms = s.rare(.transforms);
             if (transforms.transform != null) if (transforms.sized_transform) |sized| return .{ .sized_transform = sized };
@@ -3072,7 +3083,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
         .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => try s.setText(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .text_fit, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => try s.setText(arena, property, value),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => try s.setWrap(arena, property, value),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
@@ -3241,9 +3252,10 @@ pub fn eqlDeep(a: anytype, b: @TypeOf(a)) bool {
 }
 
 /// The layout column of an element of this style, over `base`, which keeps
-/// what the cascade does not set. Inline into each restyle that calls it:
-/// called, it cost the benchmark's sheet scenes 0.3% more.
-pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
+/// what the cascade does not set. A sheet that sets `scrollbar-gutter` asks
+/// for its `room`. Inline into each restyle that calls it: called, it cost the
+/// benchmark's sheet scenes 0.3% more.
+pub inline fn layoutColumn(s: *const Style, comptime room: enum { no_gutter, gutter }, base: Tape.Layout) Tape.Layout {
     var column = base;
     column.direction = s.direction;
     column.align_main = s.align_main;
@@ -3260,7 +3272,10 @@ pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
     // Two comparisons keep the gutter off the path of a box that does not
     // clip, which most boxes are.
-    if (s.overflow_x != .visible or s.overflow_y != .visible) column.padding = s.withGutter(column.padding);
+    if (room == .gutter and (s.overflow_x != .visible or s.overflow_y != .visible)) {
+        column.padding = s.withGutter(column.padding);
+        if (s.box_sizing == .content_box) column.width = s.withoutGutter(column.width);
+    }
     return column;
 }
 
@@ -3275,6 +3290,14 @@ noinline fn withGutter(s: *const Style, padding: geometry.Edges) geometry.Edges 
     result.right += room;
     if (s.rare(.scrollbars).scrollbar_gutter == .stable_both_edges) result.left += room;
     return result;
+}
+
+/// `width`, of the content box, without the room that `withGutter` adds to the
+/// padding: a scrollbar takes its room from the content box (css-overflow-3
+/// §3.2), whose width it is.
+noinline fn withoutGutter(s: *const Style, width: style.Sizing) style.Sizing {
+    const room = s.withGutter(.{});
+    return if (width == .fixed) .{ .fixed = @max(width.fixed - room.left - room.right, 0) } else width;
 }
 
 /// The room that css-overflow-4's `scrollbar-gutter: stable` keeps at the
@@ -3475,10 +3498,14 @@ pub fn nextRecords(
     const placement = s.rare(.placement);
     const clamp = s.clampOf();
     var gaps = s.flexGaps();
-    // A gap between lines that the sheet left as the body declared it is
-    // the body's own, which a gap declared alone reads as across too.
-    if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
-        gaps.line_gap = if (declared_records.flexbox) |*own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
+    if (!s.display.isGrid()) {
+        // A gap between lines that the sheet left as the body declared it is
+        // the body's own, which a gap declared alone reads as across too. The
+        // bits tell a gap written as zero from `normal`.
+        const declared_gap = declared_style.flexGapsAlong(s.direction).line_gap;
+        if (@as(u32, @bitCast(gaps.line_gap.px)) == @as(u32, @bitCast(declared_gap.px)) and @as(u32, @bitCast(gaps.line_gap.percent)) == @as(u32, @bitCast(declared_gap.percent))) {
+            gaps.line_gap = if (declared_records.flexbox) |*own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
+        }
     }
     var flexbox: Tape.RareLayout = .{
         .node = node,
@@ -3574,14 +3601,33 @@ pub fn nextRecords(
     // Most elements set no property of the group, which transforms nothing.
     if (declared_records.transform != null or (s.transforms != null and has_box)) result.transform = try s.nextTransform(gpa, arena, rules, node, declared_records.transform, current.transform, clips or s.opacity != 1);
 
-    if (declared_records.clip != null or (clips and has_box)) {
+    // The insets of a static element do nothing but wait for a child whose
+    // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.
+    const is_inherited = rules.inherits_inset and placement.hasInset();
+    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) {
+        result.position = try Records.copyOne(arena, Tape.Position{
+            .node = node,
+            .position = placement.position,
+            .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
+            .z_index = placement.z_index,
+            .text_align = outer_align,
+        });
+    }
+
+    // `overflow` applies to no inline box (css-overflow-3 §3.1), which the
+    // records above tell.
+    if (declared_records.clip != null or (clips and has_box and (s.display == .none or !isInlineBox(tape, node, result)))) {
         var clip = nextClip(tape, node, current);
+        const held = clip.scroll;
         clip.scroll = used.scroll;
         clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
-        // Nobody can scroll a box of `hidden`, but it snaps (css-overflow-3 §3.1).
-        if (used.scroll == .none and (s.overflow_x == .hidden or s.overflow_y == .hidden) and s.rare(.scrolling).scroll_snap_type.axis != .none) {
-            clip.scroll = .both;
-            clip.scrollbar = .none;
+        // Nobody can scroll a box of `hidden`, but it snaps, a program scrolls
+        // it, and it stays where it was scrolled (css-overflow-3 §3.1).
+        if ((s.overflow_x == .hidden or s.overflow_y == .hidden) and s.display != .none) {
+            const shown: style.Scroll = if (s.overflow_x != .hidden) .horizontal else if (s.overflow_y != .hidden) .vertical else .none;
+            const is_snapping = used.scroll == .none and s.rare(.scrolling).scroll_snap_type.axis != .none;
+            clip.scroll = if (is_snapping) .both else used.scroll.with(held.without(shown));
+            if (used.scroll == .none and clip.scroll != .none) clip.scrollbar = .none;
         }
         if (s.display != .none) {
             const is_open = !s.overflow_x.isScrolling() and !s.overflow_y.isScrolling();
@@ -3594,19 +3640,6 @@ pub fn nextRecords(
             };
         }
         result.clip = try Records.copyOne(arena, clip);
-    }
-
-    // The insets of a static element do nothing but wait for a child whose
-    // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.
-    const is_inherited = rules.inherits_inset and placement.hasInset();
-    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) {
-        result.position = try Records.copyOne(arena, Tape.Position{
-            .node = node,
-            .position = placement.position,
-            .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
-            .z_index = placement.z_index,
-            .text_align = outer_align,
-        });
     }
 
     // Only an element that its body opened as a paragraph has lines to put
@@ -3630,10 +3663,10 @@ pub fn nextRecords(
     if (layers.scrollbars) |bars| try s.keepClipMargin(bars, result, arena, node);
 }
 
-/// A clip of the element at `node` that scrolls nowhere, with what paint and
-/// the window wrote in the clip it holds in `current` or held before its last
-/// render: a clip that scrolls keeps its offset across restyles and renders,
-/// as `Tape.appendClipAssumeCapacity` keeps it across renders.
+/// A clip of the element at `node` with what paint and the window wrote in
+/// the clip it holds in `current` or held before its last render, or one that
+/// scrolls nowhere: a clip that scrolls keeps its offset across restyles and
+/// renders, as `Tape.appendClipAssumeCapacity` keeps it across renders.
 fn nextClip(tape: *const Tape, node: u32, current: *const Records) Tape.Clip {
     const key = tape.nodes.items(.key)[node];
     var clip: Tape.Clip = .{ .node = node, .key = key, .parent = Tape.Clip.none, .scroll = .none };
@@ -3643,6 +3676,7 @@ fn nextClip(tape: *const Tape, node: u32, current: *const Records) Tape.Clip {
     };
     if (held) |found| {
         clip.parent = found.parent;
+        clip.scroll = found.scroll;
         clip.offset = found.offset;
         clip.rect = found.rect;
         clip.content = found.content;
@@ -3701,16 +3735,21 @@ pub noinline fn alignRecords(s: *const Style, records: *Records, arena: Allocato
 /// contains of it: its size, a formatting context, a containing block, a
 /// stacking context, and a clip (css-contain-2 §3). `current` is what the tape
 /// holds of it.
-pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, contain: Tape.RareLayout.Contain, current: *const Records) Allocator.Error!void {
+pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, asked: Tape.RareLayout.Contain, current: *const Records) Allocator.Error!void {
     if (records.flexbox == null) records.flexbox = .{ .node = node };
     const record = &records.flexbox.?;
     const display = record.display;
     const is_replaced = record.contain.is_replaced;
-    record.contain = contain;
-    record.contain.is_replaced = is_replaced;
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
-    if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
+    // What keeps its size shows what it holds (§content-visibility).
+    var contain = asked;
+    if (display.isTableKind() and display != .table_caption) {
+        contain.size = .none;
+        contain.skips_contents = false;
+    }
+    record.contain = contain;
+    record.contain.is_replaced = is_replaced;
     // Nor does containment change an annotation, an internal ruby box.
     const has_no_box = display == .contents or display == .ruby_text or (display.isTablePart() and !display.isBlockContainer());
     if (has_no_box or isInlineBox(tape, node, records)) {
@@ -3733,6 +3772,7 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     records.transform = try Records.copyOne(arena, transform);
     if (!contain.paint) return;
     var clip = nextClip(tape, node, current);
+    clip.scroll = .none;
     if (contain.skips_contents) {
         clip.edge = .{ .kind = .nothing, .is_fixed_across = true, .is_fixed_down = true };
     } else {
@@ -3821,10 +3861,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
         if (next.handed.direction != current.handed.direction) {
             // A record that only a sheet's direction made stays with none,
             // so that putting the declared records back allocates nothing.
-            const direction = next.handed.direction.unwrap();
-            if (find(Tape.Inherited, tape.inherited.items, node)) |i| {
-                tape.inherited.items[i].direction = direction;
-            } else try tape.declareDirection(gpa, node, direction.?);
+            try tape.giveDirection(gpa, node, next.handed.direction.unwrap());
         }
         // A visibility gives the tape the list that keeps it off the
         // inlined paths, which `declareVisibility` makes.
@@ -3851,6 +3888,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
 
     if (next.clip) |record| {
         if (record.edge.gutter != .auto) try tape.noteGutters(gpa);
+        if (record.scroll != .none) tape.noteScroller();
         if (tape.clipOf(node)) |i| {
             tape.clips.items[i].scroll = record.scroll;
             tape.clips.items[i].scrollbar = record.scrollbar;
@@ -3926,7 +3964,7 @@ test declared {
     try std.testing.expectEqual(geometry.Edges.all(2), found.border_widths);
     try std.testing.expectEqual(0.5, found.opacity);
     try std.testing.expectEqual(null, found.color);
-    try std.testing.expectEqual(tape.nodes.items(.layout)[0], found.layoutColumn(tape.nodes.items(.layout)[0]));
+    try std.testing.expectEqual(tape.nodes.items(.layout)[0], found.layoutColumn(.no_gutter, tape.nodes.items(.layout)[0]));
 }
 
 const testing = std.testing;

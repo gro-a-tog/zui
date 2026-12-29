@@ -1377,6 +1377,10 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
 /// Names for the sweep under way what the elements of `tape` have.
 fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
     for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
+    if (tape.paragraphScratch()) |paragraphs| for (paragraphs.firsts.items) |*firsts| {
+        if (firsts.line) |*line| rules.moving.name(rules, &.{ .backgrounds = line.backgrounds });
+        if (firsts.letter) |*letter| rules.moving.name(rules, &.{ .backgrounds = letter.backgrounds });
+    };
     for (tape.grids.items) |*record| {
         if (record.template) |template| rules.templates.name(template);
     }
@@ -1842,7 +1846,7 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
     if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries), .needs_environment = styles.needsEnvironment(entries) };
     styles.open.clearRetainingCapacity();
     try styles.open.ensureTotalCapacity(core.gpa, entries.len);
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder(.element) = .{ .styles = styles, .core = core, .element = element };
     var reach: u64 = 0;
     var has_units = false;
     var needs_environment = false;
@@ -1865,7 +1869,7 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
 /// container.
 pub fn keepOpen(styles: *const Styles, core: *const Core, element: tree.Element, entries: *std.ArrayList(u32)) bool {
     if (styles.rules.typographic_reach == 0) return false;
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder(.pseudo_element) = .{ .styles = styles, .core = core, .element = element };
     var kept: usize = 0;
     for (entries.items) |entry| {
         const gate = styles.rules.gateOf(entry);
@@ -1883,7 +1887,7 @@ pub fn isOpenFor(styles: *Styles, core: *const Core, element: tree.Element, entr
     const gate = styles.rules.gateOf(entry);
     if (gate == query.Gates.none) return true;
     styles.views.items[element.view].reach |= styles.rules.gates.gates[gate].chain;
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder(.element) = .{ .styles = styles, .core = core, .element = element };
     return styles.rules.gates.isOpen(gate, styles.media_open, &finder);
 }
 
@@ -1910,52 +1914,58 @@ fn hasUnits(styles: *const Styles, entries: []const u32) bool {
 /// the nearest ancestor that is one of that name, with containment along
 /// the axes it reads, and of the scroll-state type for a `scroll-state()`
 /// query, or for a `style()` query alone with no name, the nearest
-/// ancestor of all (css-conditional-5 §query-container).
-const Finder = struct {
-    styles: *const Styles,
-    core: *const Core,
-    element: tree.Element,
-    has_asked: bool = false,
+/// ancestor of all (css-conditional-5 §query-container). For a pseudo-element
+/// `of` it, `element` is the nearest of its ancestors.
+fn Finder(comptime of: enum { element, pseudo_element }) type {
+    return struct {
+        const Self = @This();
 
-    pub fn find(finder: *Finder, wanted: query.Node.Container) ?query.evaluate.Found {
-        finder.has_asked = true;
-        const views = finder.styles.views.items;
-        var ancestors: tree.Ancestors = .init(finder.core, finder.element);
-        while (ancestors.next()) |up| {
-            if (wanted.isStyleOnly()) return .{ .element = pack(up) };
-            if (up.view >= views.len) continue;
-            const list = views[up.view].containers.items;
-            const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
-            const is_vertical = isVertical(finder.styles, finder.core, up);
-            if (!list[at].container.answers(wanted, is_vertical)) continue;
-            const size = list[at].size;
-            return .{
-                .is_vertical = is_vertical,
-                .size = if (size != null and finder.styles.rules.has_zoom) zooming.unzoomed(finder.core, up, size.?) else size,
-                .element = pack(up),
-                .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
-                .stuck = if (wanted.reads_scroll_state) position.stickyOffset(&finder.core.views.items(.tape)[up.view], up.node, finder.core.scene.scale) else .{},
-            };
+        styles: *const Styles,
+        core: *const Core,
+        element: tree.Element,
+        has_asked: bool = false,
+
+        pub fn find(finder: *Self, wanted: query.Node.Container) ?query.evaluate.Found {
+            finder.has_asked = true;
+            const views = finder.styles.views.items;
+            var ancestors: tree.Ancestors = .init(finder.core, finder.element);
+            var next: ?tree.Element = if (of == .pseudo_element) finder.element else ancestors.next();
+            while (next) |up| : (next = ancestors.next()) {
+                if (wanted.isStyleOnly()) return .{ .element = pack(up) };
+                if (up.view >= views.len) continue;
+                const list = views[up.view].containers.items;
+                const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
+                const is_vertical = isVertical(finder.styles, finder.core, up);
+                if (!list[at].container.answers(wanted, is_vertical)) continue;
+                const size = list[at].size;
+                return .{
+                    .is_vertical = is_vertical,
+                    .size = if (size != null and finder.styles.rules.has_zoom) zooming.unzoomed(finder.core, up, size.?) else size,
+                    .element = pack(up),
+                    .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
+                    .stuck = if (wanted.reads_scroll_state) position.stickyOffset(&finder.core.views.items(.tape)[up.view], up.node, finder.core.scene.scale) else .{},
+                };
+            }
+            return null;
         }
-        return null;
-    }
 
-    /// Whether the custom property `feature` names has a value other than
-    /// its initial one on the container `found`, or that value is the one
-    /// `feature` names (css-conditional-5 §style-container).
-    pub fn matchesStyle(finder: *Finder, found: query.evaluate.Found, feature: query.Node.StyleFeature) bool {
-        const sheet = &finder.styles.rules.sheet;
-        const name = sheet.tokenText(feature.name);
-        const element = unpack(found.element);
-        const customs = &finder.styles.customs;
-        // The container's computed value, with each `var()` in it
-        // substituted, once a restyle has reached it.
-        const held = computedCustom(finder.styles, element, name) orelse
-            if (customValueOf(finder.styles, finder.core, element, name)) |value| sheet.tokens[value.start..value.end] else null;
-        const wanted = if (feature.has_value) sheet.tokens[feature.value.start..feature.value.end] else null;
-        return customs.answersStyle(customs.sourceOf(sheet.source), name, held, wanted);
-    }
-};
+        /// Whether the custom property `feature` names has a value other than
+        /// its initial one on the container `found`, or that value is the one
+        /// `feature` names (css-conditional-5 §style-container).
+        pub fn matchesStyle(finder: *Self, found: query.evaluate.Found, feature: query.Node.StyleFeature) bool {
+            const sheet = &finder.styles.rules.sheet;
+            const name = sheet.tokenText(feature.name);
+            const element = unpack(found.element);
+            const customs = &finder.styles.customs;
+            // The container's computed value, with each `var()` in it
+            // substituted, once a restyle has reached it.
+            const held = computedCustom(finder.styles, element, name) orelse
+                if (customValueOf(finder.styles, finder.core, element, name)) |value| sheet.tokens[value.start..value.end] else null;
+            const wanted = if (feature.has_value) sheet.tokens[feature.value.start..feature.value.end] else null;
+            return customs.answersStyle(customs.sourceOf(sheet.source), name, held, wanted);
+        }
+    };
+}
 
 fn pack(element: tree.Element) u64 {
     return (@as(u64, element.view) << 32) | element.node;
@@ -2015,7 +2025,7 @@ fn customValueOf(styles: *const Styles, core: *const Core, element: tree.Element
     var at: ?tree.Element = element;
     while (at) |current| : (at = tree.parent(core, current)) {
         var best: ?struct { Rules.Rank, Sheet.Range } = null;
-        var finder: Finder = .{ .styles = styles, .core = core, .element = current };
+        var finder: Finder(.element) = .{ .styles = styles, .core = core, .element = current };
         for (styles.matched.rulesOf(current)) |entry| {
             const customs = rules.customsOf(entry);
             if (customs.len == 0) continue;
@@ -2131,6 +2141,19 @@ fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query
     if (visibility) |won| all = query.Container.both(all, won.contain);
     if (trim) |won| all = query.Container.both(all, won.contain);
     return all;
+}
+
+/// Whether a rule may change which lines count against a clamp on `element` or
+/// around it, by making the element a formatting context of its own or none
+/// (css-overflow-4 §max-lines).
+fn mayMoveClamp(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    const groups = styles.views.items[element.view].groups.items;
+    const parent = core.views.items(.tape)[element.view].nodes.items(.parent)[element.node];
+    const outer = if (parent == element.node) core.handed.items[element.view].group else groups[parent];
+    for ([_]inherit.Group{ groups[element.node], outer }) |group| {
+        if (core.groups.spacingOf(core.groups.get(group).spacing).wrapping.isClamped()) return styles.setsRecords(element);
+    }
+    return false;
 }
 
 /// Whether a rule that matches `element`, its gates open or shut, sets
@@ -2354,7 +2377,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The first lines and the first letters of the paragraphs, which the
     // extended copy alone writes, and empties for a sheet that styles none.
     if (extended) try firsts_cascade.begin(styles, gpa, tape);
-    const styles_firsts = features.contains(.firsts);
+    const styles_firsts = features.contains(.firsts) or features.contains(.text_fit);
     // The shadows the elements give the texts.
     const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
@@ -2684,12 +2707,12 @@ noinline fn handInherited(styles: *Styles, core: *Core, row: u32) Allocator.Erro
 }
 
 /// Styles the first line and the first letter of `element`, as
-/// `firsts_cascade.styleElement` does, and has the element follow the user
-/// action states their rules read. Out of line, as few sheets style
-/// either.
+/// `firsts_cascade.styleElement` does, readies them for paint, and has the
+/// element follow the user action states their rules read. Out of line, as few
+/// sheets style either.
 noinline fn followFirsts(
     styles: *Styles,
-    core: *const Core,
+    core: *Core,
     tape: *Tape,
     view: *View,
     element: tree.Element,
@@ -2697,6 +2720,7 @@ noinline fn followFirsts(
     customs: Customs.Map,
 ) Allocator.Error!void {
     const follows = try firsts_cascade.styleElement(styles, core, tape, element, groups, customs);
+    try firsts_cascade.readyPaint(core, element.view, element.node);
     if (follows.count() == 0) return;
     const followers = &view.followers;
     if (followers.items.len != 0 and followers.items[followers.items.len - 1].node == element.node) {
@@ -2721,6 +2745,37 @@ fn pictureOf(saved: *const Saved) ?*const Tape.Image {
 fn hintSize(declared: *Style) void {
     declared.width = Style.agent.width;
     declared.height = Style.agent.height;
+}
+
+/// Readies `computed`, the style that the rules `applicable` give the element
+/// of picture `shown`, for layout to size it and for paint to cut it. Out of
+/// line, as few elements are pictures.
+noinline fn readyPicture(
+    styles: *Styles,
+    core: *const Core,
+    up: *const Parent,
+    applicable: []const u32,
+    computed: *Style,
+    declared: *const Saved,
+    shown: *const Tape.Image,
+    contained: Tape.RareLayout.Contain.Size,
+) Allocator.Error!void {
+    try sizePicture(up, computed, declared.layout, shown.left, naturalOf(core, shown), contained);
+    try styles.openPicture(core.gpa, up, applicable, computed);
+}
+
+/// Lets the picture of an element show past its box where one of the rules
+/// `applicable` gives `computed` its `overflow: visible`. A picture that no
+/// rule gives an `overflow` has `clip` (css-overflow-3 §overflow-properties),
+/// which paint cuts it by.
+fn openPicture(styles: *Styles, gpa: Allocator, up: *const Parent, applicable: []const u32, computed: *Style) Allocator.Error!void {
+    if (!styles.rules.sets.contains(.overflow_x) or computed.overflow_x != .visible or computed.overflow_y != .visible) return;
+    if (winnerBelow(&styles.rules, applicable, .overflow_x, .highest, null, up) == null) return;
+    var group = computed.rare(.layers).*;
+    var look: style.Images = if (group.images) |declared| declared.* else .{};
+    look.is_open = true;
+    group.images = try styles.rules.internImages(gpa, look);
+    try computed.setRare(up.arena, .layers, group);
 }
 
 /// Readies `computed`, the style of a picture's element, for layout to size it
@@ -2919,7 +2974,7 @@ fn shareOrCascade(
     }
     if (up.failure) |err| return err;
     if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
-        try sizePicture(&up, &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
+        try styles.readyPicture(core, &up, applicable, &slot.styled.computed, declared, shown, contained.contain.size);
     };
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
@@ -3004,7 +3059,7 @@ fn styleGenerated(
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (index.generated.holds_pictures) styles.shown_pictures = .none;
     if (which == .marker) {
-        made = try styles.styleMarker(core, element, parent, slot, customs, &owner);
+        made = try styles.styleMarker(core, element, parent, slot, customs, &owner, up.around.spacing);
     } else {
         made.content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner);
         if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
@@ -3047,13 +3102,14 @@ noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, de
 
 /// What the sheet gives the marker `element` of its list item `parent`,
 /// whose style `slot` holds: the `content` of its rules, or where that is
-/// `normal`, what `list-style-type` gives (css-lists-3 §3.3). An element
-/// that is no list item, or whose type is `none`, has no marker. Out of
-/// line, as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
+/// `normal`, what `list-style-type` gives (css-lists-3 §3.3). It inherits
+/// `spacing`. An element that is no list item, or whose type is `none`, has no
+/// marker. Out of line, as few sheets make a list item.
+noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject, spacing: style.text_spacing.Id) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
-    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse));
+    const indents = !core.groups.spacingOf(spacing).text_indent.isZero();
+    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse), indents);
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, null, owner) orelse .normal;
     if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
     const item: tree.Element = .{ .view = element.view, .node = parent };
@@ -3715,9 +3771,12 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     }
     // A picture's box takes its style from the generated box around it.
     if (styles.rules.index.generated.holds_pictures and tree.isInGenerated(nodes, node)) return;
-    // The first line and the first letter of a paragraph take what the
-    // blocks around it hand down, which the walk of the view finds.
-    if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
+    if (styles.rules.features.intersectWith(comptime .initMany(&.{ .firsts, .text_fit, .line_clamp })).count() != 0) {
+        // The first line and the first letter of a paragraph take what the
+        // blocks around it hand down, which the walk of the view finds.
+        if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
+        if (styles.mayMoveClamp(core, element)) return styles.restyleView(core, row);
+    }
     styles.stats.alone += 1;
     if (styles.custom_motions.hasElements()) styles.noteLive(core, element);
     defer styles.live_readers.is_noting = false;
@@ -3796,7 +3855,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
-        if (picture) |shown| try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
+        if (picture) |shown| try styles.readyPicture(core, &up, applicable, &styled.computed, &declared, shown, contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
@@ -3848,7 +3907,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         try styled.computed.nextRecords(&next_records, gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, &declared.records, &current, outer_align);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, &current);
         if (styles.rules.features.contains(.inline_align)) try styled.computed.alignRecords(&next_records, styles.rare.allocator(), node);
-        if (view.flows.items.len > node) noteFlow(&next_records, tape, view, node, &styled.computed.layoutColumn(declared.layout), &styled.computed);
+        if (view.flows.items.len > node) noteFlow(&next_records, tape, view, node, &styled.computed.layoutColumn(.gutter, declared.layout), &styled.computed);
         is_records_restyled = !next_records.eql(&declared.records);
         if (!next_records.eql(&current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -4264,7 +4323,7 @@ fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: 
             break :kept kept;
         };
     }
-    if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
+    if ((group.text_transform != null or declared != null) and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
     return made;
 }
 
@@ -5138,7 +5197,7 @@ fn put(
     const nodes = tape.nodes.slice();
     const layout = &nodes.items(.layout)[node];
     const paint = &nodes.items(.paint)[node];
-    const next_layout = computed.layoutColumn(declared.layout);
+    const next_layout = computed.layoutColumn(if (extended) .gutter else .no_gutter, declared.layout);
     const next_paint = computed.paintColumn();
     // Most elements paint as the body declared, whose decor then stays where
     // it is: a copy of it costs more than the rest of the comparison.
@@ -5235,7 +5294,7 @@ fn putAlone(
     const nodes = tape.nodes.slice();
     const layout = &nodes.items(.layout)[node];
     const paint = &nodes.items(.paint)[node];
-    const next_layout = computed.layoutColumn(declared.layout);
+    const next_layout = computed.layoutColumn(.gutter, declared.layout);
     const next_paint = computed.paintColumn();
     const own_decor: ?*const Tape.Decor = if (declared.decor) |*own| own else null;
     const has_radii = computed.hasRadii(rules);
@@ -5340,7 +5399,7 @@ pub fn isApplying(styles: *const Styles, core: *const Core, element: tree.Elemen
     if (!rules.index.entries[entry].requires.subsetOf(styles.matched.input.of(element))) return false;
     const gate = rules.gateOf(entry);
     if (gate == query.Gates.none) return true;
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder(.element) = .{ .styles = styles, .core = core, .element = element };
     return rules.gates.isOpen(gate, styles.media_open, &finder);
 }
 
@@ -5580,7 +5639,7 @@ noinline fn turnFlow(rules: *const Rules, entries: []const u32, declared: *const
         for (rules.applicationsOf(entry)) |application| {
             const is_turned = switch (application.flow) {
                 .none => false,
-                .direction => flow != logical.Flow.initial,
+                .direction, .axis => flow != logical.Flow.initial,
                 .mode => flow.mode.isVertical(),
                 .value => own.flow.is_rtl,
             };

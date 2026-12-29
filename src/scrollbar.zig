@@ -326,6 +326,15 @@ const Placed = struct {
     thumb: Rect,
 };
 
+/// Clip `clip` of `tape`, with no scroll along an axis that a program alone
+/// scrolls, which shows no bar.
+inline fn barredOf(tape: *const Tape, clip: u32) Tape.Clip {
+    var barred = tape.clips.items[clip];
+    const declared = tape.nodes.items(.layout)[barred.node].scroll;
+    if (declared != .none and declared != .both) barred.scroll = declared;
+    return barred;
+}
+
 /// Where the bar of `clip` along `axis` stands, as wide as `is_wide` says,
 /// or null when the clip does not scroll along that axis or its content
 /// fits.
@@ -386,7 +395,7 @@ pub fn place(core: *Core) Allocator.Error!void {
             continue;
         }
         const tape = &views.items(.tape)[bar.view];
-        const entry = tape.clips.items[clip.?];
+        const entry = barredOf(tape, clip.?);
         if (visibility.isHiddenIn(core, bar.view, entry.node)) continue;
         const segment_index = views.items(.segment)[bar.view];
         const run = runOf(&core.scene.segments.items[segment_index], entry) orelse continue;
@@ -488,7 +497,7 @@ pub fn move(core: *Core, to: ?Point) Allocator.Error!void {
     if (over == null and to != null and hit.isBlind(core)) return;
     unhover(core, if (over) |found| core.views.items(.tape)[found.view].clips.items[found.clip].key else null);
     const found = over orelse return;
-    const entry = core.views.items(.tape)[found.view].clips.items[found.clip];
+    const entry = barredOf(&core.views.items(.tape)[found.view], found.clip);
     if (entry.limit().x == 0 and entry.limit().y == 0) return;
     show(core, found.view, found.clip);
     const bar = store.bars.getPtr(entry.key) orelse return;
@@ -526,7 +535,7 @@ pub fn press(core: *Core, at: Point, button: input.Event.Button) bool {
     if (button != .left) return false;
     const found = overAt(core, at) orelse return false;
     const tape = &core.views.items(.tape)[found.view];
-    const entry = tape.clips.items[found.clip];
+    const entry = barredOf(tape, found.clip);
     const bar = core.scrollbars.bars.getPtr(entry.key) orelse return false;
     if (!bar.is_hovered) return false;
     const axis = nearAxis(entry, found.at) orelse return false;
@@ -559,7 +568,7 @@ pub fn press(core: *Core, at: Point, button: input.Event.Button) bool {
 fn dragTo(core: *Core, drag: Drag, point: Point) void {
     const index = indexOf(core, drag.key) orelse return;
     const tape = &core.views.items(.tape)[index.view];
-    const entry = tape.clips.items[index.clip];
+    const entry = barredOf(tape, index.clip);
     const placed = placedOf(entry, drag.axis, .of(entry.scrollbar), true) orelse return;
     const limit = entry.limit();
     const room = if (drag.axis == .vertical) placed.track.h - placed.thumb.h else placed.track.w - placed.thumb.w;
@@ -876,6 +885,28 @@ test "a sheet sets a container's scrollbar-width and its gutter, and its scrollb
     defer testing.allocator.free(bars);
     try testing.expectEqual(1, bars.len);
     try testing.expectEqual(Platform.light.thumb, bars[0].record.color);
+}
+
+/// A box named `list` of the class of that name, with a child as wide as its
+/// content box.
+const Sized = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Sized, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .id = .named("list"), .classes = &.{.named("list")} });
+        defer ui.close(list);
+        ui.close(ui.open(.{ .id = .index(0), .width = .fill, .height = .{ .fixed = 30 } }));
+    }
+};
+
+test "a stable gutter takes its room from the content of a box as wide as its content box (css-overflow-3 §3.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sized, .{}, .{ .size = .{ .w = 200, .h = 120 }, .sheet =
+        \\.list { box-sizing: content-box; width: 80px; padding: 5px; overflow: auto; scrollbar-gutter: stable }
+    });
+    try testing.expectEqual(90, (try driver.find(listed)).rect.w);
+    try testing.expectEqual(80 - gutterOf(.auto), (try driver.find(.{ .id = .index(0) })).rect.w);
 }
 
 test "a bar of scrollbar-color auto takes the platform's colors by the color scheme of its container" {

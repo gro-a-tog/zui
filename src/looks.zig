@@ -16,6 +16,7 @@ const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
+const typographic = @import("text/typographic.zig");
 const Core = @import("Window.zig");
 
 /// What the pointer and the keyboard are doing to one element.
@@ -74,12 +75,24 @@ fn override(paint: *Tape.Paint, look: Tape.Target.Look) void {
     paint.border_color = look.get("border_color") orelse paint.border_color;
 }
 
+/// What a look may change of the decor of an element.
+pub const DecorLook = struct {
+    shadow: ?style.Shadow = null,
+    gradient: ?style.Gradient = null,
+
+    /// What element `node` of `tape` declared.
+    pub fn of(tape: *const Tape, node: u32) DecorLook {
+        const decor = &tape.decors.items[tape.decorOf(node) orelse return .{}];
+        return .{ .shadow = decor.shadow, .gradient = decor.gradient };
+    }
+};
+
 /// The shadow and the gradient of an element that declared `base` and the
 /// looks of `target`, in `state`, with the looks taken in the order
 /// `resolve` takes them. A look colors a shadow the element declared and
 /// gives none to an element that declared none, so that the element keeps
 /// its number of records.
-pub fn resolveDecor(base: Tape.Decor, target: Tape.Target, state: State) Tape.Decor {
+pub fn resolveDecor(base: DecorLook, target: Tape.Target, state: State) DecorLook {
     var decor = base;
     if (state.focused) overrideDecor(&decor, target.focus);
     if (state.hovered) overrideDecor(&decor, target.hover);
@@ -87,7 +100,7 @@ pub fn resolveDecor(base: Tape.Decor, target: Tape.Target, state: State) Tape.De
     return decor;
 }
 
-fn overrideDecor(decor: *Tape.Decor, look: Tape.Target.Look) void {
+fn overrideDecor(decor: *DecorLook, look: Tape.Target.Look) void {
     if (decor.shadow) |*shadow| shadow.color = look.get("shadow_color") orelse shadow.color;
     decor.gradient = look.get("gradient") orelse decor.gradient;
 }
@@ -136,7 +149,9 @@ pub inline fn resolveDeclared(box: style.Box) style.Box {
 pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const views = core.columns;
     const tape = &views.items(.tape)[at.view];
-    const target = tape.targets.items[at.target];
+    // Read where it lies: LLVM spills the fields of a copy, whose three looks
+    // are more than the registers hold.
+    const target = &tape.targets.items[at.target];
     const segment = &core.scene.segments.items[views.items(.segment)[at.view]];
     // This holds for `no_record`, which an element with no look keeps, as
     // does one whose record a plane or what its view hands holds, which
@@ -150,17 +165,9 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const tinted = target.flags.tints and tintInside(core, at.view, target.node, state);
     if (target.flags.animates or animation.movesLook(&core.scene.animations, tape.nodes.items(.key)[target.node])) return animation.restate(core, at, state) or tinted;
     const nodes = tape.nodes.slice();
-    const paint = resolve(nodes.items(.paint)[target.node], target, state);
-    const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
-    const base = if (tape.decorOf(target.node)) |index| tape.decors.items[index] else none;
-    const decor = resolveDecor(base, target, state);
-    // A tape with a paragraph has a list of transforms, so another pays one
-    // test for an inline box.
-    if (tape.transforms != null) {
-        if (recolorInlineBox(tape, segment, target, paint)) |changed| return changed or tinted;
-        if (scene.tablePieces(tape, target.node)) |count| return recolorTablePart(segment, target.record, paint, count, target.alpha) or tinted;
-        if (scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha)) |changed| return changed or tinted;
-    }
+    const paint = resolve(nodes.items(.paint)[target.node], target.*, state);
+    const decor = resolveDecor(.of(tape, target.node), target.*, state);
+    if (repaintParts(tape, segment, target, target.record, paint, &decor)) |changed| return changed or tinted;
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
 }
 
@@ -182,26 +189,41 @@ noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     const nodes = tape.nodes.slice();
     if (target.flags.animates or animation.movesLook(&core.scene.animations, nodes.items(.key)[target.node])) return animation.restate(core, at, state);
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
-    const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
-    const base = if (tape.decorOf(target.node)) |found| tape.decors.items[found] else none;
-    const decor = resolveDecor(base, target, state);
+    const decor = resolveDecor(.of(tape, target.node), target, state);
     const segment = &core.scene.segments.items[held];
-    const broken = scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha);
-    const is_changed = broken orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
-    if (is_changed) scene.damageHeld(&core.scene, index, held, if (broken == null) record else null);
+    const parts = repaintParts(tape, segment, &tape.targets.items[at.target], record, paint, &decor);
+    const is_changed = parts orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
+    if (is_changed) scene.damageHeld(&core.scene, index, held, if (parts == null) record else null);
     return is_changed;
+}
+
+/// Rewrites the records of the element of `target`, which start at `record`
+/// in `segment`, where lines, cells or columns part it, and returns whether
+/// that changed one. Null for an element that is whole.
+pub inline fn repaintParts(tape: *const Tape, segment: *scene.Segment, target: *const Tape.Target, record: u32, paint: Tape.Paint, decor: *const DecorLook) ?bool {
+    // A tape with a paragraph, a table or columns has a list of transforms,
+    // so most tapes pay one test.
+    if (tape.transforms == null) return null;
+    const scratch = tape.layout_scratch orelse return null;
+    if (scratch.paragraphs == null and scratch.tables == null and scratch.columns == null) return null;
+    return rewriteParts(tape, segment, target, record, paint, decor);
+}
+
+noinline fn rewriteParts(tape: *const Tape, segment: *scene.Segment, target: *const Tape.Target, record: u32, paint: Tape.Paint, decor: *const DecorLook) ?bool {
+    if (recolorInlineBox(tape, segment, target, record, paint)) |changed| return changed;
+    if (scene.tablePieces(tape, target.node)) |count| return recolorTablePart(segment, record, paint, count, target.alpha);
+    return scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha);
 }
 
 /// `recolorFragments` for the element of `target` when it is an inline box
 /// of a paragraph with no decor, which paints a quad for each line it
-/// reaches, and null for any other element. Out of line, so that `apply`
-/// pays one test for it.
-noinline fn recolorInlineBox(tape: *const Tape, segment: *scene.Segment, target: Tape.Target, paint: Tape.Paint) ?bool {
-    if (tape.decorOf(target.node) != null) return null;
+/// reaches, and null for any other element.
+fn recolorInlineBox(tape: *const Tape, segment: *scene.Segment, target: *const Tape.Target, record: u32, paint: Tape.Paint) ?bool {
     const paragraphs = tape.paragraphScratch() orelse return null;
     const fragments = paragraphs.fragmentsOf(tape, target.node) orelse return null;
+    if (tape.decorOf(target.node) != null) return null;
     if (fragments.records.len != 0) return recolorLineFragments(segment, fragments, paint, target.alpha);
-    return recolorFragments(segment, target.record, fragments.count(), paint, target.alpha);
+    return recolorFragments(segment, record, fragments.count(), paint, target.alpha);
 }
 
 /// `recolorFragments` for the fragments of a paragraph that paint drew line
@@ -297,7 +319,7 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
                 const color = lookColor(core, tape, n, run.color_source, node, state) orelse run.color;
-                changed = recolor(segment.records.items, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                changed = recolorText(tape, segment.records.items, n, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -332,11 +354,16 @@ noinline fn tintLines(core: *const Core, tape: *const Tape, segment: *scene.Segm
     const end = tape.nodes.items(.end)[node];
     var changed = false;
     for (text_decoration.drawnOf(tape)) |*drawn| {
-        const element = tape.decors.items[drawn.decor].node;
+        // `recolorText` recolors those of a first line and a first letter.
+        const decor = switch (drawn.by) {
+            .decor => |decor| decor,
+            .first_line, .first_letter => continue,
+        };
+        const element = tape.decors.items[decor].node;
         if (element < node or element >= end) continue;
         const source = colorSource(tape, element);
         if (source > node) continue;
-        const color = lookColorFrom(core, tape, element, source, looked, state) orelse text_decoration.restColor(tape, drawn.decor, drawn.text);
+        const color = lookColorFrom(core, tape, element, source, looked, state) orelse text_decoration.restColor(tape, decor, drawn.text);
         changed = drawn.recolor(segment.records.items, color, alphaOf(tape, drawn.text)) or changed;
     }
     return changed;
@@ -453,7 +480,7 @@ fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
                 const run = tape.texts.items[payload];
                 if (run.color_source != 0) continue;
                 const color = lookColor(core, tape, n, 0, 0, stateOf(core, nodes.items(.key)[0])) orelse around orelse run.color;
-                changed = recolor(segment.records.items, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                changed = recolorText(tape, segment.records.items, n, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -475,7 +502,8 @@ fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
 /// with a look as `apply` rewrites it, as paint fades them. Returns false,
 /// and changes nothing, where paint left no note of where the records are:
 /// a tape with planes, a mounted view, an element with a decor of its own,
-/// or one that draws and has no look whose target holds its record.
+/// one that draws and has no look whose target holds its record, or a first
+/// line or first letter with a box or lines.
 pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[index];
@@ -486,6 +514,9 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const end = nodes.items(.end)[node];
+    if (tape.paragraphScratch()) |paragraphs| for (paragraphs.firsts.items) |firsts| {
+        if (firsts.node >= node and firsts.node < end and (firsts.hasBox() or firsts.hasLines())) return false;
+    };
     for (node + 1..end) |at| switch (kinds[at]) {
         .slot => return false,
         .text, .icon => {},
@@ -516,7 +547,7 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
             .text => {
                 const run = tape.texts.items[payload];
                 const color = lookColor(core, tape, n, run.color_source, none, .{}) orelse run.color;
-                changed = recolor(records, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+                changed = recolorText(tape, records, n, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
@@ -603,6 +634,16 @@ pub fn recolor(records: []scene.Record, first: u32, end: u32, color: Color, alph
         changed = true;
     }
     return changed;
+}
+
+/// `recolor` for the glyphs of text `n` of `tape`, of which a styled first
+/// line or first letter keeps a color of its own.
+pub inline fn recolorText(tape: *const Tape, records: []scene.Record, n: usize, color: Color, alpha: f32) bool {
+    if (tape.paragraphScratch()) |paragraphs| {
+        if (paragraphs.firsts.items.len != 0) return typographic.recolorRun(tape, records, @intCast(n), color, alpha);
+    }
+    const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
+    return recolor(records, run.first_record, run.end_record, color, alpha);
 }
 
 const testing = std.testing;

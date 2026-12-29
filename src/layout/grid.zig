@@ -62,6 +62,9 @@ pub const Length = union(enum) {
     min_content,
     max_content,
     fit_content: Mixed,
+    /// For an item's size and its limits alone: a `calc-size()` over `auto`
+    /// or a size of its content (css-sizing-4 §7).
+    calculated: Calculated,
 
     pub const zero: Length = .{ .fixed = 0 };
     /// `fit-content` with no limit of its own.
@@ -82,6 +85,30 @@ pub const Length = union(enum) {
             const calculation = mixed.calculation orelse return mixed.percent * basis + mixed.px;
             const length = calculation.resolve(basis, 0);
             return (if (mixed.percent == of_either_sign) length else @max(length, 0)) + mixed.px;
+        }
+    };
+
+    /// A calculation over what a keyword gives an item.
+    pub const Calculated = struct {
+        over: enum(u32) { auto, min_content, max_content, fit_content, stretch },
+        /// What the border box holds past the size it is of.
+        extra: f32,
+        calculation: *const style.Calculation,
+
+        fn keyword(calculated: Calculated) Length {
+            return switch (calculated.over) {
+                .auto => .auto,
+                .min_content => .min_content,
+                .max_content => .max_content,
+                .fit_content => .fit_content_stretch,
+                .stretch => .{ .percent = 1 },
+            };
+        }
+
+        /// What it comes to where the keyword gives `size`, and where a
+        /// percentage is of `area`, or of nothing while that is not known.
+        fn resolve(calculated: Calculated, area: ?f32, size: f32) f32 {
+            return @max(calculated.calculation.resolveContent(area orelse 0, size - calculated.extra), 0) + calculated.extra;
         }
     };
 
@@ -107,7 +134,7 @@ pub const Length = union(enum) {
                 .distance = if (mixed.calculation) |calculation| calculation.standIn() else .{ .px = mixed.px, .percent = mixed.percent },
                 .calculation = mixed.calculation,
             },
-            .auto, .min_content, .max_content, .fit_content => .{},
+            .auto, .min_content, .max_content, .fit_content, .calculated => .{},
         };
     }
 
@@ -115,7 +142,7 @@ pub const Length = union(enum) {
     /// content, or a fraction of a length that is not known.
     pub fn resolve(length: Length, basis: ?f32) ?f32 {
         return switch (length) {
-            .auto, .min_content, .max_content, .fit_content => null,
+            .auto, .min_content, .max_content, .fit_content, .calculated => null,
             .fixed => |value| value,
             .percent => |fraction| if (basis) |known| fraction * known else null,
             .mixed => |mixed| if (basis) |known| mixed.resolve(known) else null,
@@ -124,7 +151,7 @@ pub const Length = union(enum) {
 
     /// Whether it holds a fraction of the length it resolves against.
     pub fn isShare(length: Length) bool {
-        return length == .percent or length == .mixed;
+        return length == .percent or length == .mixed or length == .calculated;
     }
 
     /// The size `min_content`, `max_content` or `fit_content` gives an item
@@ -135,6 +162,7 @@ pub const Length = union(enum) {
             .min_content => content[0],
             .max_content => content[1],
             .fit_content => |limit| @min(content[1], @max(content[0], limitOf(limit, area, room))),
+            .calculated => |calculated| calculated.resolve(area, if (calculated.over == .stretch and area != null) room else calculated.keyword().ofContent(content, area, room) orelse return null),
             .auto, .fixed, .percent, .mixed => null,
         };
     }
@@ -658,15 +686,30 @@ pub const Item = struct {
         };
     }
 
-    /// Whether its content gives it its size along `axis`, so that padding
-    /// it takes once its area is known makes it larger: a size of content,
+    /// Takes the sizes, the limits and the padding of `sized`, which are of
+    /// border boxes, and keeps its place.
+    pub fn takeSizes(item: *Item, sized: *const Item) void {
+        inline for (.{ "width", "height", "min_width", "min_height", "max_width", "max_height", "padding" }) |name| @field(item, name) = @field(sized, name);
+    }
+
+    /// Whether its content gives it its size along `axis`: a size of content,
     /// or `auto` where it does not stretch.
     pub fn isContentSized(item: *const Item, axis: Axis, template: *const Template) bool {
         return switch (item.size(axis)) {
             .min_content, .max_content, .fit_content => true,
-            .auto => item.alignment(axis, template) != .stretch or item.margin.start(axis) == .auto or item.margin.end(axis) == .auto,
+            .auto => item.fitsContent(axis, template),
+            .calculated => |calculated| switch (calculated.over) {
+                .min_content, .max_content, .fit_content => true,
+                .auto => item.fitsContent(axis, template),
+                .stretch => false,
+            },
             .fixed, .percent, .mixed => false,
         };
+    }
+
+    /// Whether a size of `auto` along `axis` is of its content.
+    inline fn fitsContent(item: *const Item, axis: Axis, template: *const Template) bool {
+        return item.alignment(axis, template) != .stretch or item.margin.start(axis) == .auto or item.margin.end(axis) == .auto;
     }
 
     pub fn alignment(item: *const Item, axis: Axis, template: *const Template) SelfAlignment {
@@ -695,6 +738,7 @@ pub const Item = struct {
         return switch (item.height) {
             .fixed, .percent, .mixed => .start,
             .auto => if (item.isStretchedDown(template)) .start else .stretch,
+            .calculated => |calculated| if (calculated.over == .stretch or (calculated.over == .auto and item.isStretchedDown(template))) .start else .stretch,
             .min_content, .max_content, .fit_content => .stretch,
         };
     }
@@ -712,6 +756,7 @@ pub const Item = struct {
         return switch (item.height) {
             .percent, .mixed => true,
             .auto => item.isStretchedDown(template),
+            .calculated => |calculated| calculated.over == .stretch or (calculated.over == .auto and item.isStretchedDown(template)),
             .fixed, .min_content, .max_content, .fit_content => false,
         };
     }
@@ -720,7 +765,7 @@ pub const Item = struct {
     /// `isHeightDependent`.
     fn heightIn(item: *const Item, area: f32) f32 {
         const margins = (item.margin.start(.vertical).resolve(area) orelse 0) + (item.margin.end(.vertical).resolve(area) orelse 0);
-        const height = item.height.resolve(area) orelse (area - margins);
+        const height = item.height.resolve(area) orelse if (item.height == .calculated) item.height.calculated.resolve(area, area - margins) else area - margins;
         return @max(clampSize(height, item.min_height.resolve(area) orelse 0, item.max_height.resolve(area) orelse inf), 0);
     }
 
@@ -742,6 +787,14 @@ pub const Item = struct {
         return switch (axis) {
             .horizontal => item.max_width,
             .vertical => item.max_height,
+        };
+    }
+
+    /// Where it has its size, its minimum and its maximum along `axis`.
+    fn lengths(item: *Item, axis: Axis) [3]*Length {
+        return switch (axis) {
+            .horizontal => .{ &item.width, &item.min_width, &item.max_width },
+            .vertical => .{ &item.height, &item.min_height, &item.max_height },
         };
     }
 };
@@ -1865,6 +1918,8 @@ pub const Layout = struct {
     /// algorithm does with them, dense or not. Returns the track counts of
     /// the implicit grid.
     fn placeInOrder(layout: *Layout, flow: Flow, most: [2]i32) [2]u32 {
+        // A grid of no items has its explicit tracks alone (§grid-model).
+        if (layout.order.items.len == 0) return .{ @intCast(most[0]), @intCast(most[1]) };
         const major: Axis = if (flow == .row) .vertical else .horizontal;
         const minor = major.other();
         // Step 3: the explicit tracks across the flow, and at least one.
@@ -2537,7 +2592,8 @@ pub const Layout = struct {
                     if (item.may_share_columns) try layout.noteSharer(gpa, .horizontal, layout.ownerTemplate(template, items, placed), item, placed, number, context);
                 },
                 .vertical => {
-                    const height = try context.height(number, placed.size[0]);
+                    const height = (if (items[number - layout.base].has_ratio) try layout.stretchedHeight(whole, template, items, number, context) else null) orelse
+                        try context.height(number, placed.size[0]);
                     placed.content[1] = .{ height, height };
                     if (comptime std.meta.hasMethod(@TypeOf(context), "leastHeight")) if (context.leastHeight(number)) |least| {
                         placed.content[1][0] = @min(least, height);
@@ -2548,6 +2604,23 @@ pub const Layout = struct {
                 },
             }
         }
+    }
+
+    /// The height that its aspect ratio gives item `number` where its own is a
+    /// share of rows not known yet: it counts as `auto`, with which `normal`
+    /// stretches the item across (§algo-content, css-sizing-3 §5.2.1). Null
+    /// for any other item, and for a context that makes no height of a width.
+    noinline fn stretchedHeight(layout: *const Layout, whole: *const Layout, template: *const Template, items: []const Item, number: usize, context: anytype) !?f32 {
+        if (comptime !std.meta.hasMethod(@TypeOf(context), "ratioHeight")) return null;
+        const index = number - layout.base;
+        var item = items[index];
+        var placed = layout.view[index];
+        if (!item.height.isShare() or item.is_replaced or (layout.fixedArea(&placed) orelse whole.fixedArea(&placed)) != null) return null;
+        item.height = .auto;
+        const width = placed.size[0];
+        // The grid around a subgrid may size the columns, and the area is of those.
+        layout.alignItem(.horizontal, layout.ownerTemplate(template, items, &placed), &item, &placed, 0, placed.area[0]);
+        return if (placed.size[0] == width) null else try context.ratioHeight(number, placed.size[0]);
     }
 
     /// Notes that item `number`, in the grid of `template`, aligns by a
@@ -2763,6 +2836,10 @@ pub const Layout = struct {
     /// is of the area's width once the columns are arranged.
     pub fn contributions(axis: Axis, item: *const Item, placed: *const Placed, automatic: f32) Contribution {
         const index = @backingInt(axis);
+        if (item.size(axis) == .calculated or item.minimum(axis) == .calculated) {
+            @branchHint(.unlikely);
+            return calculatedContributions(axis, item, placed, automatic);
+        }
         const margins = marginSum(axis, item, placed, true) + placed.extra[index][0] + placed.extra[index][1];
         const content = placed.content[index];
         // A size of content contributes as such under either constraint,
@@ -2793,10 +2870,35 @@ pub const Layout = struct {
         const minimum = if (preferred != null or is_fitted)
             min_content
         else switch (item.minimum(axis)) {
-            .fixed, .percent, .mixed, .min_content, .max_content, .fit_content => least + margins,
+            .fixed, .percent, .mixed, .min_content, .max_content, .fit_content, .calculated => least + margins,
             .auto => automatic + margins,
         };
         return .{ .minimum = minimum, .min_content = min_content, .max_content = max_content };
+    }
+
+    /// `contributions` of an item whose size or minimum is a `calc-size()`:
+    /// those of one whose content is what the calculation of its size makes of
+    /// it, and whose minimum is a length. Out of line, as few items have one.
+    noinline fn calculatedContributions(axis: Axis, item: *const Item, placed: *const Placed, automatic: f32) Contribution {
+        const index = @backingInt(axis);
+        const content = placed.content[index];
+        var plain = item.*;
+        var taken = placed.*;
+        var least = automatic;
+        const size, const minimum, const maximum = plain.lengths(axis);
+        if (size.* == .calculated) {
+            const calculated = size.calculated;
+            for (&taken.content[index]) |*extent| extent.* = calculated.resolve(null, extent.*);
+            size.* = calculated.keyword();
+            least = @min(least, taken.content[index][0]);
+        }
+        minimum.* = switch (minimum.*) {
+            .auto => .auto,
+            .calculated => |calculated| .{ .fixed = calculated.resolve(null, calculated.keyword().ofContent(content, null, content[0]) orelse if (calculated.over == .auto) automatic else calculated.extra) },
+            else => .{ .fixed = minimum.resolve(0) orelse minimum.ofContent(content, null, content[0]).? },
+        };
+        if (maximum.ofContent(content, null, content[1])) |most| maximum.* = .{ .fixed = most };
+        return contributions(axis, &plain, &taken, least);
     }
 
     /// Finds what every item contributes to the tracks of `axis`, once the
@@ -2892,10 +2994,10 @@ pub const Layout = struct {
         return if (sharer.baseline.is_high) free - shim else shim;
     }
 
-    /// Which baseline `item` of the grid of `template` shares down its row: 0
-    /// for its first, 1 for its last, or null when it shares none.
+    /// Which baseline `item` of the grid of `template` gives the row it is
+    /// aligned in: 0 for its first, 1 for its last, or null when it gives none.
+    /// An auto margin moves the item and leaves that baseline, as in a flex line.
     fn sharedSide(item: *const Item, template: *const Template) ?u1 {
-        if (item.margin.top == .auto or item.margin.bottom == .auto) return null;
         return switch (item.alignment(.vertical, template)) {
             .baseline => 0,
             .last_baseline => 1,
@@ -3303,17 +3405,13 @@ pub const Layout = struct {
     }
 
     /// Steps 2.2 to 2.4 of §extra-space for one item: `space` goes to the
-    /// affected tracks of `span` up to their limits, then is held by the
-    /// other tracks up to theirs, then goes beyond limits.
+    /// affected tracks of `span` up to their limits and then beyond them.
     fn shareUpToLimits(span: []Track, step: Step, space: f32) void {
         for (span) |*track| track.is_frozen = !step.affects(track, false);
         var left = fill(span, step, space, .up_to_limits);
         if (left <= 0) return;
-        // The tracks the step does not affect hold what they have room for,
-        // so that the affected ones keep within their limits.
-        for (span) |*track| track.is_frozen = step.affects(track, false);
-        left = fill(span, step, left, .held);
-        if (left <= 0) return;
+        // Browsers give a track that the step does not affect no space, against
+        // css-grid-2 §12.5.1, which has it take what these leave.
         for (span) |*track| track.is_frozen = !(step.affects(track, false) and step.growsBeyond(track));
         left = fill(span, step, left, .beyond);
         if (left <= 0 or step.isLimit()) return;
@@ -3330,12 +3428,11 @@ pub const Layout = struct {
         }
     }
 
-    const Fill = enum { up_to_limits, held, beyond };
+    const Fill = enum { up_to_limits, beyond };
 
     /// Gives `space` to the tracks of `span` that are not frozen in equal
     /// shares, freezing each as it reaches its room, and returns what is
-    /// left. Space held by a track the step does not affect counts as given
-    /// and goes nowhere.
+    /// left.
     fn fill(span: []Track, step: Step, space: f32, mode: Fill) f32 {
         var left = space;
         while (left > 1e-6) {
@@ -3349,14 +3446,14 @@ pub const Layout = struct {
             for (span) |*track| {
                 if (track.is_frozen) continue;
                 const room = switch (mode) {
-                    .up_to_limits, .held => step.limitOf(track) - (step.sizeOf(track) + track.incurred),
+                    .up_to_limits => step.limitOf(track) - (step.sizeOf(track) + track.incurred),
                     // Beyond limits, a `fit-content()` track grows only to its
                     // argument, past which it counts as fixed.
                     .beyond => if (track.max == .fit_content) track.max.fit_content - (step.sizeOf(track) + track.incurred) else inf,
                 };
                 if (room <= share) {
                     const taken = @max(room, 0);
-                    if (mode != .held) track.incurred += taken;
+                    track.incurred += taken;
                     left -= taken;
                     track.is_frozen = true;
                     is_any_frozen = true;
@@ -3365,7 +3462,7 @@ pub const Layout = struct {
             if (is_any_frozen) continue;
             for (span) |*track| {
                 if (track.is_frozen) continue;
-                if (mode != .held) track.incurred += share;
+                track.incurred += share;
             }
             left = 0;
         }
@@ -3687,6 +3784,20 @@ pub const Layout = struct {
         if (layout.isTurned(axis)) layout.placeItem(true, axis, template, items, item, placed) else layout.placeItem(false, axis, template, items, item, placed);
     }
 
+    /// Sizes and places item `index` along `axis` again in the area that it
+    /// has, now that its content with its padding is `grown` larger. Along the
+    /// axis that lanes stack their items on it stays where they put it.
+    pub noinline fn placeGrown(layout: *const Layout, axis: Axis, template: *const Template, items: []const Item, index: usize, grown: f32) void {
+        const placed = &layout.view[index];
+        if (layout.stack.axis == axis) {
+            if (items[index].isContentSized(axis, template)) placed.size[@backingInt(axis)] += grown;
+            return;
+        }
+        for (&placed.content[@backingInt(axis)]) |*size| size.* += grown;
+        placed.automatic[@backingInt(axis)] = @max(layout.automaticMinimum(axis, &items[index], placed, null), items[index].padding[@backingInt(axis)]);
+        layout.placeInTracks(axis, template, items, &items[index], placed);
+    }
+
     /// Sizes and places one item along `axis` in an area that starts at
     /// `start` and is `area` long.
     fn alignItem(layout: *const Layout, axis: Axis, template: *const Template, item: *const Item, placed: *Placed, start: f32, area: f32) void {
@@ -3715,6 +3826,7 @@ pub const Layout = struct {
                 layout.automaticMinimum(axis, item, placed, area)
             else
                 placed.automatic[index],
+            .calculated => |calculated| calculated.resolve(area, calculated.keyword().ofContent(content, area, room) orelse layout.automaticMinimum(axis, item, placed, area)),
         };
         const most = item.maximum(axis).resolve(area) orelse item.maximum(axis).ofContent(content, area, room) orelse inf;
         const preferred = item.size(axis).resolve(area) orelse item.size(axis).ofContent(content, area, room) orelse
@@ -3723,7 +3835,8 @@ pub const Layout = struct {
             else
                 // Any other alignment fits the item to its content.
                 @min(placed.content[index][1], @max(placed.content[index][0], room));
-        const size = @max(clampSize(preferred, least, most), item.padding[index]);
+        const own = if (item.size(axis) == .calculated) calculatedSize(axis, item, preferred, least, most, area) else clampSize(preferred, least, most);
+        const size = @max(own, item.padding[index]);
 
         const free = room - size;
         var offset = before;
@@ -3757,6 +3870,16 @@ pub const Layout = struct {
         }
         placed.offset[index] = start + offset;
         placed.size[index] = size;
+    }
+
+    /// The size along `axis` of `item`, which is a `calc-size()`, in an area
+    /// `area` long, held between `least` and `most`: `preferred`, or for one
+    /// over `auto` what it makes of that. As a length it caps an automatic
+    /// minimum. Out of line, as few items have one.
+    noinline fn calculatedSize(axis: Axis, item: *const Item, preferred: f32, least: f32, most: f32, area: f32) f32 {
+        const calculated = item.size(axis).calculated;
+        const size = if (calculated.over == .auto) calculated.resolve(area, preferred) else preferred;
+        return clampSize(size, if (item.minimum(axis) == .auto) @min(least, size) else least, most);
     }
 };
 
@@ -3797,7 +3920,7 @@ fn isZero(length: Length) bool {
     return switch (length) {
         .fixed, .percent => |value| value == 0,
         .mixed => |mixed| mixed.percent == 0 and mixed.px == 0 and mixed.calculation == null,
-        .auto, .min_content, .max_content, .fit_content => false,
+        .auto, .min_content, .max_content, .fit_content, .calculated => false,
     };
 }
 
@@ -4077,6 +4200,8 @@ fn hashLength(hasher: *std.hash.Wyhash, length: Length) void {
     switch (length) {
         .fixed, .percent => |value| hasher.update(std.mem.asBytes(&value)),
         .mixed, .fit_content => |mixed| hashMixed(hasher, mixed),
+        // No track and no gap has one.
+        .calculated => unreachable,
         .auto, .min_content, .max_content => {},
     }
 }
@@ -4401,6 +4526,22 @@ test "§auto-tracks: the specification's grid of one explicit cell and three imp
     try expectRect(&layout, 3, .{ .x = 20, .y = 20, .w = 40, .h = 40 });
 }
 
+test "§grid-model: a grid of no items has its explicit tracks and no implicit one" {
+    const templates = [_]Template{
+        .{ .auto_columns = &.{.fixed(40)}, .auto_rows = &.{.fixed(40)} },
+        .{ .columns = trackList(&.{.fixed(20)}), .auto_columns = &.{.fixed(40)}, .auto_rows = &.{.fixed(40)} },
+    };
+    for (templates, [_]f32{ 0, 20 }) |template, width| {
+        var layout: Layout = .empty;
+        defer layout.deinit(testing.allocator);
+        const size = try layout.layOut(testing.allocator, &template, &.{}, fitting, Boxes{ .contents = &no_content });
+        try testing.expectEqual(width, size.w);
+        try testing.expectEqual(0, size.h);
+        try testing.expectEqual(template.columns.len, layout.trackCount(.horizontal));
+        try testing.expectEqual(0, layout.trackCount(.vertical));
+    }
+}
+
 test "§auto-placement-algo: an item past the explicit columns adds columns" {
     // `grid-template-columns: repeat(5, 100px); grid-column: 4 / span 3`
     const parts = [_]TrackPart{.{ .repeat = .{ .count = .{ .times = 5 }, .parts = trackList(&.{.fixed(100)}) } }};
@@ -4598,6 +4739,26 @@ test "§algo-spanning-items: Peter Salas's two auto tracks and a spanning item" 
     try layout.measure(testing.allocator, .horizontal, &template, &items, boxes);
     try testing.expectApproxEqAbs(30, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .min_content), 1e-3);
     try expectTracks(&layout, .horizontal, &.{ 10, 20 });
+}
+
+test "§extra-space: a track that a step does not affect takes no space from those it grows" {
+    // An item 100 wide at both sizes spans both tracks, and its minimum width
+    // is that or nothing.
+    const Case = struct { columns: []const TrackPart, tracks: [2]f32, scrolling: [2]f32 };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    for ([_]Case{
+        .{ .columns = trackList(&.{ .minmax(.min_content, .{ .fixed = 20 }), .minmax(.{ .fixed = 10 }, .auto) }), .tracks = .{ 90, 10 }, .scrolling = .{ 90, 10 } },
+        .{ .columns = trackList(&.{ .minmax(.min_content, .{ .fixed = 20 }), .minmax(.{ .fixed = 10 }, .{ .fixed = 50 }) }), .tracks = .{ 90, 50 }, .scrolling = .{ 90, 50 } },
+        .{ .columns = trackList(&.{ .minmax(.min_content, .{ .fixed = 20 }), .fitContent(.{ .fixed = 200 }) }), .tracks = .{ 20, 80 }, .scrolling = .{ 100, 0 } },
+        .{ .columns = trackList(&.{ .minmax(.auto, .{ .fixed = 20 }), .minmax(.{ .fixed = 10 }, .auto) }), .tracks = .{ 90, 10 }, .scrolling = .{ 20, 80 } },
+    }) |case| {
+        for ([_]Item{ .{ .column = .lines(1, 3) }, .{ .column = .lines(1, 3), .min_width = .{ .fixed = 0 } } }, [_][2]f32{ case.tracks, case.scrolling }) |item, tracks| {
+            const template: Template = .{ .columns = case.columns, .justify_content = .start };
+            _ = try layout.layOut(testing.allocator, &template, &.{item}, .{ .definite(300), .max_content }, Boxes{ .contents = &.{.{ .min = 100, .max = 100 }} });
+            try expectTracks(&layout, .horizontal, &tracks);
+        }
+    }
 }
 
 test "§fr-unit: flexible tracks share the leftover space by factor" {

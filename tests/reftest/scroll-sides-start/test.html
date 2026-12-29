@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* What each scroll container shows at first: where its lines and items start
+   (css-overflow-3 §scroll-origin-position), and past that what its content
+   alignment moves before it (css-align-3 §5.3). */
+.page { display: flex; flex-flow: row wrap; gap: 10px; padding: 10px; width: 400px }
+.port { flex: none; width: 80px; height: 80px; overflow: auto; scrollbar-width: none; background: #e2e8f0 }
+.item { display: block; flex: none; width: 40px; height: 40px }
+.rtl .item, .both .item { width: 110px } .wrap-reverse .item { width: 50px }
+.a { background: #dc2626 } .b { background: #f59e0b } .c { background: #16a34a } .d { background: #2563eb }
+.rtl { display: block; direction: rtl }
+.row-reverse { display: flex; flex-direction: row-reverse }
+.column-reverse { display: flex; flex-direction: column-reverse }
+.wrap-reverse { display: flex; flex-flow: row wrap-reverse }
+.both { display: flex; flex-flow: column-reverse; direction: rtl }
+.centered { display: flex; flex-direction: row; justify-content: center }
+.ended { display: flex; flex-direction: column; justify-content: flex-end }
+.block { display: block; align-content: unsafe end }
+.grid { display: grid; grid: none / auto-flow 40px; direction: rtl; justify-content: start }
+.tracks { display: grid; grid-template-columns: 110px; place-content: center }
+.vertical { display: flex; flex-direction: column-reverse; writing-mode: vertical-rl }
+.cancelled { display: flex; flex-direction: row-reverse; direction: rtl }
+</style>
+<div class="page">
+  <div class="port rtl"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port row-reverse"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port column-reverse"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port wrap-reverse"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port both"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port centered"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port ended"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port block"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port grid"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port tracks"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port vertical"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+  <div class="port cancelled"><div class="item a"></div><div class="item b"></div><div class="item c"></div><div class="item d"></div></div>
+</div>

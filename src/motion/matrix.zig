@@ -243,6 +243,22 @@ pub fn interpolate(a: Decomposed, b: Decomposed, t: f32) Decomposed {
     };
 }
 
+/// The parts of `value` accumulated on `under`: each adds, a scale and the last
+/// number of the perspective what they are past 1, and the rotations follow one
+/// another (css-transforms-2 §combining-transform-lists).
+pub fn accumulate(under: Decomposed, value: Decomposed) Decomposed {
+    const ones: Vec3 = .{ .x = 1, .y = 1, .z = 1 };
+    const a = under.perspective;
+    const b = value.perspective;
+    return .{
+        .translation = under.translation.plus(value.translation),
+        .scale = under.scale.plus(value.scale).minus(ones),
+        .skew = under.skew.plus(value.skew),
+        .perspective = .{ .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z, .w = a.w + b.w - 1 },
+        .quaternion = under.quaternion.times(value.quaternion),
+    };
+}
+
 /// The way from one matrix to another, as css-transforms-2 interpolates
 /// two matrices, with no time in it: both decomposed once, and their parts
 /// at a fraction recomposed.

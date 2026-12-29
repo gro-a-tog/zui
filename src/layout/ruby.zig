@@ -728,7 +728,9 @@ pub noinline fn widenBases(tape: *const Tape, paragraphs: *inline_layout.Scratch
                 has_room = true;
             }
         }
-        try shaped.fallbacks.append(paragraphs.gpa, .{ .first = box.first, .end = box.end, .box = column.box, .bounds = .{ -box.ascent, box.descent } });
+        const start = if (box.first < shaped.glyphs.items.len) shaped.glyphs.items[box.first].cluster else 0;
+        const shown = kept.lines.fitsOf().boxAt(start, column.box, box.*);
+        try shaped.fallbacks.append(paragraphs.gpa, .{ .first = box.first, .end = box.end, .box = column.box, .bounds = .{ -shown.ascent, shown.descent } });
     }
     stackLevels(columns);
     if (has_room) try hangOver(tape, paragraphs, p);
@@ -1376,8 +1378,9 @@ pub fn placeOf(tape: *const Tape, n: u32) ?Place {
     return .{ .paragraph = node, .offset = offset, .is_last = offset == kept.shaped.text.items.len, .is_shown = isShown(kept, n - node) };
 }
 
-/// The paragraph whose lines hold the base of the annotation at element `n`.
-fn paragraphAround(tape: *const Tape, paragraphs: *const inline_layout.Scratch, n: u32) ?u32 {
+/// The nearest paragraph around element `n` of `tape`: the one whose lines
+/// hold a run of text, or the base of an annotation.
+pub fn paragraphAround(tape: *const Tape, paragraphs: *const inline_layout.Scratch, n: u32) ?u32 {
     const parents = tape.nodes.items(.parent);
     var around = parents[n];
     while (true) : (around = parents[around]) {

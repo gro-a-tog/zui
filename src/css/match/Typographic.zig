@@ -201,7 +201,7 @@ test "a first line and a first letter take the rules whose selector without them
         \\.lead::first-letter { color: red }
         \\#other::first-line { color: red }
         \\div > p:first-child::first-line { color: red }
-        \\p::first-line::after { color: red }
+        \\p::after { color: red }
         \\p::before { color: red }
         \\p:first-letter { color: red }
         \\p { color: blue }

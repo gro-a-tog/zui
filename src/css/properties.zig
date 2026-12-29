@@ -28,6 +28,13 @@ pub const Name = enum(u16) {
             _ => names[@backingInt(name)],
         };
     }
+
+    /// Whether `names` has the name and it starts with `prefix`, told from
+    /// where it stands, since `names` is in order.
+    pub fn startsWith(name: Name, comptime prefix: []const u8) bool {
+        const start, const end = comptime rangeOf(prefix);
+        return @backingInt(name) >= start and @backingInt(name) < end;
+    }
 };
 
 /// The property `raw` names, compared as CSS compares property names, or
@@ -134,6 +141,16 @@ const prefixed: std.StaticStringMap(Name) = .initComptime(prefixes: {
 
 fn orderName(key: []const u8, name: []const u8) std.math.Order {
     return std.mem.order(u8, key, name);
+}
+
+/// Where the names that start with `prefix` start and end in `names`.
+fn rangeOf(comptime prefix: []const u8) struct { usize, usize } {
+    @setEvalBranchQuota(100_000);
+    return std.sort.equalRange([]const u8, &names, prefix, orderPrefix);
+}
+
+fn orderPrefix(prefix: []const u8, name: []const u8) std.math.Order {
+    return std.mem.order(u8, prefix, name[0..@min(prefix.len, name.len)]);
 }
 
 /// The descriptors of the at-rules whose blocks hold descriptors, from
@@ -396,6 +413,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "flex-direction", .target = .box, .fields = &.{ "direction", "reverse" } },
     .{ .property = "flex-flow", .target = .box, .fields = &.{ "direction", "reverse", "wrap" } },
     .{ .property = "flex-grow", .target = .box, .fields = &.{"flex"} },
+    .{ .property = "flex-line-count", .target = .box, .fields = &.{} },
     .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
     .{ .property = "float", .target = .box, .fields = &.{"float"} },
@@ -665,6 +683,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-emphasis-position", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis-skip", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis-style", .target = .box, .fields = &.{} },
+    .{ .property = "text-fit", .target = .box, .fields = &.{} },
     .{ .property = "text-indent", .target = .box, .fields = &.{} },
     .{ .property = "text-justify", .target = .box, .fields = &.{} },
     .{ .property = "text-overflow", .target = .box, .fields = &.{} },
@@ -781,7 +800,8 @@ pub const TransitionName = union(enum) {
             if (token.tag == .whitespace) continue;
             if (token.tag != .ident or found != null) return null;
             const raw = token.loc.slice(source);
-            found = if (tokenizer.eqlKeyword(raw, "none") or isWide(raw))
+            if (tokenizer.eqlKeyword(raw, "default")) return null;
+            found = if (tokenizer.eqlKeyword(raw, "none") or tokenizer.isReserved(raw))
                 .none
             else if (tokenizer.eqlKeyword(raw, "match-element") or tokenizer.eqlKeyword(raw, "auto"))
                 .match_element
@@ -820,9 +840,9 @@ pub const TransitionClasses = struct {
                 return null;
             }
             const raw = token.loc.slice(it.source);
-            if (tokenizer.eqlKeyword(raw, "none") or isWide(raw)) {
+            if (tokenizer.eqlKeyword(raw, "none") or tokenizer.isReserved(raw)) {
                 // Either stands alone.
-                it.is_valid = it.value.len == 1;
+                it.is_valid = it.value.len == 1 and !tokenizer.eqlKeyword(raw, "default");
                 it.index = it.value.len;
                 return null;
             }
@@ -832,14 +852,6 @@ pub const TransitionClasses = struct {
         return null;
     }
 };
-
-/// Whether `raw` is a CSS-wide keyword (css-cascade-5 §defaulting-keywords).
-fn isWide(raw: []const u8) bool {
-    for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
-        if (tokenizer.eqlKeyword(raw, keyword)) return true;
-    }
-    return false;
-}
 
 /// The mapping of a property, or null when zui does not map it yet.
 pub fn mapping(name: Name) ?*const Mapping {
@@ -924,6 +936,13 @@ test "every mapped property is a CSS property, and the lists split them" {
     try std.testing.expectEqualStrings("radius", mapping(lookup("border-radius").?).?.fields[0]);
     for (names[1..], names[0 .. names.len - 1]) |name, before| {
         try std.testing.expectEqual(.gt, std.mem.order(u8, name, before));
+    }
+}
+
+test "a name tells from its place what it starts with" {
+    inline for (.{ "border-image", "mask-border", "a", "z-index", "none-of-them" }) |prefix| {
+        for (names) |name| try std.testing.expectEqual(std.mem.startsWith(u8, name, prefix), lookup(name).?.startsWith(prefix));
+        for ([_]Name{ .custom, .vendor, .descriptor }) |name| try std.testing.expect(!name.startsWith(prefix));
     }
 }
 

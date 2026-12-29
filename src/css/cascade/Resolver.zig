@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const css_color = @import("../color.zig");
+const logical = @import("../logical.zig");
 const Sheet = @import("../Sheet.zig");
 const system_colors = @import("../system_colors.zig");
 const tokenizer = @import("../tokenizer.zig");
@@ -288,26 +289,20 @@ pub fn trim(resolver: *Resolver) void {
 /// `radii` is the list of `rules` that the number of a corner names.
 pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
     const contextual = rules.contextual[index];
-    const sheet = &rules.sheet;
-    const declaration = sheet.declarations[contextual.declaration];
-    const written = sheet.tokens[declaration.value.start..declaration.value.end];
-    // Null while only `substitutions` knows them.
-    var tokens: ?[]const Token = written;
-    const has_customs = contextual.needs.contains(.customs);
+    // Null where only the sheet or `substitutions` knows them.
+    var tokens: ?[]const Token = null;
     var substituted: Substituted = .{ .needs = contextual.needs, .digest = 0 };
-    if (has_customs) {
+    if (contextual.needs.contains(.customs)) {
         if (customs.hasLive()) {
             if (try resolver.fill(gpa, rules, customs, index, context)) |value| return .{ .value = value };
         }
         const substitution: Substitution = .{ .contextual = index, .customs = context.customs };
         if (resolver.substitutions.get(substitution)) |known| {
             substituted = known orelse return .unset;
-            tokens = null;
         } else {
-            tokens = try resolver.substitute(gpa, sheet, customs, context.customs, contextual.needs, written);
-            const made: ?Substituted = if (tokens) |found| .of(found, customs.sourceOf(sheet.source), contextual.property) else null;
-            if (isLasting(sheet, customs, contextual, context.customs, tokens)) try resolver.substitutions.put(gpa, substitution, made);
-            substituted = made orelse return .unset;
+            const made = try resolver.substituteNew(gpa, &rules.sheet, customs, contextual, substitution) orelse return .unset;
+            tokens = made.tokens;
+            substituted = made.substituted;
         }
     }
     const needs = substituted.needs;
@@ -318,21 +313,41 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: 
     return resolver.compute(gpa, rules, radii, customs, key, tokens, context, weight);
 }
 
+/// What `substituteNew` makes.
+const Made = struct { tokens: []const Token, substituted: Substituted };
+
+/// The value of `contextual` with its custom properties substituted, which
+/// `resolve` keeps at `substitution`, or null when that makes it invalid at
+/// computed-value time. Out of line, for the reason of `compute`.
+noinline fn substituteNew(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, customs: *Customs, contextual: Rules.Contextual, substitution: Substitution) Allocator.Error!?Made {
+    const tokens = try resolver.substitute(gpa, sheet, customs, substitution.customs, contextual.needs, writtenOf(sheet, contextual));
+    const substituted: ?Substituted = if (tokens) |found| .of(found, customs.sourceOf(sheet.source), contextual.property) else null;
+    if (isLasting(sheet, customs, contextual, substitution.customs, tokens)) try resolver.substitutions.put(gpa, substitution, substituted);
+    return .{ .tokens = tokens orelse return null, .substituted = substituted.? };
+}
+
+/// The value of `contextual` as `sheet` writes it.
+fn writtenOf(sheet: *const Sheet, contextual: Rules.Contextual) []const Token {
+    const value = sheet.declarations[contextual.declaration].value;
+    return sheet.tokens[value.start..value.end];
+}
+
 /// Computes what `resolve` keeps at `key`. `tokens` is the value with its
-/// custom properties substituted, or null where only `substitutions` knew
-/// them. Out of line, so that `resolve` stays small for a value it has kept.
+/// custom properties substituted, or null where only the sheet or
+/// `substitutions` knew them. Out of line, so that `resolve` stays small for a
+/// value it has kept.
 noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, key: Key, tokens: ?[]const Token, context: Context, weight: Weight) Allocator.Error!Outcome {
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
     const contextual = rules.contextual[key.contextual];
     const sheet = &rules.sheet;
-    const declaration = sheet.declarations[contextual.declaration];
-    const found = tokens orelse (try resolver.substitute(gpa, sheet, customs, context.customs, contextual.needs, sheet.tokens[declaration.value.start..declaration.value.end])).?;
+    const has_customs = contextual.needs.contains(.customs);
+    const written = writtenOf(sheet, contextual);
+    const found = tokens orelse if (has_customs) (try resolver.substitute(gpa, sheet, customs, context.customs, contextual.needs, written)).? else written;
     // The tokens of the custom properties may point past the sheet's source,
     // into the text the customs keep, which begins with it.
     const source = customs.sourceOf(sheet.source);
     // A CSS-wide keyword alone acts as if it had been written
     // (css-variables-1 §substitute-a-var).
-    const has_customs = contextual.needs.contains(.customs);
     const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
     var outcome: Outcome = if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
     if (line_snap.isWidth(contextual.property) and outcome == .value) outcome.value = line_snap.snappedValue(outcome.value, rules.scale orelse 1);
@@ -395,7 +410,7 @@ noinline fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, custo
         var buffer: [Holes.max_holes]Holes.Hole = undefined;
         // The branch of an `if()` follows the live values, so its value
         // is read whole each time.
-        const found = if (holdsIf(&rules.sheet, rules.contextual[index])) null else Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
+        const found = if (rules.contextual[index].is_far or holdsIf(&rules.sheet, rules.contextual[index])) null else Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
         template.* = if (found) |holes| .{ .found = .{ .holes = try gpa.dupe(Holes.Hole, holes) } } else .none;
     }
     const found = switch (template.*) {
@@ -512,7 +527,8 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         error.OutOfMemory => error.OutOfMemory,
         error.ParseCss => invalid,
     };
-    const compiled = try classes.compileUsing(arena, arena, &parsed, .initial);
+    const flow: logical.Flow = if (contextual.is_far) .far else .initial;
+    const compiled = try classes.compileUsing(arena, arena, &parsed, flow);
     if (has_substituted) switch (contextual.property) {
         .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
             if (resolver.named == null) resolver.named = .init(gpa);
@@ -539,7 +555,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         error.ParseCss => invalid,
     };
     errdefer kept_sheet.deinit(gpa);
-    const kept_compiled = try classes.compile(gpa, &kept_sheet);
+    const kept_compiled = try classes.compileFlowing(gpa, &kept_sheet, flow);
     resolver.kept.appendAssumeCapacity(.{ .sheet = kept_sheet, .compiled = kept_compiled });
     return .{ .value = valueOf(&kept_compiled, contextual.property).? };
 }
@@ -547,9 +563,15 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
 /// `writeValue` for no element in particular, which tells whether a property
 /// takes `tokens`, where they need no custom property.
 pub fn writeSample(writer: *std.Io.Writer, source: []const u8, tokens: []const Token) std.Io.Writer.Error!bool {
+    return writeSampleOf(writer, source, .background, tokens);
+}
+
+/// `writeSample` for a value of `property`, whose keywords and percentages an
+/// element may compute too.
+pub fn writeSampleOf(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token) std.Io.Writer.Error!bool {
     const font: css_values.Font = .fallback(16, 15, 20);
     const context: Context = .{ .font = font, .root = font, .viewport = .init(.{ .width = 1000, .height = 1000 }), .color = .transparent, .customs = .empty };
-    return writeValue(writer, source, .background, tokens, context, &.{}, .regular);
+    return writeValue(writer, source, property, tokens, context, &.{}, .regular);
 }
 
 /// Writes a sheet of one class that declares `tokens`, which point into
@@ -564,7 +586,8 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
     if (contextual.property == .vertical_align) if (context.font.line_height) |line_height| {
         try writer.print("font-size: {d}px; line-height: {d}px; ", .{ context.font.size, line_height });
     };
-    if (Rules.takesOwnColor(contextual.property)) {
+    // A `drop-shadow()` of no color takes the element's.
+    if (Rules.takesOwnColor(contextual.property) or contextual.property == .filter or contextual.property == .backdrop_filter) {
         try writer.writeAll("color: ");
         try writeColor(writer, context.color);
         try writer.writeAll("; ");

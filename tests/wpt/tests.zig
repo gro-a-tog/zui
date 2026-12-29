@@ -17,7 +17,6 @@ test {
     _ = @import("live.zig");
     _ = @import("Script.zig");
     _ = @import("Syntax.zig");
-    _ = @import("calls.zig");
     _ = @import("cuts.zig");
     _ = @import("encoding.zig");
     _ = @import("entities.zig");
@@ -77,7 +76,7 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "delayed.html", .bytes = "<!DOCTYPE html><html class=reftest-wait><link rel=match href=stacked-ref.html><style>div { width: 50px; height: 50px; background: green; transition: background-color 1s 1s } .on { background: red }</style><body><div></div><script>requestAnimationFrame(() => requestAnimationFrame(() => { document.querySelector('div').className = 'on'; document.documentElement.classList.remove('reftest-wait') }))</script>" },
     .{ .name = "unfonted.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><style id=face>@font-face { font-family: a; src: url(face.ttf) }</style><body><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => face.remove())))</script>" },
     .{ .name = "scrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { writing-mode: vertical-rl; width: 50px; height: 50px; overflow: scroll } p { width: 100px; height: 50px; margin: 0; background: red } p + p { width: 50px; background: green } p + p + p { width: 100px; background: red }</style><body><section id=list><p></p><p></p><p></p></section><script>list.scrollLeft = -90; list.scrollBy(-10, 0)</script>" },
-    .{ .name = "unscrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>div { height: 50px; overflow: hidden } p { height: 100px }</style><body><div id=box><p></p></div><script>box.scrollTop = 10</script>" },
+    .{ .name = "hidden.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { width: 50px; height: 50px; overflow: hidden } p { height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollTop = 40; box.scrollBy(0, 10)</script>" },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "unbroken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span style='position: relative; z-index: 2'>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
@@ -97,6 +96,8 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "viewport-both.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { overflow: hidden } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "viewport-contain.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { contain: paint } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "direction-body.html", .bytes = "<!DOCTYPE html><link rel=match href=direction-body-ref.html><style>body { direction: rtl; height: 0; margin: 0 } html::before, html::after { content: ''; height: 50px; background: green } html::before { display: inline-block; width: 50px; vertical-align: top } html::after { display: block; margin-top: 50px; margin-inline-end: calc(100% - 50px) }</style><body>" },
+    .{ .name = "direction-body-ref.html", .bytes = "<!DOCTYPE html><style>body { margin: 0; height: 0 } div { position: absolute; width: 50px; height: 50px; background: green }</style><body><div style='right: 0'></div><div style='left: 0; top: 100px'></div>" },
     .{ .name = "placed.html", .bytes = "<!DOCTYPE html><link rel=match href=placed-ref.html><style>html { position: absolute; right: 0; bottom: 0; width: 25%; height: 50% }" ++ filled },
     .{ .name = "placed-ref.html", .bytes = "<!DOCTYPE html><body><div style='position: fixed; right: 0; bottom: 0; width: 25%; height: 50%; background: green'></div>" },
     .{ .name = "wide.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>:root { width: 50px; height: 2rem; font-size: 25px }" ++ filled },
@@ -212,11 +213,10 @@ test "a script scrolls from where the content of a container starts (cssom-view-
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
-test "a page whose script scrolls what no person can is not run" {
-    const outcome = try runPage("unscrolled.html");
+test "a page whose script scrolls a box of overflow: hidden shows it there" {
+    const outcome = try runPage("hidden.html");
     defer outcome.deinit(testing.allocator);
-    try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
-    try testing.expectEqualStrings("scrolls a box of overflow: hidden", outcome.not_run.detail);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
 test "a page whose script takes a font away is not run" {
@@ -371,6 +371,12 @@ test "the overflow of the root, or else of the body, is the viewport's (css-over
     }
 }
 
+test "the root uses the direction of the body and hands down its own (css-writing-modes-4 §8)" {
+    const outcome = try runPage("direction-body.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
 test "a root that has a width or a place of its own stands in the initial containing block (CSS 2.2 §10.1)" {
     for ([_][]const u8{ "placed.html", "wide.html", "wide-table.html" }) |name| {
         errdefer std.debug.print("{s}\n", .{name});
@@ -470,6 +476,9 @@ test "a test of positions passes when each number in it holds (cssom-view-1 §ex
         // An inline box is as large as its lines, and starts where its first
         // one does.
         "<body style='margin: 0; width: 60px'><p style='margin: 0; font: 16px/20px monospace'>ab <span class=a data-offset-x=24 data-offset-y=2 data-expected-width=40 data-expected-height=36 data-expected-client-width=0>cd efgh</span></p><script>document.fonts.ready.then(() => checkLayout('.a'));</script>",
+        // A box in a line is as high as its rounded height, and not as what
+        // its rounded edges leave.
+        "<body style='margin: 0'><p style='margin: 0; width: 10px; line-height: 0'><b style='display: inline-block; vertical-align: top; width: 10px; height: 10.75px'></b><b class=a data-expected-height=8 style='display: inline-block; vertical-align: top; width: 10px; height: 7.5px'></b></p><script>checkLayout('.a')</script>",
         // An element with no box reads 0, and a number may be off by less
         // than one.
         "<body><p class=a style='display: none' data-expected-width=0 data-offset-x=0></p><p class=a style='width: 20px' data-expected-width=20.9></p><script>checkLayout('.a')</script>",
@@ -487,6 +496,52 @@ test "a test of positions passes when each number in it holds (cssom-view-1 §ex
     }
 }
 
+test "a test of positions compares at each time that its scripts ask, in the window that their changes reach" {
+    const page = compares ++
+        \\<script src=support/style-change.js></script><body style='margin: 0'>
+        \\<div id=item style='width: 20px'></div><p id=next class=other style='margin: 0; height: 10px'></p><script>
+        \\setup({ explicit_done: true });
+        \\function change(phase, expected) {
+        \\  for (var id in expected) {
+        \\    var element = document.getElementById(id);
+        \\    element.className += ' ' + phase;
+        \\    for (var name in expected[id]) element.setAttribute(name, expected[id][name]);
+        \\  }
+        \\  checkLayout('.' + phase, false);
+        \\}
+        \\change('before', { item: { 'data-expected-width': 20 }, next: { 'data-offset-y': 0 } });
+        \\item.style.height = '30px';
+        \\grow(item, 50);
+        \\change('after', { item: { 'data-expected-width': 50 }, next: { 'data-offset-y': NEXT } });
+        \\done();
+        \\</script>
+    ;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "support");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "support/style-change.js", .data = "function grow(element, width) { element.style.width = width + 'px'; }" });
+    for ([_][]const u8{ "30", "31" }) |next| {
+        const written = try std.mem.replaceOwned(u8, testing.allocator, page, "NEXT", next);
+        defer testing.allocator.free(written);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "test.html", .data = written });
+        var renderer: run.Renderer(Backend) = try .init(testing.allocator, testing.io, tmp.dir, load, .{});
+        defer renderer.deinit();
+        const outcome = try renderer.runTest("test.html", null);
+        defer outcome.deinit(testing.allocator);
+        errdefer std.debug.print("{any}\n", .{outcome});
+        if (std.mem.eql(u8, next, "30")) {
+            try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+            continue;
+        }
+        try testing.expectEqual(.misplaced, std.meta.activeTag(outcome));
+        try testing.expectEqual(1, outcome.misplaced.failed);
+        try testing.expectEqual(4, outcome.misplaced.count);
+        // The fault is not in how zui follows the change.
+        try testing.expect(!outcome.misplaced.is_stale);
+        try testing.expectEqualStrings("offset-y 30 not 31 of p.other before after", outcome.misplaced.first());
+    }
+}
+
 test "a test of positions fails with the first number that does not hold" {
     const outcome = try runPositions(compares ++ "<body><p class='a b' data-offset-x=9 data-expected-width=50 style='width: 20px'><b data-expected-width=1px>x</b></p><script>checkLayout('.a')</script>");
     defer outcome.deinit(testing.allocator);
@@ -501,10 +556,12 @@ test "a test of positions that asks or holds more than was compared is not run, 
     const Case = struct { []const u8, Page.Reason, []const u8 };
     const held = "<p class=a style='width: 20px' data-expected-width=20></p>";
     for ([_]Case{
-        .{ "<body>" ++ held ++ "<script>checkLayout('.a'); document.body.remove();</script>", .script, "document.body.remove();" },
+        .{ "<body>" ++ held ++ "<script>checkLayout('.a'); location.reload();</script>", .script, "location" },
+        .{ "<body>" ++ held ++ "<script>setup({ single_test: true }); checkLayout('.a');</script>", .script, "setup" },
+        .{ "<body>" ++ held ++ "<script>checkLayout(document.body)</script>", .script, "checkLayout(node)" },
         .{ "<body onload=\"checkLayout('.a')\">" ++ held ++ "<script src=support/change.js></script>", .script, "support/change.js" },
-        .{ "<body>" ++ held ++ "<script>checkLayout('.a')</script>" ++ held, .script, "checkLayout('.a')" },
-        .{ "<body>" ++ held ++ "<p onclick='go()'></p><script>checkLayout('.a')</script>", .script, "onclick" },
+        .{ "<body>" ++ held ++ "<script>checkLayout('.a')</script>" ++ held, .unmeasured, "data-expected-width that no selector picks" },
+        .{ "<body>" ++ held ++ "<p onerror='go()'></p><script>checkLayout('.a')</script>", .script, "onerror" },
         .{ "<body><iframe></iframe>" ++ held ++ "<script>checkLayout('.a')</script>", .element, "iframe" },
         .{ "<body>" ++ held ++ "<script>checkLayout('.a:first-child')</script>", .unmeasured, "selector .a:first-child" },
         .{ "<body>" ++ held ++ "<p><b data-offset-x=8></b></p><script>checkLayout('.a')</script>", .unmeasured, "data-offset-x that no selector picks" },

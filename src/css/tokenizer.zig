@@ -567,6 +567,15 @@ pub fn eqlKeyword(raw: []const u8, keyword: []const u8) bool {
     return it.next() == null;
 }
 
+/// Whether the identifier `raw` is a CSS-wide keyword or `default`, which no
+/// `<custom-ident>` is (css-values-4 §custom-idents).
+pub fn isReserved(raw: []const u8) bool {
+    for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer", "revert-rule", "default" }) |keyword| {
+        if (eqlKeyword(raw, keyword)) return true;
+    }
+    return false;
+}
+
 /// Whether the name `raw`, decoded, equals `name` exactly, as CSS compares
 /// class names and ids.
 pub fn eqlName(raw: []const u8, name: []const u8) bool {

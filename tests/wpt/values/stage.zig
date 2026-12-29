@@ -24,6 +24,8 @@ const meaning = @import("meaning.zig");
 const plain = @import("plain.zig");
 const texts = @import("texts.zig");
 const used = @import("used.zig");
+const paint = zui.style.paint;
+const Contour = paint.Contour;
 const Tolerance = meaning.Tolerance;
 
 /// Where a page is read from.
@@ -65,6 +67,9 @@ pub const Copy = struct {
     node: Dom.Index,
     /// The declarations that follow the first ones, for a copy that moves.
     then: ?[]const u8 = null,
+    /// Whether its last declaration is `revert-layer`, which `Page` carries out
+    /// and then leaves out.
+    is_rolled_back: bool = false,
     /// The place of the element on the tape, or null where it shows nothing.
     tape: ?u32 = null,
     /// The rule that its declarations became, or null for none.
@@ -77,6 +82,8 @@ pub const Copy = struct {
     /// What it shows of the two that the layers of its parents say too.
     visibility: zui.style.Visibility = .visible,
     pointer_events: zui.style.PointerEvents = .auto,
+    /// The radii that paint reads, as `cornersOf` gives them.
+    corners: [4][4]f32 = undefined,
     basis: used.Basis = undefined,
 };
 
@@ -84,13 +91,11 @@ pub const Copy = struct {
 /// Any other stands as the cascade has it.
 const moved_properties: std.EnumSet(Style.Property) = found: {
     @setEvalBranchQuota(200_000);
-    var set: std.EnumSet(Style.Property) = .initMany(&.{ .more_shadows, .row_gap, .column_gap });
+    var set: std.EnumSet(Style.Property) = .empty;
     for (std.enums.values(Style.Property)) |property| {
         const name = @tagName(property);
-        const is_side = for (.{ "margin_", "padding_", "inset_" }) |prefix| {
-            if (std.mem.startsWith(u8, name, prefix)) break true;
-        } else std.mem.startsWith(u8, name, "border_") and std.mem.endsWith(u8, name, "_color");
-        if (is_side or @hasField(zui.style.Animatable, name) or @hasField(css.Motions.Stepped, name)) set.insert(property);
+        const is_named = @hasField(zui.style.Animatable, name) or @hasField(css.Motions.Stepped, name);
+        if (is_named or css.Motions.isMoved(property)) set.insert(property);
     }
     break :found set;
 };
@@ -120,6 +125,8 @@ pub fn Stage(comptime Backend: type) type {
         /// copies of the page's template.
         loose: ?Dom.Index = null,
         moving: ?Dom.Index = null,
+        /// A rule that every other one goes over.
+        layer_rule: []const u8 = "",
         /// Rules beside the page's own.
         rules_added: std.ArrayList(u8) = .empty,
         /// What `isKnown` found, by the property.
@@ -133,6 +140,8 @@ pub fn Stage(comptime Backend: type) type {
         window: Window = undefined,
         /// Why the cascade skips each declaration, or null where it does not.
         skips: []const ?css.cascade.Rules.Skipped.Reason = &.{},
+        /// Whether each declaration waits for an element to compute it.
+        waits: []const bool = &.{},
 
         pub fn init(arena: Allocator, source: Source, text_options: zui.text.System(Backend.Text).Options, state: *const Document) Allocator.Error!Self {
             var stage: Self = .{ .arena = arena, .source = source, .text_options = text_options, .dom = try .init(arena, state) };
@@ -208,7 +217,7 @@ pub fn Stage(comptime Backend: type) type {
             const before = try stage.last.getOrPut(arena, part);
             dom.insert(made, body, dom.next(if (before.found_existing) before.value_ptr.* else part)) catch return error.NoCopy;
             before.value_ptr.* = made;
-            try stage.copies.append(arena, .{ .node = node });
+            try stage.copies.append(arena, .{ .node = node, .is_rolled_back = std.ascii.endsWithIgnoreCase(style, ": revert-layer") });
             return @intCast(entry.index);
         }
 
@@ -233,18 +242,20 @@ pub fn Stage(comptime Backend: type) type {
 
         /// The copy of the page's `#target-template` whose `.target` declares
         /// `first`, and then `then` where it is given, as
-        /// `createTargetContainer` of `interpolation-testcommon.js` has it.
-        pub fn movingOf(stage: *Self, first: []const u8, then: ?[]const u8) CopyError!u32 {
+        /// `createTargetContainer` of `interpolation-testcommon.js` has it. A page
+        /// without a template has an element named `name`.
+        pub fn movingOf(stage: *Self, name: []const u8, first: []const u8, then: ?[]const u8) CopyError!u32 {
             const arena = stage.arena;
-            const key = try arena.print("\x02{s}\x00{s}", .{ first, then orelse "\x01" });
+            const key = try arena.print("\x02{s}\x00{s}\x00{s}", .{ name, first, then orelse "\x01" });
             const entry = try stage.by_key.getOrPut(arena, key);
             if (entry.found_existing) return @intCast(entry.index);
             errdefer _ = stage.by_key.pop();
             const dom = &stage.dom;
             const around = try stage.boxIn(&stage.moving);
-            const container = try dom.createElement("div");
+            const found = withAttribute(dom, "id", "target-template");
+            const container = try dom.createElement(if (found == null) name else "div");
             try dom.setAttribute(container, "class", "container");
-            if (withAttribute(dom, "id", "target-template")) |template| {
+            if (found) |template| {
                 var child = dom.firstChild(template);
                 while (child) |node| : (child = dom.next(node)) dom.insert(try dom.clone(node, true), container, null) catch return error.NoCopy;
             }
@@ -334,7 +345,7 @@ pub fn Stage(comptime Backend: type) type {
             errdefer window.deinit();
             window.core.scene.images.dir = source.root;
             const agent = if (page.has_namespaces) namespaces.html_ua_sheet else run.ua_sheet;
-            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.rules_added.items }), null);
+            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.layer_rule, stage.rules_added.items }), null);
             try stage.settle();
             if (has_moves) {
                 stage.plan = try .init(arena, page);
@@ -374,6 +385,10 @@ pub fn Stage(comptime Backend: type) type {
             @memset(skips, null);
             for (styles.rules.skipped) |skipped| skips[skipped.declaration] = skipped.reason;
             stage.skips = skips;
+            const waits = try arena.alloc(bool, sheet.declarations.len);
+            @memset(waits, false);
+            for (styles.rules.contextual) |contextual| waits[contextual.declaration] = true;
+            stage.waits = waits;
             const rules = try stage.styleRules();
 
             const places = try arena.alloc(Document.Index, stage.dom.nodes.items.len);
@@ -395,6 +410,7 @@ pub fn Stage(comptime Backend: type) type {
                 const element: css.tree.Element = .{ .view = 0, .node = node };
                 copy.computed = try compute(arena, styles, core, element);
                 copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
+                if (tape.decorOf(node)) |decor| try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 // What `currentcolor` is.
                 copy.computed.color = copy.computed.color orelse copy.handed.color;
@@ -404,6 +420,7 @@ pub fn Stage(comptime Backend: type) type {
                 if (tape.transforms) |transforms| for (transforms.items) |*transform| {
                     if (transform.node == node) copy.matrix = animation.shownOf(&core.scene.animations, tape, transform);
                 };
+                copy.corners = cornersOf(tape, node);
                 const rect = nodes.items(.rect)[node];
                 const position = copy.computed.get(.position).position;
                 const is_placed = position == .absolute or position == .fixed;
@@ -420,6 +437,53 @@ pub fn Stage(comptime Backend: type) type {
                     .font_size = copy.handed.size,
                 };
             }
+        }
+
+        /// Has `shown` say where the background layers and the picture that
+        /// `decor` holds stand, which a style read from it keeps in the layers.
+        fn showPlaces(arena: Allocator, shown: *Style, decor: *const zui.Tape.Decor) Allocator.Error!void {
+            const layers = decor.effect.backgrounds;
+            const positions = try arena.alloc(paint.AnyPosition, layers.len);
+            const across = try arena.alloc(paint.AnyDistance, layers.len);
+            const down = try arena.alloc(paint.AnyDistance, layers.len);
+            const sizes = try arena.alloc(paint.LayerSize, layers.len);
+            for (layers, positions, across, down, sizes) |*layer, *position, *x, *y, *size| {
+                position.* = layer.place();
+                x.* = position.x;
+                y.* = position.y;
+                size.* = layer.size;
+            }
+            try shown.set(arena, .background_position, .{ .positions = positions });
+            try shown.set(arena, .background_position_x, .{ .layer_offsets = across });
+            try shown.set(arena, .background_position_y, .{ .layer_offsets = down });
+            try shown.set(arena, .background_size, .{ .layer_sizes = sizes });
+            const picture = decor.image orelse return;
+            const at: paint.Position = .{
+                .x = .{ .px = picture.position.x.fixed, .percent = picture.position.x.percent },
+                .y = .{ .px = picture.position.y.fixed, .percent = picture.position.y.percent },
+            };
+            const given = if (decor.effect.images) |images| images.object_position else null;
+            try shown.set(arena, .object_position, .{ .place = if (given) |place| place.* else .of(at) });
+        }
+
+        /// The two radii of each corner of element `node`, in the order of
+        /// `geometry.Corners`, each in a box of a width and a height of 100 and in
+        /// one of 1000, which tell a length from a percentage.
+        fn cornersOf(tape: *const zui.Tape, node: u32) [4][4]f32 {
+            const box = tape.nodes.items(.paint)[node].radius;
+            const own: [4]f32 = .{ box.top_left, box.top_right, box.bottom_right, box.bottom_left };
+            const contour: ?Contour = if (tape.decorOf(node)) |decor| if (tape.decors.items[decor].effect.images) |images| images.contour else null else null;
+            var corners: [4][4]f32 = undefined;
+            for (&corners, own, 0..) |*corner, px, i| {
+                const given: Contour.AnyRadius = if (contour) |shape| shape.radii[i] else .box;
+                corner.* = switch (given) {
+                    .box => @splat(px),
+                    .radius => |radius| .{ radius.x.resolve(100), radius.y.resolve(100), radius.x.resolve(1000), radius.y.resolve(1000) },
+                    .calculated => |radius| .{ radius.x.resolve(100), radius.y.resolve(100), radius.x.resolve(1000), radius.y.resolve(1000) },
+                };
+                for (corner) |*length| length.* = @max(0, length.*);
+            }
+            return corners;
         }
 
         /// The rule of the window's sheet that each `style` attribute became, by
@@ -496,8 +560,9 @@ pub fn Stage(comptime Backend: type) type {
         pub fn takes(stage: *Self, copy: *const Copy, property: []const u8) Allocator.Error!Taken {
             if (!try stage.isKnown(property)) return .unknown;
             if (copy.tape == null) return .absent;
-            const at = stage.declarationIn(copy, property) orelse return .refused;
-            return switch (stage.skips[at] orelse return .taken) {
+            const at = stage.declarationIn(copy, property) orelse return if (copy.is_rolled_back) .taken else .refused;
+            // One that waits is invalid too where no element could compute it.
+            return switch (stage.skips[at] orelse return if (!stage.waits[at] or try stage.supports(property, stage.textOf(at))) .taken else .refused) {
                 .custom, .context => .taken,
                 .value, .condition, .starting => .refused,
                 .property => if (elsewhere.isRead(stage.window.core.styles.?, at) or try stage.supports(property, stage.textOf(at))) .taken else .refused,
@@ -580,6 +645,11 @@ pub fn Stage(comptime Backend: type) type {
                     for (Style.propertiesOf(property)) |part| switch (part) {
                         .visibility => if (a.visibility != b.visibility) return false,
                         .pointer_events => if (a.pointer_events != b.pointer_events) return false,
+                        .radius => if (!meaning.isNear(a.corners, b.corners, tolerance)) return false,
+                        .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => {
+                            const corner = @backingInt(part) - @backingInt(Style.Property.radius_top_left);
+                            if (!meaning.isNear(a.corners[corner], b.corners[corner], tolerance)) return false;
+                        },
                         else => {
                             const of_a, const of_b = if (moved_properties.contains(part)) .{ &a.shown, &b.shown } else .{ &a.computed, &b.computed };
                             if (try stage.isSameProperty(of_a, of_b, part, tolerance)) continue;
@@ -700,6 +770,7 @@ pub fn Stage(comptime Backend: type) type {
             if (view == .moved) {
                 if (a.visibility != b.visibility) try w.print("{t} not {t} ", .{ a.visibility, b.visibility });
                 if (a.pointer_events != b.pointer_events) try w.print("{t} not {t} ", .{ a.pointer_events, b.pointer_events });
+                if (std.mem.find(u8, property, "radius") != null) return w.print("corners {any} not {any}", .{ a.corners, b.corners });
             }
             var count: usize = 0;
             for (if (view == .moved) Style.propertiesOf(property) else std.enums.values(Style.Property)) |part| {

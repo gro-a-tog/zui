@@ -13,8 +13,36 @@ pub const List = struct {
     items: [max]AnyDistance = @splat(.{}),
     /// Of a margin or an inset, the sides that are `auto`, top first.
     autos: u4 = 0,
+    /// Of the sizes of background layers, `animation.Shown.filters`.
+    kinds: u32 = 0,
+    /// Of a size, the keyword that its length is over.
+    basis: Basis = .none,
 
     pub const max = 8;
+
+    /// The keywords of the sizes of content that a `calc-size()` may be over
+    /// (css-values-5 §calc-size), or `none` for a length.
+    pub const Basis = enum {
+        none,
+        /// The percentage of a `calc-size()`, which no keyword meets.
+        share,
+        stretch,
+        auto,
+        min_content,
+        max_content,
+        fit_content,
+
+        /// Whether a size over `a` moves to one over `b` (css-values-5
+        /// §interp-calc-size).
+        pub fn meets(a: Basis, b: Basis) bool {
+            return a == .none or b == .none or a == b;
+        }
+
+        /// Whether it is a keyword.
+        pub fn isKeyword(basis: Basis) bool {
+            return basis != .none and basis != .share;
+        }
+    };
 
     /// The list of `lengths`, the rest of it nothing.
     pub fn of(lengths: []const AnyDistance) List {
@@ -24,7 +52,7 @@ pub const List = struct {
     }
 
     pub fn eql(a: *const List, b: *const List) bool {
-        return a == b or (a.autos == b.autos and deep.eql(a.items, b.items));
+        return a == b or (a.autos == b.autos and a.kinds == b.kinds and a.basis == b.basis and deep.eql(a.items, b.items));
     }
 
     /// Whether every function among the lengths moves to any other length.
@@ -107,6 +135,8 @@ pub const Lists = struct {
     /// It lasts until three more are made.
     pub fn between(lists: *Lists, from: *const List, to: *const List, t: f32, autos: u4) *const List {
         const shown = lists.start(autos);
+        shown.list.kinds = to.kinds;
+        shown.list.basis = basisOf(from, to);
         for (&shown.list.items, from.items, to.items, 0..) |*item, a, b, i| {
             const side = if (i < 4) @as(u4, 1) << @intCast(i) else 0;
             item.* = if (from.autos & side != 0) b else if (to.autos & side != 0) a else shown.sums.add(&.{ .{ .of = a, .weight = 1 - t }, .{ .of = b, .weight = t } });
@@ -118,6 +148,8 @@ pub const Lists = struct {
     /// so. It lasts as what `between` gives does.
     pub fn sum(lists: *Lists, a: *const List, b: *const List) *const List {
         const shown = lists.start(b.autos);
+        shown.list.kinds = b.kinds;
+        shown.list.basis = basisOf(a, b);
         for (&shown.list.items, a.items, b.items) |*item, one, other| item.* = shown.sums.add(&.{ .{ .of = one }, .{ .of = other } });
         return &shown.list;
     }
@@ -126,8 +158,15 @@ pub const Lists = struct {
     /// does not move is that of `list`.
     pub fn show(lists: *Lists, list: *const List) *const List {
         const shown = lists.start(list.autos);
+        shown.list.kinds = list.kinds;
+        shown.list.basis = list.basis;
         for (&shown.list.items, list.items, 0..) |*item, held, i| item.* = if (list.moves(i)) shown.sums.add(&.{.{ .of = held }}) else held;
         return &shown.list;
+    }
+
+    /// The keyword that the sum of `a` and `b`, which meet, is over.
+    fn basisOf(a: *const List, b: *const List) List.Basis {
+        return if (a.basis == .none) b.basis else a.basis;
     }
 
     /// An empty list with the sides `autos`, which a frame fills. It lasts as what
@@ -202,7 +241,7 @@ test "a length that does not move shows as it is" {
     const gpa = testing.allocator;
     var lists: Lists = .{};
     defer lists.deinit(gpa);
-    const fixed: Calculation = .stretch;
+    const fixed: Calculation = .{ .limit = &largest(10) };
     const list: List = .of(&.{ .pixels(4), .{ .calculation = &fixed } });
     try testing.expect(list.moves(0) and !list.moves(1) and !list.isMovable());
     try testing.expectEqual(list.items, lists.show(&list).items);
