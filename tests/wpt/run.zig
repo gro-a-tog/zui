@@ -716,7 +716,8 @@ pub fn Renderer(comptime Backend: type) type {
                     var other: Showing = undefined;
                     try other.init(renderer, next, if (change.kind == .resize) other_size else size, is_cut);
                     defer other.deinit();
-                    for ([_]*Showing{ &other, &first }) |pair| {
+                    for ([_]bool{ false, true }) |is_undone| {
+                        const pair = if (is_undone) &first else &other;
                         try shown.turn(pair.top());
                         if (shown.keepsPast()) return faults.items;
                         const difference = fuzzy.measure(shown.picture(), pair.top().picture());
@@ -724,7 +725,7 @@ pub fn Renderer(comptime Backend: type) type {
                         try faults.append(arena, .{
                             .what = what.written(),
                             .is_cut = is_cut,
-                            .is_undone = pair == &first,
+                            .is_undone = is_undone,
                             .difference = difference,
                             .shown = if (is_shown) try copied(arena, shown.picture()) else null,
                             .renewed = if (is_shown) try copied(arena, pair.top().picture()) else null,
