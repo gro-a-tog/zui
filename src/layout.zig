@@ -7632,7 +7632,9 @@ fn freeParts(
         if (!kept.is_widest_held or !kept.is_float_met) continue;
         freeWidth(kept);
         is_sized = true;
-        try sizeParts(Error, paragraphs, tape, found.node, kept, false, scale, context, leafSize);
+        // Those of a share of the width were what the width made it.
+        const has_extremes = kept.atomic_extremes.items.len == kept.atomics.items.len;
+        try sizeParts(Error, paragraphs, tape, found.node, kept, has_extremes, scale, context, leafSize);
     }
     return is_sized;
 }
