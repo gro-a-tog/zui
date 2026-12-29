@@ -761,9 +761,14 @@ pub const Background = struct {
         return if (layer.isPlaced()) layer.image.composed.placed.position else .of(layer.position);
     }
 
-    /// Puts the image at `position`, in `placed` where a math function gives it.
+    /// The image with no place that a math function gives.
+    pub fn unplaced(layer: *const Background) Image {
+        return if (layer.isPlaced()) layer.image.composed.placed.image else layer.image;
+    }
+
+    /// Puts the image, which is `unplaced`, at `position`, in `placed` where a
+    /// math function gives it.
     pub fn placeAt(layer: *Background, placed: *ComposedImage, position: AnyPosition) void {
-        if (layer.isPlaced()) layer.image = layer.image.composed.placed.image;
         if (!position.isCalculated() or layer.image == .none) {
             layer.position = position.distances();
             return;
