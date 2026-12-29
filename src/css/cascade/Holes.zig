@@ -318,7 +318,7 @@ const Prober = struct {
         defer parsed.deinit(prober.gpa);
         var compiled = try classes.compile(prober.gpa, &parsed);
         defer compiled.deinit(prober.gpa);
-        const value = Resolver.valueOf(compiled, prober.contextual.property) orelse return null;
+        const value = Resolver.valueOf(&compiled, prober.contextual.property) orelse return null;
         // A radius that is more than one length is no number to fit.
         if (compiled.classes[0].longhands.corner_radii != null) return null;
         if (value.isKeyword()) return null;

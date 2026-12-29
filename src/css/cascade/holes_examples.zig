@@ -72,7 +72,7 @@ fn expectSheetValue(case: Case, typed: registered.Typed, built: Style.Value) !vo
     defer parsed.deinit(testing.allocator);
     var compiled = try css_classes.compile(testing.allocator, &parsed);
     defer compiled.deinit(testing.allocator);
-    const read = Resolver.valueOf(compiled, case.property).?;
+    const read = Resolver.valueOf(&compiled, case.property).?;
     if (!Style.eqlDeep(read, built)) {
         std.debug.print("{s} with {f}: the sheet reads {any}, the holes build {any}\n", .{ case.declaration, typed, read, built });
         return error.TestExpectedEqual;

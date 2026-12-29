@@ -1960,7 +1960,7 @@ pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocato
 
 /// `value`, which `named` gives `property`, with each corner of a radius
 /// that is more than one length as the number of its radii in `radii`.
-pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, named: classes.Compiled.Named, value: Style.Value) Allocator.Error!Style.Value {
+pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, named: *const classes.Compiled.Named, value: Style.Value) Allocator.Error!Style.Value {
     const given = named.longhands.corner_radii orelse return value;
     const corner: usize = switch (property) {
         .radius => {
@@ -3016,7 +3016,7 @@ const Builder = struct {
                     // same. A value that waits for what only the element
                     // knows applies as a contextual value.
                     const name = properties.mapping(declaration.property).?.property;
-                    const read = if (compiled) |c| c.classes[class] else null;
+                    const read = if (compiled) |*c| &c.classes[class] else null;
                     const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
@@ -3162,13 +3162,13 @@ const Builder = struct {
     /// as a value no blend can scale.
     fn readScaled(compiled: classes.Compiled, reasons: []const ?Skipped.Reason, plan_of: ScaledPlan, property: Style.Property) ?query.Units.Scaled {
         if (reasons[plan_of.base] != null) return null;
-        const base = valueOf(property, compiled.classes[plan_of.base]) orelse return null;
+        const base = valueOf(property, &compiled.classes[plan_of.base]) orelse return null;
         if (compiled.classes[plan_of.base].longhands.corner_radii != null) return null;
         var probes: [4]?Style.Value = @splat(null);
         for (plan_of.probes, &probes) |probe, *slot| {
             const class = probe orelse continue;
             if (reasons[class] != null) return null;
-            slot.* = valueOf(property, compiled.classes[class]) orelse return null;
+            slot.* = valueOf(property, &compiled.classes[class]) orelse return null;
         }
         return .init(base, probes);
     }
@@ -3612,7 +3612,7 @@ const SupportsDecider = struct {
 /// when it sets none, as `background-color` sets no gradient. A property
 /// that is a longhand of `css.Longhands` takes the class's longhand, and
 /// one that is a field of the box the class's field.
-pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.Value {
+pub fn valueOf(property: Style.Property, named: *const classes.Compiled.Named) ?Style.Value {
     const box = named.class.box;
     const text = named.class.text;
     return switch (property) {

@@ -386,7 +386,7 @@ fn readImage(arena: Allocator, source: []const u8, tokens: []const Token) Alloca
     };
     const compiled = try classes.compile(arena, &sheet);
     if (compiled.classes.len != 1) return null;
-    const value = Rules.valueOf(.background_image, compiled.classes[0]) orelse return null;
+    const value = Rules.valueOf(.background_image, &compiled.classes[0]) orelse return null;
     return if (value.images.len == 1) value.images[0] else null;
 }
 
