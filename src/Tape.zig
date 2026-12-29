@@ -19,6 +19,7 @@ const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
 const css_columns = @import("layout/columns.zig");
 const css_gaps = @import("layout/gaps.zig");
+const line_balance = @import("layout/line_balance.zig");
 const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
@@ -2265,6 +2266,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the lines in the gaps of the containers
     /// of the tape, once one of them has declared some.
     gaps: ?*css_gaps.Scratch = null,
+    /// What layout keeps for the flex containers whose lines balance, or null
+    /// for a tape that never laid one out.
+    line_balance: ?*line_balance.Scratch = null,
     /// Whether what holds the tape's view reads from right to left, which the
     /// view's elements do until one declares a direction.
     is_right_to_left: bool = false,
@@ -2524,6 +2528,10 @@ pub const LayoutScratch = struct {
         if (scratch.gaps) |gaps| {
             gaps.deinit(gpa);
             gpa.destroy(gaps);
+        }
+        if (scratch.line_balance) |balance| {
+            balance.deinit(gpa);
+            gpa.destroy(balance);
         }
         scratch.* = undefined;
     }

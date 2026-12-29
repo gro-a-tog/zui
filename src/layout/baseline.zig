@@ -121,7 +121,7 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
     const parent = css_position.rareLayoutOf(tape, container);
     const is_row = layout.direction == .row;
     const is_backward = if (is_row) parent.reverse != parent.is_rtl else parent.reverse;
-    const takes_first_line = is_first != (parent.wrap == .wrap_reverse);
+    const takes_first_line = is_first != parent.wrap.isReversed();
     const takes_first = is_first != parent.reverse;
     const wanted: style.AlignCross = if (is_first) .baseline else .last_baseline;
     var children: Children = .init(tape, container);

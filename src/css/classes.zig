@@ -885,6 +885,7 @@ pub const Longhands = struct {
     orphans: ??i32 = null,
     widows: ??i32 = null,
     box_decoration_break: ?style.columns.Decoration = null,
+    flex_line_count: ?i32 = null,
     /// What the lines beside a float wrap around, as css-shapes-1 has it,
     /// null for `none`. No field of the box holds them alone: the cascade
     /// writes them beside the element's lengths.
@@ -940,7 +941,7 @@ pub const Longhands = struct {
     /// The longhands of columns and breaks, which no class composes.
     pub const of_columns = [_]Name{
         .column_width, .column_count, .column_em,    .column_fill, .column_span, .column_height,        .column_wrap,
-        .break_before, .break_after,  .break_inside, .orphans,     .widows,      .box_decoration_break,
+        .break_before, .break_after,  .break_inside, .orphans,     .widows,      .box_decoration_break, .flex_line_count,
     };
 
     /// The lists of a background past its images, which a class composes
@@ -2565,9 +2566,13 @@ const Builder = struct {
             .@"break-inside", .@"page-break-inside" => setLonghand(entry, .break_inside, values.keyword(style.columns.Inside, &.{
                 .{ "auto", .auto }, .{ "avoid", .avoid }, .{ "avoid-column", .avoid }, .{ "avoid-page", .other }, .{ "avoid-region", .other },
             }) orelse return false, at),
-            .orphans, .widows => {
+            .orphans, .widows, .@"flex-line-count" => {
                 const count = values.positiveInteger() orelse return false;
-                if (name == .orphans) setLonghand(entry, .orphans, count, at) else setLonghand(entry, .widows, count, at);
+                switch (name) {
+                    .orphans => setLonghand(entry, .orphans, count, at),
+                    .widows => setLonghand(entry, .widows, count, at),
+                    else => setLonghand(entry, .flex_line_count, count, at),
+                }
             },
             .@"box-decoration-break" => setLonghand(entry, .box_decoration_break, values.keyword(style.columns.Decoration, &.{
                 .{ "slice", .slice }, .{ "clone", .clone },
@@ -3560,23 +3565,24 @@ const Builder = struct {
             .@"flex-wrap" => box.wrap = values.flexWrap() orelse return false,
             .@"flex-flow" => {
                 // A shorthand gives what it leaves out its initial value.
-                var flow: FlexDirection = .{ .direction = .row, .reverse = false };
-                var wrap: style.FlexWrap = .nowrap;
-                var parts: u2 = 0;
-                while (!values.isEnd()) : (parts += 1) {
-                    if (parts == 2) return false;
+                var flow: ?FlexDirection = null;
+                var wrap: ?style.FlexWrap = null;
+                while (!values.isEnd()) {
                     const start = values.index;
                     if (values.flexDirection()) |read| {
+                        if (flow != null) return false;
                         flow = read;
                         continue;
                     }
+                    if (wrap != null) return false;
                     values.index = start;
                     wrap = values.flexWrap() orelse return false;
                 }
-                if (parts == 0) return false;
-                box.direction = flow.direction;
-                box.reverse = flow.reverse;
-                box.wrap = wrap;
+                if (flow == null and wrap == null) return false;
+                const way: FlexDirection = flow orelse .{ .direction = .row, .reverse = false };
+                box.direction = way.direction;
+                box.reverse = way.reverse;
+                box.wrap = wrap orelse .nowrap;
             },
             .order => box.order = values.integer() orelse return false,
             .@"flex-grow", .@"flex-shrink" => {
@@ -4670,8 +4676,8 @@ const Scrolling = enum {
     }
 };
 
-/// The properties of columns and breaks, by their names in CSS, as `Layout`
-/// names those of layout. css-break-3 §3.4 keeps the `page-break-*` names
+/// The properties of columns, breaks and the lines of a flex container, by
+/// their names in CSS, as `Layout` names those of layout. css-break-3 §3.4 keeps the `page-break-*` names
 /// as shorthands of the others.
 const Columnar = enum {
     @"column-width",
@@ -4690,6 +4696,7 @@ const Columnar = enum {
     orphans,
     widows,
     @"box-decoration-break",
+    @"flex-line-count",
 
     /// The longhands the property sets, as `longhandsOf` reads them.
     fn longhands(name: Columnar) []const Longhands.Name {
@@ -4707,6 +4714,7 @@ const Columnar = enum {
             .orphans => &.{.orphans},
             .widows => &.{.widows},
             .@"box-decoration-break" => &.{.box_decoration_break},
+            .@"flex-line-count" => &.{.flex_line_count},
         };
     }
 };
@@ -9016,8 +9024,15 @@ const Values = struct {
         });
     }
 
+    /// A value of `flex-wrap`, whose `balance` stands before or after `wrap` or
+    /// `wrap-reverse`, or alone for the first (css-flexbox-2 §5.2).
     fn flexWrap(v: *Values) ?style.FlexWrap {
-        return v.keyword(style.FlexWrap, &.{ .{ "nowrap", .nowrap }, .{ "wrap", .wrap }, .{ "wrap-reverse", .wrap_reverse } });
+        const keywords = [_]struct { []const u8, style.FlexWrap }{ .{ "nowrap", .nowrap }, .{ "wrap", .wrap }, .{ "wrap-reverse", .wrap_reverse }, .{ "balance", .balance } };
+        const first = v.keyword(style.FlexWrap, &keywords) orelse return null;
+        if (first == .nowrap) return first;
+        const second = v.maybeKeyword(style.FlexWrap, &keywords) orelse return first;
+        if (second == .nowrap or first.isBalanced() == second.isBalanced()) return null;
+        return if (first.isReversed() or second.isReversed()) .balance_reverse else .balance;
     }
 
     /// An integer, or a math function that rounds to one. One past the range
@@ -10944,6 +10959,7 @@ test "flex-direction, flex-wrap and flex-flow set the direction, its reverse and
     const app = comptime sheet(
         \\.a { flex-direction: row-reverse } .b { flex-direction: column } .c { flex-wrap: wrap-reverse }
         \\.d { flex-flow: column wrap } .e { flex-flow: wrap } .f { flex-flow: row-reverse nowrap } .g { flex-flow: wrap row wrap }
+        \\.h { flex-wrap: balance } .i { flex-flow: wrap-reverse balance column } .j { flex-wrap: nowrap balance } .k { flex-flow: wrap row balance }
     );
     try expectSome(style.Direction, .row, app.class("a").box.direction);
     try expectSome(bool, true, app.class("a").box.reverse);
@@ -10955,7 +10971,10 @@ test "flex-direction, flex-wrap and flex-flow set the direction, its reverse and
     try expectSome(style.Direction, .row, app.class("e").box.direction);
     try expectSome(style.FlexWrap, .nowrap, app.class("f").box.wrap);
     try expectSome(bool, true, app.class("f").box.reverse);
-    try expectReasons(app, &.{.value});
+    try expectSome(style.FlexWrap, .balance, app.class("h").box.wrap);
+    try expectSome(style.FlexWrap, .balance_reverse, app.class("i").box.wrap);
+    try expectSome(style.Direction, .column, app.class("i").box.direction);
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 test "order and the alignment of one item, of the lines and of the content" {

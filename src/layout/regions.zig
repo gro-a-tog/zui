@@ -14,6 +14,7 @@ const css_alignment = @import("alignment.zig");
 const css_flows = @import("flows.zig");
 const inline_layout = @import("inline.zig");
 const leaf_callback = @import("leaf_callback.zig");
+const line_balance = @import("line_balance.zig");
 const LineCache = @import("../text/LineCache.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -888,9 +889,11 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
     } else {
         var parent = parents[region.leaf];
         while (parent != 0 and displayOf(copy, parent) == .contents) parent = parents[parent];
-        limit = definiteHeight(copy, parent, height) orelse @min(limit, largestHeight(copy, parent) orelse limit);
+        const definite = definiteHeight(copy, parent, height);
+        limit = definite orelse @min(limit, largestHeight(copy, parent) orelse limit);
         // The area of a grid item comes of the tracks.
         region.basis = if (isGrid(copy, parent)) null else limit;
+        if (definite != null) limit = lineRoom(copy, parent, limit);
     }
     if (region.is_cell) {
         const padding = nodes.items(.layout)[parents[region.leaf]].padding;
@@ -898,6 +901,23 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
     }
     region.reach = limit;
     region.limit = @max(limit - marginsOf(copy, region.leaf, null), 0);
+}
+
+/// How much of `height`, that of the content box of element `n` of `copy`, an
+/// item of it may fill: its part where `n` is a row whose lines share it out
+/// between them (css-flexbox-2 §5.3), and else all of it.
+fn lineRoom(copy: *const Tape, n: u32, height: f32) f32 {
+    const record = recordOf(copy, n) orelse return height;
+    const lengths = copy.lengthsOf(record) orelse return height;
+    const count = lengths.columns.flex_line_count;
+    if (count < 2 or record.wrap == .nowrap or copy.nodes.items(.layout)[n].direction != .row or isGrid(copy, n)) return height;
+    switch (displayOf(copy, n)) {
+        .flex, .inline_flex => {},
+        else => return height,
+    }
+    const calculation = lengths.calculations.row_gap;
+    const gap = if (calculation) |found| found.resolve(height, 0) else record.line_gap + record.line_gap_percent * height;
+    return line_balance.sharedRoom(height, @intCast(count), @max(gap, 0));
 }
 
 /// What the margins of leaf `n` of `copy` take from the length of its lines,

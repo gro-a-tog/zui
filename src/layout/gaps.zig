@@ -792,7 +792,7 @@ pub const Finder = struct {
             defer item += line.count;
             var placed: PlacedLine = .{ .edges = line.edges, .first = between.items.len, .end = undefined, .index = @intCast(i) };
             if (slice) |part| if (main == .column) {
-                const band = finder.bandAt(i, lines.len, finder.record.wrap == .wrap_reverse) orelse return;
+                const band = finder.bandAt(i, lines.len, finder.record.wrap.isReversed()) orelse return;
                 const edges = band.edgesIn(part) orelse continue;
                 // The items of a line may stand off its edges.
                 if (!is_single) {

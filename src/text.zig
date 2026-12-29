@@ -1534,6 +1534,7 @@ test {
     _ = @import("text/decoration_break_test.zig");
     _ = @import("layout/block_column_test.zig");
     _ = @import("layout/block_item_test.zig");
+    _ = @import("layout/flex_balance_test.zig");
     _ = @import("layout/float_shape_test.zig");
     _ = @import("layout/flows_test.zig");
     _ = @import("layout/grid_again_test.zig");

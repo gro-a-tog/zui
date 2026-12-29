@@ -396,6 +396,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "flex-direction", .target = .box, .fields = &.{ "direction", "reverse" } },
     .{ .property = "flex-flow", .target = .box, .fields = &.{ "direction", "reverse", "wrap" } },
     .{ .property = "flex-grow", .target = .box, .fields = &.{"flex"} },
+    .{ .property = "flex-line-count", .target = .box, .fields = &.{} },
     .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
     .{ .property = "float", .target = .box, .fields = &.{"float"} },
