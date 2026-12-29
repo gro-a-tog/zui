@@ -2251,7 +2251,9 @@ const Builder = struct {
                         break :kept kept;
                     } else @as(?*const style.paint.BorderShape, null);
                 },
-                .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
+                .offset_distance => if (longhands.offset_distance) |found| {
+                    frame.offset_distance = try deep.dupe(arena, found);
+                },
                 .offset_rotate => frame.offset_rotate = longhands.offset_rotate orelse frame.offset_rotate,
                 .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
                 .outline_color => if (longhands.outline_color) |color| {

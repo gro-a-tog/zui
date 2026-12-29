@@ -1305,16 +1305,16 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 }
 
 /// Whether values that moved left so many lists of layers, grid templates,
-/// shapes of floats, motion paths or radii that a sweep may find some that no
-/// element has.
+/// shapes of floats, motion paths, places of pictures or radii that a sweep may
+/// find some that no element has.
 fn isCrowded(rules: *const Rules) bool {
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.picture_places.isFull() or rules.corner_radii.isFull();
 }
 
 /// Lets go of the lists of layers, the grid templates, the shapes of floats,
-/// the motion paths and the radii that no element of the window has: those
-/// that an element had before its values moved on, before its body ran, or
-/// before it went.
+/// the motion paths, the places of pictures and the radii that no element of
+/// the window has: those that an element had before its values moved on,
+/// before its body ran, or before it went.
 noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
     rules.moving.beginSweep(rules);
@@ -1322,6 +1322,7 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.float_shapes.beginSweep();
     rules.gap_rules.beginSweep();
     rules.offsets.beginSweep();
+    rules.picture_places.beginSweep();
     const has_radii = rules.corner_radii.hasComputed();
     if (has_radii) {
         styles.resolver.forgetNumbers();
@@ -1337,12 +1338,16 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.float_shapes.forgetUnnamed(core.gpa);
     rules.gap_rules.forgetUnnamed(core.gpa);
     rules.offsets.forgetUnnamed(core.gpa);
+    rules.picture_places.forgetUnnamed(core.gpa);
     if (has_radii) rules.corner_radii.forgetUnnamed(core.gpa);
 }
 
 /// Names for the sweep under way what the elements of `tape` have.
 fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
-    for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
+    for (tape.decors.items) |*decor| {
+        rules.moving.name(rules, &decor.effect);
+        if (decor.effect.images) |group| if (group.object_position) |place| rules.picture_places.name(place);
+    }
     for (tape.grids.items) |*record| {
         if (record.template) |template| rules.templates.name(template);
     }
@@ -2777,9 +2782,9 @@ noinline fn replaceContent(styles: *Styles, core: *Core, up: *Parent, entries: [
     const painted = core.views.items(.tape)[element.view].decorOf(element.node);
     const current = if (painted) |index| core.views.items(.tape)[element.view].decors.items[index].effect.backgrounds else &.{};
     var painted_layers: [17]style.Background = undefined;
-    painted_layers[0] = content_pictures.fitted(picture, computed.rare(.more_layers));
-    var placed: [painted_layers.len - 1]style.paint.ComposedImage = undefined;
-    var under = computed.backgroundLayers(painted_layers[1..], &placed);
+    var placed: [painted_layers.len]style.paint.ComposedImage = undefined;
+    painted_layers[0] = content_pictures.fitted(picture, computed.rare(.more_layers), &placed[0]);
+    var under = computed.backgroundLayers(painted_layers[1..], placed[1..]);
     if (under.len == 0) {
         // The lowest layer clips the color (css-backgrounds-3 §3.10).
         painted_layers[1] = .{ .image = .none };

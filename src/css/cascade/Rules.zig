@@ -261,6 +261,8 @@ float_shapes: Interned(style.FloatShape) = .{},
 gap_rules: Interned(style.gap_rules.Rules) = .{},
 /// The motion paths that restyles composed.
 offsets: Interned(style.Offset) = .{},
+/// The places of pictures that math functions give.
+picture_places: Interned(style.paint.AnyPosition) = .{},
 /// The background layers and masks that styles composed from their
 /// longhands, each once, kept until a sweep of `moving` finds that no
 /// element paints them.
@@ -1882,6 +1884,7 @@ inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.float_shapes.deinit(gpa);
     rules.gap_rules.deinit(gpa);
     rules.offsets.deinit(gpa);
+    rules.picture_places.deinit(gpa);
     for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
     for (rules.images.items) |kept| gpa.destroy(kept.group);

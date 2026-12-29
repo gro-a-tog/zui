@@ -213,9 +213,9 @@ pub const Transforms = struct {
     /// `style.Individual.distance` hold: null for `none`, `auto` and
     /// `normal`.
     offset_path: ?*const style.Offset.Path = null,
-    offset_distance: style.Distance = .{},
+    offset_distance: style.paint.AnyDistance = .{},
     offset_rotate: style.Offset.Rotation = .{},
-    offset_anchor: ?style.paint.Position = null,
+    offset_anchor: ?style.paint.AnyPosition = null,
     offset_position: style.Offset.Start = .normal,
 };
 
@@ -247,7 +247,7 @@ pub const MoreLayers = struct {
     /// A picture's look, each null where no sheet sets it and the picture
     /// keeps the look its body declared.
     object_fit: ?pictures.Fit = null,
-    object_position: ?pictures.Position = null,
+    object_position: ?style.paint.AnyPosition = null,
     object_view_box: ?*const style.Shape = null,
     image_rendering: ?style.paint.Rendering = null,
     /// `clip`, or null for `auto`.
@@ -1496,7 +1496,6 @@ pub const Value = union(enum) {
     image_repeats: classes.ImageRepeats,
     mask_mode: style.paint.MaskMode,
     fit: ?pictures.Fit,
-    object_position: ?pictures.Position,
     rendering: ?style.paint.Rendering,
     turn: ?pictures.Store.Turn,
     blend: style.Blend,
@@ -1594,7 +1593,8 @@ pub const Value = union(enum) {
     will_change: style.WillChange,
     offset_path: ?*const style.Offset.Path,
     offset_rotate: style.Offset.Rotation,
-    offset_anchor: ?style.paint.Position,
+    any_distance: style.paint.AnyDistance,
+    place: ?style.paint.AnyPosition,
     offset_position: style.Offset.Start,
     visibility: ?style.Visibility,
     pointer_events: ?style.PointerEvents,
@@ -1768,7 +1768,7 @@ pub const Value = union(enum) {
             .{ []const style.paint.Composite, .composites },                    .{ style.paint.Image, .image },
             .{ classes.Slice, .slice },                                         .{ classes.ImageWidths, .image_widths },
             .{ classes.ImageRepeats, .image_repeats },                          .{ style.paint.MaskMode, .mask_mode },
-            .{ ?pictures.Fit, .fit },                                           .{ ?pictures.Position, .object_position },
+            .{ ?pictures.Fit, .fit },                                           .{ ?style.paint.AnyPosition, .place },
             .{ ?style.paint.Rendering, .rendering },                            .{ style.Float, .float },
             .{ ?pictures.Store.Turn, .turn },                                   .{ style.Clear, .clear },
             .{ style.Cursor, .cursor },                                         .{ inline_layout.TextAlign, .text_align },
@@ -1797,7 +1797,7 @@ pub const Value = union(enum) {
             .{ ?text_wrap.Overflow, .text_overflow },                           .{ ?text_wrap.Clamp, .line_clamp },
             .{ ?style.Rotate, .rotate },                                        .{ ?style.Scale, .scale },
             .{ style.TransformBox, .transform_box },                            .{ ?*const style.Offset.Path, .offset_path },
-            .{ style.Offset.Rotation, .offset_rotate },                         .{ ?style.paint.Position, .offset_anchor },
+            .{ style.Offset.Rotation, .offset_rotate },                         .{ style.paint.AnyDistance, .any_distance },
             .{ style.Offset.Start, .offset_position },                          .{ ?style.Visibility, .visibility },
             .{ style.Mixed(style.Length), .mixed },                             .{ style.Mixed(style.Basis), .mixed_basis },
             .{ Padding, .padding },                                             .{ Ratio, .ratio },
@@ -2027,7 +2027,10 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     try composeImages(l, p, gpa, rules, &decor, painting, computed, has_radii);
     if (decor.image) |*picture| {
         if (p.object_fit) |fit| picture.fit = fit;
-        if (p.object_position) |place| picture.position = place;
+        if (p.object_position) |place| if (!place.isCalculated()) {
+            const at = place.distances();
+            picture.position = .{ .x = .{ .percent = at.x.percent, .fixed = at.x.px }, .y = .{ .percent = at.y.percent, .fixed = at.y.px } };
+        };
         if (p.image_rendering) |rendering| picture.rendering = rendering;
     }
     // An element of no box has no edge to paint around (css-display-3 §2.5).
@@ -2111,7 +2114,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     const given = contourOf(p, rules, if (has_radii) computed.radius else .{});
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
     const view_box = if (decor.image != null) p.object_view_box else null;
-    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null and view_box == null) return;
+    const object_position = if (p.object_position) |*at| (if (decor.image != null and at.isCalculated()) at else null) else null;
+    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null and view_box == null and object_position == null) return;
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
         var layers: [16]style.Background = undefined;
@@ -2135,6 +2139,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
     if (contour) |held| group.contour = held;
     if (view_box) |shape| group.view_box = shape;
+    if (object_position) |at| group.object_position = try rules.picture_places.internCopy(gpa, at.*);
     if (p.image_rendering) |rendering| group.rendering = rendering;
     if (p.image_orientation) |turn| group.turn = turn;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);

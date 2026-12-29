@@ -17,8 +17,8 @@ const Store = @import("Store.zig");
 /// Appends the records of `entry`, the picture that element `n` of `tape`
 /// draws, to `segment`, and returns a rectangle that holds them, or null when
 /// nothing shows or the atlas has no room. Its texels go to `target.uploads`
-/// the first time a frame draws it. `view_box` is the part of the picture that
-/// shows, or null for all of it.
+/// the first time a frame draws it. `look` says which part of the picture
+/// shows and where, or is null for all of it at `entry.position`.
 pub fn paint(
     target: *scene.Scene,
     gpa: Allocator,
@@ -27,7 +27,7 @@ pub fn paint(
     tape: *Tape,
     segment: *scene.Segment,
     n: usize,
-    view_box: ?*const style.Shape,
+    look: ?*const style.Images,
 ) Allocator.Error!?Rect {
     const store = &target.images;
     const picture = store.at(entry.picture);
@@ -45,10 +45,7 @@ pub fn paint(
         .h = @max(rect.h - insets.top - insets.bottom, 0),
     };
     const size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
-    const placed, const cut = if (view_box) |shape| viewed: {
-        const viewed = fit.placeView(entry.fit, entry.position, size, shape.viewOf(size), content);
-        break :viewed .{ viewed.whole, scene.intersect(viewed.view, content) };
-    } else .{ fit.place(entry.fit, entry.position, size, content), content };
+    const placed, const cut = if (look) |images| placeAs(images, entry, size, content) else .{ fit.place(entry.fit, entry.position, size, content), content };
     const shown = scene.intersect(placed, cut);
     if (!(shown.w > 0 and shown.h > 0)) return null;
     const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target, &segment.records) orelse return null;
@@ -72,6 +69,16 @@ pub fn paint(
         }
     }
     return shown;
+}
+
+/// The rectangle that the whole picture of `entry`, of `size` logical pixels,
+/// covers in `content` as `look` places it, and the part of `content` where it
+/// shows. Out of line, as few pictures have one.
+pub noinline fn placeAs(look: *const style.Images, entry: Tape.Image, size: geometry.Size, content: Rect) struct { Rect, Rect } {
+    const position = if (look.object_position) |at| fit.positionIn(entry.fit, at, look.viewSize(size), content) else entry.position;
+    const shape = look.view_box orelse return .{ fit.place(entry.fit, position, size, content), content };
+    const viewed = fit.placeView(entry.fit, position, size, shape.viewOf(size), content);
+    return .{ viewed.whole, scene.intersect(viewed.view, content) };
 }
 
 /// The radii of a content box `insets` inside a border box with `radii`: each

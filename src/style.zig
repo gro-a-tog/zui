@@ -1568,7 +1568,7 @@ pub const Individual = struct {
     offset: ?*const Offset = null,
     /// How far along the path: CSS's `offset-distance`, a share of the
     /// path's length, which a motion moves.
-    distance: paint.Distance = .{},
+    distance: paint.AnyDistance = .{},
     /// What `will-change` makes the element, which transforms nothing.
     will_change: WillChange = .none,
 
@@ -1715,7 +1715,7 @@ pub const Keyframe = struct {
     clip_path: ?ClipPath = null,
     /// A null inside is `none`, which jumps.
     border_shape: ??*const paint.BorderShape = null,
-    offset_distance: ?paint.Distance = null,
+    offset_distance: ?paint.AnyDistance = null,
     offset_rotate: ?Offset.Rotation = null,
     text_decoration_color: ?Color = null,
     /// The shadows as `text-shadow` lists them, as `shadow` holds a box's.

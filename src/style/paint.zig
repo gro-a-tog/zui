@@ -902,10 +902,19 @@ pub const Images = struct {
     contour: ?Contour = null,
     /// `object-view-box`, of the picture that the element draws.
     view_box: ?*const shape.Shape = null,
+    /// `object-position` where a function gives a side of it, in place of
+    /// `Image.position`.
+    object_position: ?*const AnyPosition = null,
 
     /// Whether it says nothing that an element without one does not do.
     pub fn isEmpty(group: Images) bool {
-        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image and group.contour == null and group.view_box == null;
+        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image and group.contour == null and !group.placesPicture();
+    }
+
+    /// Whether it says where the picture that the element draws goes in its
+    /// box.
+    pub fn placesPicture(group: *const Images) bool {
+        return group.view_box != null or group.object_position != null;
     }
 
     /// Whether it says the radii of corners and nothing else.

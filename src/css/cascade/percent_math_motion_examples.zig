@@ -29,6 +29,7 @@ const cases = [_]Case{
     .{ "translate", .{ .{ "none", "none" }, .{ "min(50%, 30px) max(10%, 12px)", "30px 12px" }, .{ "10% round(10%, 4px)", "10px 4px" } } },
     .{ "translate", .{ .{ "min(50%, 30px) 8px 5px", "30px 8px 5px" }, .{ "7px 10%", "7px 5px" }, .{ "4px max(1em, 50%)", "4px 25px" } } },
     .{ "transform", .{ .{ "translateX(min(50%, 30px))", "translateX(30px)" }, .{ "translateX(max(50%, 30px)) scale(2)", "translateX(50px) scale(2)" }, .{ "translateX(12px)", "translateX(12px)" } } },
+    .{ "offset-path: path('M 0 0 L 200 0'); offset-distance", .{ .{ "min(50%, 30px)", "30px" }, .{ "max(10%, 2em)", "28px" }, .{ "calc(10% + 4px)", "24px" } } },
     .{ "transform", .{ .{ "none", "none" }, .{ "rotate(30deg) translate(min(50%, 30px), 10%)", "rotate(30deg) translate(30px, 5px)" }, .{ "rotate(60deg) translate(8px, max(10%, 9px))", "rotate(60deg) translate(8px, 9px)" } } },
 };
 

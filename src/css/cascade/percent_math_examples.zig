@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
+const image = @import("../../image.zig");
 const Software = @import("../../software/Renderer.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
@@ -77,7 +78,8 @@ fn expectTurns(root: *const Element, sheet: []const u8, cases: []const Case) !vo
         var tested: Drawn = undefined;
         try tested.init(root, sheets[0], narrow);
         defer tested.deinit();
-        try testing.expectEqual(0, tested.window.core.styles.?.rules.skipped.len);
+        // The rules leave `content` to what makes the boxes for it.
+        for (tested.window.core.styles.?.rules.skipped) |skipped| try testing.expectEqual(.property, skipped.reason);
         try expectPicture(&tested, root, sheets[1], sheets[2], narrow);
         tested.window.core.styles.?.stats = .{};
         try tested.resize(wide);
@@ -332,6 +334,51 @@ test "a translation, and the point that a transform and a perspective turn about
         .{ "perspective-origin: *", .{ "min(30%, 60px)", "30%", "60px" } },
         .{ "perspective-origin: left 10px bottom *", .{ "min(30%, 40px)", "30%", "40px" } },
     });
+}
+
+test "the path that an element follows, and where it starts and is held" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{ "shown", "red" }, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 20%; height: 10px; * }
+    , &.{
+        .{ "offset-path: border-box; offset-distance: *", .{ "min(10%, 5em)", "10%", "50px" } },
+        .{ "offset: ray(90deg sides at 5px 20px) * 0deg", .{ "max(20%, 40px)", "40px", "20%" } },
+        .{ "offset-path: ray(90deg); offset-position: * 20px", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "offset: right * bottom 20px ray(90deg)", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "offset-path: ray(90deg at * 10px)", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "offset-path: circle(20px); offset-position: 40px *", .{ "min(50%, 6em)", "50%", "60px" } },
+        .{ "offset: border-box 30px / * 0", .{ "min(50%, 20px)", "50%", "20px" } },
+        .{ "offset-path: border-box; offset-distance: 30px; offset-anchor: * top", .{ "min(50%, 2em)", "50%", "20px" } },
+    });
+}
+
+test "the place of a picture in its box" {
+    const colors = [_]geometry.Color{ .rgb(0xcc0000), .rgb(0x0000cc), .rgb(0x00cc00), .rgb(0x222222) };
+    var texels: [10 * 10][4]u8 = undefined;
+    for (&texels, 0..) |*texel, i| {
+        const color = colors[(i / 50) * 2 + (i % 10) / 5];
+        texel.* = .{ color.r, color.g, color.b, 255 };
+    }
+    const bytes = try image.encodePng(testing.allocator, 10, 10, std.mem.sliceAsBytes(&texels));
+    defer testing.allocator.free(bytes);
+    const root: Element = .{ .box = .{ .classes = classes(&.{ "page", "ground" }) }, .children = &.{.{ .box = .{ .classes = classes(&.{"shown"}) }, .picture = bytes }} };
+    const cases = [_]Case{
+        .{ "object-position: * 0", .{ "min(30%, 6em)", "30%", "60px" } },
+        .{ "object-position: right * bottom 5px", .{ "max(10%, 2em)", "20px", "10%" } },
+        .{ "object-view-box: inset(0 50% 0 0); object-position: 10px *", .{ "min(50%, 50px)", "50%", "50px" } },
+    };
+    const sheet = page_sheet ++
+        \\.ground { display: block }
+        \\.shown { display: block; width: 80%; height: 80%; object-fit: none; * }
+    ;
+    try expectTurns(&root, sheet, &cases);
+    // An image that stands in for what an element holds is placed the same.
+    const encoded = try testing.allocator.alloc(u8, std.base64.standard.Encoder.calcSize(bytes.len));
+    defer testing.allocator.free(encoded);
+    const replacing = try std.mem.concat(testing.allocator, u8, &.{ sheet, ".shown { content: url(data:image/png;base64,", std.base64.standard.Encoder.encode(encoded, bytes), ") }" });
+    defer testing.allocator.free(replacing);
+    try expectTurns(&comptime box(&.{ "page", "ground" }, &.{box(&.{"shown"}, &.{})}), replacing, cases[0..2]);
 }
 
 test "the indent of a paragraph" {

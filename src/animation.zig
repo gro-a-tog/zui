@@ -1786,7 +1786,7 @@ fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
 
 /// The properties whose lengths a math function may give.
-const length_properties: Property.Set = size_properties.unionWith(.initOne(.translate));
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .translate, .offset_distance }));
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -4899,7 +4899,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .backdrop_filter => filterShown(if (decor) |found| found.effect.backdrop_filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
         .border_shape => borderShown(borderShapeOf(tape, node)),
-        .offset_distance => distanceShown(individualOf(tape, node).distance),
+        .offset_distance => distanceShown(individualOf(tape, node).distance, list),
         .offset_rotate => rotationShown(if (individualOf(tape, node).offset) |offset| offset.rotate else .{}),
         .text_decoration_color => decorationColorShown(tape, node),
         .text_shadow => textShadowShown(tape, node),
@@ -4981,8 +4981,9 @@ fn orderInherited(node: u32, record: Tape.Inherited) std.math.Order {
     return std.math.order(node, record.node);
 }
 
-fn distanceShown(distance: style.Distance) Shown {
-    return numbers(2, .{ distance.px, distance.percent });
+fn distanceShown(distance: style.paint.AnyDistance, list: *length_lists.List) Shown {
+    if (distance.calculation) |calculation| return calculationShown(calculation, list);
+    return numbers(2, .{ distance.distance.px, distance.distance.percent });
 }
 
 /// An `offset-rotate` as css-motion-1 §offset-rotate moves one: its angle,
@@ -5587,7 +5588,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const found = tape.transformOf(node) orelse return false;
             const individual = &tape.declaredTransforms()[found].individual;
             switch (property) {
-                .offset_distance => individual.distance = .{ .px = v[0], .percent = v[1] },
+                .offset_distance => individual.distance = .{ .distance = .{ .px = v[0], .percent = v[1] } },
                 .translate => individual.translate = if (shown.is_none) null else .{ .x = .{ .px = v[0], .percent = v[1] }, .y = .{ .px = v[2], .percent = v[3] }, .z = v[4] },
                 .rotate => individual.rotate = if (shown.is_none) null else .{ .axis = .{ .x = v[0], .y = v[1], .z = v[2] }, .angle = v[3] },
                 .scale => individual.scale = if (shown.is_none) null else .{ .x = v[0], .y = v[1], .z = v[2] },
@@ -5799,7 +5800,7 @@ fn sizingShown(sizing: style.Sizing) Shown {
 /// out. It moves to no other, and `write` leaves what the element declares.
 const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
 
-/// A size that `calculation` stands in for. `list` is as `read` has it.
+/// A size or a distance that `calculation` stands in for. `list` is as `read` has it.
 fn calculationShown(calculation: *const style.Calculation, list: *length_lists.List) Shown {
     return listShown(&.{.{ .calculation = calculation }}, list);
 }
@@ -5835,6 +5836,10 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
             const stored = table.stored.get(.{ .element = tape.nodes.items(.key)[node], .property = property }) orelse return;
             stored.translate = .{ .x = items[0], .y = items[1] };
             tape.declaredTransforms()[found].individual.translate = .{ .z = items[2].distance.px, .calculated = &stored.translate };
+        },
+        .offset_distance => {
+            const found = tape.transformOf(node) orelse return;
+            tape.declaredTransforms()[found].individual.distance = items[0];
         },
         else => unreachable,
     }
@@ -5922,7 +5927,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .backdrop_filter => filterShown(keyframe.backdrop_filter.?),
         .clip_path => clipShown(&keyframe.clip_path.?),
         .border_shape => borderShown(keyframe.border_shape.?),
-        .offset_distance => distanceShown(keyframe.offset_distance.?),
+        .offset_distance => distanceShown(keyframe.offset_distance.?, list),
         .offset_rotate => rotationShown(keyframe.offset_rotate.?),
         .text_decoration_color => colorShown(keyframe.text_decoration_color.?),
         // One in `currentcolor` takes the color of the element's text as it

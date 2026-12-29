@@ -663,7 +663,7 @@ pub const Longhands = struct {
     /// field of the box holds them, since `Ui.image` takes its picture's
     /// look apart from its box, so the cascade composes them.
     object_fit: ?pictures.Fit = null,
-    object_position: ?pictures.Position = null,
+    object_position: ?style.paint.AnyPosition = null,
     object_view_box: ??*const style.Shape = null,
     image_rendering: ?style.paint.Rendering = null,
     /// `clip`, null within for `auto`, which applies to an absolutely
@@ -804,9 +804,9 @@ pub const Longhands = struct {
     view_transition_name: ?style.WillChange = null,
     zoom: ?f32 = null,
     offset_path: ??*const style.Offset.Path = null,
-    offset_distance: ?style.Distance = null,
+    offset_distance: ?style.paint.AnyDistance = null,
     offset_rotate: ?style.Offset.Rotation = null,
-    offset_anchor: ??style.paint.Position = null,
+    offset_anchor: ??style.paint.AnyPosition = null,
     offset_position: ?style.Offset.Start = null,
     /// The properties of css-anchor-position-1, and what `align-self` and
     /// `justify-self` say word for word, which `align_self` and
@@ -1142,12 +1142,18 @@ pub fn layersOf(out: []style.Background, placed: []style.paint.ComposedImage, li
     return withoutBlankLayers(made);
 }
 
-/// Gives `layer`, the one of index `i` that `lists` make, its place, in
-/// `placed` where a math function gives it.
+/// Gives `layer`, the one of index `i` that `lists` make, its place, as `placeAt`
+/// does.
 fn placeLayer(layer: *style.Background, placed: *style.paint.ComposedImage, lists: LayerLists, i: usize) void {
     var position: style.paint.AnyPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
     if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
     if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
+    placeAt(layer, placed, position);
+}
+
+/// Gives `layer` the place `position`, in `placed` where a math function gives
+/// it.
+pub fn placeAt(layer: *style.Background, placed: *style.paint.ComposedImage, position: style.paint.AnyPosition) void {
     if (!position.isCalculated() or layer.image == .none) {
         layer.position = position.distances();
         return;
@@ -3060,11 +3066,11 @@ const Builder = struct {
         } else if (eql(u8, property, "offset-path")) {
             setLonghand(entry, .offset_path, if (values.isKeyword("none")) null else values.offsetPath() orelse return false, at);
         } else if (eql(u8, property, "offset-distance")) {
-            setLonghand(entry, .offset_distance, values.lengthPercentage() orelse return false, at);
+            setLonghand(entry, .offset_distance, values.anyDistance() orelse return false, at);
         } else if (eql(u8, property, "offset-rotate")) {
             setLonghand(entry, .offset_rotate, values.offsetRotate() orelse return false, at);
         } else if (eql(u8, property, "offset-anchor")) {
-            setLonghand(entry, .offset_anchor, if (values.isKeyword("auto")) null else values.position() orelse return false, at);
+            setLonghand(entry, .offset_anchor, if (values.isKeyword("auto")) null else values.anyPosition() orelse return false, at);
         } else if (eql(u8, property, "offset-position")) {
             setLonghand(entry, .offset_position, values.offsetPosition() orelse return false, at);
         } else return null;
@@ -4143,7 +4149,7 @@ const Builder = struct {
             } else if (eql(u8, property, "object-fit")) {
                 setLonghand(entry, .object_fit, values.maybeKeyword(pictures.Fit, &.{ .{ "fill", .fill }, .{ "contain", .contain }, .{ "cover", .cover }, .{ "none", .none }, .{ "scale-down", .scale_down } }) orelse return false, at);
             } else if (eql(u8, property, "object-position")) {
-                setLonghand(entry, .object_position, values.objectPosition() orelse return false, at);
+                setLonghand(entry, .object_position, values.anyPosition() orelse return false, at);
             } else if (eql(u8, property, "object-view-box")) {
                 setLonghand(entry, .object_view_box, values.viewBox() orelse return false, at);
             } else if (eql(u8, property, "image-rendering")) {
@@ -7746,15 +7752,6 @@ const Values = struct {
         return v.sumIn(Length, .{ .share(1), offset }, .{ 1, -1 });
     }
 
-    /// A place of a picture in its box, as `object-position` gives one.
-    fn objectPosition(v: *Values) ?pictures.Position {
-        const place = v.position() orelse return null;
-        return .{
-            .x = .{ .percent = place.x.percent, .fixed = place.x.px },
-            .y = .{ .percent = place.y.percent, .fixed = place.y.px },
-        };
-    }
-
     /// The image of `border-image-source` or `mask-border-source`, `none`
     /// or one image.
     fn borderSource(v: *Values) ?style.paint.Image {
@@ -8419,9 +8416,9 @@ const Values = struct {
     const Motion = struct {
         position: style.Offset.Start = .normal,
         path: ?*const style.Offset.Path = null,
-        distance: style.Distance = .{},
+        distance: style.paint.AnyDistance = .{},
         rotate: style.Offset.Rotation = .{},
-        anchor: ?style.paint.Position = null,
+        anchor: ?style.paint.AnyPosition = null,
     };
 
     /// A value of `offset`: a position, a path with a distance and a
@@ -8440,19 +8437,19 @@ const Values = struct {
                     read.rotate = v.offsetRotate() orelse return null;
                     has_rotation = true;
                 } else if (!has_distance) {
-                    read.distance = v.lengthPercentage() orelse return null;
+                    read.distance = v.anyDistance() orelse return null;
                     has_distance = true;
                 } else return null;
             }
         }
-        if (v.isDelim('/') and !v.isKeyword("auto")) read.anchor = v.position() orelse return null;
+        if (v.isDelim('/') and !v.isKeyword("auto")) read.anchor = v.anyPosition() orelse return null;
         return if (v.isEnd()) read else null;
     }
 
     fn offsetPosition(v: *Values) ?style.Offset.Start {
         if (v.isKeyword("normal")) return .normal;
         if (v.isKeyword("auto")) return .auto;
-        return .{ .at = v.position() orelse return null };
+        return .{ .at = v.anyPosition() orelse return null };
     }
 
     /// Whether a value of `offset-path` comes next.
@@ -8522,7 +8519,7 @@ const Values = struct {
         var angle_read: ?f32 = null;
         var size: ?style.Offset.Ray.Size = null;
         var is_contained = false;
-        var at: ?style.paint.Position = null;
+        var at: ?style.paint.AnyPosition = null;
         while (!v.isClose()) {
             if (angle_read == null) if (v.angle()) |found| {
                 angle_read = found;
@@ -8531,7 +8528,7 @@ const Values = struct {
             if (!is_contained and v.isKeyword("contain")) {
                 is_contained = true;
             } else if (at == null and v.isKeyword("at")) {
-                at = v.position() orelse return null;
+                at = v.anyPosition() orelse return null;
             } else if (size == null) {
                 size = v.keyword(style.Offset.Ray.Size, &.{
                     .{ "closest-side", .closest_side },       .{ "closest-corner", .closest_corner }, .{ "farthest-side", .farthest_side },
@@ -11956,18 +11953,18 @@ test "offset gives each longhand of a motion path its value or its initial one (
     try std.testing.expectEqual(style.Offset.Start{ .at = .{ .x = .pixels(10), .y = .share(0.2) } }, all.offset_position.?);
     try std.testing.expectEqual(.content_box, all.offset_path.?.?.box);
     try std.testing.expectEqual(style.Offset.Ray{ .angle = 45, .size = .sides, .is_contained = true, .at = .top_left }, all.offset_path.?.?.line.ray);
-    try std.testing.expectEqual(style.Distance.pixels(30), all.offset_distance.?);
+    try std.testing.expectEqual(style.paint.AnyDistance.pixels(30), all.offset_distance.?);
     try std.testing.expectEqual(style.Offset.Rotation{ .follows = .reverse, .angle = 10 }, all.offset_rotate.?);
-    try std.testing.expectEqual(style.paint.Position{ .x = .{}, .y = .share(1) }, all.offset_anchor.?.?);
+    try std.testing.expectEqual(style.paint.AnyPosition{ .x = .{}, .y = .share(1) }, all.offset_anchor.?.?);
     const place = compiled.classes[1].longhands;
     try std.testing.expectEqual(.auto, place.offset_position.?);
     try std.testing.expectEqual(null, place.offset_path.?);
-    try std.testing.expectEqual(style.Distance{}, place.offset_distance.?);
+    try std.testing.expectEqual(style.paint.AnyDistance{}, place.offset_distance.?);
     try std.testing.expectEqual(null, place.offset_anchor.?);
     const path = compiled.classes[2].longhands;
     try std.testing.expectEqual(2, path.offset_path.?.?.line.path.commands.len);
     try std.testing.expectEqual(style.Offset.Rotation{ .follows = .fixed, .angle = 90 }, path.offset_rotate.?);
-    try std.testing.expectEqual(style.Distance.share(0.5), path.offset_distance.?);
+    try std.testing.expectEqual(style.paint.AnyDistance.share(0.5), path.offset_distance.?);
     const box = compiled.classes[3].longhands.offset_path.?.?;
     try std.testing.expect(box.line == .edge and box.box == .padding_box);
     try std.testing.expectEqual(null, compiled.classes[4].longhands.offset_path.?);

@@ -23,6 +23,8 @@ pub const Element = struct {
     children: []const Element = &.{},
     /// A text declared inside it, after its children.
     text: ?[]const u8 = null,
+    /// The bytes of the picture that it is, if any.
+    picture: ?[]const u8 = null,
     /// Whether its text and its children flow in lines.
     is_paragraph: bool = false,
     /// The color the text sets itself, if any.
@@ -40,6 +42,10 @@ pub const Page = struct {
 };
 
 fn declare(ui: *Ui, element: *const Element) void {
+    if (element.picture) |bytes| {
+        _ = ui.image(.{ .bytes = bytes }, element.box, .{});
+        return;
+    }
     if (element.is_paragraph) {
         const paragraph = ui.openParagraph(element.box, .{});
         defer ui.closeParagraph(paragraph);
