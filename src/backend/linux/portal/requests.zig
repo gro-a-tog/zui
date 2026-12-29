@@ -69,18 +69,20 @@ pub fn pathRule(buffer: *[max_path_len + 128]u8, path: []const u8) []const u8 {
     return std.mem.print(buffer, "type='signal',interface='" ++ request_interface ++ "',member='Response',path='{s}'", .{path}) catch unreachable;
 }
 
-/// Writes the call that `request` asks for into `connection`'s encoder,
+/// Writes the call that `asked` asks for into `connection`'s encoder,
 /// with the dialog above the window `parent` identifies, and returns its
 /// serial. Send it with `connection.send`.
-pub fn writeCall(connection: *Connection, request: *const desktop.Request, parent: []const u8, token: []const u8) Allocator.Error!u32 {
+pub fn writeCall(connection: *Connection, asked: *const desktop.Asked, parent: []const u8, token: []const u8) Allocator.Error!u32 {
     const out = &connection.out;
-    switch (request.*) {
+    switch (asked.request) {
         .link => |uri| {
             const serial = try connection.beginCall(portal_name, portal_path, open_uri_interface, "OpenURI", "ssa{sv}");
             try out.writeString(parent);
             try out.writeString(uri);
             const options = try out.beginArray(.dict_entry_begin);
             try writeStringOption(out, "handle_token", token);
+            // Version 4 brought it, and an older portal skips it.
+            if (asked.activation_token.len != 0) try writeStringOption(out, "activation_token", asked.activation_token);
             out.endArray(options);
             return serial;
         },
@@ -308,7 +310,7 @@ test "a dialog to save writes its title, a suggested name, its filters and a fol
     const patterns = [_]desktop.Filter.Pattern{ .{ .glob = "*.txt" }, .{ .mime = "text/plain" } };
     const filters = [_]desktop.Filter{.{ .name = "Notes", .patterns = &patterns }};
     const request: desktop.Request = .{ .file = .{ .kind = .save, .title = "Save the note", .suggested_name = "note.txt", .filters = &filters, .folder = "/home/me" } };
-    _ = try writeCall(connection, &request, "wayland:abc", "zui1");
+    _ = try writeCall(connection, &.{ .view = @fromBackingInt(1), .id = .none, .request = request }, "wayland:abc", "zui1");
     const message = try dbus.Message.parse(dbus.Message.finish(&connection.out));
     try testing.expect(message.isCall(file_chooser_interface, "SaveFile"));
     try testing.expectEqualStrings(portal_name, message.destination.?);

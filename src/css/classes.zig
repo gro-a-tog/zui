@@ -974,8 +974,8 @@ pub const Longhands = struct {
             .auto_rows = l.grid_auto_rows orelse &.{grid.TrackSize.auto},
             .flow = flow.flow,
             .is_dense = flow.is_dense,
-            .column_gap = gridGap(l.column_gap orelse .{}),
-            .row_gap = gridGap(l.row_gap orelse .{}),
+            .column_gap = .ofGap(l.column_gap orelse .{}),
+            .row_gap = .ofGap(l.row_gap orelse .{}),
             .justify_items = l.justify_items orelse .normal,
             .align_items = l.grid_align_items orelse .normal,
             .justify_content = l.grid_justify_content orelse .normal,
@@ -996,7 +996,7 @@ pub const Longhands = struct {
             .tolerance = switch (l.fit_tolerance orelse FitTolerance.normal) {
                 .normal => .{ .fixed = l.lanes_em orelse 16 },
                 .infinite => .auto,
-                .distance => |distance| gridLength(distance),
+                .distance => |distance| .of(distance),
             },
         };
     }
@@ -1283,25 +1283,6 @@ pub fn sideColors(color: Color, sides: [4]?Color) ?style.BorderColors {
     const each: style.BorderColors = .{ .top = sides[0] orelse color, .right = sides[1] orelse color, .bottom = sides[2] orelse color, .left = sides[3] orelse color };
     if (each.isUniform() and std.meta.eql(each.top, color)) return null;
     return each;
-}
-
-/// Whether `gap` is `normal`, which `Values.gapLength` tells from a length of
-/// zero by its sign.
-fn isNormalGap(gap: style.Distance) bool {
-    return gap.percent == 0 and @as(u32, @bitCast(gap.px)) == 0;
-}
-
-/// A grid's gutter from a gap: its length, its share of the content box, or
-/// both, and `auto` for `normal`.
-fn gridGap(gap: style.paint.AnyDistance) grid.Length {
-    if (gap.calculation) |calculation| return .{ .mixed = .{ .percent = 0, .px = 0, .calculation = calculation } };
-    return if (isNormalGap(gap.distance)) .auto else gridLength(gap.distance);
-}
-
-/// A length, a share, or both, as a grid holds one.
-fn gridLength(distance: style.Distance) grid.Length {
-    if (distance.percent == 0) return .{ .fixed = distance.px };
-    return if (distance.px == 0) .{ .percent = distance.percent } else .{ .mixed = .{ .percent = distance.percent, .px = distance.px } };
 }
 
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and

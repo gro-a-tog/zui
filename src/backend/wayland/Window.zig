@@ -503,6 +503,12 @@ fn requestAttention(window: *Window) Allocator.Error!void {
     const token = try activation.getActivationToken();
     listen(token, window, onActivationToken);
     window.activation_token = token;
+    window.commitToken(token);
+}
+
+/// Asks for `token` as one that this window makes from the seat's last
+/// input event, which `done` answers.
+fn commitToken(window: *const Window, token: *xdg.ActivationTokenV1) void {
     token.setSurface(window.wl_surface);
     const seat = &window.connection.seat;
     // wlroots refuses a token that names a seat whose focus is elsewhere.
@@ -510,6 +516,39 @@ fn requestAttention(window: *Window) Allocator.Error!void {
         if (seat.keyboard_focus == window or seat.pointer_focus == window) token.setSerial(seat.serial, proxy);
     }
     token.commit();
+}
+
+/// A token of xdg-activation that another program raises its window with,
+/// made from the seat's last input event. It is empty where the compositor
+/// has no xdg-activation or gives none within a round trip, for which this
+/// waits.
+///
+/// Caller owns returned memory.
+pub fn activationToken(window: *Window, allocator: Allocator) Allocator.Error![]const u8 {
+    const connection = window.connection;
+    const activation = connection.activation orelse return "";
+    // A queue of its own, so that no other event is handled in the wait.
+    const queue = try connection.display.createQueue();
+    defer queue.destroy();
+    const token = try activation.getActivationToken();
+    defer token.destroy();
+    token.setQueue(queue);
+    const Taken = struct {
+        allocator: Allocator,
+        token: Allocator.Error![]const u8 = "",
+
+        fn onToken(taken: *@This(), event: xdg.ActivationTokenV1.Event) void {
+            switch (event) {
+                .done => |done| taken.token = taken.allocator.dupe(u8, std.mem.span(done.token)),
+            }
+        }
+    };
+    var taken: Taken = .{ .allocator = allocator };
+    listen(token, &taken, Taken.onToken);
+    window.commitToken(token);
+    // A lost connection leaves the token empty, and `wait` reports it.
+    _ = connection.display.roundtripQueue(queue);
+    return taken.token;
 }
 
 fn onActivationToken(window: *Window, event: xdg.ActivationTokenV1.Event) void {
@@ -1186,6 +1225,28 @@ test "a request for attention names the seat only where the window has its focus
         defer std.testing.allocator.free(log);
         try display_test.expectInOrder(log, &.{ "xdg_activation_token_v1.set_surface surface", "xdg_activation_token_v1.commit", "xdg_activation_v1.activate token surface" });
         try std.testing.expectEqual(@intFromBool(place == .in_window), display_test.countLines(log, with_seat));
+    }
+}
+
+test "a window gets a token for another program within a round trip, and none without xdg-activation" {
+    const gpa = std.testing.allocator;
+    for ([_]?FakeCompositor.Offers.PointerPlace{ .in_window, null }) |place| {
+        errdefer std.debug.print("{any}\n", .{place});
+        var session: display_test.Session = undefined;
+        try session.start(.{ .activation = place });
+        defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
+        const window = try session.platform.openWindow(.{ .title = "link", .size = .{ .w = 320, .h = 200 } });
+        defer session.platform.closeWindow(window);
+        try display_test.roundtrip(&session.platform);
+        try display_test.roundtrip(&session.platform);
+        const token = try window.activationToken(gpa);
+        defer gpa.free(token);
+        try std.testing.expectEqualStrings(if (place == null) "" else "token", token);
+        const log = try session.logged();
+        defer gpa.free(log);
+        if (place != null) try display_test.expectInOrder(log, &.{ "xdg_activation_token_v1.set_surface surface", "xdg_activation_token_v1.set_serial seat", "xdg_activation_token_v1.commit" });
+        // The window keeps its place: the token is for another program.
+        try std.testing.expectEqual(0, display_test.countLines(log, "xdg_activation_v1.activate"));
     }
 }
 

@@ -281,11 +281,11 @@ test "a link reaches the portal's OpenURI, and nothing answers it" {
     var woken: Woken = .{};
     var window = try desktop.open(&woken.wake);
     defer window.close();
-    try window.ask(&.{ .view = @fromBackingInt(3), .id = .none, .request = .{ .link = "https://ziglang.org/" } }, "wayland:abc");
+    try window.ask(&.{ .view = @fromBackingInt(3), .id = .none, .request = .{ .link = "https://ziglang.org/" }, .activation_token = "raise" }, "wayland:abc");
     try awaitLogged(&fixture, "OpenURI");
     const opened = try fixture.line("OpenURI");
     defer gpa.free(opened);
-    try testing.expectEqualStrings("OpenURI https://ziglang.org/ parent='wayland:abc'", opened);
+    try testing.expectEqualStrings("OpenURI https://ziglang.org/ parent='wayland:abc' activation_token='raise'", opened);
     try io.sleep(.fromMilliseconds(50), .awake);
     try testing.expectEqual(null, window.takeAnswer());
 }
