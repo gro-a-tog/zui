@@ -5,7 +5,6 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const scroll = @import("../scroll.zig");
-const style = @import("../style.zig");
 const Harness = @import("../testing.zig").Harness;
 const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
