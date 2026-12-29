@@ -6379,6 +6379,7 @@ css/css-align/abspos/align-self-vlr-rtl-vlr.html # positions
 css/css-align/abspos/align-self-vrl-ltr-vrl.html # positions
 css/css-align/abspos/align-self-vrl-rtl-vrl.html # positions
 css/css-align/abspos/align-self-with-flex-grid-parent.html
+css/css-align/abspos/default-overflow-with-scroll.html # positions
 css/css-align/abspos/justify-self-default-overflow-htb-ltr-htb.html # positions
 css/css-align/abspos/justify-self-default-overflow-htb-ltr-vrl.html # positions
 css/css-align/abspos/justify-self-default-overflow-htb-rtl-htb.html # positions
@@ -8128,6 +8129,8 @@ css/css-break/out-of-flow-in-multicolumn-101.html
 css/css-break/out-of-flow-in-multicolumn-102.html
 css/css-break/out-of-flow-in-multicolumn-103.html
 css/css-break/out-of-flow-in-multicolumn-104.html
+css/css-break/out-of-flow-in-multicolumn-105.html
+css/css-break/out-of-flow-in-multicolumn-106.html
 css/css-break/out-of-flow-in-multicolumn-107.html
 css/css-break/out-of-flow-in-multicolumn-109.html
 css/css-break/out-of-flow-in-multicolumn-110.html
@@ -9927,6 +9930,7 @@ css/css-flexbox/flex-column-relayout-assert.html # positions
 css/css-flexbox/flex-column-reverse-multiline-item-position.html
 css/css-flexbox/flex-container-margin.html
 css/css-flexbox/flex-cross-size-border-box-001.html
+css/css-flexbox/flex-direction-column-overlap-001.html # positions
 css/css-flexbox/flex-direction-column-reverse.html
 css/css-flexbox/flex-direction-column.html
 css/css-flexbox/flex-direction-modify.html
@@ -10602,6 +10606,9 @@ css/css-flexbox/multiline-min-preferred-width.html # positions
 css/css-flexbox/multiline-reverse-wrap-baseline.html
 css/css-flexbox/multiline-shrink-to-fit.html
 css/css-flexbox/negative-margins-001.html
+css/css-flexbox/negative-overflow-002.html # positions
+css/css-flexbox/negative-overflow-003.html # positions
+css/css-flexbox/negative-overflow-004-no-padding.html # positions
 css/css-flexbox/nested-flex-image-loading-invalidates-intrinsic-sizes.html
 css/css-flexbox/nested-orthogonal-flexbox-relayout.html
 css/css-flexbox/order-painting.html
@@ -11618,6 +11625,7 @@ css/css-grid/abspos/descendant-static-position-001.html
 css/css-grid/abspos/descendant-static-position-002.html
 css/css-grid/abspos/descendant-static-position-003.html
 css/css-grid/abspos/descendant-static-position-004.html
+css/css-grid/abspos/empty-grid-001.html # positions
 css/css-grid/abspos/grid-abspos-sibling-of-anonymous-grid-item-001.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-center-large-border-padding.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-center.html
