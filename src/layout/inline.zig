@@ -4935,10 +4935,9 @@ pub const Scratch = struct {
         return null;
     }
 
-    /// The last of `declared` that element `n` is inside, or null, where `n` is
-    /// past the end of the last one before it. A paragraph around `n` is around
-    /// each that ended before it since, so what holds both comes next, which
-    /// passes over every sibling at once.
+    /// The last of `declared`, all before element `n`, that `n` is inside, or null.
+    /// What holds one that ended before `n` and `n` itself comes next, since a
+    /// paragraph around `n` is around both, which passes over every sibling.
     noinline fn paragraphPast(tape: *const Tape, declared: []const Tape.Paragraph, n: u32) ?usize {
         const ends = tape.nodes.items(.end);
         const parents = tape.nodes.items(.parent);
@@ -4958,10 +4957,14 @@ pub const Scratch = struct {
     /// for any other element.
     pub fn fragmentsOf(scratch: *const Scratch, tape: *const Tape, n: u32) ?Fragments {
         const declared = scratch.declared.items;
+        const ends = tape.nodes.items(.end);
         var p = std.sort.lowerBound(Tape.Paragraph, declared, n, orderNode);
-        if (p == 0) return null;
-        p -= 1;
-        if (n >= tape.nodes.items(.end)[declared[p].node]) p = paragraphPast(tape, declared[0 .. p + 1], n) orelse return null;
+        // The paragraph is most often one of the few declared last before `n`.
+        inline for (0..4) |_| {
+            if (p == 0) return null;
+            p -= 1;
+            if (n < ends[declared[p].node]) break;
+        } else p = paragraphPast(tape, declared[0..p], n) orelse return null;
         const paragraph = declared[p].node;
         if (n == paragraph + 1) return null;
         const kept = &scratch.kept.items[p];
@@ -6651,11 +6654,11 @@ const ParagraphsAround = struct {
             defer ui.closeParagraph(whole);
             ui.write("ab", .{});
             if (i != 1) continue;
-            for ([_]style.Box{ .{ .float = .left }, .{ .display = .inline_block } }) |inner| {
+            for (0..3) |_| for ([_]style.Box{ .{ .float = .left }, .{ .display = .inline_block } }) |inner| {
                 const part = ui.openParagraph(inner, .{});
                 defer ui.closeParagraph(part);
                 span(ui);
-            }
+            };
             span(ui);
         }
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 4 } }));
@@ -6687,7 +6690,7 @@ test "an inline box has the fragments of the nearest paragraph around it, whatev
         try testing.expectEqual(parent, fragments.?.paragraph);
         found += 1;
     }
-    try testing.expectEqual(4, found);
+    try testing.expectEqual(8, found);
 }
 
 fn declareBlocksInInlineBlock(ui: *Ui, _: TestProps) void {
