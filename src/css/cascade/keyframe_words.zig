@@ -75,9 +75,6 @@ pub const Given = struct {
             radius.* = rules.?.corner_radii.radiusOf(@field(corners, corner));
             @field(corners, corner) = 0;
         };
-        const lengths = try s.recordLengths(arena, placement);
-        // The one gap of a keyframe is that of a column.
-        if (lengths) |held| held.calculations.column_gap = held.calculations.row_gap;
         return .{
             .box = .{
                 .background = s.background,
@@ -93,18 +90,18 @@ pub const Given = struct {
                 .min_height = s.min_height,
                 .max_height = s.max_height,
                 .padding = s.padding,
-                .gap = s.row_gap.px,
-                .gap_percent = @floatCast(s.row_gap.percent),
                 .margin = .{ .top = s.margin_top, .right = s.margin_right, .bottom = s.margin_bottom, .left = s.margin_left },
                 .inset = inset,
                 .filter = layers.filter,
                 .backdrop_filter = layers.backdrop_filter,
                 .clip_path = layers.clip_path,
-                .lengths = lengths,
+                .lengths = try s.recordLengths(arena, placement),
             },
             .color = s.color,
             .longhands = .{
                 .corner_radii = radii,
+                .row_gap = s.gapOf(.row_gap),
+                .column_gap = s.gapOf(.column_gap),
                 .border_shape = s.rare(.more_layers).border_shape,
                 .text_decoration_color = layers.text_decoration_color orelse ink,
                 .text_shadow = layers.text_shadow,
@@ -156,7 +153,6 @@ pub const Element = struct {
         const up = element.up;
         const takes_own = word.isOwn();
         var given: Style = .{};
-        var gaps: u32 = 0;
         const listing = if (std.mem.eql(u8, word.name, "all")) std.enums.values(Property) else Style.propertiesOf(word.name);
         // What the element inherits is of no zoom of its own.
         for ([_]bool{ true, false }) |is_own| {
@@ -164,7 +160,6 @@ pub const Element = struct {
             for (listing) |listed| {
                 const property = Style.flowed(listed, flow);
                 if (!Motions.isMoved(property) and property != .text_decoration_color) continue;
-                if (property == .row_gap or property == .column_gap) gaps += 1;
                 const held = element.own.get(property);
                 if ((takes_own and held != .inherit) != is_own) continue;
                 try given.set(up.arena, property, if (is_own) held else element.valueOf(property, if (takes_own) .inherit else word.value, word));
@@ -172,10 +167,7 @@ pub const Element = struct {
             if (is_own and element.zoom != 1) try zooming.scaleStyle(up, &given, 1 / element.zoom);
         }
         if (up.failure) |err| return err;
-        var read_given: Given = try .of(up.arena, &element.styles.rules, &given, element.ink());
-        // A keyframe has no place for the gap along one axis.
-        if (gaps < 2) read_given.box.gap = null;
-        return read_given;
+        return .of(up.arena, &element.styles.rules, &given, element.ink());
     }
 
     pub fn ink(element: *const Element) Color {

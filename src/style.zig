@@ -1248,7 +1248,11 @@ pub const Animatable = enum(u6) {
     width,
     height,
     padding,
-    gap,
+    /// The gaps between rows and between columns, which a flexbox has as
+    /// `Box.gap` and `Box.line_gap` by its direction, a grid in its template
+    /// and columns in `Lengths.columns`.
+    row_gap,
+    column_gap,
     border_widths,
     /// The color of the texts and icons that take their color from the
     /// element, which moves their glyphs' records.
@@ -1363,7 +1367,7 @@ pub const Animatable = enum(u6) {
     /// element's view out again. Paint alone reads every other.
     pub fn isLayout(property: Animatable) bool {
         return switch (property) {
-            .width, .height, .padding, .gap, .border_widths, .margin, .inset, .min_width, .max_width, .min_height, .max_height => true,
+            .width, .height, .padding, .row_gap, .column_gap, .border_widths, .margin, .inset, .min_width, .max_width, .min_height, .max_height => true,
             else => false,
         };
     }
@@ -1760,7 +1764,9 @@ pub const Keyframe = struct {
     width: ?Sizing = null,
     height: ?Sizing = null,
     padding: ?geometry.Edges = null,
-    gap: ?f32 = null,
+    /// A null inside is `normal`, which jumps.
+    row_gap: ??paint.AnyDistance = null,
+    column_gap: ??paint.AnyDistance = null,
     border_widths: ?geometry.Edges = null,
     color: ?Color = null,
     translate: ?Translate = null,
@@ -1809,10 +1815,9 @@ pub const Keyframe = struct {
         margin: geometry.Edges = .{},
         inset: geometry.Edges = .{},
         padding_share: geometry.Edges = .{},
-        gap_share: f32 = 0,
         /// What gives a corner more than the one length of `radius`, or null.
         radii: ?*const [4]paint.Contour.AnyRadius = null,
-        /// That of the gap is the one of `column-gap`.
+        /// The gaps hold their own.
         calculations: Calculations = .{},
     };
 

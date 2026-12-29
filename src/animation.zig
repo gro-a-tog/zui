@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Rules = @import("css/cascade/Rules.zig");
 const geometry = @import("geometry.zig");
+const grid = @import("layout/grid.zig");
 const hit = @import("hit.zig");
 const inherit = @import("inherit.zig");
 const looks = @import("looks.zig");
@@ -551,7 +552,7 @@ pub const Moving = struct {
     /// Whether it moves a size that has pixels and a share on its way, or a
     /// padding or a gap that has a share, of which `style.Lengths` holds a part.
     fn isMixed(moving: *const Moving, property: Property) bool {
-        const has_shares = property == .padding or property == .gap;
+        const has_shares = property == .padding or gap_properties.contains(property);
         if (!isSize(property) and !has_shares) return false;
         if (moving.target.class == .lengths or moving.stored != null) return true;
         if (has_shares) {
@@ -868,12 +869,13 @@ pub const Table = struct {
         eased.easing = .{ .linear_points = .{ .points = points } };
     }
 
-    /// Names, for a sweep of `rules` under way, the images and the motion paths
-    /// that an element takes back once what moves it ends.
+    /// Names, for a sweep of `rules` under way, the images, the motion paths and
+    /// the grid templates that an element takes back once what moves it ends.
     pub fn nameHeld(table: *const Table, rules: *Rules) void {
         for (table.stored.values()) |stored| switch (stored.own) {
             .offset => |own| if (own) |offset| rules.offsets.name(offset),
             .images => |own| if (own) |images| rules.moving.name(rules, &.{ .images = images }),
+            .template => |own| if (own) |template| rules.templates.name(template),
             .filters, .clip => {},
         };
     }
@@ -982,6 +984,9 @@ pub const Stored = struct {
     images: ?*style.Images = null,
     /// What a motion of the radii shows, which allocates it.
     corners: ?*Corners = null,
+    /// A grid's template as it declares it, with the gaps of now. A motion of
+    /// either gap allocates it, in what is stored of `row_gap`.
+    template: ?*grid.Template = null,
     /// The element's motion path as it declares it, with the turn that
     /// `offset-rotate` moves.
     offset: style.Offset = .{ .path = .{ .line = .edge } },
@@ -1053,6 +1058,7 @@ pub const Stored = struct {
         /// The images that hold a border shape or radii.
         images: ?*const style.Images,
         offset: ?*const style.Offset,
+        template: ?*const grid.Template,
     };
 
     /// Keeps what element `node` of `tape` declares of `property`, which reads
@@ -1080,6 +1086,7 @@ pub const Stored = struct {
         stored.lists.deinit(gpa);
         if (stored.images) |images| gpa.destroy(images);
         if (stored.corners) |corners| gpa.destroy(corners);
+        if (stored.template) |template| gpa.destroy(template);
         stored.* = undefined;
     }
 
@@ -1353,6 +1360,9 @@ const Motions = struct {
     functions: ?*const style.TransformList = null,
     starting: ?*const Starting = null,
     sizes: style.InterpolateSize = .numeric_only,
+    /// Whether the sheet gives it one of them, which then moves from what the
+    /// sheet makes of the element.
+    is_sheet: bool = false,
 
     /// Those of element `node` of the view at row `row`.
     fn of(core: *const Core, row: u32, node: u32) Motions {
@@ -1375,6 +1385,7 @@ const Motions = struct {
             motions.functions = found.transform;
             motions.starting = found.starting;
             motions.sizes = found.sizes;
+            motions.is_sheet = true;
         }
         return motions;
     }
@@ -1533,10 +1544,16 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         shown.* = if (inherited.contains(property)) computed(core, row, node, property) else read(tape, node, property, &list);
         if (shown.class == .lengths) try keepLengths(table, gpa, key, property, shown);
     }
+    const gaps = wanted.intersectWith(gap_properties);
+    if (gaps.count() != 0) {
+        try keepTemplate(table, tape, gpa, key, node);
+        var gaps_each = gaps.iterator();
+        if (motions.is_sheet) while (gaps_each.next()) |gap| fixNormal(&fresh[@backingInt(gap)]);
+    }
     if (animated != null and wanted.intersectWith(length_properties).count() != 0) try reserveLengths(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.contains(.radius) and table.stored.count() != 0) try keepCorners(table, tape, gpa, key, node, fresh[@backingInt(Property.radius)]);
     if (wanted.intersectWith(size_properties).count() != 0) if (mixesSizes(animated, &fresh)) try ensureOffsets(tape, gpa, node);
-    if (animated != null and (wanted.contains(.padding) or wanted.contains(.gap))) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
+    if (animated != null and wanted.intersectWith(comptime gap_properties.unionWith(.initOne(.padding))).count() != 0) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
     if (wanted.intersectWith(shadow_properties).count() != 0) try keepShadows(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.contains(.outline_color)) inkOutline(core, row, node, &fresh[@backingInt(Property.outline_color)]);
     if (wanted.contains(.clip_path)) try keepClips(core, row, key, .clip_path, animated, &fresh[@backingInt(Property.clip_path)]);
@@ -1571,6 +1588,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             var held: length_lists.List = undefined;
             var start = if (declared.isShadow()) try startOfShadows(core, row, key, node, property, starting, is_hidden) else if (bare.was and !is_hidden and outline_properties.contains(property)) outlineShown(null, property) else startOf(core, row, key, node, property, starting, declared, is_hidden, &held);
             if (property == .outline_color) if (start) |*from| inkOutline(core, row, node, from);
+            if (motions.is_sheet and gap_properties.contains(property)) if (start) |*from| fixNormal(from);
             if (start) |*from| if (from.class == .lengths) try keepLengthsBeside(table, gpa, key, property, from, after);
             if (holdsShape(property)) if (start) |*from| {
                 from.* = try keepClipOf(table, gpa, key, property, from.*, &.{after.outer()});
@@ -1813,7 +1831,7 @@ noinline fn pruneStored(table: *Table, gpa: Allocator) void {
     while (at != 0) {
         at -= 1;
         const key = table.stored.keys()[at];
-        if (isAnimated(table, key.element, key.property)) continue;
+        if (isAnimated(table, key.element, key.property) or (key.property == .row_gap and isAnimated(table, key.element, .column_gap))) continue;
         const stored = table.stored.values()[at];
         stored.deinit(gpa);
         gpa.destroy(stored);
@@ -1843,11 +1861,15 @@ fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
     return std.math.order(node, target.node);
 }
 
+/// The gaps, which a flexbox, a grid and columns each hold in a place of its
+/// own.
+const gap_properties: Property.Set = .initMany(&.{ .row_gap, .column_gap });
+
 /// The properties that a calculation may stand in for.
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
 
 /// The properties whose lengths a math function may give.
-const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .padding, .gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin }));
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin }));
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -2198,7 +2220,10 @@ fn addsShares(animated: ?*const style.Animation) bool {
     var at = animated;
     while (at) |item| : (at = item.next) for (item.keyframes.frames) |*frame| {
         const lengths = frame.lengthsOf();
-        if (lengths.gap_share != 0 or !std.meta.eql(lengths.padding_share, .{})) return true;
+        if (!std.meta.eql(lengths.padding_share, .{})) return true;
+        for ([_]??style.paint.AnyDistance{ frame.row_gap, frame.column_gap }) |given| if (given) |gap| {
+            if (gap != null and gap.?.distance.percent != 0) return true;
+        };
     };
     return false;
 }
@@ -5099,7 +5124,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .width => sizeShown(tape, node, layout.width, .width, list),
         .height => sizeShown(tape, node, layout.height, .height, list),
         .padding => paddingShown(tape, node, list),
-        .gap => distanceShown(gapOf(tape, node), list),
+        .row_gap, .column_gap => distanceShown(gapOf(tape, node, property), list),
         .border_widths => edgesShown(paint.border_widths),
         .color => textColorShown(tape, node),
         .translate => translateShown(individualOf(tape, node).translate, list),
@@ -5429,16 +5454,61 @@ fn paddingShown(tape: *const Tape, node: u32, list: *length_lists.List) Shown {
     return pairsShown(record.declaredPadding(padding), lengths.padding, &lengths.calculations.padding, list);
 }
 
-/// The gap along the direction of element `node` of `tape`.
-fn gapOf(tape: *const Tape, node: u32) style.paint.AnyDistance {
+/// A gap of `normal`, which moves to no length (css-align-3 §column-row-gap).
+const normal: Shown = .{ .class = .discrete };
+
+/// Makes `shown`, a gap that a sheet gives its element, `normal` where it is.
+/// A body has no such gap, and its gap of zero moves as a length.
+fn fixNormal(shown: *Shown) void {
+    if (shown.class == .number and style.columns.isNormal(.{ .px = shown.vector[0], .percent = shown.vector[1] })) shown.* = normal;
+}
+
+/// The gap `property` of element `node` of `tape`.
+fn gapOf(tape: *const Tape, node: u32, property: Property) style.paint.AnyDistance {
+    if (gridOf(tape, node)) |record| return (if (property == .row_gap) record.template.?.row_gap else record.template.?.column_gap).toDistance();
     const layout = tape.nodes.items(.layout)[node];
-    var gap: style.paint.AnyDistance = .pixels(layout.gap);
+    const is_along = (property == .column_gap) == (layout.direction == .row);
+    var gap: style.paint.AnyDistance = if (is_along) .pixels(layout.gap) else .{};
     const found = rareLayoutOf(tape, node) orelse return gap;
     const record = &tape.rare_layouts.items[found];
-    gap.distance.percent = record.gap_percent;
+    gap.distance = if (is_along) .{ .px = layout.gap, .percent = record.gap_percent } else .{ .px = record.line_gap, .percent = record.line_gap_percent };
     const lengths = tape.lengthsOf(record) orelse return gap;
-    gap.calculation = if (layout.direction == .row) lengths.calculations.column_gap else lengths.calculations.row_gap;
+    // A body gives columns a gap of their own, and a sheet the one it gives
+    // the box.
+    const columns = &lengths.columns;
+    if (columns.isContainer() and columns.em == 0) gap.distance = if (property == .row_gap) columns.row_gap else columns.gap;
+    gap.calculation = if (property == .row_gap) lengths.calculations.row_gap else lengths.calculations.column_gap;
     return gap;
+}
+
+/// The grid record of element `node` of `tape`, or null for one that is no
+/// grid container.
+fn gridOf(tape: *const Tape, node: u32) ?*Tape.Grid {
+    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, node, orderGrid) orelse return null;
+    const record = &tape.grids.items[found];
+    return if (record.template == null) null else record;
+}
+
+fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// Keeps the template that element `node` of `tape` declares where it is a
+/// grid, beside a copy that its record points at while a gap moves. Out of
+/// line, as few motions move one.
+noinline fn keepTemplate(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32) Allocator.Error!void {
+    const record = gridOf(tape, node) orelse {
+        // The template of a grid that it was may go.
+        if (table.stored.get(.{ .element = key, .property = .row_gap })) |stored| stored.own = .{ .template = null };
+        return;
+    };
+    try ensureStored(table, gpa, key, .row_gap);
+    const stored = table.stored.get(.{ .element = key, .property = .row_gap }).?;
+    if (stored.template == null) stored.template = try gpa.create(grid.Template);
+    const own = record.template.?;
+    if (own == stored.template.?) return;
+    stored.own = .{ .template = own };
+    stored.template.?.* = own.*;
 }
 
 /// Gives element `node` of `tape` the padding `shown`. The take-in gave it
@@ -5468,16 +5538,44 @@ noinline fn writePadding(tape: *Tape, node: u32, shown: Shown) void {
     record.has_padding_share = record.has_padding_share or lengths.hasPaddingShare();
 }
 
-/// Gives element `node` of `tape` the gap `gap` along its direction, as
+/// Gives element `node` of `tape` the gap `shown` as `property`, as
 /// `writePadding` gives it a padding.
-noinline fn writeGap(tape: *Tape, node: u32, gap: style.paint.AnyDistance) void {
+noinline fn writeGap(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) void {
+    var gap: style.paint.AnyDistance = switch (shown.class) {
+        .lengths => shown.held.lengths.items[0],
+        .discrete => .{},
+        else => .{ .distance = .{ .px = shown.vector[0], .percent = shown.vector[1] } },
+    };
+    if (gap.calculation) |calculation| gap.distance = calculation.standIn();
+    // Layout adds a share to pixels, which may be below zero beside one.
+    if (gap.distance.percent == 0 and gap.distance.px < 0) gap.distance.px = -0.0;
+    if (gridOf(tape, node)) |record| return writeTemplate(table, record, tape.nodes.items(.key)[node], property, shown, gap);
+    const held = gap.distance;
     const layout = &tape.nodes.items(.layout)[node];
-    const held: style.Distance = if (gap.calculation) |calculation| calculation.standIn() else gap.distance;
-    layout.gap = held.px;
+    const is_along = (property == .column_gap) == (layout.direction == .row);
+    if (is_along) layout.gap = held.px;
     const found = rareLayoutOf(tape, node) orelse return;
-    tape.rare_layouts.items[found].gap_percent = held.percent;
+    const record = &tape.rare_layouts.items[found];
+    if (is_along) record.gap_percent = held.percent else {
+        record.line_gap = held.px;
+        record.line_gap_percent = held.percent;
+    }
     const lengths = lengthsAt(tape, node) orelse return;
-    (if (layout.direction == .row) &lengths.calculations.column_gap else &lengths.calculations.row_gap).* = gap.calculation;
+    (if (property == .row_gap) &lengths.calculations.row_gap else &lengths.calculations.column_gap).* = gap.calculation;
+    const columns = &lengths.columns;
+    if (columns.isContainer()) (if (property == .row_gap) &columns.row_gap else &columns.gap).* = if (shown.class == .discrete) .pixels(columns.em) else held;
+}
+
+/// `writeGap` for the grid of `record`: its record points at the copy of its
+/// template that `keepTemplate` made wherever a gap is not the declared one.
+fn writeTemplate(table: *const Table, record: *Tape.Grid, key: Tape.Key, property: Property, shown: Shown, gap: style.paint.AnyDistance) void {
+    const stored = table.stored.get(.{ .element = key, .property = .row_gap }) orelse return;
+    const copy = stored.template orelse return;
+    const own = stored.own.template orelse return;
+    const to, const declared = if (property == .row_gap) .{ &copy.row_gap, own.row_gap } else .{ &copy.column_gap, own.column_gap };
+    var list: length_lists.List = undefined;
+    to.* = if (shown.eql(distanceShown(declared.toDistance(), &list))) declared else .ofGap(gap);
+    record.template = if (std.meta.eql(copy.row_gap, own.row_gap) and std.meta.eql(copy.column_gap, own.column_gap)) own else copy;
 }
 
 const no_lengths: style.Lengths = .{};
@@ -5890,7 +5988,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             };
         },
         .padding => writePadding(tape, node, shown),
-        .gap => writeGap(tape, node, .{ .distance = .{ .px = v[0], .percent = v[1] } }),
+        .row_gap, .column_gap => writeGap(table, tape, node, property, shown),
         .border_widths => {
             const padding = minus(layout.padding, paint.border_widths);
             paint.border_widths = edgesOf(v);
@@ -6170,8 +6268,8 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
             writePadding(tape, node, .ofLengths(list));
             tape.layout_scratch.?.has_calculation = true;
         },
-        .gap => {
-            writeGap(tape, node, items[0]);
+        .row_gap, .column_gap => {
+            writeGap(table, tape, node, property, .ofLengths(list));
             tape.layout_scratch.?.has_calculation = true;
         },
         .translate => {
@@ -6261,10 +6359,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .opacity => numbers(1, .{keyframe.opacity.?}),
         inline .width, .height => |size| keyframeSize(keyframe, size, list),
         .padding => pairsShown(keyframe.padding.?, keyframe.lengthsOf().padding_share, &keyframe.lengthsOf().calculations.padding, list),
-        .gap => distanceShown(.{
-            .distance = .{ .px = keyframe.gap.?, .percent = keyframe.lengthsOf().gap_share },
-            .calculation = keyframe.lengthsOf().calculations.column_gap,
-        }, list),
+        inline .row_gap, .column_gap => |gap| if (@field(keyframe, @tagName(gap)).?) |distance| distanceShown(distance, list) else normal,
         .border_widths => edgesShown(keyframe.border_widths.?),
         .color => colorShown(keyframe.color.?),
         .translate => translateShown(keyframe.translate.?, list),

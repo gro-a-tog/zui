@@ -1213,7 +1213,8 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .width => .width,
         .height => .height,
         .padding => .padding,
-        .row_gap, .column_gap => .gap,
+        .row_gap => .row_gap,
+        .column_gap => .column_gap,
         .border_widths => .border_widths,
         .color => .color,
         .translate => .translate,
@@ -1730,12 +1731,12 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "border-color", &.{.border_color} },
         .{ "box-shadow", &.{.shadow} },
         .{ "color", &.{.color} },
-        .{ "column-gap", &.{.gap} },
-        .{ "gap", &.{.gap} },
+        .{ "column-gap", &.{.column_gap} },
+        .{ "gap", &.{ .row_gap, .column_gap } },
         .{ "height", &.{.height} },
         .{ "opacity", &.{.opacity} },
         .{ "rotate", &.{.rotate} },
-        .{ "row-gap", &.{.gap} },
+        .{ "row-gap", &.{.row_gap} },
         .{ "scale", &.{.scale} },
         .{ "text-decoration", &.{.text_decoration_color} },
         .{ "text-decoration-color", &.{.text_decoration_color} },
@@ -2449,10 +2450,9 @@ const Builder = struct {
                     lengths.padding_share = held.padding;
                     lengths.calculations.padding = try deep.dupe(arena, held.calculations.padding);
                 },
-                .gap => {
-                    frame.gap = box.gap orelse continue;
-                    lengths.gap_share = box.gap_percent orelse 0;
-                    lengths.calculations.column_gap = try deep.dupe(arena, classes.lengthsOf(box).calculations.column_gap);
+                inline .row_gap, .column_gap => |property| {
+                    const gap = @field(longhands, @tagName(property)) orelse continue;
+                    @field(frame, @tagName(property)) = if (style.columns.isNormal(gap.distance)) @as(?style.paint.AnyDistance, null) else try deep.dupe(arena, gap);
                 },
                 .color => frame.color = given.color,
                 // A decoration's `currentcolor` names no color a keyframe
@@ -3052,11 +3052,6 @@ const Merging = struct {
                 @field(merging.into, name) = @field(from, name);
                 @field(merging.lengths, name) = @field(lengths, name);
                 @field(merging.lengths.calculations, name) = @field(lengths.calculations, name);
-            },
-            .gap => {
-                merging.into.gap = from.gap;
-                merging.lengths.gap_share = lengths.gap_share;
-                merging.lengths.calculations.column_gap = lengths.calculations.column_gap;
             },
             inline else => |other| @field(merging.into, @tagName(other)) = @field(from, @tagName(other)),
         }
