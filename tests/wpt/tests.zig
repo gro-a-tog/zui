@@ -478,6 +478,9 @@ test "a test of positions passes when each number in it holds (cssom-view-1 §ex
         // An inline box is as large as its lines, and starts where its first
         // one does.
         "<body style='margin: 0; width: 60px'><p style='margin: 0; font: 16px/20px monospace'>ab <span class=a data-offset-x=24 data-offset-y=2 data-expected-width=40 data-expected-height=36 data-expected-client-width=0>cd efgh</span></p><script>document.fonts.ready.then(() => checkLayout('.a'));</script>",
+        // A box in a line is as high as its rounded height, and not as what
+        // its rounded edges leave.
+        "<body style='margin: 0'><p style='margin: 0; width: 10px; line-height: 0'><b style='display: inline-block; vertical-align: top; width: 10px; height: 10.75px'></b><b class=a data-expected-height=8 style='display: inline-block; vertical-align: top; width: 10px; height: 7.5px'></b></p><script>checkLayout('.a')</script>",
         // An element with no box reads 0, and a number may be off by less
         // than one.
         "<body><p class=a style='display: none' data-expected-width=0 data-offset-x=0></p><p class=a style='width: 20px' data-expected-width=20.9></p><script>checkLayout('.a')</script>",

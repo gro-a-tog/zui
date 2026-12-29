@@ -311,6 +311,10 @@ fn Measure(comptime Core: type) type {
             }
             // The lines of a paragraph hold only the place of a box out of flow.
             if (measure.positionOf(n).isOutOfFlow()) return box;
+            if (box.kind == .other) if (measure.sizeInLine(n)) |size| {
+                box.rect.w = size.w;
+                box.rect.h = size.h;
+            };
             const paragraphs = measure.tape.paragraphScratch() orelse return box;
             const fragments = paragraphs.fragmentsOf(measure.tape, n) orelse return box;
             if (measure.tape.columnScratch() != null) return measure.fail("an inline box in columns");
@@ -331,6 +335,24 @@ fn Measure(comptime Core: type) type {
             }
             box.rect = around orelse return measure.fail("an inline box on no line");
             return box;
+        }
+
+        /// The size of element `n` of the tape, an atomic inline, before its
+        /// edges moved to device pixels, or null for any other element.
+        /// `offsetHeight` rounds the size and not the two edges, so one of 7.5
+        /// pixels is 8 high wherever it stands.
+        fn sizeInLine(measure: *const Self, n: u32) ?Size {
+            const paragraphs = measure.tape.paragraphScratch() orelse return null;
+            for (paragraphs.declared.items, 0..) |declared, p| {
+                if (declared.node >= n) return null;
+                if (n >= measure.tape.nodes.items(.end)[declared.node]) continue;
+                const offset = n - declared.node;
+                const kept = &paragraphs.kept.items[p];
+                if (std.mem.findScalar(u32, kept.atomics.items, offset) == null or offset > kept.float_rects.items.len) continue;
+                const rect = kept.float_rects.items[offset - 1];
+                return .{ .w = rect.w, .h = rect.h };
+            }
+            return null;
         }
 
         /// `offsetLeft` and `offsetTop` of element `node`, whose box is `box`
