@@ -3523,9 +3523,7 @@ pub noinline fn paintMarks(
     if (!kept.is_shaped or std.math.isNan(kept.limit)) return;
     const lines = kept.lines.lines.items;
     const anchor = &tape.texts.items[tape.nodes.items(.payload)[n]];
-    var first_color, const color = typographic.colorsOf(tape, paragraphs, p);
-    // The ellipsis of a clamp is in no `::first-line` (css-overflow-4 §4.2).
-    if (lines.len != 0 and lines[0].mark.hasEllipsis()) first_color = color;
+    const first_color, const color = typographic.colorsOf(tape, paragraphs, p);
     // Scratch until the records of the runs are next made.
     const made = &kept.spare_records;
     try made.ensureTotalCapacity(paragraphs.gpa, lines.len * kept.marks.longest());
@@ -3538,8 +3536,11 @@ pub noinline fn paintMarks(
         for (lines, 0..) |line, index| {
             if (line.mark != .overflow and !line.mark.hasEllipsis()) continue;
             if (!try appendMark(system, gpa, kept, line, if (line.mark == .overflow) .overflow else .ellipsis, target.scale, writingOf(tape, anchor.*).mode, target, made) or system.atlas.generation != generation) continue :attempt;
-            if (index == 0) in_first = made.items.len;
+            // The ellipsis of a clamp is in no `::first-line`
+            // (css-overflow-4 §4.2).
+            if (index == 0 and !line.mark.hasEllipsis()) in_first = made.items.len;
         }
+        kept.typographic.mark_records = @intCast(in_first);
         anchor.first_record = @intCast(out.items.len);
         text_system.placeRecords(out.addManyAsSliceAssumeCapacity(in_first), made.items[0..in_first], origin, first_color);
         text_system.placeRecords(out.addManyAsSliceAssumeCapacity(made.items.len - in_first), made.items[in_first..], origin, color);

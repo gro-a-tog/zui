@@ -11,7 +11,7 @@ const zui = @import("zui");
 const encoding = @import("encoding.zig");
 const eqlKeyword = zui.css.tokenizer.eqlKeyword;
 const Document = @import("Document.zig");
-const Calls = @import("calls.zig").Calls;
+const manifest = @import("manifest.zig");
 const Script = @import("Script.zig");
 const table_hints = @import("hints.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
@@ -23,9 +23,10 @@ arena: *std.heap.ArenaAllocator,
 /// The page's path from the root of the checkout.
 path: []const u8,
 document: Document,
-/// The selectors by which a test of positions picks the elements it compares,
-/// or null for any other page.
-selectors: ?[]const []const u8,
+/// Whether the page is a test of positions, and the selectors by which its
+/// scripts pick what is compared once it stands like this.
+is_positions: bool,
+selectors: []const []const u8 = &.{},
 references: []const Reference,
 /// What each `<meta name="fuzzy">` allows, its reference resolved to a path
 /// from the root.
@@ -162,6 +163,9 @@ pub fn initStages(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, stages
         errdefer page.deinit();
         page.scrolls = try page.arena.allocator().dupe(Script.Scroll, stage.scrolls.items);
         page.time = stage.time;
+        const selectors = try page.arena.allocator().alloc([]const u8, stage.checks.items.len);
+        for (selectors, stage.checks.items) |*selector, check| selector.* = try page.arena.allocator().dupe(u8, check);
+        page.selectors = selectors;
         loaded.appendAssumeCapacity(page);
     }
     var hints: std.ArrayList(u8) = .empty;
@@ -231,7 +235,7 @@ fn load(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Docume
         .arena = arena,
         .path = loader.path,
         .document = read,
-        .selectors = loader.selectors,
+        .is_positions = loader.is_positions,
         .references = loader.references.items,
         .fuzzy = loader.fuzzy.items,
         .blocker = loader.blocker,
@@ -279,7 +283,7 @@ const Loader = struct {
     root: Io.Dir,
     path: []const u8,
     document: *const Document,
-    selectors: ?[]const []const u8 = null,
+    is_positions: bool = false,
     references: std.ArrayList(Reference) = .empty,
     fuzzy: std.ArrayList(Fuzzy) = .empty,
     blocker: ?Blocker = null,
@@ -314,11 +318,7 @@ const Loader = struct {
             var it = std.mem.tokenizeAny(u8, classes, " \t\n\r\x0c");
             while (it.next()) |class| if (std.mem.eql(u8, class, "reftest-wait")) loader.block(.script, "reftest-wait");
         };
-        if (Calls.isTest(document)) {
-            const calls: Calls = try .of(loader.arena, document);
-            loader.selectors = calls.selectors;
-            if (calls.unread) |what| loader.block(.script, what);
-        }
+        loader.is_positions = manifest.kindOf(loader.path, document) == .positions;
         var trees: usize = 0;
         if (loader.has_shadows) for (0..document.len()) |i| {
             if (document.attribute(@intCast(i), shadow.host_attribute) != null) trees += 1;
@@ -501,7 +501,7 @@ const Loader = struct {
         const name = document.name(node);
         const dir = std.Io.Dir.path.dirnamePosix(loader.path) orelse "";
         if (blocking_elements.get(name)) |what| return loader.block(.element, what);
-        if (std.mem.eql(u8, name, "script")) return if (loader.selectors == null and !loader.has_run) loader.block(.script, "script");
+        if (std.mem.eql(u8, name, "script")) return if (!loader.is_positions and !loader.has_run) loader.block(.script, "script");
         if (std.mem.eql(u8, name, "img")) return loader.loadPicture(dir, node, document.attribute(node, "src") orelse "");
         if (std.meta.stringToEnum(Embedded, name)) |embedded| return loader.loadEmbedded(dir, node, embedded);
         if (std.mem.eql(u8, name, "meta")) {

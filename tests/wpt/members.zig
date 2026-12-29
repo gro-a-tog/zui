@@ -78,18 +78,21 @@ const Member = enum {
     after,
     append,
     append_child,
+    append_data,
     before,
     clone_node,
     create_document_fragment,
     create_element,
     create_text_node,
     css_text,
+    delete_data,
     get_attribute,
     has_attribute,
     insert_adjacent_element,
     insert_adjacent_html,
     insert_adjacent_text,
     insert_before,
+    insert_data,
     prepend,
     remove,
     remove_attribute,
@@ -98,6 +101,7 @@ const Member = enum {
     replace,
     replace_child,
     replace_children,
+    replace_data,
     replace_with,
     set_attribute,
     set_property,
@@ -425,6 +429,13 @@ pub fn set(script: *Script, object: Value, name: []const u8, value: Value) Error
                     return insert(script, fragment, node, null);
                 },
                 .data, .node_value => if (dom.kindOf(node) == .text) return setText(script, node, try script.textOf(value)),
+                .onload => if (dom.isHtml(node, "img")) {
+                    try script.expectFunction(value);
+                    try script.picture_handlers.put(script.arena, node, value);
+                    // One that the page names may have loaded already.
+                    if (dom.attribute(node, "src") != null and script.phase == .parsing) try script.startLoading(node);
+                    return;
+                },
                 .scroll_top => return script.scroll(.{ .node = node, .x = null, .y = @floatCast(try script.numberOf(value)) }),
                 .scroll_left => return script.scroll(.{ .node = node, .x = @floatCast(try script.numberOf(value)), .y = null }),
                 else => {},
@@ -442,9 +453,10 @@ fn setText(script: *Script, node: Index, text: []const u8) void {
 }
 
 fn setAttribute(script: *Script, node: Index, name: []const u8, value: []const u8) Error!void {
-    if (Script.isHandler(name)) return script.fail("sets {s}", .{name});
+    if (Script.isHandler(name) and Script.runsAlone(name, true)) return script.fail("sets {s}", .{name});
     script.change();
     try script.dom.setAttribute(node, name, value);
+    if (std.mem.eql(u8, name, "src") and script.dom.isHtml(node, "img")) try script.startLoading(node);
 }
 
 fn setProperty(script: *Script, node: Index, property: []const u8, value: Value, is_important: bool) Error!void {
@@ -537,7 +549,8 @@ fn parseFragment(script: *Script, context: Index, source: []const u8) Error!Inde
     while (node < document.len()) : (node += 1) {
         if (document.kind(node) != .element) continue;
         for (document.attributesOf(node)) |attribute| {
-            if (Script.isHandler(attribute.name.of(document.bytes))) return script.fail("innerHTML with {s}", .{attribute.name.of(document.bytes)});
+            const name_set = attribute.name.of(document.bytes);
+            if (Script.isHandler(name_set) and Script.runsAlone(name_set, true)) return script.fail("innerHTML with {s}", .{name_set});
         }
         // One that `innerHTML` makes does not run, and shows nothing.
         if (document.isHtml(node, "script")) return script.fail("innerHTML with a script", .{});
@@ -732,6 +745,20 @@ fn callNode(script: *Script, node: Index, member: Member, arguments: []const Val
         .clone_node => return .{ .node = try dom.clone(node, argument == .boolean and argument.boolean) },
         .contains => return if (argument == .node) .{ .boolean = dom.isInside(argument.node, node) } else script.fail("contains({t})", .{argument}),
         .has_child_nodes => return .{ .boolean = dom.firstChild(node) != null },
+        .append_data, .delete_data, .insert_data, .replace_data => if (dom.kindOf(node) == .text) {
+            const text = dom.nodes.items[node].bytes;
+            const expected: usize = switch (member) {
+                .append_data => 1,
+                .replace_data => 3,
+                else => 2,
+            };
+            if (arguments.len != expected) return script.fail("{s} with {d} arguments", .{ @tagName(member), arguments.len });
+            const start = if (member == .append_data) text.len else try placeIn(script, text, argument);
+            const len = if (member == .delete_data or member == .replace_data) try placeIn(script, text[start..], arguments[1]) else 0;
+            const given = if (member == .delete_data) "" else try script.textOf(arguments[arguments.len - 1]);
+            setText(script, node, try std.mem.concat(script.arena, u8, &.{ text[0..start], given, text[start + len ..] }));
+            return .undefined;
+        },
         else => {},
     }
     if (!is_element) return null;
@@ -812,6 +839,16 @@ fn callNode(script: *Script, node: Index, member: Member, arguments: []const Val
         else => {},
     }
     return null;
+}
+
+/// The byte of `text` that `value`, a count of code units, comes to, or its
+/// end where it has fewer.
+fn placeIn(script: *Script, text: []const u8, value: Value) Error!usize {
+    const count = try script.numberOf(value);
+    // A code unit of UTF-16 is a byte of an ASCII text alone.
+    for (text) |c| if (!std.ascii.isAscii(c)) return script.fail("a place in a text", .{});
+    if (!(count >= 0) or @floor(count) != count) return script.fail("a place in a text", .{});
+    return @intFromFloat(@min(count, @as(f64, @floatFromInt(text.len))));
 }
 
 /// The name of an attribute of `node` that a script calls `name`: in HTML

@@ -83,7 +83,7 @@ pub fn paintAround(
         try painter.paintText(system, tape, &paragraphs, n, tape.decors.items[around[i]].node);
         const end = segment.records.items.len;
         if (painter.look.follows and end != first) {
-            try declared.drawn.append(gpa, .{ .decor = around[i], .text = n, .first = @intCast(first), .end = @intCast(end), .color = painter.look.color });
+            try declared.drawn.append(gpa, .{ .by = .{ .decor = around[i] }, .text = n, .first = @intCast(first), .end = @intCast(end), .color = painter.look.color });
         }
     }
     if (has_firsts) {
@@ -143,8 +143,15 @@ pub fn drawnOf(tape: *const Tape) []Drawn {
 /// The lines in `currentcolor` that one element drew across one text, where
 /// paint put them, so that what changes the element's color rewrites them.
 pub const Drawn = struct {
-    /// The decorating element's decor, as an index into the tape's decors.
-    decor: u32,
+    /// What draws them, in its own color.
+    by: union(enum) {
+        /// An element, by its decor, as an index into the tape's decors.
+        decor: u32,
+        /// The first line of the paragraph at this element.
+        first_line: u32,
+        /// The first letter of the paragraph at this element.
+        first_letter: u32,
+    },
     /// The text, as an index into the tape's elements.
     text: u32,
     /// The records of the lines in the segment of the tape's view, from
@@ -196,6 +203,12 @@ fn decoratingAround(tape: *const Tape, n: u32, out: []u32) []u32 {
         at = parent;
     }
     return out[0..count];
+}
+
+/// Whether the lines of an element reach text element `n` of `tape`.
+pub fn isAround(tape: *const Tape, n: u32) bool {
+    var decor: [1]u32 = undefined;
+    return decoratingAround(tape, n, &decor).len != 0;
 }
 
 /// The decorations one tape declares, which `Ui.decorateText` copies in and
@@ -696,6 +709,10 @@ const Painter = struct {
         if (n == declared.node + 1 or !kept.is_shaped or std.math.isNan(kept.limit)) return;
         const units = kept.shaped.units.items;
         const run = tape.texts.items[tape.nodes.items(.payload)[n]];
+        // The lines of the first line are in its color and not in that of a
+        // text on it (css-text-decor-3 §2.3).
+        const anchor = tape.texts.items[declared.anchor];
+        const drawn = &tape.decorations.?.drawn;
         var u = inline_layout.unitOf(units, n - declared.node) orelse return;
         while (u < units.len and units[u].element == n - declared.node) : (u += 1) {
             const unit = units[u];
@@ -708,29 +725,44 @@ const Painter = struct {
             var span: Span = .{ .scale = painter.scale, .x = 0, .width = 0, .baseline = 0, .size = px, .ascent = 0, .descent = 0 };
             defer painter.first = null;
             defer painter.line_count = std.math.maxInt(usize);
-            if (firsts.line) |line| if (painter.startFirst(tape, declared.node, line.decoration, mask orelse typographic.colorOf(tape, scratch, p, null, run))) {
+            if (firsts.line) |line| if (painter.startFirst(tape, declared.node, line.decoration, mask orelse typographic.colorOf(tape, scratch, p, null, anchor), mask != null)) {
                 painter.first = units;
                 painter.line_count = 1;
                 const drop = painter.measureSpan(&span, system, tape, face, shown);
+                const first = painter.segment.records.items.len;
                 if (!unit.is_atomic) try painter.paintUnit(system, tape, kept, unit, declared.node, declared.node, run, span, drop);
+                try painter.noteFirst(drawn, .{ .by = .{ .first_line = declared.node }, .text = n, .first = @intCast(first), .end = undefined, .color = painter.look.color });
             };
             const letter = firsts.letter orelse continue;
-            if (!is_letter or !painter.startFirst(tape, declared.node, letter.decoration, mask orelse typographic.colorOf(tape, scratch, p, letter, run))) continue;
+            if (!is_letter or !painter.startFirst(tape, declared.node, letter.decoration, mask orelse typographic.colorOf(tape, scratch, p, letter, run), mask != null)) continue;
             painter.look.color = typographic.faded(painter.look.color, letter.opacity);
             painter.first = units[u..][0..1];
             painter.line_count = std.math.maxInt(usize);
             const drop = painter.measureSpan(&span, system, tape, face, shown);
+            const first = painter.segment.records.items.len;
             if (unit.is_atomic)
                 try painter.paintFloating(system, tape, kept, declared.node, run, span, drop)
             else
                 try painter.paintUnit(system, tape, kept, unit, declared.node, n, run, span, drop);
+            try painter.noteFirst(drawn, .{ .by = .{ .first_letter = declared.node }, .text = n, .first = @intCast(first), .end = undefined, .color = painter.look.color });
         }
+    }
+
+    /// Adds `lines`, which end with the last record, to `drawn` where they
+    /// follow the color of the text.
+    fn noteFirst(painter: *const Painter, drawn: *std.ArrayList(Drawn), lines: Drawn) Allocator.Error!void {
+        const end: u32 = @intCast(painter.segment.records.items.len);
+        if (!painter.look.follows or end == lines.first) return;
+        var noted = lines;
+        noted.end = end;
+        try drawn.append(painter.gpa, noted);
     }
 
     /// Sets the look of the lines that a first line or a first letter of the
     /// paragraph at `paragraph` declares as `declared`, in `color` where it
-    /// names none, and returns whether it draws some of `part`.
-    fn startFirst(painter: *Painter, tape: *const Tape, paragraph: u32, declared: ?TextDecoration, color: Color) bool {
+    /// names none, and returns whether it draws some of `part`. `is_masked`
+    /// says that `color` is a mask's.
+    fn startFirst(painter: *Painter, tape: *const Tape, paragraph: u32, declared: ?TextDecoration, color: Color, is_masked: bool) bool {
         const own = declared orelse return false;
         if (!painter.part.isIn(own.line)) return false;
         const around = inheritedOf(tape, paragraph, tape.decors.items.len);
@@ -741,8 +773,8 @@ const Painter = struct {
                 .underline_position = own.underline_position orelse around.underline_position,
                 .skip_ink = own.skip_ink orelse around.skip_ink,
             },
-            .color = own.color orelse color,
-            .follows = false,
+            .color = if (is_masked) color else own.color orelse color,
+            .follows = own.color == null and !is_masked,
         };
         return painter.look.color.a != 0;
     }

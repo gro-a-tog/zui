@@ -289,6 +289,24 @@ test "a hover that puts a gradient behind a first letter makes it a box, which g
     }
 }
 
+test "a faded paragraph fades as one picture where its first letter or its first line draws a box or lines (css-color-4 §3.3)" {
+    inline for (.{
+        .{ "::first-letter { color: #ff0000 }", 0 },
+        .{ "::first-letter { background: #ff0000 }", 2 },
+        .{ "::first-letter { text-decoration: underline }", 2 },
+        .{ "::first-line { background: linear-gradient(#ff0000, #0000ff) }", 2 },
+        .{ "::first-line { text-decoration: underline }", 2 },
+    }) |case| {
+        var window = try open(".lead { opacity: 0.5 } .lead" ++ case[0]);
+        defer window.deinit();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var marks: usize = 0;
+        for (records) |record| marks += @intFromBool(record.groupOf() != null);
+        try testing.expectEqual(case[1], marks);
+    }
+}
+
 test "vertical-align moves a first letter that has no background and no border (css-pseudo-4 §2.2.3)" {
     // How far below the letter's glyph the one after it is.
     var drops: [2]f32 = undefined;

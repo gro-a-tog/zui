@@ -521,7 +521,8 @@ pub const Asked = struct {
     id: Tape.Id,
     request: Request,
     /// What lets the program that opens a link raise its window, as
-    /// `activationToken` gives it, or empty.
+    /// `activationToken` gives it, or empty. The portal hands it on only to a
+    /// program whose desktop file sets `StartupNotify`.
     activation_token: []const u8 = "",
 };
 
