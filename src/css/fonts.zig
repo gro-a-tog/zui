@@ -1414,9 +1414,11 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, lists: *std.A
                 if (r.isEnd()) face.stretch = null;
                 continue;
             }
-            const low = readStretch(&r) orelse continue;
-            const high = if (r.isEnd()) low else readStretch(&r) orelse continue;
-            face.stretch = .{ low, high };
+            const first = readStretch(&r) orelse continue;
+            const second = if (r.isEnd()) first else readStretch(&r) orelse continue;
+            if (!r.isEnd()) continue;
+            const is_ordered = @backingInt(first) <= @backingInt(second);
+            face.stretch = if (is_ordered) .{ first, second } else .{ second, first };
         } else if (tokenizer.eqlKeyword(name, "unicode-range")) {
             face.ranges = try readRanges(arena, &r) orelse continue;
         } else if (tokenizer.eqlKeyword(name, "font-feature-settings")) {
@@ -1944,6 +1946,7 @@ test "a face says which of its weight, style and width it leaves to the font, an
         \\@font-face { font-family: Auto; src: url(a.ttf); font-weight: 700; font-weight: auto; font-style: italic; font-style: auto; font-width: condensed; font-width: auto }
         \\@font-face { font-family: Said; src: url(a.ttf); font-weight: 400; font-style: normal; font-width: normal; font-variation-settings: "wght" 300 }
         \\@font-face { font-family: Unread; src: url(a.ttf); font-weight: auto 400; font-style: auto 10deg; font-width: auto 100%; font-variation-settings: wght 300 }
+        \\@font-face { font-family: Turned; src: url(a.ttf); font-weight: 900 100; font-style: oblique 20deg -10deg; font-width: 200% 50% }
         \\.a { font-variation-settings: "wght" 300 }
         \\.b { font-variation-settings: "GRAD" 88, "slnt" -5 }
     , null);
@@ -1952,7 +1955,11 @@ test "a face says which of its weight, style and width it leaves to the font, an
     defer found.deinit();
     try find(&sheet, &.{}, &found);
     const rules = found.rules.items;
-    try testing.expectEqual(4, rules.len);
+    try testing.expectEqual(5, rules.len);
+    // A range may name its ends in either order.
+    try testing.expectEqual([2]text.Font.Weight{ .thin, .black }, rules[4].weight.?);
+    try testing.expectEqual(text.FaceRule.Style{ .oblique = .{ -10, 20 } }, rules[4].style);
+    try testing.expectEqual([2]text.Stretch{ .ultra_condensed, .ultra_expanded }, rules[4].stretch.?);
     for ([_]usize{ 0, 1, 3 }) |at| {
         try testing.expectEqual(null, rules[at].weight);
         try testing.expectEqual(text.FaceRule.Style.auto, rules[at].style);

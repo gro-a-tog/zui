@@ -18,7 +18,7 @@ const declare = @import("declare.zig");
 const shadow = @import("shadow.zig");
 const Selector = @import("query.zig").Selector;
 
-/// What the comparisons of a page gave.
+/// What the comparisons of a page gave, at each time its scripts asked.
 pub const Compared = struct {
     /// How many numbers were compared.
     count: usize = 0,
@@ -28,6 +28,20 @@ pub const Compared = struct {
     differences: std.ArrayList(u8) = .empty,
     /// The first thing that was not compared, and why, or null when all was.
     gap: ?[]const u8 = null,
+    /// Each number that a page of the test held, by the node of its scripts
+    /// that declares it, with the attribute's name and whether a selector ever
+    /// picked it.
+    held: std.array_hash_map.Auto(struct { Document.Index, Quantity }, struct { name: []const u8, was_asked: bool }) = .empty,
+
+    /// Notes a number that no selector has picked as a gap, once every
+    /// comparison is made.
+    pub fn finish(compared: *Compared, arena: Allocator) Allocator.Error!void {
+        if (compared.gap != null) return;
+        for (compared.held.values()) |number| if (!number.was_asked) {
+            compared.gap = try arena.print("{s} that no selector picks", .{number.name});
+            return;
+        };
+    }
 };
 
 /// The numbers that an element may declare, by the name of the attribute
@@ -72,21 +86,20 @@ const Quantity = enum {
     }
 };
 
-/// Compares what the elements that `selectors` pick on the page of `plan`
-/// declare with the last layout of `core`. The strings of the result live in
-/// `arena`.
-pub fn compare(arena: Allocator, plan: *const declare.Plan, core: anytype, viewport: Size, selectors: []const []const u8) Allocator.Error!Compared {
+/// Compares what the elements that the selectors of the page of `plan` pick
+/// declare with the last layout of `core`, and adds it to `result`, which lives
+/// in `arena`.
+pub fn compare(arena: Allocator, result: *Compared, plan: *const declare.Plan, core: anytype, viewport: Size) Allocator.Error!void {
     const document = &plan.page.document;
     var measure: Measure(@TypeOf(core)) = .{ .arena = arena, .plan = plan, .core = core, .document = document, .tape = &core.views.items(.tape)[0], .viewport = viewport };
-    var result: Compared = .{};
     const is_compared = try arena.alloc(bool, document.len());
     @memset(is_compared, false);
-    for (selectors) |source| {
+    for (plan.page.selectors) |source| {
         const selector = Selector.parse(arena, source) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Unread => {
                 result.gap = try arena.print("selector {s}", .{source});
-                return result;
+                return;
             },
         };
         var node: Document.Index = 0;
@@ -116,10 +129,9 @@ pub fn compare(arena: Allocator, plan: *const declare.Plan, core: anytype, viewp
             const quantity = declared orelse continue;
             const expected = attribute.value.of(document.bytes);
             if (expected.len == 0) continue;
-            if (!is_asked) {
-                result.gap = result.gap orelse try arena.print("{s} that no selector picks", .{name});
-                continue;
-            }
+            const held = try result.held.getOrPutValue(arena, .{ document.origin(node) orelse node, quantity }, .{ .name = name, .was_asked = false });
+            if (!is_asked) continue;
+            held.value_ptr.was_asked = true;
             const actual = measure.valueOf(node, quantity) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Unmeasured => {
@@ -135,7 +147,6 @@ pub fn compare(arena: Allocator, plan: *const declare.Plan, core: anytype, viewp
             try result.differences.print(arena, "{s} {d} not {s} of {s}{s}{s}\n", .{ name["data-".len..], actual, expected, document.name(node), if (class.len == 0) "" else ".", class });
         }
     }
-    return result;
 }
 
 /// The number that JavaScript makes of `text`, or null where it makes none.
@@ -311,6 +322,10 @@ fn Measure(comptime Core: type) type {
             }
             // The lines of a paragraph hold only the place of a box out of flow.
             if (measure.positionOf(n).isOutOfFlow()) return box;
+            if (box.kind == .other) if (measure.sizeInLine(n)) |size| {
+                box.rect.w = size.w;
+                box.rect.h = size.h;
+            };
             const paragraphs = measure.tape.paragraphScratch() orelse return box;
             const fragments = paragraphs.fragmentsOf(measure.tape, n) orelse return box;
             if (measure.tape.columnScratch() != null) return measure.fail("an inline box in columns");
@@ -331,6 +346,24 @@ fn Measure(comptime Core: type) type {
             }
             box.rect = around orelse return measure.fail("an inline box on no line");
             return box;
+        }
+
+        /// The size of element `n` of the tape, an atomic inline, before its
+        /// edges moved to device pixels, or null for any other element.
+        /// `offsetHeight` rounds the size and not the two edges, so one of 7.5
+        /// pixels is 8 high wherever it stands.
+        fn sizeInLine(measure: *const Self, n: u32) ?Size {
+            const paragraphs = measure.tape.paragraphScratch() orelse return null;
+            for (paragraphs.declared.items, 0..) |declared, p| {
+                if (declared.node >= n) return null;
+                if (n >= measure.tape.nodes.items(.end)[declared.node]) continue;
+                const offset = n - declared.node;
+                const kept = &paragraphs.kept.items[p];
+                if (std.mem.findScalar(u32, kept.atomics.items, offset) == null or offset > kept.float_rects.items.len) continue;
+                const rect = kept.float_rects.items[offset - 1];
+                return .{ .w = rect.w, .h = rect.h };
+            }
+            return null;
         }
 
         /// `offsetLeft` and `offsetTop` of element `node`, whose box is `box`

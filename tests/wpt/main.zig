@@ -1,10 +1,11 @@
-//! The program behind `zig build wpt`, in five modes:
+//! The program behind `zig build wpt`, in six modes:
 //!
-//!     wpt [--fonts <dir>] run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
+//!     wpt [--fonts <dir>] run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file> <lost>] [--jobs <n>]
 //!     wpt [--fonts <dir>] live <root> <out> <record> <changes> [--jobs <n>]
 //!     wpt [--fonts <dir>] worker <root> [--live <changes>] <test>...
 //!     wpt [--fonts <dir>] draw <root> [--live <changes>] <page> <out.png> [<root of the page>]
 //!     wpt fonts <woff> <dir>
+//!     wpt lost <file>
 //!
 //! `run` finds the reference tests and the tests of positions under the
 //! `test_directories` of the checkout at `<root>` (`manifest.zig`), runs them
@@ -13,7 +14,10 @@
 //! that did not pass and on each crash. `--quick` runs only the recorded
 //! tests and those `<crashes>` lists. `--gains` writes to `<file>` the
 //! record with each new pass added, leaving out the tests `<flaky>` lists,
-//! and to the second `<file>` the list `<waiting>` without what passes.
+//! and to the second `<file>` the list `<waiting>` without what passes. It
+//! then fails on nothing, since the build copies what a run wrote only when the
+//! run succeeds, and writes to `<lost>` what it would have failed on. `lost`
+//! prints that file and fails when it says anything.
 //!
 //! `live` makes at most `<changes>` changes of its own to the page of each
 //! recorded test that has no script, undoes each, moves the pointer to half as
@@ -77,6 +81,13 @@ pub fn main(init: std.process.Init) !void {
     if (args.len < 3) usage(args[0]);
     const cwd = Io.Dir.cwd();
     if (std.mem.eql(u8, args[1], "--fonts")) return withFonts(init, args);
+    if (std.mem.eql(u8, args[1], "lost")) {
+        if (args.len != 3) usage(args[0]);
+        const report = try cwd.readFileAlloc(io, args[2], init.arena.allocator(), .limited(64 << 20));
+        try Io.File.stdout().writeStreamingAll(io, report);
+        if (report.len != 0) std.process.exit(1);
+        return;
+    }
     if (std.mem.eql(u8, args[1], "fonts")) {
         if (args.len != 4) usage(args[0]);
         const woff = try cwd.readFileAlloc(io, args[2], init.arena.allocator(), .limited(64 << 20));
@@ -105,9 +116,9 @@ pub fn main(init: std.process.Init) !void {
         while (i < args.len) : (i += 1) {
             if (std.mem.eql(u8, args[i], "--quick")) {
                 options.is_quick = true;
-            } else if (std.mem.eql(u8, args[i], "--gains") and i + 3 < args.len) {
-                options.gains = .{ .record_path = args[i + 1], .waiting_path = args[i + 2], .still_waiting_path = args[i + 3] };
-                i += 3;
+            } else if (std.mem.eql(u8, args[i], "--gains") and i + 4 < args.len) {
+                options.gains = .{ .record_path = args[i + 1], .waiting_path = args[i + 2], .still_waiting_path = args[i + 3], .lost_path = args[i + 4] };
+                i += 4;
             } else if (std.mem.eql(u8, args[i], "--jobs") and i + 1 < args.len) {
                 i += 1;
                 options.jobs = std.fmt.parseInt(u32, args[i], 10) catch usage(args[0]);
@@ -132,12 +143,13 @@ pub fn main(init: std.process.Init) !void {
 
 fn usage(name: []const u8) noreturn {
     std.process.fatal(
-        \\usage: {s} [--fonts <dir>] run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
+        \\usage: {s} [--fonts <dir>] run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file> <lost>] [--jobs <n>]
         \\       {s} [--fonts <dir>] live <root> <out> <record> <changes> [--jobs <n>]
         \\       {s} [--fonts <dir>] worker <root> [--live <changes>] <test>...
         \\       {s} [--fonts <dir>] draw <root> [--live <changes>] <page> <out.png> [<root of the page>]
         \\       {s} fonts <woff> <dir>
-    , .{ name, name, name, name, name });
+        \\       {s} lost <file>
+    , .{ name, name, name, name, name, name });
 }
 
 /// Runs the command after `--fonts <dir>` with the fonts that `fonts.write` put
@@ -190,7 +202,7 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8, chang
     var renderer: Renderer = try .init(gpa, io, root, load, text_options);
     defer renderer.deinit();
     var buffer: [4096]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     const out = &stdout.interface;
     for (tests) |path| {
         if (manifest.isPrint(path)) {
@@ -211,7 +223,13 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8, chang
         switch (outcome) {
             .pass => try out.writeAll("pass\t"),
             .fail => |failure| try out.print("fail\t{s} {t} {s}: {f}", .{ failure.left, failure.relation, failure.right, failure.difference }),
-            .misplaced => |misplaced| try out.print("fail\t{d} of {d} positions differ, first {s}", .{ misplaced.failed, misplaced.count, sanitized(misplaced.first()) }),
+            .misplaced => |misplaced| try out.print("{s}\t{d} of {d} positions differ{s}, first {s}", .{
+                if (misplaced.is_stale) "stale" else "fail",
+                misplaced.failed,
+                misplaced.count,
+                if (misplaced.is_stale) " after a change and none in a new window" else "",
+                sanitized(misplaced.first()),
+            }),
             .stale => |stale| try out.print("stale\t{s} differs from a new window: {f}, {s} its references, a new window {s} them", .{ stale.path, stale.difference, verb(stale.is_match), verb(stale.is_new_match) }),
             .not_run => |blocker| try out.print("{t}\t{s}", .{ blocker.reason, sanitized(blocker.detail) }),
         }
@@ -271,11 +289,11 @@ fn draw(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []cons
         defer gpa.free(first.picture.pixels);
         try writePicture(gpa, io, out_path, ".before", first.picture);
     }
-    if (page.selectors == null) return;
+    if (!page.is_positions) return;
     const outcome = try renderer.runTest(path, null);
     defer outcome.deinit(gpa);
     var buffer: [4096]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     const out = &stdout.interface;
     switch (outcome) {
         .misplaced => |misplaced| try out.print("{d} of {d} positions differ:\n{s}", .{ misplaced.failed, misplaced.count, misplaced.differences }),
@@ -294,7 +312,7 @@ fn drawLive(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []
     const arena = arena_state.allocator();
     const faults = try renderer.findLive(arena, path, changes, true) orelse std.process.fatal("{s} is not run", .{path});
     var buffer: [4096]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     const out = &stdout.interface;
     for (faults, 1..) |fault, i| {
         try out.print("{d}: {f}\n", .{ i, fault });
@@ -332,6 +350,8 @@ const Options = struct {
         record_path: []const u8,
         waiting_path: []const u8,
         still_waiting_path: []const u8,
+        /// Gets what a run without gains fails on, empty when that is nothing.
+        lost_path: []const u8,
     };
 };
 
@@ -438,7 +458,7 @@ fn live(gpa: Allocator, io: Io, options: Options) !void {
     defer out_dir.close(io);
     try out_dir.writeFile(io, .{ .sub_path = "live.tsv", .data = written.written() });
     var buffer: [1024]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     try stdout.interface.print("{d} pages took up to {d} changes each in {d}s, {d} of them show something else than a new window, {d} crashed\nresults in {s}/live.tsv\n", .{
         counts.judged, options.changes, start.durationTo(Io.Clock.awake.now(io)).toSeconds(), counts.stale, counts.crashed, options.out_path,
     });
@@ -511,7 +531,7 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     for (record) |path| if (!containsSorted(paths, path) and !contains(flaky, path)) try regressions.append(arena, path);
 
     var buffer: [4096]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     const out = &stdout.interface;
     try out.print("{d} reference tests and {d} tests of positions{s} in {d}s ({d}s to find them, {d} other tests skipped), {d} and {d} passed, {d} recorded, {d} crashed\n", .{
         counts.get(.pictures),
@@ -526,6 +546,22 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
         crashed.items.len,
     });
     try out.print("results in {s}/results.tsv and {s}/summary.md\n", .{ options.out_path, options.out_path });
+
+    var lost: Io.Writer.Allocating = .init(gpa);
+    defer lost.deinit();
+    if (regressions.items.len != 0) {
+        try lost.writer.print("{d} recorded passes no longer pass:\n", .{regressions.items.len});
+        for (regressions.items) |path| {
+            const index = indexSorted(paths, path);
+            const result: Result = if (index) |i| results[i] else .{ .status = "not found" };
+            try lost.writer.print("  {s}: {s} {s}\n", .{ path, result.status, result.detail });
+        }
+    }
+    // A crash names its place in what it says, as `crashReason` writes it.
+    if (crashed.items.len != 0) {
+        try lost.writer.print("{d} tests crash zui:\n", .{crashed.items.len});
+        for (crashed.items) |path| try lost.writer.print("  {s}: {s}\n", .{ path, results[indexSorted(paths, path).?].detail });
+    }
 
     if (options.gains) |gains| {
         var next: std.ArrayList(Test) = .empty;
@@ -546,24 +582,13 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
         try waiting.write(try cwd.readFileAlloc(io, gains.waiting_path, arena, .limited(1 << 20)), try pathsOf(arena, next.items), &written.writer);
         try cwd.writeFile(io, .{ .sub_path = gains.still_waiting_path, .data = written.written() });
         try out.print("recorded {d} passes, {d} of them new\n", .{ next.items.len, next.items.len - (record.len -| countIn(record, flaky)) });
+        try cwd.writeFile(io, .{ .sub_path = gains.lost_path, .data = lost.written() });
         try out.flush();
         return;
     }
-    if (regressions.items.len != 0) {
-        try out.print("{d} recorded passes no longer pass:\n", .{regressions.items.len});
-        for (regressions.items) |path| {
-            const index = indexSorted(paths, path);
-            const result: Result = if (index) |i| results[i] else .{ .status = "not found" };
-            try out.print("  {s}: {s} {s}\n", .{ path, result.status, result.detail });
-        }
-    }
-    // A crash names its place in what it says, as `crashReason` writes it.
-    if (crashed.items.len != 0) {
-        try out.print("{d} tests crash zui:\n", .{crashed.items.len});
-        for (crashed.items) |path| try out.print("  {s}: {s}\n", .{ path, results[indexSorted(paths, path).?].detail });
-    }
+    try out.writeAll(lost.written());
     try out.flush();
-    if (regressions.items.len != 0 or crashed.items.len != 0) std.process.exit(1);
+    if (lost.written().len != 0) std.process.exit(1);
 }
 
 /// The first lines of the record.

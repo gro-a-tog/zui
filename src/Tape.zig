@@ -2094,6 +2094,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
 /// `Clip.isInCurve` for a clip that cuts along a curve. Out of line, as most
 /// clips have square corners.
 noinline fn isInCurveOf(tape: *const Tape, clip: *const Clip, point: geometry.Point) bool {
+    if (@import("scene/fragments.zig").isInCurve(tape, clip, point)) |is_inside| return is_inside;
     return @import("scene.zig").ClipShape.of(tape, clip).holds(point);
 }
 
@@ -2352,6 +2353,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: the height of the space being laid out in, which a
     /// share of the first element's containing block is of.
     room_height: f32 = std.math.inf(f32),
+    /// `room_height` for the width, which a limit of a grid that repeats its
+    /// tracks may be a share of.
+    room_width: f32 = std.math.inf(f32),
     /// Written by the positioned layout: what the shares of the root are of while
     /// it is an element out of flow (CSS 2.2 §10.1), or null where that is the
     /// space. Not in `layout.Space`, which every view's layout fills.
@@ -2360,8 +2364,11 @@ pub const LayoutScratch = struct {
     /// last, before the root's edges moved to device pixels, where the root
     /// has a record.
     root_width: f32 = 0,
-    /// `root_width` for the height, in a layout of vertical writing modes.
+    /// `root_width` for the height, in a layout of a part.
     root_height: f32 = 0,
+    /// Written by layout: how much of `root_height` the captions over and under
+    /// a root that is a table take, where it is one.
+    root_captions: [2]f32 = .{ 0, 0 },
     /// Written by layout: whether the space it laid a root out in left the root
     /// narrower than its content.
     is_root_held: bool = false,
@@ -3472,14 +3479,21 @@ fn isBaseRightToLeft(tape: *const Tape) bool {
 }
 
 noinline fn isHandedRightToLeft(tape: *const Tape, node: u32) bool {
+    const direction = tape.directionAround(node) orelse return tape.isBaseRightToLeft();
+    return direction == .right_to_left;
+}
+
+/// The direction that the nearest element of the tape from `node` out gives
+/// its text, or null where `node` has the one that the slot hands the view.
+pub fn directionAround(tape: *const Tape, node: u32) ?text.bidi.Direction {
     const parents = tape.nodes.items(.parent);
     const records = tape.inherited.items;
     var at = node;
     while (true) : (at = parents[at]) {
         if (std.sort.binarySearch(Inherited, records, at, orderInherited)) |found| {
-            if (records[found].direction) |direction| return direction == .right_to_left;
+            if (records[found].direction) |direction| return direction;
         }
-        if (at == 0) return tape.isBaseRightToLeft();
+        if (at == 0) return null;
     }
 }
 

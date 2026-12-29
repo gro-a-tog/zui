@@ -47,7 +47,7 @@ pub fn paint(
     // Room for the record, and back for the elements after this one.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + (nodes.len - n) + tape.decors.items.len);
     if (segmentOf(target, segment)) |at| try table.noteDrawn(gpa, index, at, @intCast(segment.records.items.len));
-    const radii = cornersIn(shown, content, contentRadii(nodes.items(.paint)[n].radius, insets));
+    const radii: geometry.Corners = if (image_element.isOpen(look)) .{} else cornersIn(shown, content, contentRadii(nodes.items(.paint)[n].radius, insets));
     const record: scene.Record = .video(index, shown, .{
         part(shown.x - placed.x, placed.w),
         part(shown.y - placed.y, placed.h),

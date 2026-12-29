@@ -1,0 +1,96 @@
+//! Tests of where a scroll puts sticky elements (css-position-3 §3.4).
+
+const std = @import("std");
+const testing = std.testing;
+const examples = @import("../css/cascade/examples.zig");
+const Core = @import("../Window.zig");
+const Color = @import("../geometry.zig").Color;
+const TestWindow = @import("../testing.zig").Window;
+const Element = examples.Element;
+
+fn box(comptime name: []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .id = .named(name), .classes = examples.classes(&.{name}) }, .children = children };
+}
+
+fn line(comptime name: []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .id = .named(name), .classes = examples.classes(&.{name}) }, .children = children, .is_paragraph = true };
+}
+
+/// A scroll container of 100 by 100 with a red and a blue element in it that
+/// stick to its top, which other rules move.
+const scroller =
+    \\.port { display: block; box-sizing: content-box; overflow: auto; width: 100px; height: 100px }
+    \\.red, .blue { display: block; position: sticky; top: 0; height: 20px }
+    \\.red { background-color: #f00 } .blue { background-color: #00f }
+    \\.space, .long { display: block; height: 80px } .long { height: 300px }
+    \\
+;
+
+/// Expects that the red and the blue element of `page` are drawn that far
+/// below the top of the scroll container, whose content `scrolled` pixels are
+/// above, both where a scroll moves what is painted and where a paint draws it.
+fn expectDrawn(page: *const Element, rest: []const u8, scrolled: f32, red: f32, blue: ?f32) !void {
+    const sheet = try std.mem.concat(testing.allocator, u8, &.{ scroller, rest });
+    defer testing.allocator.free(sheet);
+    var window = try examples.open(page, sheet);
+    defer window.deinit();
+    for (0..2) |i| {
+        if (i == 0) _ = window.core.scrollTo(Core.root, 0, .{ .y = scrolled }) else window.core.invalidate(Core.root);
+        try window.frame();
+        errdefer std.debug.print("{s}\n", .{if (i == 0) "by a scroll" else "by a paint"});
+        try testing.expectEqual(red, try topOf(&window, .rgb(0xff0000)));
+        if (blue) |y| try testing.expectEqual(y, try topOf(&window, .rgb(0x0000ff)));
+    }
+}
+
+/// Where the first box of `color` in `window` is drawn, down.
+fn topOf(window: *const TestWindow, color: Color) !f32 {
+    const placed = try window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    for (placed) |drawn| if (std.meta.eql(drawn.record.color, color)) return drawn.record.rect.y;
+    return error.NotDrawn;
+}
+
+const red_box = box("red", &.{});
+const long = box("long", &.{});
+
+test "a sticky element stays inside the padding of its scroll container, of which a percent leaves it out" {
+    const page = box("port", &.{ box("space", &.{}), red_box, long });
+    try expectDrawn(&page, ".port { padding: 20px }", 90, 20, null);
+    try expectDrawn(&page, ".port { padding: 20px } .red { top: 10% }", 90, 30, null);
+    try expectDrawn(&page, ".port { padding: 20px; border: 5px solid } .red { top: 50% }", 90, 75, null);
+    try expectDrawn(&page, ".port { padding: 20px } .space { height: 200px } .red { top: auto; bottom: 0 }", 10, 100, null);
+}
+
+test "a sticky element ends before the padding at the end of its scroll container" {
+    const page = box("port", &.{ red_box, box("far", &.{}) });
+    // The content is 500 long by a box out of flow, which has no padding after it.
+    try expectDrawn(&page, ".port { padding: 10px; position: relative } .red { height: 150px } .far { position: absolute; top: 480px; width: 5px; height: 20px }", 380, -40, null);
+}
+
+test "a sticky element in another one stays where it is as the outer one moves" {
+    const page = box("port", &.{ box("space", &.{}), box("red", &.{ box("space", &.{}), box("blue", &.{}) }), long });
+    const rest = ".red { height: 60px } .red > .space { height: 30px } ";
+    try expectDrawn(&page, rest, 100, 0, 30);
+    try expectDrawn(&page, rest ++ ".red { top: -40px }", 200, -40, 0);
+    try expectDrawn(&page, rest ++ ".red { top: 20px } .blue { top: 60px }", 100, 20, 60);
+    // One that sticks to nothing takes it along no further.
+    try expectDrawn(&page, rest ++ ".red { top: auto }", 100, -20, 10);
+}
+
+test "a sticky row or cell may leave its row and its group, and stays in its table" {
+    const page = box("port", &.{ box("table", &.{
+        box("group", &.{ box("row", &.{ box("red", &.{}), box("cell", &.{}) }), box("row", &.{box("cell", &.{})}) }),
+        box("group", &.{ box("blue", &.{box("cell", &.{})}), box("row", &.{box("cell", &.{})}) }),
+    }), long });
+    const rest = ".table { display: table } .group { display: table-row-group } .row, .blue { display: table-row } .cell, .red { display: table-cell; width: 20px; height: 40px } ";
+    // The rows are 40 high, and the table 160.
+    try expectDrawn(&page, rest, 90, 0, 0);
+    try expectDrawn(&page, rest ++ ".blue { top: 30px }", 130, -10, -10);
+}
+
+test "a sticky inline box is held by the block around its paragraph" {
+    const words: Element = comptime .{ .box = .{ .id = .named("red"), .classes = examples.classes(&.{"red"}) }, .text = "a" };
+    const page = box("port", &.{ line("lines", &.{words}), long });
+    try expectDrawn(&page, ".red { display: inline; height: auto } .lines { display: block; height: 120px }", 50, 0, null);
+}

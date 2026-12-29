@@ -1020,6 +1020,21 @@ test "an atlas that fills and starts over repaints every segment that holds glyp
     try testing.expectEqual(2, window.core.stats.segments_painted);
     try testing.expectEqual(repainted, segments[first_segment].generation);
     try Giants.expectShades(&window, "abcdefy");
+
+    // "z" starts it over again and gets the place that "x" had, so that the
+    // record of the one is that of the other.
+    second = "xy";
+    window.invalidate();
+    try window.frame();
+    try Giants.expectShades(&window, "abcdefxy");
+    const second_segment = window.core.views.items(.segment)[2];
+    const was = segments[second_segment].records.items[0];
+    second = "zy";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(2, window.text.atlas.generation);
+    try testing.expectEqual(was, segments[second_segment].records.items[0]);
+    try Giants.expectShades(&window, "abcdefzy");
 }
 
 test "a window whose text does not fit the atlas fails the frame, and draws whole once it fits" {

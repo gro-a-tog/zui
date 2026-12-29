@@ -134,6 +134,13 @@ br[clear=all i], br[clear=both i] { clear: both; }
 nobr { white-space: nowrap; }
 wbr::before { content: "\200B"; }
 
+/* The root uses the direction of the body, and what is in the root inherits
+   that of the root (css-writing-modes-4, section 8) */
+[zui-wpt-body-dir=ltr] { direction: ltr !important; }
+[zui-wpt-body-dir=rtl] { direction: rtl !important; }
+[zui-wpt-body-dir=ltr] > *, [zui-wpt-body-dir=ltr]::before, [zui-wpt-body-dir=ltr]::after { direction: rtl; }
+[zui-wpt-body-dir=rtl] > *, [zui-wpt-body-dir=rtl]::before, [zui-wpt-body-dir=rtl]::after { direction: ltr; }
+
 /* 15.3.5 Bidirectional text */
 [dir] { unicode-bidi: isolate; }
 [dir=ltr i] { direction: ltr; }
@@ -222,6 +229,7 @@ hr {
 details, summary { display: block; }
 details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside; }
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+details:not([open]) > :not(summary:first-of-type) { display: none !important; }
 
 /* 15.3.3: center aligns its content */
 center { text-align: center; }

@@ -1894,7 +1894,8 @@ fn settingsFor(font: text.Font, choice: Choice, serves: select.Face, axes: Axes)
     }
     if (axes.width) |axis| {
         const range = if (serves.auto.stretch) [2]f32{ axis.min, axis.max } else within(axis, serves.stretch);
-        if (choice.stretch != .normal or axis.default != 100) settings.width = std.math.clamp(choice.stretch.percent(), range[0], range[1]);
+        const width = std.math.clamp(choice.stretch.percent(), range[0], range[1]);
+        if (choice.stretch != .normal or axis.default != width) settings.width = width;
     }
     const has_slant = axes.slant != null or axes.italic != null;
     if (has_slant) setSlant(&settings, font, choice, serves, axes);
@@ -5211,6 +5212,14 @@ test "a rule that leaves its weight and style to the font takes any value of a v
     try testing.expectEqual(Settings{ .slant = 0, .italic = 1 }, settingsFor(.{ .italic = true }, .{}, own, italic));
     // A static font is made bold and slanted, whatever its rule leaves open.
     try testing.expectEqual(Made{ .bold = true, .slant = made_slant }, settingsFor(heavy, .{}, own, .{}).made);
+}
+
+test "the width of a face stays within what its rule serves, for a text of normal width too" {
+    const axes: Axes = .{ .width = .{ .min = 50, .default = 100, .max = 200 } };
+    const narrow: select.Face = .{ .stretch = .{ 62.5, 75 } };
+    try testing.expectEqual(75, settingsFor(.{}, .{}, narrow, axes).width);
+    try testing.expectEqual(62.5, settingsFor(.{}, .{ .stretch = .ultra_condensed }, narrow, axes).width);
+    try testing.expectEqual(0, settingsFor(.{}, .{}, .{ .stretch = .{ 50, 200 } }, axes).width);
 }
 
 test "font-variation-settings moves the axes of a face past its weight, over its rule's descriptor" {

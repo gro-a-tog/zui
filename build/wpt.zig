@@ -6,10 +6,10 @@
 //! `zig-out/wpt/`, and fails naming each test that `tests/wpt/passes.txt`
 //! records and that no longer passes, and each test that crashes zui.
 //! `-Dwpt-quick` runs only the recorded tests and those of
-//! `tests/wpt/crashes.txt`, and `-Dwpt-gains` adds each new pass to the record
-//! and takes it out of `tests/wpt/waiting.txt`. `zig build wpt-live` changes
-//! the pages of the recorded tests while a window shows them, and lists each
-//! change after which the window differs from a new one.
+//! `tests/wpt/crashes.txt`, and `-Dwpt-gains` first adds each new pass to the
+//! record and takes it out of `tests/wpt/waiting.txt`. `zig build wpt-live`
+//! changes the pages of the recorded tests while a window shows them, and lists
+//! each change after which the window differs from a new one.
 
 const std = @import("std");
 
@@ -174,7 +174,15 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         const write = b.addUpdateSourceFiles();
         write.addCopyFileToSource(record, "tests/wpt/passes.txt");
         write.addCopyFileToSource(waiting, "tests/wpt/waiting.txt");
-        step.dependOn(&write.step);
+        // A run that failed would leave its gains uncopied, so what it lost
+        // fails the build only after the copy.
+        const lost = b.addRunArtifact(exe);
+        lost.addArg("lost");
+        lost.addFileArg(run.addOutputFileArg("lost.txt"));
+        lost.stdio = .inherit;
+        lost.has_side_effects = true;
+        lost.step.dependOn(&write.step);
+        step.dependOn(&lost.step);
     } else {
         step.dependOn(&run.step);
     }

@@ -96,6 +96,27 @@ test "an element whose parts lie beside each other fades each of them, with no t
     try expectFade(".box { border: 4px solid red; opacity: 0.5 } .first { background: blue } .second { font-size: 0 }", 0, &.{ .{ 1, 20, faded_red }, .{ 8, 20, faded_blue } });
 }
 
+test "a text that has lost its line, its shadow or its marks, or stands upright again, fades with no texture" {
+    const looks = [_][]const u8{
+        "text-decoration-line: underline",
+        "text-shadow: 1px 1px red",
+        "text-emphasis: dot",
+        "writing-mode: vertical-rl",
+    };
+    inline for (looks) |look| {
+        errdefer std.debug.print("{s}\n", .{look});
+        const faded = ".box { opacity: 0.5 }";
+        var window = try open(faded ++ " .second { " ++ look ++ " }", "ab");
+        defer window.deinit();
+        try testing.expectEqual(1, groupsOf(&window));
+        try window.setSheet(faded, null);
+        try window.frame();
+        try testing.expectEqual(0, groupsOf(&window));
+    }
+    // Nor does another text's line reach it.
+    try expectFade(".first { text-decoration-line: underline } .second { opacity: 0.5 }", 0, &.{});
+}
+
 test "an opacity of 0 or of 1 makes no picture" {
     try expectFade(".box { background: red; opacity: 1 } .first { background: blue }", 0, &.{ .{ 5, 5, .rgb(0x0000ff) }, .{ 35, 35, .rgb(0xff0000) } });
     try expectFade(".box { background: red; opacity: 0 } .first { background: blue }", 0, &.{ .{ 5, 5, white }, .{ 35, 35, white } });
