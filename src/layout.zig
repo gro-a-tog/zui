@@ -5527,6 +5527,14 @@ fn Pass(
             return region.least;
         }
 
+        /// The height that item `c` of a grid needs where its lines run down
+        /// and none wraps, or null where that is what it holds.
+        inline fn mostDown(pass: *const Self, c: usize) ?f32 {
+            if (!can_turn) return null;
+            const region = pass.context.region(@fromBackingInt(@intCast(c))) orelse return null;
+            return region.most;
+        }
+
         /// What element `c` needs along `axis` for its content and padding,
         /// whatever its own size says.
         fn contentOf(pass: *const Self, comptime axis: Axis, c: usize) Error!f32 {
@@ -5876,7 +5884,7 @@ fn Pass(
                 // And a height from the width the grid gave the item.
                 if (sizes.pass.transferred(.vertical, c)) |extent| return extent;
                 if (sizes.pass.columns.kind[c] == .text) try sizes.pass.cutAt(c, known);
-                return try sizes.pass.contentOf(.vertical, c);
+                return sizes.pass.mostDown(c) orelse try sizes.pass.contentOf(.vertical, c);
             }
 
             /// The height that the aspect ratio of item `item` makes of a
