@@ -5,6 +5,8 @@
 const std = @import("std");
 const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
+const geometry = @import("../../geometry.zig");
+const Rect = geometry.Rect;
 const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
@@ -402,4 +404,43 @@ test "a box follows its anchor in a scroll container after one that did goes (cs
             ui.close(ui.open(.{ .classes = classesOf(&.{"beside"}) }));
         }
     }.declare);
+}
+
+test "the lines of an orthogonal box in a view fill the window after it changes size (css-writing-modes-4 §7.3.1)" {
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = classesOf(&.{"block"}) });
+            defer ui.close(root);
+            const down = ui.openParagraph(.{ .classes = classesOf(&.{ "block", "down" }) }, .{});
+            defer ui.closeParagraph(down);
+            ui.write("a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a", .{});
+        }
+    };
+    const Outer = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = classesOf(&.{"block"}) });
+            defer ui.close(root);
+            _ = ui.mount(Inner, .{}, .{ .classes = classesOf(&.{"block"}) });
+        }
+    };
+    const gpa = testing.allocator;
+    const sheet = ".block { display: block } .down { writing-mode: vertical-rl }";
+    var window: TestWindow = try .init(gpa, testing.io, Outer, .{}, .{ .sheet = sheet, .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    for ([_]geometry.Size{ .{ .w = 400, .h = 100 }, .{ .w = 400, .h = 200 } }) |size| {
+        try window.dispatch(.{ .resize = .{ .size = size, .scale = 1 } });
+        try window.frame();
+        var renewed: TestWindow = try .init(gpa, testing.io, Outer, .{}, .{ .sheet = sheet, .size = size });
+        defer renewed.deinit();
+        try renewed.frame();
+        // The box of the text is the second element of the view inside.
+        const down = renewed.core.tapeOf(1).nodes.items(.rect)[1];
+        try testing.expect(down.h > size.h / 2 and down.h <= size.h);
+        for ([_]u32{ 0, 1 }) |row| try testing.expectEqualSlices(Rect, renewed.core.tapeOf(row).nodes.items(.rect), window.core.tapeOf(row).nodes.items(.rect));
+    }
 }

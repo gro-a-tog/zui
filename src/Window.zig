@@ -519,15 +519,22 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     scene.scale = scale;
     // A nested view that placed a `fixed` element or a background layer
     // against the window lays out again, whatever space its slot gives it,
-    // and so do the views on the way to it, whose layout reaches it.
+    // and so do the views on the way to it, whose layout reaches it. One with
+    // a box whose lines the window bounds may take another size too.
     const views = core.views.slice();
+    const dirty = views.items(.dirty);
     for (views.items(.tape), 0..) |*tape, index| {
         // A row with no view has an empty tape.
-        const positions = tape.positionScratch() orelse continue;
-        if ((positions.viewport == null and !positions.has_fixed_layer) or tape.nodes.len == 0) continue;
+        if (tape.nodes.len == 0) continue;
+        const is_bounded = if (tape.layout_scratch) |scratch| flows.hasRegions(scratch) else false;
+        if (!is_bounded and !isAgainstWindow(tape)) continue;
         var at: u32 = @intCast(index);
-        while (!views.items(.dirty)[at].layout) : (at = views.items(.parent)[at]) {
-            views.items(.dirty)[at].layout = true;
+        while (!dirty[at].layout or (is_bounded and (dirty[at].has_content or dirty[at].has_measured))) : (at = views.items(.parent)[at]) {
+            dirty[at].layout = true;
+            if (is_bounded) {
+                dirty[at].has_content = false;
+                dirty[at].has_measured = false;
+            }
             if (at == root) break;
         }
     }
@@ -535,6 +542,12 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     core.is_stale = true;
     if (core.styles) |styles| styles.noteEnvironment(core);
     core.followPicked();
+}
+
+/// Whether the last layout of `tape` placed something against the window.
+fn isAgainstWindow(tape: *const Tape) bool {
+    const positions = tape.positionScratch() orelse return false;
+    return positions.viewport != null or positions.has_fixed_layer;
 }
 
 /// Lays out every view again with no body, as a new scale does, and forgets
