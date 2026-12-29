@@ -47,6 +47,16 @@ const Exact = struct {
     height: f32 = 0,
 };
 
+/// What layout and restyles note of the elements that have a record.
+const Noted = struct {
+    /// Written by layout: where each stood before its edges moved to device
+    /// pixels, by its index in `Scratch.records`.
+    exact: std.ArrayList(Exact) = .empty,
+    /// The elements that the last layout found a record for and a restyle took
+    /// it from since, in declaration order. It may have put it in again.
+    removed: std.ArrayList(u32) = .empty,
+};
+
 /// What a tape's elements declare of positioning and stacking, and what
 /// layout and paint keep for them. Every list keeps its capacity, so that a
 /// steady frame allocates nothing.
@@ -60,11 +70,10 @@ pub const Scratch = struct {
     /// on a tape whose sheet names no anchor.
     anchors: ?*css_anchor.Declared = null,
 
-    /// Written by layout: each element's index in `records`, or `none`.
+    /// Written by layout: each element's index in `records`, or `none`. A
+    /// restyle keeps it in step with `records`.
     index: std.ArrayList(u32) = .empty,
-    /// Written by layout: where each element that has a record stood before
-    /// its edges moved to device pixels, by its index in `records`.
-    exact: std.ArrayList(Exact) = .empty,
+    noted: Noted = .{},
     /// Written by layout and by `plan`: whether an element of the tape may be
     /// a containing block by its transform or its filter, for which
     /// `containerAround` looks only then.
@@ -207,7 +216,8 @@ pub const Scratch = struct {
             gpa.destroy(anchors);
         }
         scratch.index.deinit(gpa);
-        scratch.exact.deinit(gpa);
+        scratch.noted.exact.deinit(gpa);
+        scratch.noted.removed.deinit(gpa);
         scratch.hidden.deinit(gpa);
         scratch.outs.deinit(gpa);
         scratch.stickies.deinit(gpa);
@@ -297,23 +307,31 @@ pub const Scratch = struct {
         return if (at == none) null else &scratch.records.items[at];
     }
 
-    /// Has `index` name the same record for each element as before a restyle put
-    /// one in for `node` or took it away, for what reads the tape until the next
-    /// layout, which alone places `node` by a new one. Only one put in as the
-    /// first allocates.
-    pub noinline fn followRecord(scratch: *Scratch, gpa: Allocator, tape: *const Tape, node: u32) Allocator.Error!void {
+    /// Has `index` name the record of each element that the last layout found
+    /// one for, now that a restyle put one in for `node` or took it away. One
+    /// that no layout has seen yet stays unnamed until the next. To take away
+    /// one that was put in allocates nothing.
+    pub noinline fn followRecord(scratch: *Scratch, tape: *const Tape, node: u32) Allocator.Error!void {
+        const gpa = scratch.gpa;
         const records = scratch.records.items;
-        if (records.len == 1 and records[0].node == node) {
-            // The last layout may have written none.
-            try scratch.index.resize(gpa, tape.nodes.len);
-            @memset(scratch.index.items, none);
-            return;
-        }
-        const index = scratch.index.items;
-        // The view rendered since, and the layout of this frame writes them.
-        if (index.len != tape.nodes.len) return;
-        index[node] = none;
         const first = std.sort.lowerBound(Tape.Position, records, node, orderRecord);
+        const is_put_in = first < records.len and records[first].node == node;
+        if (is_put_in) try scratch.noted.removed.ensureTotalCapacity(gpa, records.len);
+        // The last layout found nothing positioned, and wrote nothing then.
+        if (is_put_in and records.len == 1 and scratch.noted.exact.items.len == 0) try forgetRecords(scratch, tape.nodes.len);
+        const index = scratch.index.items;
+        // The view declared other elements since, which a layout follows.
+        if (index.len != tape.nodes.len) return;
+        const at = std.sort.lowerBound(u32, scratch.noted.removed.items, node, orderNode);
+        const was_removed = at < scratch.noted.removed.items.len and scratch.noted.removed.items[at] == node;
+        if (is_put_in) {
+            if (was_removed) index[node] = @intCast(first);
+        } else if (index[node] != none) {
+            index[node] = none;
+            if (!was_removed) try scratch.noted.removed.insert(gpa, at, node);
+        }
+        // A view that declares again what it declared before is not laid out,
+        // so each element that had a record then has it by its new index.
         for (records[first..], first..) |*record, i| {
             if (index[record.node] != none) index[record.node] = @intCast(i);
         }
@@ -436,6 +454,10 @@ fn orderU32(key: u32, item: u32) std.math.Order {
 
 fn orderSticky(node: u32, sticky: Sticky) std.math.Order {
     return std.math.order(node, sticky.node);
+}
+
+fn orderNode(node: u32, other: u32) std.math.Order {
+    return std.math.order(node, other);
 }
 
 fn orderRecord(node: u32, record: Tape.Position) std.math.Order {
@@ -848,7 +870,7 @@ const Home = struct {
         scratch.space = space;
         if (home.viewport) |viewport| scratch.viewport = mode.sizeOf(home.frame.sizeOf(viewport));
         scratch.around = none;
-        @memset(scratch.exact.items, .{});
+        @memset(scratch.noted.exact.items, .{});
         return space;
     }
 
@@ -915,7 +937,7 @@ fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Sl
     var rect = nodes.items(.rect)[n];
     const at = scratch.index.items[n];
     if (at == none) return rect;
-    const exact = &scratch.exact.items[at];
+    const exact = &scratch.noted.exact.items[at];
     rect.x += exact.off.x;
     rect.y += exact.off.y;
     if (exact.width != 0) rect.w = exact.width;
@@ -1212,8 +1234,8 @@ pub fn isInContained(tape: *const Tape, n: u32, around: u32) bool {
     return false;
 }
 
-/// Lays out `tape`, whose elements declare at least one `Tape.Position`, as
-/// `layout.run` does, and returns the root's size with its margins.
+/// Lays out `tape`, of which `Tape.hasPositions` holds, as `layout.run` does,
+/// and returns the root's size with its margins.
 pub fn run(
     comptime Error: type,
     tape: *Tape,
@@ -1237,8 +1259,9 @@ pub fn run(
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
-    try scratch.exact.resize(gpa, scratch.records.items.len);
-    @memset(scratch.exact.items, .{});
+    try scratch.noted.exact.resize(gpa, scratch.records.items.len);
+    @memset(scratch.noted.exact.items, .{});
+    scratch.noted.removed.clearRetainingCapacity();
     scratch.around = none;
     scratch.outs.clearRetainingCapacity();
     scratch.met = .none;
@@ -1640,7 +1663,7 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         /// boxes out of flow whose containing block it makes.
         pub fn keepRect(part: @This(), node: Tape.Node, rect: Rect, scale: f32) void {
             const at = part.scratch.index.items[part.nodes[@backingInt(node)]];
-            if (at != none) part.scratch.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
+            if (at != none) part.scratch.noted.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
@@ -1698,7 +1721,7 @@ fn layOutPart(
     // What another try of the root noted is not this one's.
     tape.layout_scratch.?.root_height = std.math.nan(f32);
     const noted = scratch.index.items[scratch.part_nodes.items[0]];
-    if (noted != none) scratch.exact.items[noted] = .{};
+    if (noted != none) scratch.noted.exact.items[noted] = .{};
     const size = try layout.runInFlow(Error, part, space, leaf, @TypeOf(leaf).size);
     copyBack(scratch, tape, by);
     return size;
@@ -1709,7 +1732,7 @@ fn layOutPart(
 fn exactSize(scratch: *const Scratch, tape: *const Tape, n: u32) geometry.Size {
     const snapped = scratch.part.nodes.items(.rect)[0];
     const height = tape.layout_scratch.?.root_height;
-    const width = scratch.exact.items[scratch.index.items[n]].width;
+    const width = scratch.noted.exact.items[scratch.index.items[n]].width;
     return .{
         .w = if (width == 0) snapped.w else width,
         .h = if (std.math.isNan(height)) snapped.h else height,
@@ -2261,7 +2284,7 @@ fn placeOut(
         _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
         placed = scratch.part.nodes.items(.rect)[0];
     }
-    scratch.exact.items[scratch.index.items[n]] = .{ .off = offPixels(.{ .x = x, .y = y }, space.scale), .width = exact.w, .height = exact.h };
+    scratch.noted.exact.items[scratch.index.items[n]] = .{ .off = offPixels(.{ .x = x, .y = y }, space.scale), .width = exact.w, .height = exact.h };
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     if (against == .boxes or against == .grids or (is_top and !scratch.is_cut)) try moveRelative(comptime leaf_callback.isNested(@TypeOf(context)), scratch, tape, n, nodes.items(.end)[n], space);
 }
@@ -2490,8 +2513,8 @@ pub fn cornerOffOf(tape: *const Tape, n: u32) Point {
     if (n >= scratch.index.items.len) return .{};
     const at = scratch.index.items[n];
     // What is noted of a vertical tape is in its flow.
-    if (at == none or at >= scratch.exact.items.len or tape.layout_scratch.?.apart.has_modes) return .{};
-    const exact = &scratch.exact.items[at];
+    if (at == none or at >= scratch.noted.exact.items.len or tape.layout_scratch.?.apart.has_modes) return .{};
+    const exact = &scratch.noted.exact.items[at];
     const position = scratch.records.items[at].position;
     const nodes = tape.nodes.slice();
     if (exact.height != 0 or !position.isOutOfFlow() or position == .anchored or !isPlainLeaf(tape, nodes, n)) return exact.off;
@@ -3416,12 +3439,20 @@ fn contextOutsidePlanes(scratch: *const Scratch, tape: *const Tape, slot: u32, c
     return 0;
 }
 
+/// Leaves in the scratch no record for any of the `len` elements of a tape that
+/// positions nothing, where an earlier layout may have left some.
+pub noinline fn forgetRecords(scratch: *Scratch, len: usize) Allocator.Error!void {
+    scratch.noted.exact.clearRetainingCapacity();
+    scratch.noted.removed.clearRetainingCapacity();
+    try scratch.index.resize(scratch.gpa, len);
+    @memset(scratch.index.items, none);
+}
+
 /// Leaves in the scratch what layout leaves of a tape that positions
 /// nothing, which `run` did not lay out: no record for any element, no
 /// sticky element, and the hidden elements that `layout.run` found.
 pub fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
-    try scratch.index.resize(scratch.gpa, tape.nodes.len);
-    @memset(scratch.index.items, none);
+    try forgetRecords(scratch, tape.nodes.len);
     scratch.stickies.clearRetainingCapacity();
     scratch.hidden.clearRetainingCapacity();
     if (tape.rare_layouts.items.len != 0) try scratch.hidden.appendSlice(scratch.gpa, tape.layout_scratch.?.block.hidden.items);
@@ -3572,7 +3603,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     for (scratch.order.items, 0..) |*index, i| index.* = @intCast(i);
     if (has_order and scratch.stacked.items.len > 1) {
         try sortOrdered(scratch, tape);
-    } else {
+    } else if (scratch.stacked.items.len < few_stacked or !placeByLevel(scratch)) {
         std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
     }
     // The length comes from the tape and not from `transforms`: keeping that
@@ -3717,6 +3748,82 @@ fn keepAroundKept(scratch: *Scratch) void {
         const member = &stacked[index];
         if (!member.is_lifted or member.position == .fixed) continue;
         if (if (member.z < 0) i > first else i < last) member.is_lifted = false;
+    }
+}
+
+/// How many stacked elements `placeByLevel` is worth its two passes for, where a
+/// sort of fewer costs less.
+const few_stacked = 32;
+
+/// Puts `order`, which names the stacked elements in declaration order, in the
+/// order of `lessStacked`, by counting how many are at each level and in each
+/// stacking context. Returns false, and changes nothing, where the levels lie
+/// too far apart to count.
+noinline fn placeByLevel(scratch: *Scratch) bool {
+    const stacked = scratch.stacked.items;
+    const order = scratch.order.items;
+    var low = stacked[0].z;
+    var high = low;
+    var has_contexts = false;
+    for (stacked) |*one| {
+        low = @min(low, one.z);
+        high = @max(high, one.z);
+        has_contexts = has_contexts or one.context != 0;
+    }
+    var starts: [64]u32 = undefined;
+    const last: u32 = @bitCast(high -% low);
+    if (last >= starts.len) return false;
+    if (last != 0) {
+        const levels = starts[0 .. last + 1];
+        @memset(levels, 0);
+        for (stacked) |*one| levels[@as(u32, @bitCast(one.z -% low))] += 1;
+        var next: u32 = 0;
+        for (levels) |*start| {
+            const count = start.*;
+            start.* = next;
+            next += count;
+        }
+        for (stacked, 0..) |*one, i| {
+            const start = &levels[@as(u32, @bitCast(one.z -% low))];
+            order[start.*] = @intCast(i);
+            start.* += 1;
+        }
+    }
+    if (has_contexts) placeByContext(scratch);
+    return true;
+}
+
+/// Puts `order` in the order of the stacking contexts, each of which keeps the
+/// order of its members. Leaves the end of each context in its `members`, and
+/// `pending`, which has room for every stacked element, empty.
+noinline fn placeByContext(scratch: *Scratch) void {
+    const stacked = scratch.stacked.items;
+    const member = scratch.member.items;
+    const order = scratch.order.items;
+    const before = scratch.pending.addManyAsSliceAssumeCapacity(order.len);
+    defer scratch.pending.clearRetainingCapacity();
+    @memcpy(before, order);
+    // A context with no member holds `none`, so one with some holds one less.
+    var outside: u32 = 0;
+    for (stacked) |*one| {
+        if (one.context == 0) outside += 1 else if (one.context != none) stacked[member[one.context]].members +%= 1;
+    }
+    for (stacked) |*one| {
+        if (one.members == none) continue;
+        const count = one.members + 1;
+        one.members = outside;
+        outside += count;
+    }
+    var in_root: u32 = 0;
+    for (before) |index| {
+        const start = switch (stacked[index].context) {
+            0 => &in_root,
+            // What belongs to no context of the view comes after all that do.
+            none => &outside,
+            else => |context| &stacked[member[context]].members,
+        };
+        order[start.*] = index;
+        start.* += 1;
     }
 }
 
@@ -4988,6 +5095,41 @@ const Paragraphs = struct {
         }
     }
 };
+
+test "the stacked elements stand in the order that a stable sort gives them, however many there are" {
+    const gpa = std.testing.allocator;
+    var random_state: std.Random.DefaultPrng = .init(0);
+    const random = random_state.random();
+    for (0..200) |round| {
+        var scratch: Scratch = .{ .gpa = gpa };
+        defer scratch.deinit();
+        const len = random.uintAtMost(u32, 100);
+        try scratch.member.resize(gpa, len + 1);
+        @memset(scratch.member.items, none);
+        const far: i32 = if (round % 4 == 0) 1000 else random.intRangeAtMost(i32, 0, 9);
+        for (1..len + 1) |n| {
+            const around = random.uintLessThan(u32, @intCast(n));
+            const is_member = around != 0 and scratch.stacked.items[around - 1].is_context and round % 3 != 0;
+            scratch.member.items[n] = @intCast(n - 1);
+            try scratch.stacked.append(gpa, .{
+                .node = @intCast(n),
+                .z = random.intRangeAtMost(i32, -far, far),
+                .is_context = random.boolean(),
+                .position = .absolute,
+                .context = if (is_member) around else if (random.uintLessThan(u32, 20) == 0) none else 0,
+            });
+        }
+        try scratch.pending.ensureTotalCapacity(gpa, len);
+        try scratch.order.resize(gpa, len);
+        for (scratch.order.items, 0..) |*index, i| index.* = @intCast(i);
+        const sorted = try gpa.dupe(u32, scratch.order.items);
+        defer gpa.free(sorted);
+        std.mem.sort(u32, sorted, @as([]const Stacked, scratch.stacked.items), lessStacked);
+        if (len == 0 or !placeByLevel(&scratch)) continue;
+        try std.testing.expectEqualSlices(u32, sorted, scratch.order.items);
+        try std.testing.expectEqual(0, scratch.pending.items.len);
+    }
+}
 
 test "a paragraph whose line holds only an empty inline box is empty, and one with padding or words is not (CSS 2.2 9.4.2)" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Paragraphs, .{}, small);

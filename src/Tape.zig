@@ -2956,6 +2956,13 @@ pub fn declaredPositions(tape: *const Tape) []const Position {
     return positions.records.items;
 }
 
+/// Whether `position.run` lays the tape out: an element of it is positioned, or
+/// one was in the last layout, whose notes that takes away.
+pub fn hasPositions(tape: *const Tape) bool {
+    const positions = tape.positionScratch() orelse return false;
+    return (positions.records.items.len | positions.noted.exact.items.len) != 0;
+}
+
 /// Appends a text and returns its index. `run` names bytes that are in
 /// `bytes` already, and holds no line yet. Asserts that `texts` has room.
 pub fn appendTextAssumeCapacity(tape: *Tape, run: Text) u32 {

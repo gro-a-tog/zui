@@ -7,6 +7,9 @@ const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
 const change_examples = @import("change_examples.zig");
 const Ui = @import("../../Ui.zig");
+const geometry = @import("../../geometry.zig");
+const input = @import("../../input.zig");
+const style = @import("../../style.zig");
 const TestWindow = @import("../../testing.zig").Window;
 
 /// A box of the class `box`, and of `held` where a rule for the pointer is to
@@ -102,5 +105,145 @@ test "a press finds each text where it stands while a rule for the pointer waits
             try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = false } });
         }
         try window.frame();
+    }
+}
+
+/// A view that holds a box of the class `inner`, which a click runs again.
+const Around = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Around, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        _ = ui.mount(Clicked, .{}, .{ .id = .named("clicked") });
+    }
+
+    const Clicked = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Clicked, ui: *Ui, _: Clicked.Props) !void {
+            const box = ui.open(.{ .id = .named("box"), .clickable = true, .width = .fill, .height = .{ .fixed = 100 }, .classes = classesOf(&.{"box"}) });
+            defer ui.close(box);
+            _ = ui.wasClicked(box);
+            inline for (.{ "leaf", "inner", "leaf" }) |name| ui.close(ui.open(.{ .classes = classesOf(&.{name}) }));
+        }
+    };
+};
+
+test "a view that a click runs again or a rule for the pointer colors keeps how a sheet positions each element" {
+    for ([_][]const u8{
+        ".inner { position: fixed; top: 10px }",
+        ".inner { position: fixed; top: 10px } .leaf { position: relative } .box:hover { color: teal }",
+        ".inner, .leaf { position: relative } .box:hover, .box:active { color: teal }",
+        ".inner { position: absolute } .leaf { position: static }",
+        ".box, .leaf { position: relative } .inner { position: sticky; top: 0px }",
+    }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const scratch = window.core.tapeOf(1).positionScratch().?;
+        var placed: [4]style.Position = undefined;
+        for (&placed, 0..) |*position, n| position.* = scratch.positionOf(@intCast(n));
+        const at: geometry.Point = .{ .x = 50, .y = 50 };
+        for ([_]input.Event{
+            .{ .pointer_move = at },
+            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+            .pointer_leave,
+        }) |event| {
+            errdefer std.debug.print("{t}\n", .{event});
+            try window.dispatch(event);
+            try window.frame();
+            for (placed, 0..) |position, n| try testing.expectEqual(position, scratch.positionOf(@intCast(n)));
+        }
+        window.core.scene.damageAll();
+        window.core.is_stale = true;
+        try window.frame();
+    }
+}
+
+/// A box of the class `list` around two texts of the class `held` until the
+/// first click on the box before it, and of `free` from then on.
+const LetGo = struct {
+    clicks: u8 = 0,
+
+    pub const Props = struct {};
+
+    pub fn render(page: *LetGo, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const button = ui.open(.{ .clickable = true, .width = .fill, .height = .{ .fixed = 50 } });
+        page.clicks += @intFromBool(ui.wasClicked(button));
+        ui.close(button);
+        const list = ui.open(.{ .display = .block, .width = .fill, .height = .{ .fixed = 50 + @as(f32, @floatFromInt(page.clicks)) }, .classes = classesOf(&.{"list"}) });
+        defer ui.close(list);
+        for (0..2) |_| {
+            const row = ui.open(.{ .clickable = true, .width = .fill, .height = .{ .fixed = 20 }, .classes = if (page.clicks == 0) classesOf(&.{"held"}) else classesOf(&.{"free"}) });
+            defer ui.close(row);
+            ui.write("some words", .{});
+        }
+    }
+};
+
+test "a rule for the pointer that positions an element of a view with no other finds no note of an older layout" {
+    // Each lays the view out by other passes.
+    inline for (.{ "", ".list { display: grid }", ".list { column-count: 2 }", ".free { display: inline }", ".list { writing-mode: vertical-rl }" }) |own| {
+        errdefer std.debug.print("{s}\n", .{own});
+        var window: TestWindow = try .init(testing.allocator, testing.io, LetGo, .{}, .{ .sheet = ".held { position: relative } .list:hover { position: relative } " ++ own });
+        defer window.deinit();
+        try window.frame();
+        // The second click lays out the tape that the first frame did.
+        for ([_]bool{ true, false, true, false }) |is_pressed| {
+            try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 25 }, .button = .left, .pressed = is_pressed } });
+            try window.frame();
+        }
+        try testing.expectEqual(0, window.core.tapeOf(0).declaredPositions().len);
+        for (0..2) |_| {
+            // The rule is in force and no layout has followed it yet.
+            try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 80 } });
+            const tape = window.core.tapeOf(0);
+            try testing.expectEqual(1, tape.declaredPositions().len);
+            for (0..tape.nodes.len) |n| try testing.expectEqual(.static, tape.positionScratch().?.positionOf(@intCast(n)));
+            try window.frame();
+            try testing.expectEqual(.relative, tape.positionScratch().?.positionOf(2));
+            try window.dispatch(.pointer_leave);
+            try window.frame();
+            try testing.expect(!window.core.tapeOf(0).hasPositions());
+        }
+    }
+}
+
+/// A box of the class `box` around one of the class `inner`, and around many
+/// once it was clicked.
+const Grown = struct {
+    count: u32 = 1,
+
+    pub const Props = struct {};
+
+    pub fn render(page: *Grown, ui: *Ui, _: Props) !void {
+        const box = ui.open(.{ .clickable = true, .width = .fill, .height = .fill, .classes = classesOf(&.{"box"}) });
+        defer ui.close(box);
+        if (ui.wasClicked(box)) page.count = 100;
+        for (0..page.count) |_| ui.close(ui.open(.{ .classes = classesOf(&.{"inner"}) }));
+    }
+};
+
+test "a view has the room to let go of each element that a sheet positions, however many more it declares" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Grown, .{}, .{ .sheet = ".inner { position: relative } .box:hover { color: teal }" });
+    defer window.deinit();
+    try window.frame();
+    const at: geometry.Point = .{ .x = 50, .y = 50 };
+    for ([_]bool{ true, false }) |is_pressed| {
+        try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = is_pressed } });
+        try window.frame();
+    }
+    const scratch = window.core.tapeOf(0).positionScratch().?;
+    try testing.expectEqual(100, scratch.records.items.len);
+    try testing.expect(scratch.noted.removed.capacity >= scratch.records.items.len);
+    for ([_]input.Event{ .pointer_leave, .{ .pointer_move = at } }) |event| {
+        try window.dispatch(event);
+        try window.frame();
+        for (1..101) |n| try testing.expectEqual(.relative, scratch.positionOf(@intCast(n)));
     }
 }
