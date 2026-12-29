@@ -1143,24 +1143,13 @@ pub fn layersOf(out: []style.Background, placed: []style.paint.ComposedImage, li
     return withoutBlankLayers(made);
 }
 
-/// Gives `layer`, the one of index `i` that `lists` make, its place, as `placeAt`
-/// does.
+/// Gives `layer`, the one of index `i` that `lists` make, its place, as
+/// `Background.placeAt` does.
 fn placeLayer(layer: *style.Background, placed: *style.paint.ComposedImage, lists: LayerLists, i: usize) void {
     var position: style.paint.AnyPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
     if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
     if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
-    placeAt(layer, placed, position);
-}
-
-/// Gives `layer` the place `position`, in `placed` where a math function gives
-/// it.
-pub fn placeAt(layer: *style.Background, placed: *style.paint.ComposedImage, position: style.paint.AnyPosition) void {
-    if (!position.isCalculated() or layer.image == .none) {
-        layer.position = position.distances();
-        return;
-    }
-    placed.* = .{ .placed = .{ .image = layer.image, .position = position } };
-    layer.image = .{ .composed = placed };
+    layer.placeAt(placed, position);
 }
 
 /// The lists of a background whose images are `images` from the class's
@@ -5428,23 +5417,30 @@ fn decode(raw: []const u8, out: []u8) usize {
 /// is no such sum. A basis of `any`, a length or a percentage keeps no
 /// keyword, and `sum` is then the whole size.
 const CalcSize = struct {
+    /// How deep a `calc-size()` over a keyword may be nested and still move. One
+    /// that interpolates writes its basis out for each `size`, so CSS lets a
+    /// program stop at a depth (css-values-5 §interp-calc-size).
+    const max_depth = 16;
+
     keyword: ?style.Sizing = null,
     scale: f64 = 0,
     sum: css_values.LengthPercentage = .{ .length = 0, .fraction = 0 },
     calculation: ?*const style.Calculation = null,
+    /// How many `calc-size()` stand around the basis.
+    depth: usize = 1,
 
     /// The width or the height it gives, as `Values.boxSize` reads one. For
     /// sizing it resolves to its calculation (css-sizing-4 §7), so one that
     /// does not name `size` is that calculation. Null when `b` has no
     /// memory left for a calculation.
     fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
-        if (size.calculation) |found| return .calculatedOf(size.keyword.?, found);
+        if (size.calculation) |found| return size.over(b, found.of_content);
         if (size.keyword != null and size.scale != 0) {
-            if (size.isKeyword()) return .{ .length = size.keyword.? };
+            if (size.isKeyword() and size.depth <= max_depth) return if (size.isOverStretch()) .calculated(&.stretch) else .{ .length = size.keyword.? };
             const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
                 .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
             })) orelse return null;
-            return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, .{ .of_content = nodes }) orelse return null);
+            return size.over(b, nodes);
         }
         return size.known(style.Sizing);
     }
@@ -5474,6 +5470,25 @@ const CalcSize = struct {
     fn known(size: CalcSize, comptime Length: type) style.Mixed(Length) {
         if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
         return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
+    }
+
+    /// Whether its keyword is `stretch`, which a percentage stands for as it
+    /// does in `style.Mixed.calculated`.
+    fn isOverStretch(size: *const CalcSize) bool {
+        return size.keyword.? == .percent;
+    }
+
+    /// The size that the tree `nodes` gives over its keyword.
+    fn over(size: *const CalcSize, b: *Builder, nodes: []const css_values.Node) ?style.Mixed(style.Sizing) {
+        const is_nested = size.depth > max_depth;
+        const calculation: style.Calculation = if (size.isOverStretch() or is_nested) .{ .mix = .{
+            .px = 0,
+            .percent = 0,
+            .parts = b.keep(css_values.Weighted, &.{.{ .nodes = nodes, .weight = 1 }}) orelse return null,
+            .over = if (size.isOverStretch()) .stretch else .content,
+            .is_nested = is_nested,
+        } } else .{ .of_content = nodes };
+        return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, calculation) orelse return null);
     }
 };
 
@@ -6047,10 +6062,16 @@ const Values = struct {
         return .{ .length = .{ .fixed = @floatCast(numeric.value) } };
     }
 
+    /// Whether the next token is `stretch`, by its own name or WebKit's older
+    /// one, which it reads.
+    fn isStretch(v: *Values) bool {
+        return v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available");
+    }
+
     /// A size that is not negative, as `mixed` reads one, or a calculation
     /// that no sum of a length and a percentage is, or `stretch`.
     fn resolvedSize(v: *Values, comptime T: type) ?style.Mixed(T) {
-        if (v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available")) return .calculated(&.stretch);
+        if (v.isStretch()) return .calculated(&.stretch);
         if (v.calculation()) |found| return .calculated(found);
         if (v.anchored(.size)) |found| return .calculated(found orelse return null);
         return v.mixed(T, .non_negative);
@@ -6204,24 +6225,31 @@ const Values = struct {
     /// for `size`. Null when it does not read, and when its calculation is
     /// no line in a `size` that another calculation gives.
     fn calcSize(v: *Values) ?CalcSize {
-        const basis: CalcSize = basis: {
+        var depth: usize = 1;
+        while (v.opens("calc-size(")) : (depth += 1) v.index += 1;
+        var left = depth;
+        var size: CalcSize = basis: {
             if (v.isKeyword("any")) {
                 // The calculation cannot name `size`, which then reads as
                 // no value.
                 if (!v.isComma()) return null;
                 const sum = v.sizeSum(null) orelse return null;
-                return if (v.isClose()) .{ .sum = sum } else null;
+                if (!v.isClose()) return null;
+                left -= 1;
+                break :basis .{ .sum = sum };
             }
             if (v.sizeKeyword()) |found| break :basis .{ .keyword = found orelse return null, .scale = 1 };
-            if (v.opens("calc-size(")) {
-                v.index += 1;
-                break :basis v.calcSize() orelse return null;
-            }
+            // `calculatedOf` keeps the percentage that a `stretch` stands beside.
+            if (v.isStretch()) break :basis .{ .keyword = .{ .percent = 0 }, .scale = 1 };
             break :basis .{ .sum = v.sizeSum(null) orelse return null };
         };
-        if (!v.isComma()) return null;
-        const size = v.substituted(basis) orelse return null;
-        return if (v.isClose()) size else null;
+        while (left != 0) : (left -= 1) {
+            if (!v.isComma()) return null;
+            size = v.substituted(size) orelse return null;
+            if (!v.isClose()) return null;
+        }
+        size.depth = depth;
+        return size;
     }
 
     /// The calculation of a `calc-size()` that the next token starts, with
@@ -8430,11 +8458,11 @@ const Values = struct {
             v.builder.is_out_of_memory = true;
             return null;
         };
-        const commands = read orelse return null;
-        return .{ .commands = v.builder.keep(style.Shape.Command, commands) orelse return null, .rule = rule orelse .nonzero };
+        const path = read orelse return null;
+        return .{ .commands = v.builder.keep(style.Shape.Command, path.commands) orelse return null, .rule = rule orelse .nonzero, .forms = path.forms };
     }
 
-    fn readPath(arena: Allocator, quoted: []const u8) Allocator.Error!?[]const style.Shape.Command {
+    fn readPath(arena: Allocator, quoted: []const u8) Allocator.Error!?style.Shape.Path {
         var data: std.ArrayList(u8) = .empty;
         try Index.decodeValue(arena, &data, quoted);
         return path_data.read(arena, data.items);
@@ -8448,6 +8476,7 @@ const Values = struct {
         const start = v.placeOfShape(Kind) orelse return null;
         var buffer: [most_parts]Kind.Command = undefined;
         var pen: path_data.PenOf(Kind) = .{ .commands = v.listOf(Kind.Command, &buffer) orelse return null };
+        pen.note(.move, .origin);
         pen.move(start);
         if (!v.isComma()) return null;
         while (true) {
@@ -8455,7 +8484,7 @@ const Values = struct {
             v.shapeCommand(Kind, &pen) orelse return null;
             if (!v.isComma()) break;
         }
-        return .{ .commands = v.finished(Kind.Command, pen.commands) orelse return null, .rule = rule };
+        return .{ .commands = v.finished(Kind.Command, pen.commands) orelse return null, .rule = rule, .forms = pen.forms(false) };
     }
 
     /// Reads one command of `shape()` and puts it down with `pen`.
@@ -8466,33 +8495,56 @@ const Values = struct {
             .{ "move", .move },   .{ "line", .line },     .{ "hline", .hline }, .{ "vline", .vline },
             .{ "curve", .curve }, .{ "smooth", .smooth }, .{ "arc", .arc },     .{ "close", .close },
         }) orelse return null;
-        if (name == .close) return pen.close();
+        if (name == .close) {
+            pen.note(.close, .origin);
+            return pen.close();
+        }
         const is_by = v.isKeyword("by");
         if (!is_by and !v.isKeyword("to")) return null;
+        const base: path_data.Origin = if (is_by) .start else .origin;
         const from = pen.at;
         if (name == .hline or name == .vline) {
             const distance = v.lineEnd(Length, name == .hline, is_by) orelse return null;
             var to = from;
             const along = if (name == .hline) &to.x else &to.y;
             along.* = if (is_by) v.sumIn(Length, .{ along.*, distance }, .{ 1, 1 }) orelse return null else distance;
+            pen.note(if (name == .hline) .hline else .vline, base);
             return pen.line(to);
         }
         const to = (if (is_by) v.movedBy(Kind, from, v.twoDistances(Kind) orelse return null) else v.placeOfShape(Kind)) orelse return null;
         switch (name) {
-            .move => pen.move(to),
-            .line => pen.line(to),
+            .move => {
+                pen.note(.move, base);
+                pen.move(to);
+            },
+            .line => {
+                pen.note(.line, base);
+                pen.line(to);
+            },
             .curve => {
                 if (!v.isKeyword("with")) return null;
-                const first = v.controlPoint(Kind, is_by, from, to) orelse return null;
-                if (!v.isDelim('/')) return pen.quad(first, to);
-                pen.cubic(first, v.controlPoint(Kind, is_by, from, to) orelse return null, to);
+                const first = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                if (!v.isDelim('/')) {
+                    pen.note(.quad, base);
+                    return pen.quad(first, to);
+                }
+                const second = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                pen.note(.cubic, base);
+                pen.cubic(first, second, to);
             },
             .smooth => {
-                if (!v.isKeyword("with")) return pen.quad(v.reflected(Kind, from, pen.lastControl(.quad)) orelse return null, to);
-                const second = v.controlPoint(Kind, is_by, from, to) orelse return null;
+                if (!v.isKeyword("with")) {
+                    pen.note(.smooth_quad, base);
+                    return pen.quad(v.reflected(Kind, from, pen.lastControl(.quad)) orelse return null, to);
+                }
+                const second = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                pen.note(.smooth_cubic, base);
                 pen.cubic(v.reflected(Kind, from, pen.lastControl(.cubic)) orelse return null, second, to);
             },
-            .arc => pen.arc(v.shapeArc(Kind, to) orelse return null),
+            .arc => {
+                pen.note(.arc, base);
+                pen.arc(v.shapeArc(Kind, to) orelse return null);
+            },
             .hline, .vline, .close => unreachable,
         }
     }
@@ -8526,20 +8578,23 @@ const Values = struct {
         });
     }
 
-    /// A control point of a curve between `start` and `end`: a place of the
-    /// box, or two distances from an end or from the corner of the box, which
-    /// a curve `is_by` counts from its start where they say no other.
-    fn controlPoint(v: *Values, comptime Kind: type, is_by: bool, start: Kind.Place, end: Kind.Place) ?Kind.Place {
+    /// A control point of a curve from `pen` to `end`: a place of the box, or two
+    /// distances from an end or from the corner of the box, which a curve
+    /// `is_by` counts from its start where they say no other.
+    fn controlPoint(v: *Values, comptime Kind: type, pen: *path_data.PenOf(Kind), is_by: bool, end: Kind.Place) ?Kind.Place {
         const is_pair = v.isAtDistance();
         const given = (if (is_by) v.twoDistances(Kind) else v.placeOfShape(Kind)) orelse return null;
-        if (!v.isKeyword("from")) return if (is_by) v.movedBy(Kind, start, given) else given;
-        if (!is_pair) return null;
-        const Origin = enum { start, end, origin };
-        return v.movedBy(Kind, switch (v.keyword(Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null) {
-            .start => start,
-            .end => end,
-            .origin => .top_left,
-        }, given);
+        var base: path_data.Origin = if (is_by) .start else .origin;
+        if (v.isKeyword("from")) {
+            if (!is_pair) return null;
+            base = v.keyword(path_data.Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null;
+        }
+        pen.noteOrigin(base);
+        return switch (base) {
+            .start => v.movedBy(Kind, pen.at, given),
+            .end => v.movedBy(Kind, end, given),
+            .origin => given,
+        };
     }
 
     /// What follows the end of an arc: `of` and its radii, and its sweep, its

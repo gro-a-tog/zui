@@ -230,8 +230,11 @@ fn Judged(comptime Backend: type) type {
                 if (text.len != 0 and !try stage.supports(name, text)) return .{ .verdict = .refused, .why = text };
             };
             const before = if (hasLines(name) and std.mem.find(u8, name, "style") == null) lines else "";
-            const none = try stage.movingOf(before, null);
-            const right = try stage.movingOf(try declarationOf(arena, before, measured, check.expected[0]), null);
+            // Only a layer and a picture stand anywhere in a box.
+            if (std.mem.startsWith(u8, measured, "background-position")) stage.layer_rule = ":where(.target) { background-image: linear-gradient(red, red) }\n";
+            const element = if (std.mem.eql(u8, measured, "object-position")) "canvas" else "div";
+            const none = try stage.movingOf(element, before, null);
+            const right = try stage.movingOf(element, try declarationOf(arena, before, measured, check.expected[0]), null);
             const timing = try easingOf(arena, motion.at);
             const first = try declarationOf(arena, before, name, motion.underlying orelse "");
             const own = if (motion.method == .animations) moved: {
@@ -240,13 +243,13 @@ fn Judged(comptime Backend: type) type {
                 if (motion.from) |text| try stage.rules_added.print(arena, " from {{ {s}: {s}; animation-composition: {t} }}", .{ name, text, motion.from_composition });
                 if (motion.to) |text| try stage.rules_added.print(arena, " to {{ {s}: {s}; animation-composition: {t} }}", .{ name, text, motion.to_composition });
                 try stage.rules_added.appendSlice(arena, " }\n");
-                break :moved try stage.movingOf(first, try arena.print("{s}; animation: wpt-{d} 100s -50s {s}", .{ first, number, timing }));
+                break :moved try stage.movingOf(element, first, try arena.print("{s}; animation: wpt-{d} 100s -50s {s}", .{ first, number, timing }));
             } else moved: {
                 const is_of_all = motion.method == .transitions_of_all or motion.method == .discrete_transitions_of_all;
                 const behavior = if (motion.method == .discrete_transitions or motion.method == .discrete_transitions_of_all) "allow-discrete" else motion.behavior orelse "normal";
                 const from = try declarationOf(arena, first, name, motion.from orelse "");
                 const to = try arena.print("{s}; transition: {s} 100s -50s {s} {s}", .{ first, if (is_of_all) "all" else name, timing, behavior });
-                break :moved try stage.movingOf(from, try declarationOf(arena, to, name, motion.to orelse ""));
+                break :moved try stage.movingOf(element, from, try declarationOf(arena, to, name, motion.to orelse ""));
             };
             try judged.asks.append(arena, .{ .check = index, .own = own, .right = try arena.dupe(u32, &.{right}), .none = none });
             return .{ .verdict = .unread, .why = "not shown" };
