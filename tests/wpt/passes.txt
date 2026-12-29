@@ -6589,6 +6589,7 @@ css/css-anchor-position/position-try-005.html
 css/css-anchor-position/position-try-custom-property.html # positions
 css/css-anchor-position/position-try-fallbacks-001.html
 css/css-anchor-position/position-try-fallbacks-002.html
+css/css-anchor-position/position-try-fallbacks-004.html
 css/css-anchor-position/position-try-fallbacks-multicol-001.html
 css/css-anchor-position/position-try-fallbacks-multicol-002.html
 css/css-anchor-position/position-try-grid-001.html # positions
@@ -6745,6 +6746,7 @@ css/css-backgrounds/background-clip/clip-text-transform.html
 css/css-backgrounds/background-clip_padding-box.html
 css/css-backgrounds/background-color-body-propagation-001.html
 css/css-backgrounds/background-color-body-propagation-002.html
+css/css-backgrounds/background-color-body-propagation-003.html
 css/css-backgrounds/background-color-body-propagation-004.html
 css/css-backgrounds/background-color-body-propagation-005.html
 css/css-backgrounds/background-color-body-propagation-006.html
@@ -6804,6 +6806,7 @@ css/css-backgrounds/background-paint-order-001.html
 css/css-backgrounds/background-position-calc-minmax-001.html
 css/css-backgrounds/background-position-negative-percentage-comparison-002.html
 css/css-backgrounds/background-position-negative-percentage-comparison.html
+css/css-backgrounds/background-position-subpixel-at-border.tentative.html
 css/css-backgrounds/background-position-three-four-values.html
 css/css-backgrounds/background-position/background-position-bottom-right-repeat-round.html
 css/css-backgrounds/background-position/background-position-right-in-body.html
@@ -6946,9 +6949,13 @@ css/css-backgrounds/document-canvas-remove-body.html
 css/css-backgrounds/inline-background-rtl-001.html
 css/css-backgrounds/inset-box-shadow-scroll.html
 css/css-backgrounds/inset-box-shadow-stacking-context-scroll.html
+css/css-backgrounds/local-attachment-flex-column-reverse-scroll.html
+css/css-backgrounds/local-attachment-flex-row-reverse-scroll.html
 css/css-backgrounds/local-attachment-rtl-and-flex-row-reverse-scroll.html
+css/css-backgrounds/local-attachment-rtl-scroll.html
 css/css-backgrounds/order-of-images.htm
 css/css-backgrounds/subpixel-repeat-no-repeat-mix.html
+css/css-backgrounds/table-cell-background-local-002.html
 css/css-backgrounds/table-cell-background-local-003.html
 css/css-borders/border-bottom-left-radius-001.xht
 css/css-borders/border-bottom-left-radius-004.xht
@@ -7430,6 +7437,7 @@ css/css-break/flexbox/multi-line-column-flex-fragmentation-053.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-054.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-055.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-056.html
+css/css-break/flexbox/multi-line-column-flex-fragmentation-057.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-058.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-059.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-060.html
@@ -7515,6 +7523,8 @@ css/css-break/flexbox/multi-line-row-flex-fragmentation-085.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-086.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-087.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-088.html
+css/css-break/flexbox/multi-line-row-flex-fragmentation-089.html
+css/css-break/flexbox/multi-line-row-flex-fragmentation-090.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-091.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-092.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-093.html
@@ -10980,11 +10990,14 @@ css/css-gaps/flex/flex-gap-decorations-041.html
 css/css-gaps/flex/flex-gap-decorations-042.html
 css/css-gaps/flex/flex-gap-decorations-043.html
 css/css-gaps/flex/flex-gap-decorations-044.html
+css/css-gaps/flex/flex-gap-decorations-045.html
 css/css-gaps/flex/flex-gap-decorations-046.html
 css/css-gaps/flex/flex-gap-decorations-047.html
 css/css-gaps/flex/flex-gap-decorations-048.html
 css/css-gaps/flex/flex-gap-decorations-049.html
+css/css-gaps/flex/flex-gap-decorations-050.html
 css/css-gaps/flex/flex-gap-decorations-051.html
+css/css-gaps/flex/flex-gap-decorations-052.html
 css/css-gaps/flex/flex-gap-decorations-053.html
 css/css-gaps/flex/flex-gap-decorations-054.html
 css/css-gaps/flex/flex-gap-decorations-055.html
@@ -10994,6 +11007,8 @@ css/css-gaps/flex/flex-gap-decorations-058.html
 css/css-gaps/flex/flex-gap-decorations-059.html
 css/css-gaps/flex/flex-gap-decorations-060.html
 css/css-gaps/flex/flex-gap-decorations-061.html
+css/css-gaps/flex/flex-gap-decorations-063.html
+css/css-gaps/flex/flex-gap-decorations-064.html
 css/css-gaps/flex/flex-gap-decorations-065.html
 css/css-gaps/flex/flex-gap-decorations-066.html
 css/css-gaps/flex/flex-gap-decorations-067.html
@@ -11298,6 +11313,7 @@ css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-029.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-030.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-031.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-032.html
+css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-033.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-036.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-037.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-038.html
@@ -11398,6 +11414,8 @@ css/css-gaps/grid/grid-gap-decorations-repaint-on-item-span-change.html
 css/css-gaps/grid/grid-gap-decorations-visited-alpha-clamp.html
 css/css-gaps/grid/grid-gap-decorations-writing-mode.html
 css/css-gaps/grid/subgrid/fragmentation/subgrid-gap-decorations-fragmentation-001.html
+css/css-gaps/grid/subgrid/fragmentation/subgrid-gap-decorations-fragmentation-002.html
+css/css-gaps/grid/subgrid/fragmentation/subgrid-gap-decorations-fragmentation-003.html
 css/css-gaps/grid/subgrid/fragmentation/subgrid-gap-decorations-fragmentation-004.html
 css/css-gaps/grid/subgrid/fragmentation/subgrid-gap-decorations-fragmentation-005.html
 css/css-gaps/grid/subgrid/fragmentation/subgrid-gap-decorations-fragmentation-006.html
@@ -13300,6 +13318,7 @@ css/css-grid/grid-model/grid-overflow-padding-001.html
 css/css-grid/grid-model/grid-overflow-padding-002.html
 css/css-grid/grid-model/grid-size-shrink-to-fit-001.html # positions
 css/css-grid/grid-model/grid-vertical-align-001.html
+css/css-grid/grid-overflow-001.html
 css/css-grid/grid-overflowing-item-below-container-is-painted.html
 css/css-grid/grid-overflowing-item-content-is-painted.html
 css/css-grid/grid-overflowing-item-in-both-axes-is-painted.html
@@ -13464,6 +13483,7 @@ css/css-grid/subgrid/grid-gap-003.html
 css/css-grid/subgrid/grid-gap-004.html
 css/css-grid/subgrid/grid-gap-005.html
 css/css-grid/subgrid/grid-gap-006.html
+css/css-grid/subgrid/grid-gap-007.html
 css/css-grid/subgrid/grid-gap-008.html
 css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/subgrid/grid-gap-010.html
@@ -14713,6 +14733,8 @@ css/css-multicol/table/multicol-table-cell-height-001.xht
 css/css-multicol/table/multicol-table-cell-height-002.xht
 css/css-multicol/table/multicol-table-cell-vertical-align-001.xht
 css/css-multicol/table/table-cell-as-multicol.html
+css/css-multicol/table/table-cell-content-change-000.html
+css/css-multicol/table/table-cell-content-change-001.html
 css/css-multicol/table/table-cell-multicol-nested-001.html
 css/css-multicol/table/table-cell-multicol-nested-002.html
 css/css-multicol/table/table-cell-multicol-nested-003.html
@@ -15182,8 +15204,10 @@ css/css-overflow/scroll-markers/scroll-markers-added-after-content-visibility-au
 css/css-overflow/scroll-markers/scroll-markers-added-before-content-visibility-auto.html
 css/css-overflow/scroll-markers/scroll-markers-under-content-visibility-auto.html
 css/css-overflow/scroll-markers/scroll-target-group-008.html
+css/css-overflow/scrollable-overflow-empty-newline-span.html
 css/css-overflow/scrollable-overflow-float.html # positions
 css/css-overflow/scrollable-overflow-padding-inline.html # positions
+css/css-overflow/scrollable-overflow-padding.html # positions
 css/css-overflow/scrollable-overflow-self-collapsing.html # positions
 css/css-overflow/scrollable-overflow-transform-001.html # positions
 css/css-overflow/scrollable-overflow-transform-002.html # positions
@@ -15236,6 +15260,7 @@ css/css-overflow/text-overflow-ellipsis-001.html
 css/css-overflow/text-overflow-ellipsis-002.html
 css/css-overflow/text-overflow-ellipsis-003.html
 css/css-overflow/text-overflow-ellipsis-bidi-grapheme-001.html
+css/css-overflow/text-overflow-ellipsis-changing-scroll.html
 css/css-overflow/text-overflow-ellipsis-first-line.html
 css/css-overflow/text-overflow-ellipsis-indent-001.html
 css/css-overflow/text-overflow-ellipsis-multiline-001.html
@@ -15325,10 +15350,12 @@ css/css-position/position-absolute-replaced-with-display-table.html
 css/css-position/position-absolute-root-element-dynamic-height.html
 css/css-position/position-absolute-root-element-flex.html
 css/css-position/position-absolute-root-element-grid.html
+css/css-position/position-absolute-scrollable-overflow-zero.html
 css/css-position/position-change.html
 css/css-position/position-fixed-dynamic-transformed-sibling.html
 css/css-position/position-fixed-root-element-flex.html
 css/css-position/position-fixed-root-element-grid.html
+css/css-position/position-fixed-scroll-nested-fixed.html
 css/css-position/position-relative-001.html
 css/css-position/position-relative-002.html
 css/css-position/position-relative-003.html
@@ -15395,6 +15422,7 @@ css/css-position/sticky/position-sticky-bottom-004.html
 css/css-position/sticky/position-sticky-bottom-005.html
 css/css-position/sticky/position-sticky-bottom-006.html
 css/css-position/sticky/position-sticky-column-reverse-flex.html
+css/css-position/sticky/position-sticky-contained-by-display-table.html
 css/css-position/sticky/position-sticky-fixed-ancestor-002.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-fixed-ancestor-004.html
@@ -15662,7 +15690,9 @@ css/css-ruby/ruby-with-floats-002.html
 css/css-ruby/ruby-with-floats-003.html
 css/css-ruby/whitespace-ruby-beside-float.html
 css/css-scroll-snap/scroll-snap-root-003.html
+css/css-scroll-snap/snap-after-initial-layout/direction-rtl.html
 css/css-scroll-snap/snap-after-initial-layout/scroll-snap-initial-layout-000.html
+css/css-scroll-snap/snap-after-initial-layout/scroll-snap-writing-mode-000.html
 css/css-scroll-snap/snap-after-initial-layout/writing-mode-horizontal-tb.html
 css/css-scroll-snap/snap-after-initial-layout/writing-mode-vertical-lr.html
 css/css-scroll-snap/snap-after-initial-layout/writing-mode-vertical-rl.html
@@ -16611,6 +16641,7 @@ css/css-tables/percent-height-replaced-in-percent-cell-003.html
 css/css-tables/percent-height-replaced-in-percent-cell-004.html
 css/css-tables/percent-height-replaced-in-percent-cell.tentative.html
 css/css-tables/percent-height-table-cell-child.html
+css/css-tables/percent-width-cell-dynamic.html
 css/css-tables/percent-width-ignored-002.tentative.html # positions
 css/css-tables/percentages-grandchildren-quirks-mode-001.html
 css/css-tables/percentages-grandchildren-quirks-mode-002.html
@@ -19734,6 +19765,7 @@ css/css-writing-modes/contiguous-floated-table-vrl-006.xht
 css/css-writing-modes/contiguous-floated-table-vrl-008.xht
 css/css-writing-modes/different-block-flow-dir-001.xht
 css/css-writing-modes/different-block-flow-dir-002.xht
+css/css-writing-modes/direction-propagation-body-contain-root.html
 css/css-writing-modes/direction-vlr-003.xht
 css/css-writing-modes/direction-vlr-005.xht
 css/css-writing-modes/direction-vrl-002.xht
@@ -20439,6 +20471,7 @@ css/filter-effects/filtered-block-is-container.html
 css/filter-effects/filtered-inline-applies-to-block.html
 css/filter-effects/filtered-inline-applies-to-float.html
 css/filter-effects/filtered-inline-is-container-with-block-content.html
+css/filter-effects/filtered-inline-is-container.html
 css/filter-effects/filters-drop-shadow-001.html
 css/filter-effects/filters-drop-shadow-002.html
 css/filter-effects/filters-drop-shadow-003.html
