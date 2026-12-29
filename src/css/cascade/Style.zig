@@ -709,8 +709,9 @@ pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
 /// are those of its text (css-lists-3 §3.1.1), and the rest as `base` has
 /// them, copied into `arena`. Where `collapses`, an element around the marker
 /// may collapse white space, and the marker keeps its own unless it sets that
-/// itself, as the `::marker` of CSS's own style sheet does.
-pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses: bool) Allocator.Error!Style {
+/// itself, as the `::marker` of CSS's own style sheet does. Where `indents`,
+/// it inherits a `text-indent`, which browsers take from it.
+pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses: bool, indents: bool) Allocator.Error!Style {
     var result = base.*;
     inline for (.{ "color", "font_size", "font_weight", "line_height", "text_direction", "unicode_bidi", "text_spacing" }) |name| {
         @field(result, name) = @field(s, name);
@@ -719,6 +720,8 @@ pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses
     if (collapses and result.rare(.text_wrap).white_space_collapse == null) {
         try result.set(arena, .white_space_collapse, .{ .white_space_collapse = .preserve });
     }
+    const sets_indent = if (s.text_spacing) |group| group.text_indent != null else false;
+    if (indents or sets_indent) try result.set(arena, .text_indent, .{ .text_indent = .{} });
     return result;
 }
 

@@ -3030,7 +3030,7 @@ fn styleGenerated(
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (index.generated.holds_pictures) styles.shown_pictures = .none;
     if (which == .marker) {
-        made = try styles.styleMarker(core, element, parent, slot, customs, &owner);
+        made = try styles.styleMarker(core, element, parent, slot, customs, &owner, up.around.spacing);
     } else {
         made.content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner);
         if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
@@ -3073,13 +3073,14 @@ noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, de
 
 /// What the sheet gives the marker `element` of its list item `parent`,
 /// whose style `slot` holds: the `content` of its rules, or where that is
-/// `normal`, what `list-style-type` gives (css-lists-3 §3.3). An element
-/// that is no list item, or whose type is `none`, has no marker. Out of
-/// line, as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
+/// `normal`, what `list-style-type` gives (css-lists-3 §3.3). It inherits
+/// `spacing`. An element that is no list item, or whose type is `none`, has no
+/// marker. Out of line, as few sheets make a list item.
+noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject, spacing: style.text_spacing.Id) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
-    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse));
+    const indents = !core.groups.spacingOf(spacing).text_indent.isZero();
+    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse), indents);
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, null, owner) orelse .normal;
     if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
     const item: tree.Element = .{ .view = element.view, .node = parent };
