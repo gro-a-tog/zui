@@ -657,9 +657,9 @@ const needs_of_one: Needs = .initMany(&.{ .attributes, .siblings });
 
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
-/// resolves, a system color, `light-dark()`, `var()`, `if()` and `attr()`,
-/// and the window that a `media()` test of `if()` reads. A shadow, an
-/// outline or a line in a gap that names no color takes the element's.
+/// resolves, a system color, `light-dark()`, `var()`, `if()`, `env()` and
+/// `attr()`, and the window that a `media()` test of `if()` reads. A shadow,
+/// an outline or a line in a gap that names no color takes the element's.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     // `column-gap: normal` and `fit-tolerance: normal` are the font size of
     // the container.
@@ -709,8 +709,9 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
     return needs;
 }
 
-/// Whether each `var()` and `attr()` of `tokens` has a first argument, and a
-/// second one that reads, without which the value is invalid when it is parsed.
+/// Whether each `var()`, `attr()` and `env()` of `tokens` has a first
+/// argument, and a second one that reads, without which the value is invalid
+/// when it is parsed.
 /// What they name shows only once they are substituted (css-values-5
 /// §arbitrary-substitution).
 pub fn areSubstitutionsWhole(tokens: []const Token, source: []const u8) bool {
@@ -719,12 +720,11 @@ pub fn areSubstitutionsWhole(tokens: []const Token, source: []const u8) bool {
         // Fast path. Most name a property and nothing else.
         if (tokens.len - next >= 2 and tokens[next].tag == .ident and tokens[next + 1].tag == .r_paren) continue;
         const raw = token.loc.slice(source);
-        if (!css_values.isVar(raw) and functionOf(raw) != .attribute) continue;
+        if (!css_values.takesFallback(raw)) continue;
         const arguments = argumentsOf(tokens[next..]);
         const comma = css_values.atTop(arguments, .comma) orelse arguments.len;
-        if (css_values.freeForm(arguments[0..comma]) == null) return false;
-        const fallback = css_values.trimmed(arguments[@min(comma + 1, arguments.len)..]);
-        if (fallback.len != 0 and css_values.freeForm(fallback) == null) return false;
+        const first = css_values.freeForm(arguments[0..comma]) orelse return false;
+        if (first.len == 0 or css_values.freeForm(arguments[@min(comma + 1, arguments.len)..]) == null) return false;
     }
     return true;
 }
@@ -840,7 +840,7 @@ const Function = enum { substitution, attribute, scheme, window, siblings, shado
 
 const functions = std.StaticStringMapWithEql(Function, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{ "var", .substitution },       .{ "if", .substitution },        .{ "attr", .attribute },     .{ "light-dark", .scheme }, .{ "media", .window },
-    .{ "sibling-index", .siblings }, .{ "sibling-count", .siblings }, .{ "drop-shadow", .shadow },
+    .{ "sibling-index", .siblings }, .{ "sibling-count", .siblings }, .{ "drop-shadow", .shadow }, .{ "env", .substitution },
 });
 
 /// Which count of the element's siblings the function token `raw` opens

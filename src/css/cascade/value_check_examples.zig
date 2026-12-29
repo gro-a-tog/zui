@@ -99,7 +99,7 @@ test "a value that waits for the element is none where no element could compute 
 }
 
 test "a var() and an attr() have an argument, which one block may hold (css-values-5 §component-function-commas)" {
-    try expectTaken(&.{ "width: var(--a)", "width: var( --a , )", "width: var(--a ())", "width: var({--a, --b})", "width: attr(a px, 1px)", "content: attr(a)", "content: attr(a type(<length>)) \"b\"" });
+    try expectTaken(&.{ "width: var(--a)", "width: var( --a , )", "width: var(--a, {})", "width: var(--a ())", "width: var({--a, --b})", "width: attr(a px, 1px)", "content: attr(a)", "content: attr(a type(<length>)) \"b\"" });
     try expectRefused(&.{ "width: var()", "width: var({})", "width: var(, 1px)", "width: var(--a {--b})", "width: var({--a} --b)", "width: var(--a, {1px}, 2px)", "width: calc(1px + var())", "content: attr()", "content: \"a\" attr(, \"b\")" });
     try expectSame(&.{
         .{ "width: var({--none}, 7px)", "width: 7px" },
@@ -113,6 +113,32 @@ test "a var() and an attr() have an argument, which one block may hold (css-valu
         .{ "--b: 7px; --b: var({--none} --none, 1px); width: var(--b)", "width: 7px" },
         .{ "--b: var({--none}, {7px}); width: var(--b)", "width: 7px" },
     });
+}
+
+test "an env() is 0px for an inset of the safe area, and otherwise its fallback (css-env-1 §env-function)" {
+    try expectTaken(&.{ "width: env(a)", "width: env(safe-area-inset-top,)", "width: env(a ())", "width: env(a -1, green)", "width: env(10px)", "width: env(env(a))", "width: env(a, {})", "width: calc(1px + env(a, 1px))", "transition: env(a)", "content: env(a)" });
+    try expectRefused(&.{ "width: env()", "width: env({})", "width: env({}, 1px)", "width: env(, 1px)", "width: env(a {b})", "width: env({a} b)", "width: env(a {0})", "width: env(a {b}, 1px)", "color: env(a, {red} blue)", "content: env()" });
+    try expectSame(&.{
+        .{ "padding: 4px; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)", "padding: 0" },
+        .{ "margin-left: calc(100px + env(safe-area-inset-left, 50px))", "margin-left: 100px" },
+        .{ "margin-left: calc(100px + ENV( safe-area-inset-left 0 , 50px ))", "margin-left: 150px" },
+        .{ "margin-left: 4px; margin-left: calc(100px + env(safe-area-inset-left 0))", "margin-left: 0" },
+        .{ "padding: max(12px, env(safe-area-inset-bottom))", "padding: 12px" },
+        .{ "margin: env(none, 1px 2px)", "margin: 1px 2px" },
+        .{ "color: red; color: env(none)", "color: inherit" },
+        .{ "--w: env(safe-area-inset-top); width: calc(var(--w) + 7px)", "width: 7px" },
+        .{ "--w: env(none); width: var(--w, 7px)", "width: 7px" },
+        .{ "--w: env(var(--name)); --name: safe-area-inset-top; width: calc(1px - var(--w))", "width: 1px" },
+        .{ "width: attr(none px, env(none, 7px))", "width: 7px" },
+        .{ "width: env(none, attr(none px, 7px))", "width: 7px" },
+        .{ "font-family: env(none, {a, serif})", "font-family: a, serif" },
+        .{ "width: 7px; width: env(none, revert-rule)", "width: auto" },
+        .{ "width: if(style(--none): 8px; else: env(none, 7px))", "width: 7px" },
+    });
+    const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } }} };
+    var window = try open(&root, "@keyframes grow { from { width: env(none, 20px) } to { width: calc(60px + env(safe-area-inset-top)) } } .a { animation: grow 4s linear -1s paused }");
+    defer window.deinit();
+    try testing.expectEqual(style.Sizing{ .fixed = 30 }, computed(&window, .named("a")).width);
 }
 
 test "the alternative text of content holds text (css-content-3 §alt)" {

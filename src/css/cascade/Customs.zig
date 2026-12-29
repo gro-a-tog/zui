@@ -49,8 +49,9 @@ test_nodes: std.ArrayList(query.Node) = .empty,
 environment: ?query.Environment = null,
 found: std.ArrayList(values.Custom) = .empty,
 computed: std.ArrayList(Computed) = .empty,
-/// Empty, or a copy of the sheet's source and a NUL, then each value that
-/// `declare` keeps and a NUL after it, where the tokenizer stops.
+/// Empty, or a copy of the sheet's source, the length that `zeroLength`
+/// gives and each value that `declare` keeps, with a NUL after each, where
+/// the tokenizer stops.
 text: std.ArrayList(u8) = .empty,
 /// The tokens of the values in `text`, each value's in one run.
 tokens: std.ArrayList(Token) = .empty,
@@ -391,12 +392,7 @@ pub fn declare(customs: *Customs, gpa: Allocator, sheet_source: []const u8, valu
     const trimmed = std.mem.trim(u8, value, " \t\n\r\x0c");
     if (std.mem.findScalar(u8, trimmed, 0) != null) return null;
     if (customs.by_bytes.getAdapted(trimmed, std.hash_map.StringIndexAdapter{ .bytes = &customs.text })) |run| return run;
-    if (customs.text.items.len == 0) {
-        try customs.text.ensureTotalCapacity(gpa, sheet_source.len + 1 + trimmed.len + 1);
-        customs.text.appendSliceAssumeCapacity(sheet_source);
-        customs.text.appendAssumeCapacity(0);
-        customs.sheet_len = @intCast(customs.text.items.len);
-    }
+    if (customs.text.items.len == 0) try customs.startText(gpa, sheet_source, trimmed.len + 1);
     try customs.by_bytes.ensureUnusedCapacityContext(gpa, 1, .{ .bytes = &customs.text });
     const start: u32 = @intCast(customs.text.items.len);
     try customs.text.ensureUnusedCapacity(gpa, trimmed.len + 1);
@@ -436,6 +432,26 @@ pub fn declare(customs: *Customs, gpa: Allocator, sheet_source: []const u8, valu
     customs.by_bytes.putAssumeCapacityNoClobberContext(start, run, .{ .bytes = &customs.text });
     try customs.findTests(gpa, run);
     return run;
+}
+
+/// Starts `text`, which is empty, with room for `len` bytes past what every
+/// text starts with.
+fn startText(customs: *Customs, gpa: Allocator, sheet_source: []const u8, len: usize) Allocator.Error!void {
+    try customs.text.ensureTotalCapacity(gpa, sheet_source.len + 1 + zero_length.len + 1 + len);
+    customs.text.appendSliceAssumeCapacity(sheet_source);
+    customs.text.appendAssumeCapacity(0);
+    customs.sheet_len = @intCast(customs.text.items.len);
+    customs.text.appendSliceAssumeCapacity(zero_length ++ "\x00");
+}
+
+const zero_length = "0px";
+
+/// The length of nothing, which points into `text`, or null while that is
+/// empty.
+pub fn zeroLength(customs: *const Customs) ?Token {
+    if (customs.text.items.len == 0) return null;
+    const end: u32 = @intCast(customs.sheet_len + zero_length.len);
+    return .{ .tag = .dimension, .flags = .{ .is_integer = true }, .loc = .{ .start = customs.sheet_len, .end = end } };
 }
 
 /// Reads each `media()` and `supports()` test of `if()` in the value whose
@@ -638,12 +654,7 @@ fn orderPlace(start: u32, place: Place) std.math.Order {
 fn addRegion(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typed: registered.Typed, slot: Slot, region: u8) Allocator.Error!Region {
     var out: [max_live]u8 = undefined;
     const written = writeLive(typed, out[0..liveWidth(typed)]);
-    if (customs.text.items.len == 0) {
-        try customs.text.ensureTotalCapacity(gpa, sheet_source.len + 1 + written.len + 1);
-        customs.text.appendSliceAssumeCapacity(sheet_source);
-        customs.text.appendAssumeCapacity(0);
-        customs.sheet_len = @intCast(customs.text.items.len);
-    }
+    if (customs.text.items.len == 0) try customs.startText(gpa, sheet_source, written.len + 1);
     const start: u32 = @intCast(customs.text.items.len);
     const end = start + @as(u32, @intCast(written.len));
     try customs.places.ensureUnusedCapacity(gpa, 1);
@@ -806,7 +817,7 @@ pub fn step(customs: *Customs, gpa: Allocator, sheet_source: []const u8, parent:
     // Made for the first value that needs one, which most elements lack.
     var substitution: ?values.Substitution = null;
     for (customs.scratch.items[kept..]) |declared| {
-        // A value with no `var()` or `if()` computes to itself, as a
+        // A value with no substitution function computes to itself, as a
         // substitution copies it, which a restyle would do for every
         // element at every frame of a motion.
         const value = trimTokens(declared.value.?);
@@ -815,7 +826,13 @@ pub fn step(customs: *Customs, gpa: Allocator, sheet_source: []const u8, parent:
             continue;
         }
         if (substitution == null) substitution = try customs.substitutionOver(gpa, sheet_source, customs.scratch.items);
-        switch (substitution.?.computed(declared.name)) {
+        const computed = substitution.?.computed(declared.name);
+        if (computed == .context and customs.text.items.len == 0) {
+            // An `env()` waits for the text that holds what it gives.
+            try customs.startText(gpa, sheet_source, 0);
+            return customs.step(gpa, sheet_source, parent, own);
+        }
+        switch (computed) {
             .tokens => |tokens| {
                 const keyword = keywordOf(tokens, source) orelse {
                     customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = tokens });
@@ -998,13 +1015,17 @@ fn valueIn(properties: []const values.Custom, name: []const u8) ?[]const Token {
     return null;
 }
 
-/// Substitutes each `var()` of `tokens` with the properties of `map`.
-/// The tokens it returns hold until the next call, and point into
-/// `sourceOf`.
+/// Substitutes each `var()` of `tokens` with the properties of `map`, and
+/// each `if()` and `env()`. The tokens it returns hold until the next call,
+/// and point into `sourceOf`, which it may move where it was the sheet's own.
 pub fn substitute(customs: *Customs, gpa: Allocator, sheet_source: []const u8, map: Map, tokens: []const Token) Allocator.Error!values.Substitution.Result {
     try customs.ensureRoom(gpa);
     var substitution = try customs.substitutionOver(gpa, sheet_source, customs.get(map));
-    return substitution.substitute(tokens);
+    const result = substitution.substitute(tokens);
+    if (result != .context or customs.text.items.len != 0) return result;
+    // An `env()` waits for the text that holds what it gives.
+    try customs.startText(gpa, sheet_source, 0);
+    return customs.substitute(gpa, sheet_source, map, tokens);
 }
 
 /// A substitution over `properties` and the initial values of the
