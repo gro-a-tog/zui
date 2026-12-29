@@ -1026,8 +1026,7 @@ fn damageLooks(core: *Self) void {
 /// Out of line, as `damageLooks` knows the records of most looks.
 noinline fn damageChanged(core: *Self) void {
     // A paint sets aside records that the looks have already rewritten, so
-    // `compose` would find no difference in them. It damages a lift painted
-    // since the last one whole, by its generation.
+    // `compose` would find no difference in them.
     for (core.scene.segments.items, core.scene.drawn.items) |segment, *was| {
         if (segment.generation == was.generation or was.paints != 0 or was.state == .painted) continue;
         core.scene.damageRect(was.covered);
@@ -1039,33 +1038,16 @@ noinline fn damageChanged(core: *Self) void {
 /// `owner` with `tape`, was drawn with, before a paint writes new ones, for
 /// `compose` to compare them, and its children where the paint may put them in
 /// another order: after a run of the body, or in a view whose elements a sheet
-/// may put over others. A segment painted again before a compose, or after a
-/// paint that failed, keeps what it set aside the first time, which is what
-/// was drawn.
+/// may put over others.
 fn keepDrawn(core: *Self, owner: u32, tape: *const Tape, index: u32) Allocator.Error!void {
     const segment = &core.scene.segments.items[index];
     const drawn = &core.scene.drawn.items[index];
-    if (drawn.state != .painted) {
-        std.mem.swap(@TypeOf(segment.records), &segment.records, &drawn.records);
-        std.mem.swap(@TypeOf(segment.clips), &segment.clips, &drawn.clips);
-        drawn.state = .painted;
-        drawn.has_order = false;
-    }
+    drawn.setAside(segment);
     if (segment.children.items.len == 0) return;
     const renders: u16 = @truncate(core.columns.items(.renders)[owner]);
     if (drawn.renders == renders and tape.positionScratch() == null) return;
-    if (!drawn.has_order) try core.keepOrder(index);
+    try core.scene.setOrderAside(core.gpa, index);
     drawn.renders = renders;
-}
-
-/// Sets aside the children of segment `index` for `keepDrawn`. Out of line, as
-/// few paints may put them in another order.
-noinline fn keepOrder(core: *Self, index: u32) Allocator.Error!void {
-    const segment = &core.scene.segments.items[index];
-    const kept = &core.scene.drawn_children;
-    if (index >= kept.items.len) try kept.appendNTimes(core.gpa, .empty, index + 1 - kept.items.len);
-    std.mem.swap(@TypeOf(segment.children), &segment.children, &kept.items[index]);
-    core.scene.drawn.items[index].has_order = true;
 }
 
 /// Counts a paint of `tape` into segment `index` that ended, and takes the ink
