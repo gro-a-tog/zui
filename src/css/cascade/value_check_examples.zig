@@ -275,3 +275,15 @@ test "a basis that flex leaves out is the content where the height is not defini
         try testing.expectEqual(case[1], examples.rect(&window, .named("item")).h);
     }
 }
+
+test "a color takes the sign of a length, and what is between two" {
+    try expectSame(&.{
+        .{ "font-size: 20px; color: rgb(calc(100 + 50 * sign(1em - 10px)) 0 0)", "font-size: 20px; color: rgb(150 0 0)" },
+        .{ "font-size: 8px; background: rgb(calc(50% + (sign(1em - 10px) * 10%)), 0%, 0%, 50%)", "font-size: 8px; background: rgb(40% 0% 0% / 50%)" },
+        .{ "color: red; background: alpha(from currentcolor / 0.5)", "color: red; background: rgb(255 0 0 / 0.5)" },
+        .{ "font-size: 20px; opacity: progress(1em, 10px, 50px)", "font-size: 20px; opacity: 0.25" },
+        .{ "font-size: 20px; border-color: color-mix(in srgb, red calc(50% + (sign(1em - 10px) * 50%)), blue)", "font-size: 20px; border-color: red" },
+    });
+    try expectTaken(&.{ "color: rgb(sign(1em) 0 0)", "width: calc(progress(50%, 0px, 100px) * 10px)", "box-shadow: 0 0 1px alpha(from red / 0.5)" });
+    try expectRefused(&.{ "color: alpha(from red)", "color: rgb(1em 0 0)", "opacity: progress(1em, 0, 1)" });
+}

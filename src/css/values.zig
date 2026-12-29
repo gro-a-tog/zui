@@ -960,6 +960,9 @@ pub const Reader = struct {
     /// Where the functions that take a length from an anchor go, or null for a
     /// value that takes none.
     anchors: ?*css_anchor.Functions = null,
+    /// Whether a number of a color that it read waits for context, as
+    /// `sign(1em - 10px)` does.
+    is_waiting: bool = false,
 
     /// A name that a math function reads as a number, or as a dimension
     /// of `unit`, as `calc-size()` reads `size` as a length (css-sizing-4

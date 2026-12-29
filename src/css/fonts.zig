@@ -733,12 +733,17 @@ pub fn readPaletteKept(kept: ?KeptMixes, r: *Reader) Allocator.Error!?text.Palet
     r.index += @intCast(after.index);
     var parts: [css_color.max_mix_items]text.PaletteMix.Part = undefined;
     var len: usize = 0;
+    var specified: f64 = 0;
+    var omitted: usize = 0;
     while (true) {
         if (len == parts.len) return null;
         const before = r.percentage();
         const palette = try readPaletteKept(kept, r) orelse return null;
         const percentage = before orelse r.percentage();
-        if (percentage) |share| if (share < 0 or share > 100) return null;
+        if (percentage) |share| {
+            if (share < 0 or share > 100) return null;
+            specified += share;
+        } else omitted += 1;
         parts[len] = .{ .palette = palette, .percentage = percentage };
         len += 1;
         if (!r.isAtComma()) break;
@@ -746,6 +751,8 @@ pub fn readPaletteKept(kept: ?KeptMixes, r: *Reader) Allocator.Error!?text.Palet
     }
     // The end of the value closes what it left open.
     if (r.next()) |close| if (close.tag != .r_paren) return null;
+    const rest = css_color.shareOfRest(specified, omitted);
+    for (parts[0..len]) |*part| part.percentage = part.percentage orelse rest;
     const mix: text.PaletteMix = .{ .method = method, .parts = parts[0..len] };
     if (kept) |into| try into.add(mix);
     return mix.palette();
@@ -1772,7 +1779,8 @@ test readPalette {
         .{ "--Mine", .named("--Mine") },
         .{ "--\\4dine", .named("--Mine") },
         .{ "palette-mix(in lch longer hue, dark 30%, 20% --Mine)", (text.PaletteMix{ .method = .{ .space = .lch, .hue = .longer }, .parts = &.{ .{ .palette = .dark, .percentage = 30 }, .{ .palette = .named("--Mine"), .percentage = 20 } } }).palette() },
-        .{ "palette-mix(light, palette-mix(in srgb, dark, normal))", (text.PaletteMix{ .parts = &.{ .{ .palette = .light }, .{ .palette = (text.PaletteMix{ .method = .{ .space = .srgb }, .parts = &.{ .{ .palette = .dark }, .{ .palette = .normal } } }).palette() } } }).palette() },
+        // A part that names no percentage has its share of the rest.
+        .{ "palette-mix(light, palette-mix(in srgb, dark 10%, normal))", (text.PaletteMix{ .parts = &.{ .{ .palette = .light, .percentage = 50 }, .{ .palette = (text.PaletteMix{ .method = .{ .space = .srgb }, .parts = &.{ .{ .palette = .dark, .percentage = 10 }, .{ .palette = .normal, .percentage = 90 } } }).palette(), .percentage = 50 } } }).palette() },
         .{ "Mine", null },
         .{ "\"--Mine\"", null },
         .{ "palette-mix(in lch dark, light)", null },

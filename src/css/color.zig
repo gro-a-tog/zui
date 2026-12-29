@@ -276,8 +276,8 @@ pub fn parse(r: *Reader, context: Context) ?Parsed {
         .function => {
             const name = r.functionName(token);
             const function = colorFunction(name) orelse return null;
-            if (function.isRelative() and r.isKeyword("from")) return relative(r, function, context);
-            return switch (function) {
+            const is_relative = function.isRelative() and r.isKeyword("from");
+            const found: ?Parsed = if (is_relative) relative(r, function, context) else switch (function) {
                 .rgb, .rgba => .{ .absolute = rgb(r) orelse return null },
                 .hsl, .hsla => .{ .absolute = hsl(r) orelse return null },
                 .hwb => .{ .absolute = cylindrical(r, .hwb) orelse return null },
@@ -291,6 +291,7 @@ pub fn parse(r: *Reader, context: Context) ?Parsed {
                 .light_dark => lightDark(r, context),
                 .contrast_color => contrastColor(r, context),
             };
+            return if (r.is_waiting and found != null) .context else found;
         },
         else => return null,
     }
@@ -613,13 +614,22 @@ const Component = union(enum) {
 /// Reads one component that `accepts` takes, or `none` when `allow_none`.
 fn component(r: *Reader, accepts: values.Accepts, allow_none: bool) ?Component {
     if (allow_none and r.isKeyword("none")) return .none;
-    // A component is a number, a percentage or an angle, which never need
-    // context, so a math function in one always simplifies to one value.
+    const start = r.index;
     var table: values.Table = .{ .nodes = &.{} };
     const value = values.parse(r, accepts, &table) orelse return null;
     const numeric = switch (value) {
         .numeric => |n| n,
-        .calc => return null,
+        // The sign of a length that needs context, say. Whether it is a
+        // number is known.
+        .calc => {
+            r.is_waiting = true;
+            const end = r.index;
+            defer r.index = end;
+            r.index = start;
+            var numbers = accepts;
+            numbers.percentages = .none;
+            return if (values.parse(r, numbers, &table) == null) .{ .percent = 0 } else .{ .number = 0 };
+        },
     };
     return switch (numeric.unit) {
         .percent => .{ .percent = numeric.value },
@@ -970,8 +980,18 @@ fn mixPercentage(r: *Reader) ?f64 {
     };
     return switch (value) {
         .numeric => |n| n.value,
-        .calc => invalid_percentage,
+        .calc => {
+            r.is_waiting = true;
+            return 0;
+        },
     };
+}
+
+/// The percentage of each of the `omitted` items of a mix that name none, where
+/// the others name `specified` together (css-values-5
+/// §mix-percentage-normalization).
+pub fn shareOfRest(specified: f64, omitted: usize) f64 {
+    return if (omitted == 0) 0 else (100 - @min(specified, 100)) / @as(f64, @floatFromInt(omitted));
 }
 
 /// "Calculate a color-mix()" (css-color-5 §color-mix-result), with the
@@ -984,10 +1004,10 @@ pub fn mixColors(items: []const Item, method: Method) Absolute {
     for (items) |item| {
         if (item.percentage) |p| specified += p else omitted += 1;
     }
-    specified = @min(specified, 100);
+    const rest = shareOfRest(specified, omitted);
     var total: f64 = 0;
     for (items, percentages[0..items.len]) |item, *p| {
-        p.* = item.percentage orelse ((100 - specified) / @as(f64, @floatFromInt(omitted)));
+        p.* = item.percentage orelse rest;
         total += p.*;
     }
     if (total > 0) {
@@ -1838,6 +1858,19 @@ test "alpha() changes nothing of a color but its alpha (css-color-5 §relative-a
     try std.testing.expectEqual(Parsed.context, testParse("alpha(from currentcolor / alpha)", .{}).?);
     try std.testing.expectEqual(Color.rgba(0xff000040), testParse("alpha(from currentcolor / calc(alpha / 4))", .{ .current = .fromColor(.rgb(0xff0000)) }).?.absolute.toColor());
     for ([_][:0]const u8{ "alpha(red / 0.5)", "alpha(from red)", "alpha(from currentcolor)", "alpha(from red 0.5)", "alpha(from red /)", "alpha(from red r g b / 0.5)", "alpha(from red / r)", "alpha(from red / calc(r * 0.5))", "alpha(from red / alpha alpha)", "alpha(from none / 0.5)", "alpha(from red, blue)" }) |source| try expectInvalid(source);
+}
+
+test "a color waits for what the numbers in it need" {
+    for ([_][:0]const u8{
+        "rgb(calc(50% + (sign(1em - 10px) * 10%)), 0%, 0%, 50%)",
+        "rgb(calc(50 + (sign(1em - 10px) * 10)), 0, 0)",
+        "hsl(calc(50deg + (sign(1em - 10px) * 10deg)) 100% 50%)",
+        "color(srgb 0.5 0 0 / calc(50% + (sign(1em - 10px) * 10%)))",
+        "alpha(from red / sign(1em - 1px))",
+        "color-mix(in srgb, red calc(50% + (sign(1em - 10px) * 10%)), blue)",
+        "contrast-color(rgb(calc(sign(1em - 1px) * 9) 0 0))",
+    }) |source| try std.testing.expectEqual(Parsed.context, testParse(source, .{}).?);
+    for ([_][:0]const u8{ "rgb(calc(50% + (sign(1em - 10px) * 10%)), 0, 0)", "rgb(sign(1em) 0)", "rgb(1em 0 0)" }) |source| try expectInvalid(source);
 }
 
 test "light-dark() picks by the scheme and waits without one" {
