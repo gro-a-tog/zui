@@ -51,7 +51,8 @@ pub const TextSpacing = struct {
     /// `ruby-position`, `ruby-align` and `ruby-overhang`.
     ruby: Ruby = .initial,
     /// How far the first line of a paragraph starts in from its start edge,
-    /// as `Indent` says.
+    /// as `Indent` says, or of a text that is none, which takes no share and
+    /// no `hanging`.
     text_indent: Indent = .{},
     /// How far apart the stops of a tab character are.
     tab_size: TabSize = .{},

@@ -794,6 +794,11 @@ noinline fn findStyled(
             device.breaks.is_nowrap = is_nowrap;
             device.autospace = value.autospaceIn();
             device.autospace_size = value.autospace_size;
+            if (!is_anchor and !value.text_indent.isZero()) {
+                // A share is of a width that the text's own size may decide.
+                device.indent = indentOf(value.text_indent, scale, 0).of(0, true, false);
+                device.indents_each = value.text_indent.each_line;
+            }
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
             const ends_clamp = value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis;
