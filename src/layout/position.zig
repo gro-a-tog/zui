@@ -980,6 +980,7 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(own.paragraph).?];
     const before = kept.startAtLineEnd(own.box, tape.isRightToLeft(own.paragraph));
     const count = own.count();
+    if (count == 0 and kept.lines.blocks.items.len != 0) return beforeBlocks(tape, n);
     if (count == 0 or (count == 1 and before == null)) return null;
     const borders = tape.nodes.items(.paint)[n].border_widths;
     const lines: flows.Lines = .of(tape, own.paragraph);
@@ -1024,9 +1025,20 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     }
 }
 
+/// The containing block that element `n` makes as an inline box of blocks alone:
+/// its lines before and after them hold nothing, so it starts and ends at the
+/// start of a line and has no width.
+fn beforeBlocks(tape: *const Tape, n: u32) Rect {
+    var block = paddingBoxOf(tape, n);
+    if (tape.isRightToLeft(n)) block.x += block.w;
+    block.w = 0;
+    return block;
+}
+
 /// The smallest rectangle around the fragments of element `n` of `tape` as an
-/// inline box that lines break or put in another order, or null for any other
-/// element, which its rectangle holds whole.
+/// inline box that lines or block-level boxes break or that lines put in
+/// another order, and around those boxes, or null for any other element, which
+/// its rectangle holds whole.
 pub noinline fn rectOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     const paragraphs = tape.paragraphScratch() orelse return null;
     const own = paragraphs.fragmentsOf(tape, n) orelse return null;
@@ -2683,7 +2695,7 @@ fn isHeldFrom(flexbox: *const Tape.RareLayout, own: *const Tape.Layout, bottom: 
 }
 
 /// Where a line at `y` before element `n` of block container `parent`
-/// puts a box of no width beside the floats of `parent`, when `text_align`
+/// puts a box of no width beside the floats around it, when `text_align`
 /// aligns it (CSS 2.2 §9.5, css-text-3 §7.1): the left edge of an element
 /// `width` wide whose start edge stands there.
 fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f32, y: f32, text_align: inline_layout.TextAlign) f32 {
@@ -2691,9 +2703,17 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
     const ends = nodes.items(.end);
     var left = content.x;
     var right = content.x + content.w;
-    var c = parent + 1;
-    while (c < n) : (c = if (ends[c] > n) c + 1 else ends[c]) {
+    const floats = if (tape.layout_scratch) |scratch| scratch.floats else null;
+    var root = parent;
+    var c = n;
+    if (floats != null) {
+        while (root != 0 and isOpenBlock(tape, root)) root = boxParent(tape, root);
+        c = root + 1;
+    }
+    while (c < n) {
         const flexbox = rareLayoutOf(tape, c);
+        const is_open = ends[c] > n or isOpenBlock(tape, c);
+        defer c = if (is_open) c + 1 else ends[c];
         if (flexbox.float == .none) continue;
         const rect = nodes.items(.rect)[c];
         const lengths = marginsIn(tape, &flexbox, content.w);
@@ -2712,6 +2732,16 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
         else => if (is_rtl) right else left,
     };
     return if (is_rtl) start - width else start;
+}
+
+/// Whether element `n` is a block container in flow whose floats are in the
+/// formatting context around it (CSS 2.2 §9.4.1).
+fn isOpenBlock(tape: *const Tape, n: u32) bool {
+    const flexbox = rareLayoutOf(tape, n);
+    if (flexbox.display == .contents) return true;
+    if (flexbox.float != .none or !flexbox.isInContext(tape.nodes.items(.layout)[n].scroll)) return false;
+    const scratch = tape.positionScratch() orelse return false;
+    return isBlockContainer(tape, n) and isBlockContainer(tape, boxParent(tape, n)) and !scratch.positionOf(n).isOutOfFlow();
 }
 
 /// Whether a box in flow stands from element `begin` up to `end`.
@@ -2735,7 +2765,7 @@ fn flowPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32,
         const is_trimmed = flexbox.contain.trims_end and !holdsFlow(scratch, tape, n, tape.nodes.items(.end)[parent]);
         return bottom + if (is_trimmed) 0 else passed.margins.collapsed();
     }
-    if (flexbox.align_content != .stretch) return alignedTop(scratch, tape, n, parent, content);
+    if (flexbox.align_content != .stretch or flexbox.display == .table_cell) return alignedTop(scratch, tape, n, parent, content);
     if (flexbox.contain.trims_start) return content.y;
     const own = &tape.nodes.items(.layout)[parent];
     const is_joined = parent != 0 and own.padding.top == 0 and flexbox.float == .none and
@@ -2870,9 +2900,10 @@ fn alignedIn(tape: *const Tape, n: u32, container: u32, room: Rect, outer: geome
 }
 
 /// The top of the content of block container `parent`, which its
-/// `align-content` moves, for a box out of flow `n` that no child in flow
-/// comes before: over the first child in flow after it, or where content of
-/// no height goes (css-align-3 §5.1.1).
+/// `align-content` moves, or the `vertical-align` of a cell (CSS 2.2 §17.5.3),
+/// for a box out of flow `n` that no child in flow comes before: over the
+/// first child in flow after it, or where content of no height goes
+/// (css-align-3 §5.1.1).
 noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect) f32 {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
@@ -2889,7 +2920,9 @@ noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, paren
         }
         c = ends[c];
     }
-    return content.y + alignment.ofBlocks(rareLayoutOf(tape, parent).align_content).offset(content.h);
+    const own = rareLayoutOf(tape, parent);
+    if (own.display == .table_cell) return content.y + css_table.lateShift(&own, 0, content.h);
+    return content.y + alignment.ofBlocks(own.align_content).offset(content.h);
 }
 
 /// Moves each `relative` element from `begin` up to `end` by its insets,
@@ -7617,4 +7650,5 @@ test "the room that a scrollbar-gutter keeps is no part of a containing block (c
 
 test {
     _ = @import("sticky_test.zig");
+    _ = @import("static_position_test.zig");
 }
