@@ -569,10 +569,11 @@ const Repeater = struct {
     }
 };
 
-/// `scene.openPlane` for a tape with columns, where the plane may be that of
-/// one fragment of the element.
+/// `scene.openPlane` for a tape that may have columns, where the plane may be
+/// that of one fragment of the element.
 pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *scene.Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
-    const cut = &tape.columnScratch().?.cut;
+    const columns = tape.columnScratch() orelse return scene.openPlane(gpa, tape, view, held, spatial, animations, index);
+    const cut = &columns.cut;
     const turn = cut.turns.items[cut.turned];
     cut.turned += 1;
     cut.shown = turn.spot;
@@ -587,10 +588,10 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
     return scene.openPlane(gpa, tape, view, held, spatial, animations, index);
 }
 
-/// `scene.closePlane` for a tape with columns.
+/// `scene.closePlane` for a tape that may have columns.
 pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *scene.Spatial, index: u32) void {
-    const cut = &tape.columnScratch().?.cut;
     scene.closePlane(tape, held, spatial, index);
+    const cut = if (tape.columnScratch()) |columns| &columns.cut else return;
     cut.shown = cut.turns.items[cut.turned].spot;
     cut.turned += 1;
 }
