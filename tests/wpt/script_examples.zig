@@ -129,6 +129,7 @@ test "words, sums, loops, conditions and variables give what JavaScript gives" {
     try expectText("p.append(later(2)); function later(x) { return x > 1 ? 'big' : 'small' }", "big");
     try expectText("const o = { a: 'x', 'b': 2 }; o.a += o.b; p.append(o.a)", "x2");
     try expectText("p.append(null || 'or', '' && 'and', !0 && 'not')", "ornot");
+    try expectText("const o = { b: 1, a: 'x' }; for (const name in o) p.append(name, o[name]); p.append(o['c'] == null)", "b1axtrue");
     try expectText("let a = [1, 2]; p.append(a.length, a[1]); p.append(a[2] == null)", "22true");
     try expectText("p.append(undefined === null, 1 === '1', 'a' != 'b')", "falsefalsetrue");
 }
@@ -174,6 +175,37 @@ test "a scroll follows the layout that it needs" {
     try testing.expect(stages[1].scrolls.items[0].is_relative);
 }
 
+test "a comparison of positions follows the layout that it needs" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const loads = "<script src=/resources/testharness.js></script><script src=/resources/check-layout-th.js></script><script src=/css/css-anchor-position/support/test-common.js></script><script>";
+    const page = "<body><p id=p></p>" ++ loads ++
+        \\async function go() {
+        \\  checkLayout('#p', false);
+        \\  p.title = 'x';
+        \\  await waitUntilNextAnimationFrame();
+        \\  p.className = 'y';
+        \\  await checkLayoutForAnchorPos('.y');
+        \\  checkLayout('p');
+        \\  p.className = 'z';
+        \\}
+        \\setup({ explicit_done: true });
+        \\onload = go;
+        \\</script>
+    ;
+    const stages = (try runPage(arena_state.allocator(), page)).finished.stages;
+    try testing.expectEqual(3, stages.len);
+    try testing.expectEqual(1, stages[0].checks.items.len);
+    try testing.expectEqualStrings("#p", stages[0].checks.items[0]);
+    try testing.expectEqual(2, stages[1].checks.items.len);
+    try testing.expectEqualStrings(".y", stages[1].checks.items[0]);
+    try testing.expectEqualStrings("p", stages[1].checks.items[1]);
+    try testing.expectEqual(0, stages[2].checks.items.len);
+    // A stage scrolls before its positions are compared.
+    try expectUnread("<body><p id=p></p>" ++ loads ++ "p.scrollTop = 1; checkLayout('p'); p.scrollTop = 2</script>", "scrolls what it has compared");
+    try expectUnread("<body><p id=p></p>" ++ loads ++ "test(() => {})</script>", "test");
+}
+
 test "a frame between two scrolls of one layout shows the first" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -196,6 +228,8 @@ test "a script with one thing that is not known is unread whole" {
     try expectUnread("<body><script>if (1 == '1') document.body.remove()</script>", "number == string");
     try expectUnread("<body><script>while (true) {}</script>", "a script that does not end");
     try expectUnread("<body><script src=other.js></script>", "css/a/other.js");
+    try expectUnread("<body><script>for (const name in document.body) {}</script>", "the names in node");
+    try expectUnread("<body><script>for (const name in { a: 1, '0': 2 }) {}</script>", "the order of 0");
     try expectUnread("<body><script type=module></script>", "script of type module");
     try expectUnread("<body><p onclick='a()'></p><script></script>", "onclick");
     try expectUnread("<html class=reftest-wait><body><script></script>", "nothing ends reftest-wait");

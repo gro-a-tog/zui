@@ -84,7 +84,8 @@ pub const Statement = union(enum) {
     pub const If = struct { condition: Expression, then: Statement, otherwise: ?Statement };
     /// A `for` of three parts, or a `while`, which has the second alone.
     pub const For = struct { start: ?Statement, condition: ?Expression, step: ?Expression, body: Statement };
-    pub const Each = struct { name: []const u8, is_var: bool, list: Expression, body: Statement };
+    /// A loop over what a list holds, or over the names in an object.
+    pub const Each = struct { name: []const u8, is_var: bool, is_names: bool, list: Expression, body: Statement };
 };
 
 pub const Result = union(enum) {
@@ -276,11 +277,12 @@ const Parser = struct {
             const before = parser.*;
             _ = parser.next();
             const name = parser.next();
-            if (name.tag == .word and parser.take("of")) {
+            const is_names = name.tag == .word and parser.take("in");
+            if (is_names or (name.tag == .word and parser.take("of"))) {
                 try parser.declared.append(parser.arena, name.text);
                 const over = try parser.expression();
                 try parser.expect(")");
-                return .{ .each = try parser.make(Statement.Each{ .name = name.text, .is_var = token.is("var"), .list = over, .body = try parser.statement() }) };
+                return .{ .each = try parser.make(Statement.Each{ .name = name.text, .is_var = token.is("var"), .is_names = is_names, .list = over, .body = try parser.statement() }) };
             }
             parser.at = before.at;
             start = try parser.declaration();

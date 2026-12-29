@@ -22,7 +22,6 @@ const positions = @import("positions.zig");
 const cuts = @import("cuts.zig");
 const live = @import("live.zig");
 const fuzzy = @import("fuzzy.zig");
-const Calls = @import("calls.zig").Calls;
 const Script = @import("Script.zig");
 
 /// The size of wptrunner's window for a reference test.
@@ -98,6 +97,9 @@ pub const Misplaced = struct {
     count: usize,
     /// Each that did not hold, in words, one a line.
     differences: []const u8,
+    /// Whether they hold in a new window of each page that the test's scripts
+    /// make, so that the fault is in how zui follows a change.
+    is_stale: bool,
 
     /// The first of `differences`.
     pub fn first(misplaced: Misplaced) []const u8 {
@@ -193,7 +195,7 @@ pub fn Renderer(comptime Backend: type) type {
             const gpa = renderer.gpa;
             const page = &(test_page orelse return notRun(gpa, .resource, path));
             if (page.blocker) |blocker| return notRun(gpa, blocker.reason, blocker.detail);
-            if (page.selectors) |selectors| return renderer.comparePositions(page, selectors, report);
+            if (page.is_positions) return renderer.comparePositions(page, report);
             if (page.references.len == 0) return notRun(gpa, .malformed, "no reference");
             if (report) |r| try r.take(page);
 
@@ -302,18 +304,46 @@ pub fn Renderer(comptime Backend: type) type {
             return compared;
         }
 
-        /// Runs `page`, a test of positions that picks its elements by
-        /// `selectors`. It passes when every number it holds was compared and
-        /// holds.
-        fn comparePositions(renderer: *Self, page: *const Page, selectors: []const []const u8, report: ?*Report) !Outcome {
+        /// Runs `page`, a test of positions. It passes when every number it
+        /// holds was compared, each time its scripts ask for that, and holds in
+        /// the window that its changes reach.
+        fn comparePositions(renderer: *Self, page: *const Page, report: ?*Report) !Outcome {
             const gpa = renderer.gpa;
             if (report) |r| try r.take(page);
+            const first = if (page.earlier.len != 0) &page.earlier[0] else page;
             var shown: Shown = undefined;
-            try shown.init(renderer, page, size, report);
+            try shown.init(renderer, first, size, report);
             defer shown.deinit();
             if (report) |r| try r.takeSkipped(&shown.window.core, shown.sheet_start);
-            const compared = try positions.compare(shown.arena.allocator(), &shown.plan, &shown.window.core, size, selectors);
-            if (compared.failed != 0) return .{ .misplaced = .{ .failed = compared.failed, .count = compared.count, .differences = try gpa.dupe(u8, compared.differences.items) } };
+            const arena = shown.arena.allocator();
+            var compared: positions.Compared = .{};
+            var renewed: positions.Compared = .{};
+            if (first.scrolls.len != 0) {
+                try shown.scroll(first.scrolls);
+                try shown.window.frame();
+            }
+            try positions.compare(arena, &compared, &shown.plan, &shown.window.core, size);
+            renewed.failed = compared.failed;
+            // The window points into the plan of each stage.
+            const others = try arena.alloc(Shown, page.earlier.len);
+            var made: usize = 0;
+            defer for (others[0..made]) |*other| other.deinit();
+            for (others, 1..) |*other, i| {
+                const stage = if (i < page.earlier.len) &page.earlier[i] else page;
+                try other.init(renderer, stage, size, null);
+                made += 1;
+                try shown.change(renderer, other);
+                try positions.compare(arena, &compared, &shown.plan, &shown.window.core, size);
+                if (compared.failed != 0) try positions.compare(arena, &renewed, &other.plan, &other.window.core, size);
+            }
+            if (shown.is_unscrolled) return notRun(gpa, .script, "scrolls a box of overflow: hidden");
+            try compared.finish(arena);
+            if (compared.failed != 0) return .{ .misplaced = .{
+                .failed = compared.failed,
+                .count = compared.count,
+                .differences = try gpa.dupe(u8, compared.differences.items),
+                .is_stale = renewed.failed == 0,
+            } };
             if (compared.gap) |gap| return notRun(gpa, .unmeasured, gap);
             return if (compared.count == 0) notRun(gpa, .unmeasured, "no number") else .pass;
         }
@@ -369,15 +399,14 @@ pub fn Renderer(comptime Backend: type) type {
         }
 
         /// Runs the scripts of `document`, which it takes, and prepares what
-        /// they make of it. The scripts of a test of positions are
-        /// `calls.zig`'s to read.
+        /// they make of it.
         fn make(renderer: *Self, path: []const u8, document: Document) !Page {
             const gpa = renderer.gpa;
             var given: ?Document = document;
             errdefer if (given) |*left| left.deinit(gpa);
             var arena: std.heap.ArenaAllocator = .init(gpa);
             defer arena.deinit();
-            const result = if (Calls.isTest(&document)) null else try Script.run(gpa, arena.allocator(), renderer.io, renderer.root, path, &document);
+            const result = try Script.run(gpa, arena.allocator(), renderer.io, renderer.root, path, &document);
             if (result) |of| if (of == .finished) {
                 given.?.deinit(gpa);
                 given = null;
