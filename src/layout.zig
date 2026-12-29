@@ -5864,11 +5864,28 @@ fn Pass(
             if (pass.gridSpaces(n, width)[1].size() == inner) return;
             if (!try parts.layout.place(gpa, parts.template, parts.items, .{ .definite(width), .definite(inner) })) return;
             try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, GridSizes{ .pass = pass, .nodes = parts.nodes });
+            try pass.runningScale().gridAcross(n, parts);
+        }
+
+        /// Stacks the items of the lanes of element `n` across again, in the
+        /// rows that its content box, `inner` high, gives them, and sizes the
+        /// rows in `space` again.
+        noinline fn restackLanes(pass: Self, n: usize, parts: GridParts, space: css_grid.Space, inner: f32) Error!void {
+            const gpa = pass.scratch.gpa;
+            try parts.layout.arrange(gpa, .vertical, parts.template, parts.items, inner);
+            try pass.runningScale().gridAcross(n, parts);
+            _ = try parts.layout.sizeTracks(gpa, .vertical, parts.template, parts.items, space);
+            parts.layout.stack.is_recounted = false;
+        }
+
+        /// The pass with the scale of the columns that are being filled, which
+        /// lays out across while the pass down runs.
+        fn runningScale(pass: Self) Self {
             var across = pass;
             if (pass.scratch.columns) |found| if (found.is_running) {
                 across.scale = found.scale;
             };
-            try across.gridAcross(n, parts);
+            return across;
         }
 
         /// Sizes the columns of the grid of element `n` in the content box that
@@ -5933,6 +5950,10 @@ fn Pass(
             }
             const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else .definite(inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
+            if (axis == .vertical and parts.layout.stack.is_recounted) {
+                @branchHint(.unlikely);
+                try pass.restackLanes(n, parts, space, inner);
+            }
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {
                 const rect = parts.layout.itemRect(index);

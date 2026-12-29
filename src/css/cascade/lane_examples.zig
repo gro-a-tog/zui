@@ -150,6 +150,37 @@ const nested: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children
     } },
 } };
 
+test "a share that fits is one of the height that the container has from what is around it, css-grid-3 §fit-tolerance" {
+    const Case = struct {
+        rules: []const u8,
+        /// Where the last item starts.
+        x: f32,
+        y: f32,
+    };
+    const cases = [_]Case{
+        // A tenth of 300 pixels takes in the 26 between the lanes.
+        .{ .rules = ".page { display: grid; grid-template-rows: 300px }", .x = 36, .y = 0 },
+        .{ .rules = ".page { display: flex; flex-flow: row; align-items: stretch; height: 300px }", .x = 36, .y = 0 },
+        .{ .rules = ".page { display: block } .lanes { height: 300px }", .x = 36, .y = 0 },
+        // And a tenth of 200 does not.
+        .{ .rules = ".page { display: block }", .x = 10, .y = 100 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.rules});
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.lanes {{ display: grid-lanes; fit-tolerance: 10%; grid-template-rows: repeat(2, 100px) }}
+            \\.a {{ width: 36px }} .b, .c {{ width: 10px }}
+            \\{s}
+        , .{case.rules});
+        var window = try examples.open(&three, sheet);
+        defer window.deinit();
+        const around = examples.rect(&window, .named("page"));
+        const own = examples.rect(&window, .named("c"));
+        try testing.expectEqual([2]f32{ case.x, case.y }, .{ own.x - around.x, own.y - around.y });
+    }
+}
+
 test "a subgrid that runs the other way than its parent has the names of its lines before its items take them, css-grid-2 §subgrid-line-name-inheritance" {
     for ([_][]const u8{ "grid", "grid-lanes" }) |display| for ([_][]const u8{ "1 / b", "b / -1" }, [_][2]f32{ .{ 20, 100 }, .{ 120, 80 } }) |column, expected| {
         errdefer std.debug.print("{s}: {s}\n", .{ display, column });
