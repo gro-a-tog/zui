@@ -520,7 +520,7 @@ test "a box hides what is inside it for as long as the pointer is over it, where
     const gpa = testing.allocator;
     for ([_][]const u8{ "", "position: absolute", "transform: translateX(0)" }) |inner| {
         errdefer std.debug.print("{s}\n", .{inner});
-        const sheet = try std.fmt.allocPrint(gpa,
+        const sheet = try gpa.print(
             \\.box {{ position: relative; width: 100px; height: 100px }}
             \\.inner {{ background-color: green; {s} }}
             \\.inner:active {{ background-color: lime }}
