@@ -40,7 +40,11 @@ pub const Node = struct {
     uri: Span = .{},
     /// An element's attributes in `attributes`.
     attributes: Span = .{},
+    /// The node of the `Dom` that an element is, or `no_origin`.
+    origin: Index = no_origin,
 };
+
+const no_origin = std.math.maxInt(Index);
 
 pub const Kind = enum { element, text };
 
@@ -167,6 +171,21 @@ pub fn attribute(document: *const Document, node: Index, wanted: []const u8) ?[]
     return null;
 }
 
+/// The node of the `Dom` that made the document which element `node` is, or
+/// null in a document read from a file.
+pub fn origin(document: *const Document, node: Index) ?Index {
+    const found = document.nodes.items(.origin)[node];
+    return if (found == no_origin) null else found;
+}
+
+/// Whether the two hold the same nodes of the same `Dom`.
+pub fn eql(a: *const Document, b: *const Document) bool {
+    if (a.len() != b.len() or !std.mem.eql(u8, a.bytes, b.bytes) or a.attributes.len != b.attributes.len) return false;
+    for (a.attributes, b.attributes) |x, y| if (!std.meta.eql(x, y)) return false;
+    for (0..a.nodes.len) |i| if (!std.meta.eql(a.nodes.get(i), b.nodes.get(i))) return false;
+    return true;
+}
+
 /// The children of `node`, in order, as `next` walks them.
 pub fn children(document: *const Document, node: Index) Children {
     return .{ .document = document, .next_index = node + 1, .end = document.end(node) };
@@ -286,6 +305,11 @@ pub const Builder = struct {
     /// Names the namespace of element `node`, which is `.other`.
     pub fn setUri(b: *Builder, node: Index, name_of_namespace: []const u8) Allocator.Error!void {
         b.nodes.items(.uri)[node] = try b.copy(name_of_namespace);
+    }
+
+    /// Names the node of a `Dom` that element `node` is.
+    pub fn setOrigin(b: *Builder, node: Index, from: Index) void {
+        b.nodes.items(.origin)[node] = from;
     }
 
     /// Closes the current element.

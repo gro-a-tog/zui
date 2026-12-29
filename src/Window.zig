@@ -33,6 +33,7 @@ const layout_position = @import("layout/position.zig");
 const css_clamp = @import("layout/clamp.zig");
 const float_image = @import("layout/float_image.zig");
 const flows = @import("layout/flows.zig");
+const scroll_origin = @import("layout/scroll_origin.zig");
 const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
@@ -45,6 +46,7 @@ const fonts = @import("css/fonts.zig");
 const Sheet = @import("css/Sheet.zig");
 const Scene = @import("scene.zig").Scene;
 const layers = @import("scene/layers.zig");
+const view_groups = @import("scene/view_groups.zig");
 const stale_views = @import("debug/stale.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
@@ -55,6 +57,7 @@ const dropSpatial = @import("scene.zig").dropSpatial;
 const holdInk = @import("scene.zig").holdInk;
 const moveScenePlane = @import("scene.zig").movePlane;
 const shownComposed = @import("scene.zig").shownComposed;
+const hiddenOf = @import("scene.zig").hiddenOf;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
@@ -519,15 +522,22 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     scene.scale = scale;
     // A nested view that placed a `fixed` element or a background layer
     // against the window lays out again, whatever space its slot gives it,
-    // and so do the views on the way to it, whose layout reaches it.
+    // and so do the views on the way to it, whose layout reaches it. One with
+    // a box whose lines the window bounds may take another size too.
     const views = core.views.slice();
+    const dirty = views.items(.dirty);
     for (views.items(.tape), 0..) |*tape, index| {
         // A row with no view has an empty tape.
-        const positions = tape.positionScratch() orelse continue;
-        if ((positions.viewport == null and !positions.has_fixed_layer) or tape.nodes.len == 0) continue;
+        if (tape.nodes.len == 0) continue;
+        const is_bounded = if (tape.layout_scratch) |scratch| flows.hasRegions(scratch) else false;
+        if (!is_bounded and !isAgainstWindow(tape)) continue;
         var at: u32 = @intCast(index);
-        while (!views.items(.dirty)[at].layout) : (at = views.items(.parent)[at]) {
-            views.items(.dirty)[at].layout = true;
+        while (!dirty[at].layout or (is_bounded and (dirty[at].has_content or dirty[at].has_measured))) : (at = views.items(.parent)[at]) {
+            dirty[at].layout = true;
+            if (is_bounded) {
+                dirty[at].has_content = false;
+                dirty[at].has_measured = false;
+            }
             if (at == root) break;
         }
     }
@@ -535,6 +545,12 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     core.is_stale = true;
     if (core.styles) |styles| styles.noteEnvironment(core);
     core.followPicked();
+}
+
+/// Whether the last layout of `tape` placed something against the window.
+fn isAgainstWindow(tape: *const Tape) bool {
+    const positions = tape.positionScratch() orelse return false;
+    return positions.viewport != null or positions.has_fixed_layer;
 }
 
 /// Lays out every view again with no body, as a new scale does, and forgets
@@ -885,7 +901,7 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 
 /// Whether a view has work to do or the scene is behind the views, which is
 /// whether `update` has more to do than report what looks rewrote.
-fn hasWork(core: *const Self) bool {
+pub fn hasWork(core: *const Self) bool {
     const marks = core.columns.items(.dirty)[root];
     return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
 }
@@ -1024,6 +1040,45 @@ fn notePainted(core: *Self, system: anytype, tape: *const Tape, index: u32) Allo
     try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
     try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
+}
+
+/// Adds to the damage what each view in a slot of view `index` that `hidden`
+/// holds showed, since no `compose` reaches one to say that it went. `hidden`
+/// is the elements whose `display` is `none`, with none inside another.
+noinline fn damageHidden(core: *Self, views: *const Rows.Slice, index: u32, hidden: []const u32) void {
+    const ends = views.items(.tape)[index].nodes.items(.end);
+    const slots = views.items(.slot);
+    for (views.items(.children)[index].items) |child| {
+        const after = std.sort.upperBound(u32, hidden, slots[child], orderElement);
+        if (after != 0 and slots[child] < ends[hidden[after - 1]]) core.damageGone(views, child);
+    }
+}
+
+fn orderElement(node: u32, hidden: u32) std.math.Order {
+    return std.math.order(node, hidden);
+}
+
+/// Adds to the damage what view `index` and the views inside it showed, and
+/// forgets it, so that they damage where they show once a `compose` places
+/// them again.
+fn damageGone(core: *Self, views: *const Rows.Slice, index: u32) void {
+    const segment = views.items(.segment)[index];
+    const drawn = &core.scene.drawn.items[segment];
+    // Nothing in a view shows that had no part of the window to draw in. One
+    // that a plane drew has no placement, and covers what the plane did.
+    const clip = drawn.placement.clip;
+    if ((clip.w <= 0 or clip.h <= 0) and (drawn.covered.w <= 0 or drawn.covered.h <= 0)) return;
+    forgetShown(&core.scene, segment);
+    if (segment < core.scene.lifted.items.len) for (core.scene.lifted.items[segment].segments.items) |lifted| forgetShown(&core.scene, lifted);
+    for (views.items(.children)[index].items) |child| core.damageGone(views, child);
+}
+
+fn forgetShown(drawing: *Scene, segment: u32) void {
+    if (segment >= drawing.drawn.items.len) return;
+    const drawn = &drawing.drawn.items[segment];
+    drawing.damageRect(drawn.covered);
+    drawn.covered = .{};
+    drawn.placement = .{ .clip = .{} };
 }
 
 /// Runs the bodies of the marked views from the root down, restyles them
@@ -1319,14 +1374,17 @@ pub fn endRender(core: *Self, index: u32) void {
     }
 }
 
-/// Marks a view whose first element declares a percent limit or margin as
-/// taking its slot's size along the axis that percent is of, so that it
-/// lays out again when its slot's size changes there. A percent margin is
-/// of the width on every side, as CSS resolves it.
-fn markFractions(dirty: *view.Dirty, first: *const Tape.RareLayout) void {
+/// Marks the view of `tape`, whose first element declares a percent limit,
+/// margin or padding, as taking its slot's size along the axis that percent is
+/// of, so that it lays out again when its slot's size changes there. A percent
+/// margin or padding is of the width on every side, as CSS resolves it.
+fn markFractions(dirty: *view.Dirty, tape: *const Tape, first: *const Tape.RareLayout) void {
     const margin = first.margin;
     if (first.min_width == .percent or first.max_width == .percent or margin.top == .percent or
         margin.right == .percent or margin.bottom == .percent or margin.left == .percent) dirty.takes_width = true;
+    if (first.has_padding_share) if (tape.lengthsOf(first)) |lengths| if (lengths.hasPaddingShare()) {
+        dirty.takes_width = true;
+    };
     if (first.min_height == .percent or first.max_height == .percent) dirty.takes_height = true;
 }
 
@@ -1645,7 +1703,7 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     if (rare_layouts[0].node == 0) {
         const dirty = &views.items(.dirty)[index];
         if (rare_layouts[0].flex.grow > 0 or rare_layouts[0].flex.shrink > 0) dirty.takes_height = true;
-        markFractions(dirty, &rare_layouts[0]);
+        markFractions(dirty, tape, &rare_layouts[0]);
     }
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
@@ -1708,9 +1766,11 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
             .w = if (std.math.isFinite(space.w)) space.w else settled_size.w,
             .h = if (std.math.isFinite(space.h)) space.h else settled_size.h,
         }, scale);
-        for (tape.layout_scratch.?.flows.?.scrolls.origins.items) |origin| {
-            if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
-        }
+        core.shiftScrolls(tape);
+    } else if (apart.has_origins) {
+        @branchHint(.unlikely);
+        scroll_origin.forget(tape);
+        core.shiftScrolls(tape);
     }
     const size = if (index == root) frame.sizeOf(settled_size) else settled_size;
     views.items(.dirty)[index].layout = false;
@@ -1734,6 +1794,14 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         }
     }
     return size;
+}
+
+/// Tells the motion of each scroll container of `tape` how far the last layout
+/// moved its offset, as `scroll_origin` says.
+fn shiftScrolls(core: *Self, tape: *const Tape) void {
+    for (tape.layout_scratch.?.flows.?.scrolls.origins.items) |origin| {
+        if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
+    }
 }
 
 /// Gives each slot of `tape` whose `display` is `contents` what the first
@@ -1891,13 +1959,18 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const segment = segments[index];
         if (core.scene.has_damage) core.keepDrawn(segment);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
-        if (core.scene.has_damage) try core.notePainted(system, tape, segment);
+        if (core.scene.has_damage) {
+            try core.notePainted(system, tape, segment);
+            const hidden = hiddenOf(tape);
+            if (hidden.len != 0) core.damageHidden(&views, index, hidden);
+        }
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
         if (core.scene.is_lift_changed) try core.handUp(system, index);
         core.checkLists(index, tape);
     }
+    if (core.scene.has_view_groups) try view_groups.notePaints(&core.scene, core.gpa, core.repaint.items, segments);
     core.repaint.clearRetainingCapacity();
     if (core.scene.hiding.changed.items.len != 0) return core.paintInherited(system);
     if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
@@ -1930,10 +2003,17 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         if (core.scene.has_damage) core.keepDrawn(segments[parent]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
         if (core.scene.has_damage) try core.notePainted(system, tape, segments[parent]);
+        core.askForGroups();
         views.items(.dirty)[parent].paint = false;
         core.stats.segments_painted += 1;
         at = parent;
     }
+}
+
+/// Has `compose` measure the effect groups around views again, after a paint
+/// that `view_groups.notePaints` does not hear of.
+fn askForGroups(core: *Self) void {
+    if (core.scene.has_view_groups) core.scene.extras.view_groups = true;
 }
 
 /// Marks view `index` to run when a virtual list of its tape, as paint just
@@ -1976,6 +2056,7 @@ fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!
     if (core.scene.has_damage) core.keepDrawn(segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
+    core.askForGroups();
     core.stats.segments_painted += 1;
 }
 
@@ -1991,6 +2072,7 @@ fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*)
     if (core.scene.has_damage) core.keepDrawn(segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, core.tapeOf(index), segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(system, core.tapeOf(index), segments[index]);
+    core.askForGroups();
     core.stats.segments_painted += 1;
     if (!store.wants.is_starved) return;
     store.wants.is_starved = false;
@@ -2046,6 +2128,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
             if (core.scene.has_damage) core.keepDrawn(segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
+            core.askForGroups();
             core.stats.segments_painted += 1;
         }
         if (system.atlas.generation == generation) {
@@ -2773,11 +2856,15 @@ pub fn Window(comptime Backend: type) type {
 
         /// The shape the platform is to give the pointer now: what the elements
         /// under it declare, or where they declare none, an I-beam over a text
-        /// that a press would select from and an arrow elsewhere.
+        /// that a press would select from and an arrow elsewhere. A drag that
+        /// selects keeps the I-beam wherever it goes, as in Chrome. A window
+        /// that waits for a frame looks for the text once it is drawn, so an
+        /// app asks again after each frame.
         pub fn cursor(window: *@This()) style.Cursor {
             const pointer = &window.core.pointer;
             if (pointer.shape != .auto) return pointer.shape;
             const at = pointer.position orelse return .default;
+            if (text_selection.isDragging(&window.core)) return .text;
             if (!pointer.isFree()) return .default;
             // The arrow stands where no memory is left to look.
             const is_on_text = text_selection.isOnText(&window.core, &window.text, at) catch false;
@@ -4812,11 +4899,11 @@ test "a text in a grid area cuts its rows at the area's width before its edges m
 
 /// A slot that fills the window's width, mounting a view whose root fits
 /// its content but declares a percent of its slot's width, as a minimum,
-/// a maximum or a margin.
+/// a maximum, a margin or a padding.
 const Fraction = struct {
     pub const Props = struct { root: Root };
 
-    pub const Root = enum { minimum, maximum, margin };
+    pub const Root = enum { minimum, maximum, margin, padding };
 
     pub fn render(_: *Fraction, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill });
@@ -4840,6 +4927,7 @@ const Fraction = struct {
                     box.width = .{ .fixed = 20 };
                     box.margin = .{ .left = half };
                 },
+                .padding => box.lengths = &.{ .padding = .{ .left = 0.5 } },
             }
             ui.close(ui.open(box));
         }
@@ -4847,7 +4935,7 @@ const Fraction = struct {
 };
 
 test "a view whose root takes a percent of its slot's width lays out again when that width changes" {
-    for ([_]Fraction.Root{ .minimum, .maximum, .margin }) |kind| {
+    for (std.enums.values(Fraction.Root)) |kind| {
         const gpa = testing.allocator;
         var window: TestWindow = try .init(gpa, testing.io, Fraction, .{ .root = kind }, .{ .size = .{ .w = 200, .h = 50 } });
         defer window.deinit();
@@ -4857,7 +4945,7 @@ test "a view whose root takes a percent of its slot's width lays out again when 
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
         const expected: Rect = switch (kind) {
-            .minimum, .maximum => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+            .minimum, .maximum, .padding => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
             .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
         };
         try testing.expectEqual(expected, records[0].rect);
@@ -4913,7 +5001,7 @@ test "an element placed against the slot of its view moves when the slot's width
 }
 
 test "a view that declares the same again still takes a percent of its slot's width" {
-    for ([_]Fraction.Root{ .minimum, .maximum, .margin }) |kind| {
+    for (std.enums.values(Fraction.Root)) |kind| {
         const gpa = testing.allocator;
         var window: TestWindow = try .init(gpa, testing.io, Fraction, .{ .root = kind }, .{ .size = .{ .w = 200, .h = 50 } });
         defer window.deinit();
@@ -4927,7 +5015,7 @@ test "a view that declares the same again still takes a percent of its slot's wi
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
         const expected: Rect = switch (kind) {
-            .minimum, .maximum => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+            .minimum, .maximum, .padding => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
             .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
         };
         try testing.expectEqual(expected, records[0].rect);

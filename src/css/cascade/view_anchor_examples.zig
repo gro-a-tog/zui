@@ -242,6 +242,25 @@ test "what a sheet places in the top layer follows its anchor through a scroll w
     try testing.expectEqual(Runs{ .page = 1, .button = 1 }, runs);
 }
 
+test "what a sheet places in the top layer follows an anchor in a list that scrolls from its right side (css-anchor-position-1 §3.3 and css-overflow-3 §scroll-origin-position)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: Runs = .{};
+    // At its start the list shows the button where the others have it.
+    const driver = try harness.openWindow(Around, .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = opened_sheet ++
+        \\.scroller { writing-mode: vertical-rl }
+        \\.long { padding-right: 130px }
+        \\.menu { position-area: top span-right; height: 130px; position-try: flip-block }
+    });
+    try expectAt(driver, "menu", .{ 130, 40 });
+    try driver.scroll(.{ .id = .named("list") }, .{ .x = -5, .y = 8 });
+    try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    try expectAt(driver, "menu", .{ 135, 32 });
+    driver.window.invalidate();
+    try driver.settle();
+    try expectAt(driver, "menu", .{ 135, 32 });
+}
+
 test "a warm frame and a scroll of boxes that stand against another view and of a menu that a sheet places allocate nothing (css-anchor-position-1 §3.3)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

@@ -574,7 +574,7 @@ fn floatLetter(
     };
     typographic.letter_ascent = metrics.ascent;
     typographic.letter_descent = metrics.descent;
-    typographic.letter_line_height = metrics.line_height;
+    typographic.letter_leading = -metrics.bounds()[0] - metrics.ascent;
     var before: u32 = 0;
     for (units[0..typographic.letter_unit]) |other| before += @intFromBool(other.float != .none);
     typographic.letter_float = before;
@@ -668,8 +668,8 @@ pub noinline fn forceLineEnd(shaped: *inline_layout.Shaped, line_end: u32) void 
 
 /// Puts the glyphs of a floating first letter where the lines of the
 /// paragraph placed its float, and notes its border box. The letter's
-/// baseline is its font's ascent and half the leading of its line below
-/// the top of its content box, as a line box of one line of `mode` puts it.
+/// baseline is its font's ascent and what its line has above that below the
+/// top of its content box, as a line box of one line of `mode` puts it.
 pub fn placeLetter(gpa: Allocator, kept: *inline_layout.Kept, mode: WritingMode, first_letter: inline_layout.FirstLetter, scale: f32) Allocator.Error!void {
     const typographic = &kept.typographic;
     if (!typographic.isLetterFloating() or typographic.letter_float >= kept.lines.own.items.len) return;
@@ -684,8 +684,7 @@ pub fn placeLetter(gpa: Allocator, kept: *inline_layout.Kept, mode: WritingMode,
     };
     const frame = frameOf(letter);
     const x = area.left + frame.left * scale;
-    const half = (typographic.letter_line_height - typographic.letter_ascent - typographic.letter_descent) / 2;
-    const over = half + if (mode.hasFlippedLines()) typographic.letter_descent else typographic.letter_ascent;
+    const over = typographic.letter_leading + if (mode.hasFlippedLines()) typographic.letter_descent else typographic.letter_ascent;
     const baseline = area.top + frame.top * scale + over;
     const glyphs = typographic.letter_glyphs.items;
     const pens = &typographic.letter_pens;

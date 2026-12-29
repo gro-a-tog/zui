@@ -15,7 +15,8 @@ const scrollable_overflow = @import("../scene/scrollable_overflow.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 
-/// A scroll container of a vertical mode in the last layout.
+/// A scroll container of a vertical mode in the last layout, or one that had
+/// such a mode in the layout before.
 pub const Origin = struct {
     node: u32,
     key: Tape.Key,
@@ -43,15 +44,26 @@ pub const Scratch = struct {
     /// one that is horizontal.
     pub fn contentOf(scratch: *const Scratch, node: u32) ?geometry.Size {
         const found = std.sort.binarySearch(Origin, scratch.origins.items, node, orderOrigin) orelse return null;
-        return scratch.origins.items[found].content;
+        const origin = &scratch.origins.items[found];
+        return if (origin.mode.isVertical()) origin.content else null;
     }
 
     fn orderOrigin(node: u32, origin: Origin) std.math.Order {
         return std.math.order(node, origin.node);
     }
 
+    /// The offset at which the scroll container of element `key` shows the
+    /// start of what it holds, in the last layout until the next one settles.
+    pub fn startOf(scratch: *const Scratch, key: Tape.Key) geometry.Point {
+        return shiftIn(scratch.origins.items, key);
+    }
+
     fn shiftBefore(scratch: *const Scratch, key: Tape.Key) geometry.Point {
-        return for (scratch.before.items) |origin| {
+        return shiftIn(scratch.before.items, key);
+    }
+
+    fn shiftIn(origins: []const Origin, key: Tape.Key) geometry.Point {
+        return for (origins) |*origin| {
             if (origin.key == key) break origin.shift;
         } else .{};
     }
@@ -70,15 +82,34 @@ pub fn measure(tape: *Tape, scale: f32) Allocator.Error!void {
     for (tape.clips.items, 0..) |clip, index| {
         if (clip.scroll == .none) continue;
         const mode = held.modes.items[clip.node];
-        if (!mode.isVertical()) continue;
+        const last = own.shiftBefore(clip.key);
+        if (!mode.isVertical() and last.x == 0 and last.y == 0) continue;
         flows.turnTo(tape, mode, held.screen);
         // The longest margin at an end is that of the flow.
         scratch.end_margin = null;
         const content = scrollable_overflow.flowContentOf(tape, @intCast(index), scale);
-        try own.origins.append(scratch.gpa, .{ .node = clip.node, .key = clip.key, .mode = mode, .content = mode.sizeOf(content) });
+        try own.origins.append(scratch.gpa, .{ .node = clip.node, .key = clip.key, .mode = mode, .content = mode.sizeOf(content), .shift = last });
     }
     flows.turnTo(tape, frame, held.screen);
     scratch.end_margin = null;
+    scratch.apart.has_origins = own.origins.items.len != 0;
+}
+
+/// Moves the offset of each container of the last layout back to where it is
+/// from the start that the screen gives it, for a layout of `tape` in which no
+/// element has a vertical mode.
+pub fn forget(tape: *Tape) void {
+    const scratch = tape.layout_scratch.?;
+    for (scratch.flows.?.scrolls.origins.items) |*origin| {
+        origin.moved = .{};
+        for (tape.clips.items) |*clip| if (clip.key == origin.key) {
+            origin.moved = .{ .x = -origin.shift.x, .y = -origin.shift.y };
+            clip.offset.x += origin.moved.x;
+            clip.offset.y += origin.moved.y;
+        };
+        origin.shift = .{};
+    }
+    scratch.apart.has_origins = false;
 }
 
 /// Moves what the containers of `measure` hold, once `tape` is on screen.
@@ -88,6 +119,7 @@ pub fn settle(tape: *Tape, scale: f32) void {
         const clip = &tape.clips.items[tape.clipOf(origin.node).?];
         const port = position.paddingBoxOf(tape, origin.node);
         const is_reversed = flows.isReversed(origin.mode, false, .horizontal_tb);
+        origin.shift = .{};
         if (is_reversed[0] and clip.scroll.isHorizontal()) origin.shift.x = past(origin.content.w, port.w, scale);
         if (is_reversed[1] and clip.scroll.isVertical()) origin.shift.y = past(origin.content.h, port.h, scale);
         origin.content.w = @max(origin.content.w, port.w + origin.shift.x);

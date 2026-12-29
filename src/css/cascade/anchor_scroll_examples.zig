@@ -255,6 +255,40 @@ test "a box hides while its anchor is scrolled out of sight, or while it overflo
     }
 }
 
+test "a box follows an anchor in a list that scrolls from its right side, and hides with it (css-anchor-position-1 §3.3 and css-overflow-3 §scroll-origin-position)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{ leaf("tip", &.{ "box", "area" }), leaf("sides", &.{ "box", "sides" }) });
+    // At its start the anchor is where the page of the others has it.
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = sheet ++
+        \\.list { writing-mode: vertical-rl }
+        \\.long { padding-right: 90px }
+        \\.area { position-area: bottom }
+        \\.sides { left: anchor(right); top: anchor(top); background: blue }
+    });
+    for (0..2) |_| {
+        try expectAt(driver, "anchor", .{ 50, 40 });
+        try expectAt(driver, "tip", .{ 70, 80 });
+        try expectAt(driver, "sides", .{ 110, 40 });
+        try scroll(driver, "list", .{ -40, 25 }, 0);
+        try expectAt(driver, "anchor", .{ 90, 15 });
+        try expectAt(driver, "tip", .{ 110, 55 });
+        try expectAt(driver, "sides", .{ 150, 15 });
+        driver.window.invalidate();
+        try driver.settle();
+        try expectAt(driver, "tip", .{ 110, 55 });
+        try expectAt(driver, "sides", .{ 150, 15 });
+        try testing.expect(try isShown(driver));
+        try scroll(driver, "list", .{ -115, 0 }, 1);
+        try testing.expect(!try isShown(driver));
+        driver.window.invalidate();
+        try driver.settle();
+        try testing.expect(!try isShown(driver));
+        try scroll(driver, "list", .{ 155, -25 }, 1);
+        try testing.expect(try isShown(driver));
+    }
+}
+
 test "a warm frame and a scroll of a page with a box that follows its anchor allocate nothing (css-anchor-position-1 §3.3)" {
     const root = pageOf(&.{leaf("tip", &.{ "box", "above" })});
     var harness: Harness = .init(testing.allocator, testing.io, .{});

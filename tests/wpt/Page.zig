@@ -12,6 +12,7 @@ const encoding = @import("encoding.zig");
 const eqlKeyword = zui.css.tokenizer.eqlKeyword;
 const Document = @import("Document.zig");
 const Calls = @import("calls.zig").Calls;
+const Script = @import("Script.zig");
 const table_hints = @import("hints.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
 const rewrite = @import("rewrite.zig").rewrite;
@@ -48,6 +49,20 @@ has_namespaces: bool,
 /// The language of a root that declares none: the one a `meta` names, or
 /// else the one the page is served with (HTML §3.2.6.2).
 language: ?[]const u8,
+/// Which rule of the sheet stands for the `style` attribute of a node, which
+/// two nodes of the same text share.
+styles: std.array_hash_map.Auto(Document.Index, usize),
+/// The page's own sheets alone, and the rules that its attributes stand for.
+own_sheet: []const u8,
+hints: []const u8,
+/// What the page's scripts made of it before this, in order, and what then
+/// scrolls. The sheet is the same in each whose own sheets are.
+earlier: []Page = &.{},
+scrolls: []const Script.Scroll = &.{},
+/// When the page stood like this on the harness's clock, and when its last
+/// picture is due, in milliseconds.
+time: u32 = 0,
+end_time: u32 = 0,
 
 /// A font file, by the name the sheet gives it.
 pub const Font = struct {
@@ -116,6 +131,78 @@ pub const InitError = Allocator.Error || Io.Cancelable;
 /// and takes it: `deinit` frees it with `gpa`. Reads the page's linked
 /// sheets from `root`.
 pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Document) InitError!Page {
+    var styles: Styles = .{};
+    defer styles.rules.deinit(gpa);
+    var page = try load(gpa, io, root, path, document, &styles, false);
+    errdefer page.deinit();
+    try page.compose(&styles, page.hints);
+    return page;
+}
+
+/// Makes the last of `stages`, what the scripts of the page at `path` made of
+/// it, ready for zui, with those before it as `earlier`. Takes their documents
+/// also where it fails.
+pub fn initStages(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, stages: []const Script.Stage, end_time: u32) InitError!Page {
+    var loaded: std.ArrayList(Page) = .empty;
+    var taken: usize = 0;
+    errdefer {
+        for (loaded.items) |*page| page.deinit();
+        for (stages[taken..]) |stage| {
+            var document = stage.document;
+            document.deinit(gpa);
+        }
+        loaded.deinit(gpa);
+    }
+    try loaded.ensureTotalCapacityPrecise(gpa, stages.len);
+    var styles: Styles = .{};
+    defer styles.rules.deinit(gpa);
+    for (stages) |stage| {
+        taken += 1;
+        var page = try load(gpa, io, root, path, stage.document, &styles, true);
+        errdefer page.deinit();
+        page.scrolls = try page.arena.allocator().dupe(Script.Scroll, stage.scrolls.items);
+        page.time = stage.time;
+        loaded.appendAssumeCapacity(page);
+    }
+    var hints: std.ArrayList(u8) = .empty;
+    defer hints.deinit(gpa);
+    for (loaded.items, 0..) |page, i| {
+        for (loaded.items[0..i]) |before| {
+            if (std.mem.eql(u8, before.hints, page.hints)) break;
+        } else try hints.appendSlice(gpa, page.hints);
+    }
+    for (loaded.items) |*page| try page.compose(&styles, hints.items);
+    var last = loaded.items[loaded.items.len - 1];
+    const earlier = try last.arena.allocator().dupe(Page, loaded.items[0 .. loaded.items.len - 1]);
+    last.earlier = earlier;
+    last.end_time = end_time;
+    for (earlier) |page| if (last.blocker == null) {
+        last.blocker = page.blocker;
+        // A window keeps each font it was given.
+        if (!last.hasFontsOf(page)) last.blocker = .{ .reason = .script, .detail = "takes a font away" };
+    };
+    loaded.deinit(gpa);
+    return last;
+}
+
+fn hasFontsOf(page: *const Page, earlier: Page) bool {
+    for (earlier.fonts) |font| {
+        for (page.fonts) |kept| {
+            if (std.mem.eql(u8, kept.name, font.name)) break;
+        } else return false;
+    }
+    return true;
+}
+
+/// The rules of the `style` attributes of a page and of what its scripts make
+/// of it: what stands in the block of each, by the attribute's text.
+const Styles = struct {
+    rules: std.array_hash_map.String([]const u8) = .empty,
+};
+
+/// Reads the page without its `sheet`, which `compose` makes. `styles` points
+/// into the page then. `has_run` says that its scripts have run.
+fn load(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Document, styles: *Styles, has_run: bool) InitError!Page {
     const arena = try gpa.create(std.heap.ArenaAllocator);
     errdefer gpa.destroy(arena);
     arena.* = .init(gpa);
@@ -132,6 +219,8 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
         .path = try arena.allocator().dupe(u8, path),
         .document = &read,
         .has_shadows = flat != null,
+        .styles = styles,
+        .has_run = has_run,
     };
     try loader.load();
     if (flat != null) {
@@ -146,7 +235,10 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
         .references = loader.references.items,
         .fuzzy = loader.fuzzy.items,
         .blocker = loader.blocker,
-        .sheet = loader.sheet,
+        .sheet = "",
+        .own_sheet = loader.css.items,
+        .hints = loader.hints.items,
+        .styles = loader.numbers,
         .fonts = loader.fonts.items,
         .pictures = loader.pictures,
         .closed = loader.closed,
@@ -155,8 +247,25 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
     };
 }
 
+/// Makes the sheet of the page's own sheets, the rules of `styles` and
+/// `hints`.
+fn compose(page: *Page, styles: *const Styles, hints: []const u8) Allocator.Error!void {
+    const arena = page.arena.allocator();
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, page.own_sheet);
+    const ids = std.math.clamp(std.mem.countScalar(u8, page.own_sheet, '#'), 16, 255);
+    for (styles.rules.values(), 0..) |block, i| {
+        try out.print(arena, "[" ++ style_attribute ++ "=\"{d}\"]:not(", .{i});
+        for (0..ids) |_| try out.appendSlice(arena, unused_id);
+        try out.print(arena, ") {{ {s}\n", .{block});
+    }
+    if (hints.len != 0) try out.print(arena, "@layer zui-user-agent {{\n{s}}}\n", .{hints});
+    page.sheet = try rewrite(arena, try arena.dupeSentinel(u8, out.items, 0), !page.document.is_xml);
+}
+
 pub fn deinit(page: *Page) void {
     const gpa = page.arena.child_allocator;
+    for (page.earlier) |*before| before.deinit();
     page.document.deinit(gpa);
     page.arena.deinit();
     gpa.destroy(page.arena);
@@ -174,9 +283,13 @@ const Loader = struct {
     references: std.ArrayList(Reference) = .empty,
     fuzzy: std.ArrayList(Fuzzy) = .empty,
     blocker: ?Blocker = null,
-    /// The sheets and attribute rules.
+    /// The page's own sheets, and the rules that attributes stand for.
     css: std.ArrayList(u8) = .empty,
-    sheet: [:0]const u8 = "",
+    hints: std.ArrayList(u8) = .empty,
+    styles: *Styles,
+    numbers: @FieldType(Page, "styles") = .empty,
+    /// Whether the page's scripts have run, so that none of them stops it.
+    has_run: bool,
     fonts: std.ArrayList(Font) = .empty,
     pictures: @FieldType(Page, "pictures") = .empty,
     /// The bytes of each picture file read, by its path, which two elements
@@ -197,17 +310,15 @@ const Loader = struct {
     fn load(loader: *Loader) InitError!void {
         const document = loader.document;
         if (std.mem.find(u8, loader.path, ".sub.") != null) loader.block(.resource, "server substitution");
-        if (document.attribute(0, "class")) |classes| {
+        if (!loader.has_run) if (document.attribute(0, "class")) |classes| {
             var it = std.mem.tokenizeAny(u8, classes, " \t\n\r\x0c");
             while (it.next()) |class| if (std.mem.eql(u8, class, "reftest-wait")) loader.block(.script, "reftest-wait");
-        }
+        };
         if (Calls.isTest(document)) {
             const calls: Calls = try .of(loader.arena, document);
             loader.selectors = calls.selectors;
             if (calls.unread) |what| loader.block(.script, what);
         }
-        var style_rules: std.ArrayList(u8) = .empty;
-        var hints: std.ArrayList(u8) = .empty;
         var trees: usize = 0;
         if (loader.has_shadows) for (0..document.len()) |i| {
             if (document.attribute(@intCast(i), shadow.host_attribute) != null) trees += 1;
@@ -228,33 +339,35 @@ const Loader = struct {
                 .other => {},
                 .html => {
                     try loader.loadElement(node);
-                    try loader.appendNumbering(&hints, node);
-                    try table_hints.append(loader.arena, &hints, document, node);
+                    try loader.appendNumbering(&loader.hints, node);
+                    try table_hints.append(loader.arena, &loader.hints, document, node);
                 },
             }
             if (loader.has_shadows) try loader.scopeFrom(start, node);
         }
-        const ids = std.math.clamp(std.mem.countScalar(u8, loader.css.items, '#'), 16, 255);
         node = 0;
         while (node < document.len()) : (node += 1) {
             if (document.kind(node) != .element) continue;
-            if (document.attribute(node, "style")) |declarations| {
-                const start = style_rules.items.len;
-                try style_rules.print(loader.arena, "[" ++ style_attribute ++ "=\"{d}\"]:not(", .{node});
-                for (0..ids) |_| try style_rules.appendSlice(loader.arena, unused_id);
-                try style_rules.appendSlice(loader.arena, ") { ");
-                try loader.appendRewritten(&style_rules, std.Io.Dir.path.dirnamePosix(loader.path) orelse "", try loader.declarationsOf(declarations));
-                // The end of the attribute closes the rule's block, and
-                // before it whatever the attribute left open.
-                try loader.closeFrom(&style_rules, start, "}");
-                try style_rules.append(loader.arena, '\n');
-            }
+            const declarations = document.attribute(node, "style") orelse continue;
+            // `gpa` keeps the map, which other pages share, and this page what
+            // it points at.
+            const rule = try loader.styles.rules.getOrPut(loader.gpa, declarations);
+            try loader.numbers.put(loader.arena, node, rule.index);
+            if (rule.found_existing) continue;
+            rule.key_ptr.* = try loader.arena.dupe(u8, declarations);
+            rule.value_ptr.* = "}";
+            var block_text: std.ArrayList(u8) = .empty;
+            try block_text.appendSlice(loader.arena, style_opening);
+            try loader.appendRewritten(&block_text, std.Io.Dir.path.dirnamePosix(loader.path) orelse "", try loader.declarationsOf(declarations));
+            // The end of the attribute closes the rule's block, and before it
+            // whatever the attribute left open.
+            try loader.closeFrom(&block_text, 0, "}");
+            rule.value_ptr.* = block_text.items[style_opening.len..];
         }
-        try loader.css.appendSlice(loader.arena, style_rules.items);
-        if (hints.items.len != 0) try loader.css.print(loader.arena, "@layer zui-user-agent {{\n{s}}}\n", .{hints.items});
-        const sheet = try loader.arena.dupeSentinel(u8, loader.css.items, 0);
-        loader.sheet = try rewrite(loader.arena, sheet, !document.is_xml);
     }
+
+    /// What `closeFrom` reads before the declarations of a `style` attribute.
+    const style_opening = "a { ";
 
     /// Limits what `css` holds from `start` on, the sheets of `element`, to
     /// the tree the element is in. A tree's sheets give way to those of the
@@ -388,7 +501,7 @@ const Loader = struct {
         const name = document.name(node);
         const dir = std.Io.Dir.path.dirnamePosix(loader.path) orelse "";
         if (blocking_elements.get(name)) |what| return loader.block(.element, what);
-        if (std.mem.eql(u8, name, "script")) return if (loader.selectors == null) loader.block(.script, "script");
+        if (std.mem.eql(u8, name, "script")) return if (loader.selectors == null and !loader.has_run) loader.block(.script, "script");
         if (std.mem.eql(u8, name, "img")) return loader.loadPicture(dir, node, document.attribute(node, "src") orelse "");
         if (std.meta.stringToEnum(Embedded, name)) |embedded| return loader.loadEmbedded(dir, node, embedded);
         if (std.mem.eql(u8, name, "meta")) {

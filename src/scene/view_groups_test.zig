@@ -1,0 +1,220 @@
+//! Tests that an effect group draws all that the views inside its element
+//! draw, past their slots too.
+
+const std = @import("std");
+const testing = std.testing;
+const classesOf = @import("../css/cascade/examples.zig").classes;
+const Ui = @import("../Ui.zig");
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("../software/root.zig").Renderer;
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+
+fn declareInside(ui: *Ui) void {
+    ui.close(ui.open(.{ .classes = classesOf(&.{"inside"}) }));
+}
+
+/// A view of what `declareInside` declares, in as many others as `depth`.
+fn Inside(comptime depth: usize) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            if (depth == 0) return declareInside(ui);
+            _ = ui.mount(Inside(depth - 1), .{}, .{});
+        }
+    };
+}
+
+/// A box around what `declareInside` declares, with `depth` views between.
+const Page = struct {
+    pub const Props = struct { depth: usize };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        switch (props.depth) {
+            0 => declareInside(ui),
+            1 => _ = ui.mount(Inside(0), .{}, .{}),
+            else => _ = ui.mount(Inside(1), .{}, .{}),
+        }
+    }
+};
+
+/// Fails unless a window that `sheet` styles shows the same picture with no
+/// view, with one and with two around the box inside.
+fn expectSame(sheet: []const u8) !void {
+    var plain: Window = try .init(testing.allocator, testing.io, Page, .{ .depth = 0 }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+    defer plain.deinit();
+    try plain.frame();
+    for (1..3) |depth| {
+        var window: Window = try .init(testing.allocator, testing.io, Page, .{ .depth = depth }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqualSlices(u8, plain.renderer.pixels(), window.renderer.pixels());
+    }
+}
+
+test "an effect shows what the views inside its element draw past their slots" {
+    inline for (.{
+        "width: 20px; height: 20px; box-shadow: 0 0 8px black",
+        "width: 40px; height: 30px",
+        "width: 20px; height: 20px; position: relative; left: 15px",
+    }) |inside| inline for (.{
+        "opacity: 0.5",
+        "filter: brightness(50%)",
+        "filter: blur(2px)",
+        "clip-path: inset(-5px)",
+        "clip-path: circle(20px)",
+        "mask-image: linear-gradient(black, transparent)",
+        "mix-blend-mode: difference",
+        "overflow: hidden; opacity: 0.5",
+        "transform: translate(5px, 5px); opacity: 0.5",
+    }) |effect| {
+        errdefer std.debug.print("{s} around {s}\n", .{ effect, inside });
+        try expectSame(".around { position: absolute; left: 30px; top: 20px; width: 20px; height: 20px; display: block; " ++ effect ++ " } .inside { display: block; background: green; " ++ inside ++ " }");
+    };
+}
+
+test "an effect around another shows what the views inside both draw" {
+    try expectSame(
+        \\.around { position: absolute; left: 30px; top: 20px; width: 20px; height: 20px; display: block; opacity: 0.5 }
+        \\.inside { display: block; background: green; width: 40px; height: 20px; filter: blur(2px) }
+    );
+}
+
+/// `Inside` in a box that keeps its size, in a box of its own around it.
+const Boxed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Boxed, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Hovered("only"), .{}, .{});
+    }
+};
+
+/// A view of a box of class `name` around what `declareInside` declares.
+fn Hovered(comptime name: []const u8) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const box = ui.open(.{ .classes = classesOf(&.{ "box", name }) });
+            defer ui.close(box);
+            declareInside(ui);
+        }
+    };
+}
+
+test "an effect shows what a view inside it draws once that alone changed" {
+    const sheet =
+        \\.around { position: absolute; left: 30px; top: 20px; width: 20px; height: 20px; display: block; opacity: 0.5 }
+        \\.box { display: block; width: 20px; height: 20px }
+        \\.inside { display: block; background: green; width: 20px; height: 20px }
+        \\
+    ;
+    inline for (.{ "width: 40px; height: 30px", "box-shadow: 0 0 8px black", "outline: 6px solid black", "translate: 10px 5px", "position: relative; left: 15px" }) |declared| {
+        errdefer std.debug.print("{s}\n", .{declared});
+        const changed = " .inside { " ++ declared ++ " }";
+        var window: Window = try .init(testing.allocator, testing.io, Boxed, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet ++ ".box:hover" ++ changed });
+        defer window.deinit();
+        try window.frame();
+        for ([_]f32{ 35, 45, 5 }, [_][]const u8{ sheet ++ ".box" ++ changed, sheet ++ ".box" ++ changed, sheet }) |x, expected| {
+            try window.dispatch(.{ .pointer_move = .{ .x = x, .y = 25 } });
+            try window.frame();
+            var renewed: Window = try .init(testing.allocator, testing.io, Boxed, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = expected });
+            defer renewed.deinit();
+            try renewed.frame();
+            try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+        }
+    }
+}
+
+/// Two views in a box that is as large as both, each of a box of its own.
+const Pair = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pair, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Hovered("upper"), .{}, .{});
+        _ = ui.mount(Hovered("lower"), .{}, .{});
+    }
+};
+
+test "an effect shows what each of two views inside it draws while the pointer goes between them" {
+    const sheet =
+        \\.around { position: absolute; left: 30px; top: 10px; width: 20px; height: 40px; display: block; opacity: 0.5 }
+        \\.box { display: block; width: 20px; height: 20px }
+        \\.inside { display: block; background: green; width: 10px; height: 10px }
+        \\
+    ;
+    // The first stays in the box around both views, the second passes it on
+    // each side, and the last two pass it from one of the views alone.
+    inline for (.{ "width: 20px; height: 20px", "box-shadow: 0 0 8px black", "box-shadow: 5px -15px black", "box-shadow: 5px 25px black" }) |declared| {
+        errdefer std.debug.print("{s}\n", .{declared});
+        const changed = " .inside { " ++ declared ++ " }";
+        var window: Window = try .init(testing.allocator, testing.io, Pair, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet ++ ".box:hover" ++ changed });
+        defer window.deinit();
+        try window.frame();
+        const upper = sheet ++ ".upper" ++ changed;
+        const lower = sheet ++ ".lower" ++ changed;
+        for ([_]f32{ 12, 32, 12, 2, 32 }, [_][]const u8{ upper, lower, upper, sheet, lower }) |y, expected| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 32, .y = y } });
+            try window.frame();
+            var renewed: Window = try .init(testing.allocator, testing.io, Pair, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = expected });
+            defer renewed.deinit();
+            try renewed.frame();
+            try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+        }
+    }
+}
+
+/// `Pair` in an element that a transform puts into a plane.
+const Turned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Turned, ui: *Ui, _: Props) !void {
+        const turned = ui.open(.{ .classes = classesOf(&.{"turned"}) });
+        defer ui.close(turned);
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Hovered("upper"), .{}, .{});
+        _ = ui.mount(Hovered("lower"), .{}, .{});
+    }
+};
+
+test "an effect in a plane shows what a view inside it draws while the pointer goes over that" {
+    const sheet =
+        \\.around { position: absolute; left: 30px; top: 10px; width: 20px; height: 40px; display: block; opacity: 0.5 }
+        \\.box { display: block; width: 20px; height: 20px }
+        \\.inside { display: block; background: green; width: 10px; height: 10px }
+        \\
+    ;
+    const changed = " .inside { width: 30px; height: 20px }";
+    inline for (.{ "will-change: transform", "transform: rotateY(20deg)", "transform: translateZ(0)" }) |declared| {
+        errdefer std.debug.print("{s}\n", .{declared});
+        const turned = sheet ++ ".turned { display: block; width: 100px; height: 60px; " ++ declared ++ " } ";
+        var window: Window = try .init(testing.allocator, testing.io, Turned, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = turned ++ ".box:hover" ++ changed });
+        defer window.deinit();
+        try window.frame();
+        for ([_]f32{ 12, 32, 2 }, [_][]const u8{ turned ++ ".upper" ++ changed, turned ++ ".lower" ++ changed, turned }) |y, expected| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 35, .y = y } });
+            try window.frame();
+            var renewed: Window = try .init(testing.allocator, testing.io, Turned, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = expected });
+            defer renewed.deinit();
+            try renewed.frame();
+            try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+        }
+    }
+}

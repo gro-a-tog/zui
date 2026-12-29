@@ -143,3 +143,29 @@ test "the pointer finds a text where a press selects from it, and no other" {
     try testing.expect(found > 10_000);
     try testing.expect(passed_over < 20);
 }
+
+test "the shape over a text waits for the frame that a window has work for" {
+    const Line = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(page);
+            ui.write("words", look);
+        }
+    };
+
+    var window: TestWindow = try .init(testing.allocator, testing.io, Line, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 90, .y = 90 } });
+    try testing.expectEqual(.default, window.cursor());
+    window.invalidate();
+    try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 10 } });
+    try testing.expectEqual(.default, window.cursor());
+    try window.frame();
+    try testing.expectEqual(.text, window.cursor());
+    // Nothing waits, so a move finds the edge of the text at once.
+    try window.dispatch(.{ .pointer_move = .{ .x = 90, .y = 90 } });
+    try testing.expectEqual(.default, window.cursor());
+}

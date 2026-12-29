@@ -1,0 +1,572 @@
+//! Tests that a window whose page changed shows what a new window of the page
+//! as it then is shows, where a change reaches elements that declare what they
+//! declared before.
+
+const std = @import("std");
+const testing = std.testing;
+const classesOf = @import("examples.zig").classes;
+const geometry = @import("../../geometry.zig");
+const Rect = geometry.Rect;
+const style = @import("../../style.zig");
+const Core = @import("../../Window.zig");
+const Tape = @import("../../Tape.zig");
+const Ui = @import("../../Ui.zig");
+const TestWindow = @import("../../testing.zig").Window;
+
+const Page = struct {
+    pub const Props = struct { declare: *const fn (ui: *Ui, is_changed: bool) void, is_changed: *const bool };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        props.declare(ui, props.is_changed.*);
+    }
+};
+
+/// Fails unless a window that `sheet` styles draws what `declare` declares
+/// after the change as a new window of it does, and so once it is undone.
+fn expectRenewed(sheet: []const u8, declare: *const fn (ui: *Ui, is_changed: bool) void) !void {
+    const gpa = testing.allocator;
+    var is_changed = false;
+    const props: Page.Props = .{ .declare = declare, .is_changed = &is_changed };
+    var window: TestWindow = try .init(gpa, testing.io, Page, props, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    for ([_]bool{ true, false }) |change| {
+        errdefer std.debug.print("{s}\n", .{if (change) "changed" else "undone"});
+        is_changed = change;
+        window.invalidate();
+        try window.frame();
+        var renewed: TestWindow = try .init(gpa, testing.io, Page, props, .{ .sheet = sheet });
+        defer renewed.deinit();
+        try renewed.frame();
+        try expectSameRecords(&renewed, &window);
+    }
+}
+
+pub fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
+    const gpa = testing.allocator;
+    const expected = try renewed.renderer.records(gpa);
+    defer gpa.free(expected);
+    const found = try window.renderer.records(gpa);
+    defer gpa.free(found);
+    try testing.expectEqual(expected.len, found.len);
+    // A window that drew other glyphs before keeps them in its atlas, and these
+    // elsewhere.
+    for (expected, found) |a, b| {
+        try testing.expectEqual(a.kind, b.kind);
+        try testing.expectEqual(a.rect, b.rect);
+    }
+    try expectSameTexts(&renewed.core, &window.core, Core.root, Core.root);
+    const tapes = [_]*const Tape{ &renewed.core.views.items(.tape)[0], &window.core.views.items(.tape)[0] };
+    for (0..tapes[0].declaredParagraphs().len) |i| {
+        const places = [_]geometry.Point{ placeOf(tapes[0], i), placeOf(tapes[1], i) };
+        try testing.expectApproxEqAbs(places[0].x, places[1].x, 1e-3);
+        try testing.expectApproxEqAbs(places[0].y, places[1].y, 1e-3);
+    }
+}
+
+/// Where the content of paragraph `i` of `tape` stands. Its corner counts from
+/// a device pixel on either side of it, and its anchor stands on the nearest.
+fn placeOf(tape: *const Tape, i: usize) geometry.Point {
+    const anchor = tape.nodes.items(.rect)[tape.declaredParagraphs()[i].node + 1];
+    const kept = &tape.paragraphScratch().?.kept.items[i];
+    const corner = kept.corner.offset();
+    const rounded = kept.placed.items[0];
+    return .{ .x = anchor.x - rounded.x + corner.x, .y = anchor.y - rounded.y + corner.y };
+}
+
+/// Fails unless view `row` of `core` and the views inside it show the texts
+/// that view `expected_row` of `expected` and those inside it show.
+fn expectSameTexts(expected: *const Core, core: *const Core, expected_row: u32, row: u32) !void {
+    const tapes = [_]*const Tape{ &expected.views.items(.tape)[expected_row], &core.views.items(.tape)[row] };
+    try testing.expectEqual(tapes[0].texts.items.len, tapes[1].texts.items.len);
+    for (tapes[0].texts.items, tapes[1].texts.items) |a, b| try testing.expectEqualStrings(tapes[0].textBytes(a), tapes[1].textBytes(b));
+    const inside = core.views.items(.children)[row].items;
+    for (expected.views.items(.children)[expected_row].items) |mounted| {
+        const slot = expected.views.items(.slot)[mounted];
+        const same = for (inside) |child| {
+            if (core.views.items(.slot)[child] == slot) break child;
+        } else return error.TestExpectedView;
+        try expectSameTexts(expected, core, mounted, same);
+    }
+}
+
+fn quoted(ui: *Ui, box: style.Box) void {
+    const around = ui.open(box);
+    defer ui.close(around);
+    const quote = ui.open(.{ .classes = classesOf(&.{"quoted"}) });
+    defer ui.close(quote);
+    ui.write("a", .{});
+}
+
+test "a change of quotes reaches the quotes inside (css-content-3 §quotes)" {
+    try expectRenewed(
+        \\.quoted::before { content: open-quote }
+        \\.quoted::after { content: close-quote }
+        \\.page { quotes: "<" ">" }
+        \\.other { quotes: "[[" "]]" }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            quoted(ui, .{ .classes = if (is_changed) classesOf(&.{"other"}) else classesOf(&.{"page"}) });
+        }
+    }.declare);
+}
+
+test "a change of language reaches the quotes inside (css-content-3 §quotes)" {
+    try expectRenewed(
+        \\.quoted::before { content: open-quote }
+        \\.quoted::after { content: close-quote }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            quoted(ui, .{ .attributes = &.{.{ .name = .named("lang"), .value = if (is_changed) "fr" else "en" }} });
+        }
+    }.declare);
+}
+
+test "a paragraph stands on its pixel where one of a box on a line stood before it" {
+    try expectRenewed(
+        \\.start { padding-left: 0.25px }
+        \\.inside { display: inline-block }
+        \\.beside { position: absolute }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            {
+                const around = ui.openParagraph(.{ .width = .fill }, .{});
+                defer ui.closeParagraph(around);
+                const start = ui.open(.{ .classes = classesOf(&.{"start"}) });
+                defer ui.close(start);
+                ui.write("a", .{});
+                if (!is_changed) {
+                    const inside = ui.openParagraph(.{ .classes = classesOf(&.{"inside"}) }, .{});
+                    defer ui.closeParagraph(inside);
+                    ui.write("b", .{});
+                }
+            }
+            const beside = ui.openParagraph(.{ .classes = classesOf(&.{"beside"}) }, .{});
+            defer ui.closeParagraph(beside);
+            ui.write("c", .{});
+        }
+    }.declare);
+}
+
+test "a word stands on the baseline of a cell beside it wherever its paragraph moves (CSS 2.2 §17.5.3)" {
+    const Declare = struct {
+        fn beside(ui: *Ui, is_changed: bool) void {
+            const page = ui.open(.{ .display = .block, .width = .fill });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{"above"}) else classesOf(&.{ "above", "gone" }) }));
+            const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("a", .{});
+            const table = ui.open(.{ .classes = classesOf(&.{"table"}) });
+            defer ui.close(table);
+            const cell = ui.openParagraph(.{ .classes = classesOf(&.{"cell"}) }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write("b", .{});
+        }
+    };
+    // The room over the line of the cell is whole at one height and half a
+    // pixel more at the other.
+    for ([_][]const u8{ "31px", "32px" }) |height| {
+        var buffer: [256]u8 = undefined;
+        try expectRenewed(try std.mem.print(&buffer,
+            \\.above {{ display: block; height: 20.6px }}
+            \\.gone {{ display: none }}
+            \\.table {{ display: inline-table; height: {s} }}
+            \\.cell {{ display: table-cell; vertical-align: middle }}
+        , .{height}), Declare.beside);
+    }
+}
+
+/// A list in a view of its own, which declares the same after a change around
+/// it.
+const List = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *List, ui: *Ui, _: Props) !void {
+        const item = ui.openParagraph(.{ .classes = classesOf(&.{"item"}), .width = .fill }, .{});
+        defer ui.closeParagraph(item);
+        ui.write("a", .{});
+    }
+};
+
+test "a change of the list style reaches the markers of a view mounted inside (css-lists-3 §2)" {
+    const Declare = struct {
+        fn around(ui: *Ui, is_changed: bool) void {
+            const page = ui.open(.{ .classes = if (is_changed) classesOf(&.{"numbered"}) else &.{} });
+            defer ui.close(page);
+            _ = ui.mount(List, .{}, .{});
+        }
+
+        fn slot(ui: *Ui, is_changed: bool) void {
+            _ = ui.mount(List, .{}, .{ .classes = if (is_changed) classesOf(&.{"numbered"}) else &.{} });
+        }
+
+        fn takenAway(ui: *Ui, is_changed: bool) void {
+            around(ui, !is_changed);
+        }
+    };
+    for ([_][]const u8{
+        ".item { display: list-item } .numbered { list-style-type: decimal }",
+        ".item { display: list-item } .numbered { list-style-position: inside }",
+    }) |sheet| {
+        try expectRenewed(sheet, Declare.around);
+        try expectRenewed(sheet, Declare.slot);
+        try expectRenewed(sheet, Declare.takenAway);
+    }
+}
+
+test "the items of a list that are views count in their order after one leaves, comes or moves (css-lists-3 §4)" {
+    const Declare = struct {
+        fn items(ui: *Ui, ids: []const u32) void {
+            const list = ui.open(.{ .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            for (ids) |id| _ = ui.mount(List, .{}, .{ .id = .index(id) });
+        }
+
+        fn shorter(ui: *Ui, is_changed: bool) void {
+            items(ui, if (is_changed) &.{ 1, 2 } else &.{ 0, 1, 2 });
+        }
+
+        fn longer(ui: *Ui, is_changed: bool) void {
+            items(ui, if (is_changed) &.{ 0, 1, 2 } else &.{ 1, 2 });
+        }
+
+        fn swapped(ui: *Ui, is_changed: bool) void {
+            items(ui, if (is_changed) &.{ 1, 0 } else &.{ 0, 1 });
+        }
+
+        fn around(ui: *Ui, is_changed: bool) void {
+            const list = ui.open(.{ .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            if (is_changed) _ = ui.mount(List, .{}, .{ .id = .named("first") }) else ui.close(ui.open(.{}));
+            {
+                const item = ui.openParagraph(.{ .classes = classesOf(&.{"item"}) }, .{});
+                defer ui.closeParagraph(item);
+                ui.write("b", .{});
+            }
+            if (!is_changed) _ = ui.mount(List, .{}, .{ .id = .named("first") });
+        }
+    };
+    const sheet = ".list { counter-reset: list-item } .item { display: list-item; list-style-type: decimal }";
+    try expectRenewed(sheet, Declare.shorter);
+    try expectRenewed(sheet, Declare.longer);
+    try expectRenewed(sheet, Declare.swapped);
+    try expectRenewed(sheet, Declare.around);
+}
+
+test "a reversed list starts at the number of its items after any change (css-lists-3 §4.4.2)" {
+    const Declare = struct {
+        fn items(ui: *Ui, count: usize) void {
+            for (0..count) |_| ui.close(ui.open(.{ .classes = classesOf(&.{"item"}) }));
+        }
+
+        fn shorter(ui: *Ui, is_changed: bool) void {
+            const list = ui.open(.{ .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            items(ui, if (is_changed) 2 else 3);
+        }
+
+        fn later(ui: *Ui, is_changed: bool) void {
+            if (is_changed) ui.close(ui.open(.{}));
+            const list = ui.open(.{ .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            items(ui, if (is_changed) 4 else 3);
+        }
+    };
+    const sheet = ".list { counter-reset: reversed(list-item) } .item { display: list-item; list-style-type: decimal }";
+    try expectRenewed(sheet, Declare.shorter);
+    try expectRenewed(sheet, Declare.later);
+}
+
+/// A line with a box of the display `before`, and `after` once it changed.
+fn Boxed(comptime before: []const u8, comptime after: []const u8) type {
+    return struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("a", .{});
+            const box = ui.open(.{ .classes = if (is_changed) classesOf(&.{after}) else classesOf(&.{before}) });
+            ui.write("bcd", .{});
+            ui.close(box);
+            ui.write("e", .{});
+        }
+    };
+}
+
+test "a box of a line that a change gives another display takes that display's place (css-display-3 §2)" {
+    const displays = [_][]const u8{ "inline", "none", "contents", "atomic", "block", "float", "out" };
+    inline for (displays) |before| inline for (displays) |after| try expectRenewed(
+        \\.inline { display: inline }
+        \\.none { display: none }
+        \\.contents { display: contents }
+        \\.atomic { display: inline-block }
+        \\.block { display: block }
+        \\.float { float: left }
+        \\.out { position: absolute }
+    , Boxed(before, after).declare);
+}
+
+test "a line makes no room for a float that has no box (css-display-3 §2.5)" {
+    const Declare = struct {
+        fn page(ui: *Ui, is_changed: bool) void {
+            const lines = ui.openParagraph(.{ .width = .{ .fit = .{} } }, .{});
+            defer ui.closeParagraph(lines);
+            ui.write("a", .{});
+            const float = ui.open(.{ .classes = if (is_changed) classesOf(&.{ "float", "none" }) else classesOf(&.{"float"}) });
+            ui.write("bcd", .{});
+            ui.close(float);
+        }
+
+        fn bare(ui: *Ui, _: bool) void {
+            const lines = ui.openParagraph(.{ .width = .{ .fit = .{} } }, .{});
+            defer ui.closeParagraph(lines);
+            ui.write("a", .{});
+        }
+
+        fn width(declare: *const fn (_: *Ui, _: bool) void) !f32 {
+            var is_changed = true;
+            var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .declare = declare, .is_changed = &is_changed }, .{ .sheet = sheet });
+            defer window.deinit();
+            try window.frame();
+            return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[1].w;
+        }
+
+        const sheet = ".float { float: left } .none { display: none }";
+    };
+    try testing.expectEqual(try Declare.width(Declare.bare), try Declare.width(Declare.page));
+    try expectRenewed(Declare.sheet, Declare.page);
+}
+
+/// A line in a query container 300 wide, in which a rule for a wide one shows
+/// a box.
+const Queried = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Queried, ui: *Ui, _: Props) !void {
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        const outer = ui.open(.{});
+        defer ui.close(outer);
+        const shown = ui.open(.{ .classes = classesOf(&.{"shown"}) });
+        defer ui.close(shown);
+        ui.write("abc", .{});
+    }
+};
+
+test "a box that a container query shows takes its place in its line (css-conditional-5 §container-rule)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Queried, .{}, .{ .sheet =
+        \\.around { container-type: inline-size; width: 300px }
+        \\.shown { display: none }
+        \\@container (min-width: 200px) { .shown { display: inline } }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(3, records.len);
+}
+
+test "a box of a line takes its share of the width that its paragraph shrinks to, whatever width that had (CSS 2.2 §10.3.5)" {
+    const Declare = struct {
+        fn page(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+            defer ui.close(around);
+            const lines = ui.openParagraph(.{ .classes = if (is_changed) &.{} else classesOf(&.{"wide"}) }, .{});
+            defer ui.closeParagraph(lines);
+            const part = ui.open(.{ .classes = classesOf(&.{"part"}) });
+            defer ui.close(part);
+            const inside = ui.open(.{ .classes = classesOf(&.{"inside"}) });
+            ui.close(inside);
+        }
+    };
+    const plain =
+        \\.wide { width: 100px }
+        \\.part { display: inline-block; height: 10px; background: green }
+        \\.inside { width: 20px; height: 5px; background: blue }
+        \\
+    ;
+    inline for (.{ "float: left", "display: flex", "position: absolute", "display: inline-block", "width: max-content" }) |around| {
+        inline for (.{ "width: 50%", "width: calc(50% + 4px)", "min-width: 60%", "max-width: 60%", "margin-left: 10%", "padding-right: 10%", "width: 60%; float: left" }) |share| {
+            errdefer std.debug.print("{s} around {s}\n", .{ around, share });
+            try expectRenewed(plain ++ ".around { " ++ around ++ " } .part { " ++ share ++ " }", Declare.page);
+        }
+    }
+}
+
+test "a box out of flow on a line of spaces alone stands past no float after any change (CSS 2.2 §9.4.2, §10.6.4)" {
+    try expectRenewed(
+        \\.page, .lines { display: block; white-space: normal }
+        \\.around { display: inline }
+        \\.out { display: block; position: absolute; width: 10px; height: 10px; background: green }
+        \\.float { float: left; width: 5px; height: 20px }
+        \\.tall { display: block; height: 30px }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const page = ui.open(.{ .classes = classesOf(&.{"page"}) });
+            defer ui.close(page);
+            {
+                const lines = ui.openParagraph(.{ .classes = classesOf(&.{"lines"}) }, .{});
+                defer ui.closeParagraph(lines);
+                ui.close(ui.open(.{ .classes = classesOf(&.{"out"}) }));
+                ui.write(" ", .{});
+                const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+                defer ui.close(around);
+                ui.close(ui.open(.{ .classes = classesOf(&.{"float"}) }));
+            }
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{"tall"}) else &.{} }));
+        }
+    }.declare);
+}
+
+test "a box that stood beside its anchor goes into the flow (css-anchor-position-1 §3.1)" {
+    try expectRenewed(
+        \\.out { position: absolute }
+        \\.beside { position-area: bottom; width: 10px; height: 10px; background: green }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{"beside"}) else classesOf(&.{ "beside", "out" }) }));
+        }
+    }.declare);
+}
+
+test "a box follows its anchor in a scroll container after one that did goes (css-anchor-position-1 §3.3)" {
+    try expectRenewed(
+        \\.page { position: relative }
+        \\.scroller { overflow: scroll; width: 50px; height: 50px }
+        \\.anchor { anchor-name: --a; width: 10px; height: 100px }
+        \\.beside { position: absolute; position-anchor: --a; position-area: right; width: 10px; height: 10px; background: green }
+        \\.gone { display: none }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const page = ui.open(.{ .classes = classesOf(&.{"page"}) });
+            defer ui.close(page);
+            {
+                const scroller = ui.open(.{ .classes = classesOf(&.{"scroller"}) });
+                defer ui.close(scroller);
+                ui.close(ui.open(.{ .classes = classesOf(&.{"anchor"}) }));
+            }
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "beside", "gone" }) else classesOf(&.{"beside"}) }));
+            ui.close(ui.open(.{ .classes = classesOf(&.{"beside"}) }));
+        }
+    }.declare);
+}
+
+test "the lines of an orthogonal box in a view fill the window after it changes size (css-writing-modes-4 §7.3.1)" {
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = classesOf(&.{"block"}) });
+            defer ui.close(root);
+            const down = ui.openParagraph(.{ .classes = classesOf(&.{ "block", "down" }) }, .{});
+            defer ui.closeParagraph(down);
+            ui.write("a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a", .{});
+        }
+    };
+    const Outer = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = classesOf(&.{"block"}) });
+            defer ui.close(root);
+            _ = ui.mount(Inner, .{}, .{ .classes = classesOf(&.{"block"}) });
+        }
+    };
+    const gpa = testing.allocator;
+    const sheet = ".block { display: block } .down { writing-mode: vertical-rl }";
+    var window: TestWindow = try .init(gpa, testing.io, Outer, .{}, .{ .sheet = sheet, .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    for ([_]geometry.Size{ .{ .w = 400, .h = 100 }, .{ .w = 400, .h = 200 } }) |size| {
+        try window.dispatch(.{ .resize = .{ .size = size, .scale = 1 } });
+        try window.frame();
+        var renewed: TestWindow = try .init(gpa, testing.io, Outer, .{}, .{ .sheet = sheet, .size = size });
+        defer renewed.deinit();
+        try renewed.frame();
+        // The box of the text is the second element of the view inside.
+        const down = renewed.core.tapeOf(1).nodes.items(.rect)[1];
+        try testing.expect(down.h > size.h / 2 and down.h <= size.h);
+        for ([_]u32{ 0, 1 }) |row| try testing.expectEqualSlices(Rect, renewed.core.tapeOf(row).nodes.items(.rect), window.core.tapeOf(row).nodes.items(.rect));
+    }
+}
+
+/// A scroll container and what it holds, `before` and `after` a change.
+fn Scrolled(comptime before: []const []const u8, comptime after: []const []const u8) type {
+    return struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const container = ui.open(.{ .classes = if (is_changed) classesOf(after) else classesOf(before) });
+            defer ui.close(container);
+            ui.close(ui.open(.{ .classes = classesOf(&.{"inside"}) }));
+        }
+    };
+}
+
+test "a scroll container shows its start after its writing mode changes or it scrolls again (css-overflow-3 §scroll-origin-position)" {
+    const vertical: []const []const u8 = &.{ "scroller", "vertical" };
+    const horizontal: []const []const u8 = &.{"scroller"};
+    const sheet =
+        \\.scroller, .plain { display: block; width: 100px; height: 100px }
+        \\.scroller { overflow: auto }
+        \\.vertical { writing-mode: vertical-rl }
+        \\.inside { display: block; width: 300px; height: 40px; background: green }
+    ;
+    const states = [_][]const []const u8{ vertical, horizontal, &.{"plain"}, &.{ "plain", "vertical" } };
+    inline for (states, 0..) |before, i| inline for (states[i + 1 ..]) |after| {
+        errdefer std.debug.print("{s} and {s}\n", .{ before[before.len - 1], after[after.len - 1] });
+        try expectRenewed(sheet, Scrolled(before, after).declare);
+        try expectRenewed(sheet, Scrolled(after, before).declare);
+    };
+}
+
+test "the columns of a cell with a height take what their content needs, whatever they held before (css-multicol-1 §7, CSS 2.2 §17.5.3)" {
+    try expectRenewed(
+        \\.cell { display: table-cell; column-count: 2; column-gap: 0; width: 50px; height: 10px }
+        \\.content { display: block; height: 200px; background-color: green }
+        \\.gone { display: none }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const table = ui.open(.{ .display = .table });
+            defer ui.close(table);
+            const cell = ui.open(.{ .classes = classesOf(&.{"cell"}) });
+            defer ui.close(cell);
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "content", "gone" }) else classesOf(&.{"content"}) }));
+        }
+    }.declare);
+}
+
+test "columns inside columns take what their content needs, whatever they held before (css-multicol-1 §7)" {
+    try expectRenewed(
+        \\.around { display: block; width: 200px; height: 200px; columns: 2; column-gap: 0; column-fill: auto }
+        \\.first { display: block; height: 200px }
+        \\.inside { display: block; float: left; width: 100%; columns: 2; column-gap: 0 }
+        \\.content { display: block; height: 200px; background-color: green }
+        \\.empty { height: 0 }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+            defer ui.close(around);
+            ui.close(ui.open(.{ .classes = classesOf(&.{"first"}) }));
+            const inside = ui.open(.{ .classes = classesOf(&.{"inside"}) });
+            defer ui.close(inside);
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "content", "empty" }) else classesOf(&.{"content"}) }));
+        }
+    }.declare);
+}
+
+test "columns that lose their content keep the rules that the gaps of empty ones show (css-gaps-1 §visibility)" {
+    try expectRenewed(
+        \\.columns { display: block; width: 320px; height: 100px; columns: 3; column-fill: auto; column-gap: 20px; column-rule: 6px solid blue; column-rule-visibility-items: all }
+        \\.item { display: block; height: 80px; background-color: green }
+        \\.gone { display: none }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const columns = ui.open(.{ .classes = classesOf(&.{"columns"}) });
+            defer ui.close(columns);
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "item", "gone" }) else classesOf(&.{"item"}) }));
+        }
+    }.declare);
+}

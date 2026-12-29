@@ -532,6 +532,9 @@ pub const Map = struct {
     fn group(map: Map, arena: Allocator, given: scenes.Group, elements: []const style.paint.FilterElement) Allocator.Error!scenes.Group {
         var placed = given;
         placed.picture = null;
+        // What the views inside it draw stands among its records.
+        placed.first_child = 0;
+        placed.end_child = 0;
         if (map.shift()) |by| {
             placed.box.x += by.x;
             placed.box.y += by.y;

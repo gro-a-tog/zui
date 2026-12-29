@@ -704,6 +704,51 @@ test "an orthogonal subgrid takes the tracks of the grid it is in (css-grid-2 §
     try expectMixed(&page, columns);
 }
 
+/// A paragraph whose line holds a grid with a subgrid of the class `turned`.
+const SubgridInLine = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SubgridInLine, ui: *Ui, _: Props) !void {
+        const line = ui.openParagraph(.{ .id = .named("page"), .classes = classes(&.{"page"}) }, .{});
+        defer ui.closeParagraph(line);
+        const grid = ui.open(.{ .classes = classes(&.{"grid"}) });
+        defer ui.close(grid);
+        const sub = ui.open(.{ .id = .named("sub"), .classes = classes(&.{ "sub", "turned" }) });
+        defer ui.close(sub);
+        for ([_]Tape.Id{ .named("a"), .named("b") }) |id| {
+            const item = ui.open(.{ .id = id, .classes = classes(&.{"item"}) });
+            defer ui.close(item);
+            ui.write("a a a a", .{});
+        }
+    }
+};
+
+const line_grid =
+    \\.page { inline-size: 240px; font-size: 16px; line-height: 20px }
+    \\.grid { display: inline-grid; vertical-align: top; grid-template-columns: 60px 70px; grid-template-rows: 90px }
+    \\.turned { writing-mode: vertical-lr }
+    \\.sub { display: grid; grid-column: 1 / -1; grid-template-rows: subgrid; place-items: start }
+    \\.item { display: inline }
+    \\
+;
+
+test "a grid on a line lays out what is in its orthogonal subgrid in the mode of that (css-grid-2 §9)" {
+    // The rows of the subgrid are the columns of the grid. Its items are inline
+    // elements, which have the mode of what they are in, and its size along
+    // those rows has no say.
+    for ([_][]const u8{ "", ".sub { width: 5px; max-width: 5px }" }) |more| {
+        errdefer std.debug.print("{s}\n", .{more});
+        const sheet = try testing.allocator.printSentinel("{s}{s}", .{ line_grid, more }, 0);
+        defer testing.allocator.free(sheet);
+        var window: TestWindow = try .init(testing.allocator, testing.io, SubgridInLine, .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 130, .h = 90 }, placeOf(&window, .named("sub")));
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 20, .h = 56 }, placeOf(&window, .named("a")));
+        try testing.expectEqual(Rect{ .x = 60, .y = 0, .w = 20, .h = 56 }, placeOf(&window, .named("b")));
+    }
+}
+
 test "a share of a margin shortens the lines of an orthogonal box (css-writing-modes-4 §7.3.1)" {
     const page = box("page", &.{turned("inner", &.{ box("a", &.{}), box("a", &.{}), box("last", &.{}) })});
     const css =
