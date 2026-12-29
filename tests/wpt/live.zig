@@ -208,15 +208,24 @@ pub const Marked = struct {
     key: zui.Tape.Key,
 };
 
+/// The elements that the rules of a page are for in the views that show it.
+pub const Marks = struct {
+    /// By rule, its element. Null for one that no view declares, and for one
+    /// that the pointer is not over as a whole: an inline box in parts around a
+    /// block, or an element whose id gives another the same key.
+    whole: []const ?Marked,
+    /// The parts of those that the pointer is not over as a whole.
+    parts: []const zui.Tape.Key,
+};
+
 /// The elements that the first `count` rules are for in the views of `core`,
-/// in `arena`. Null for one that no view declares, and for one that the pointer
-/// is not over as a whole: an inline box in parts around a block, or an element
-/// whose id gives another the same key.
-pub fn markedIn(arena: Allocator, core: anytype, count: usize) Allocator.Error![]const ?Marked {
+/// in `arena`.
+pub fn marksIn(arena: Allocator, core: anytype, count: usize) Allocator.Error!Marks {
     const marked = try arena.alloc(?Marked, count);
     @memset(marked, null);
     const parts = try arena.alloc(usize, count);
     @memset(parts, 0);
+    var keys: std.ArrayList(zui.Tape.Key) = .empty;
     for (core.views.items(.tape), 0..) |*tape, view| for (tape.selectables.items) |selectable| {
         const number = tape.declaredBy(selectable.node).attribute(.named(mark)) orelse continue;
         const at = std.fmt.parseInt(usize, number, 10) catch continue;
@@ -229,7 +238,12 @@ pub fn markedIn(arena: Allocator, core: anytype, count: usize) Allocator.Error![
         for (core.views.items(.tape)) |*tape| holders += std.mem.countScalar(zui.Tape.Key, tape.nodes.items(.key), of.key);
         if (count_of_parts != 1 or holders != 1) one.* = null;
     };
-    return marked;
+    for (core.views.items(.tape)) |*tape| for (tape.selectables.items) |selectable| {
+        const number = tape.declaredBy(selectable.node).attribute(.named(mark)) orelse continue;
+        const at = std.fmt.parseInt(usize, number, 10) catch continue;
+        if (at < count and marked[at] == null) try keys.append(arena, tape.nodes.items(.key)[selectable.node]);
+    };
+    return .{ .whole = marked, .parts = keys.items };
 }
 
 /// The attribute that numbers the elements whose rules ask for the pointer,

@@ -669,12 +669,14 @@ pub fn Renderer(comptime Backend: type) type {
                 try shown.point(null);
             }
 
-            /// Which rules of `hovers`, for the elements `marked`, hold where the
-            /// pointer is, in `arena`.
-            fn rulesHeld(shown: *const Shown, arena: Allocator, marked: []const ?live.Marked, hovers: []const live.Hover) Allocator.Error![]const bool {
+            /// Which rules of `hovers`, for the elements `marks`, hold where the
+            /// pointer is, in `arena`. Null where it is over a part of an element,
+            /// for which a rule may hold in the window and not in CSS.
+            fn rulesHeld(shown: *const Shown, arena: Allocator, marks: live.Marks, hovers: []const live.Hover) Allocator.Error!?[]const bool {
                 const pointer = &shown.window.core.pointer;
-                const are_held = try arena.alloc(bool, marked.len);
-                for (are_held, marked, hovers) |*is_held, of, hover| {
+                for (marks.parts) |key| if (pointer.isOver(key)) return null;
+                const are_held = try arena.alloc(bool, hovers.len);
+                for (are_held, marks.whole, hovers) |*is_held, of, hover| {
                     is_held.* = of != null and pointer.isOver(of.?.key) and (hover.state == .hover or pointer.held != null);
                 }
                 return are_held;
@@ -864,21 +866,18 @@ pub fn Renderer(comptime Backend: type) type {
                         try living.?.init(renderer, &page, size, is_cut);
                     }
                     const shown = living.?.top();
-                    const marked = try live.markedIn(arena, &shown.window.core, hovers.len);
-                    const is_over = try shown.pointAt(marked, number);
+                    const marks = try live.marksIn(arena, &shown.window.core, hovers.len);
+                    const is_over = try shown.pointAt(marks.whole, number);
                     if (is_over and hovers[number].state == .active) try shown.press(true);
-                    const holds = try shown.rulesHeld(arena, marked, hovers);
-                    if (is_cut) {
-                        if (!is_over or !std.mem.eql(bool, holds, held.*.?)) continue;
-                    } else {
-                        held.* = if (is_over and !stylesPart(&shown.plan, hovers, holds)) holds else null;
-                        if (held.* == null) continue;
-                    }
+                    const found = if (is_over) try shown.rulesHeld(arena, marks, hovers) else null;
+                    if (!is_cut) held.* = if (found != null and !stylesPart(&shown.plan, hovers, found.?)) found else null;
+                    const holds = found orelse continue;
+                    if (held.* == null or !std.mem.eql(bool, holds, held.*.?)) continue;
                     try shown.settle();
                     const core = &shown.window.core;
                     // Of two presses in a row at one place the second selects a
                     // word.
-                    const is_kept = !core.hasWork() and !(core.after_paint.is_selection_made and core.selection.isActive()) and std.mem.eql(bool, holds, try shown.rulesHeld(arena, marked, hovers));
+                    const is_kept = !core.hasWork() and !(core.after_paint.is_selection_made and core.selection.isActive()) and std.mem.eql(bool, holds, try shown.rulesHeld(arena, marks, hovers) orelse &.{});
                     if (!is_kept or (!is_cut and try shown.plan.update(shown.arena.allocator(), core))) {
                         held.* = null;
                         living.?.deinit();
