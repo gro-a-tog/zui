@@ -4,6 +4,8 @@
 const std = @import("std");
 const testing = std.testing;
 const classesOf = @import("../css/cascade/examples.zig").classes;
+const geometry = @import("../geometry.zig");
+const input = @import("../input.zig");
 const Ui = @import("../Ui.zig");
 
 const Software = struct {
@@ -207,4 +209,86 @@ test "a view after the point where a block is clamped damages what it showed (cs
         \\.changed { line-clamp: auto; max-height: 24px }
         \\.inside { width: 50px; height: 20px; background: green }
     );
+}
+
+/// An element around a view that holds a box on a ground, both of which take the
+/// pointer.
+const Pointed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pointed, ui: *Ui, _: Props) !void {
+        const around = ui.open(.{ .width = .fill, .height = .fill, .clickable = true, .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Inner, .{}, .{});
+    }
+
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
+            const ground = ui.open(.{ .width = .fill, .height = .fill, .classes = classesOf(&.{"ground"}) });
+            defer ui.close(ground);
+            ui.close(ui.open(.{ .clickable = true, .classes = classesOf(&.{"box"}) }));
+        }
+    };
+};
+
+fn press(at: geometry.Point, pressed: bool) input.Event {
+    return .{ .pointer_button = .{ .position = at, .button = .left, .pressed = pressed } };
+}
+
+/// Fails unless a window that `sheet` styles shows the picture of a new one with
+/// the sheet `held` once `events` came, and that of a new one with `sheet` once
+/// `undone` came after them.
+fn expectPointed(sheet: []const u8, held: []const u8, events: []const input.Event, undone: []const input.Event) !void {
+    const options: Window.Options = .{ .size = .{ .w = 80, .h = 60 }, .sheet = sheet };
+    var window: Window = try .init(testing.allocator, testing.io, Pointed, .{}, options);
+    defer window.deinit();
+    try window.frame();
+    for ([_][]const input.Event{ events, undone }, [_][]const u8{ held, sheet }) |came, shown| {
+        for (came) |event| try window.dispatch(event);
+        try window.frame();
+        var renewed: Window = try .init(testing.allocator, testing.io, Pointed, .{}, .{ .size = options.size, .sheet = shown });
+        defer renewed.deinit();
+        try renewed.frame();
+        try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+    }
+}
+
+test "a shadow that a sheet changes under the pointer damages where it was" {
+    const base =
+        \\.ground { background: white; padding: 15px }
+        \\.box { width: 30px; height: 20px; background: blue }
+        \\
+    ;
+    const at: geometry.Point = .{ .x = 30, .y = 30 };
+    const over: input.Event = .{ .pointer_move = at };
+    const hover = .{ ":hover", &[_]input.Event{over}, &[_]input.Event{.pointer_leave} };
+    const active = .{ ":active", &[_]input.Event{ over, press(at, true) }, &[_]input.Event{press(at, false)} };
+    inline for (.{
+        .{ hover, "" },
+        .{ hover, ".box { position: relative; z-index: 1 }" },
+        .{ hover, ".box { transform: translateX(5px); will-change: transform }" },
+        .{ active, "" },
+    }) |placed| inline for (.{
+        .{ "box-shadow: 0 0 10px teal", "box-shadow: 0 0 2px teal" },
+        .{ "box-shadow: 0 0 2px teal", "box-shadow: 0 0 10px teal" },
+        .{ "box-shadow: 4px 4px teal", "box-shadow: -4px -4px teal" },
+        .{ "box-shadow: 4px 4px teal", "box-shadow: none" },
+        .{ "", "box-shadow: 2px 2px 3px teal" },
+        .{ "box-shadow: inset 4px 4px teal", "box-shadow: 4px 4px teal" },
+        .{ "box-shadow: 4px 4px teal, 8px 8px red", "box-shadow: 2px 2px teal" },
+        .{ "box-shadow: 4px 4px teal; transition: background-color 1s", "box-shadow: none" },
+    }) |shadows| {
+        const state, const place = placed;
+        errdefer std.debug.print("{s} to {s} {s} {s}\n", .{ shadows[0], shadows[1], state[0], place });
+        const rest = base ++ place ++ ".box { " ++ shadows[0] ++ " } ";
+        try expectPointed(rest ++ ".box" ++ state[0] ++ " { " ++ shadows[1] ++ " }", rest ++ ".box { " ++ shadows[1] ++ " }", state[1], state[2]);
+    };
+    // The element around the view hands it another value, which restyles the
+    // view whole.
+    inline for (.{ hover, active }) |state| {
+        const rest = base ++ ".around { --reach: 10px } .box { box-shadow: 0 0 var(--reach) teal } .box" ++ state[0] ++ " { border-color: red } .around";
+        try expectPointed(rest ++ state[0] ++ " { --reach: 2px }", rest ++ " { --reach: 2px }", state[1], state[2]);
+    }
 }
