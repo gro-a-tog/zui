@@ -38,5 +38,10 @@ if [ -n "${ZUI_LOCAL_PACKAGES:-}" ]; then
     mkdir -p zig-pkg
     cp -R "$ZUI_LOCAL_PACKAGES"/. zig-pkg/
 fi
-zig build --cache-dir "$root/.zig-cache/package-probe"
+# A download may hang with its connection open, which zig waits for forever.
+timeout 600 zig build --cache-dir "$root/.zig-cache/package-probe" || {
+    code=$?
+    [ $code -ne 124 ] || echo "error: the project did not build within ten minutes, as when a download hangs. Run the check again." >&2
+    exit $code
+}
 ./zig-out/bin/consumer

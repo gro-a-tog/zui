@@ -1350,6 +1350,9 @@ pub const Feature = enum {
     /// A keyframe or a starting style holds a value that waits for its element,
     /// as `Motions.waits` says. `Styles` adds it, as it adds `font_sizes`.
     waiting_motions,
+    /// A rule sets `scrollbar-gutter`, whose room a scroll container's layout
+    /// keeps.
+    gutters,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1372,6 +1375,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .text_fill => rules.sets.contains(.text_fill_color),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
+        .gutters => rules.sets.contains(.scrollbar_gutter),
         .scrolling => inline for (@typeInfo(Style.Scrolling).@"struct".field_names) |name| {
             if (rules.sets.contains(@field(Style.Property, name))) break true;
         } else false,

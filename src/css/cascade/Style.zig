@@ -3244,9 +3244,10 @@ pub fn eqlDeep(a: anytype, b: @TypeOf(a)) bool {
 }
 
 /// The layout column of an element of this style, over `base`, which keeps
-/// what the cascade does not set. Inline into each restyle that calls it:
-/// called, it cost the benchmark's sheet scenes 0.3% more.
-pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
+/// what the cascade does not set. A sheet that sets `scrollbar-gutter` asks
+/// for its `room`. Inline into each restyle that calls it: called, it cost the
+/// benchmark's sheet scenes 0.3% more.
+pub inline fn layoutColumn(s: *const Style, comptime room: enum { no_gutter, gutter }, base: Tape.Layout) Tape.Layout {
     var column = base;
     column.direction = s.direction;
     column.align_main = s.align_main;
@@ -3263,7 +3264,7 @@ pub inline fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
     // Two comparisons keep the gutter off the path of a box that does not
     // clip, which most boxes are.
-    if (s.overflow_x != .visible or s.overflow_y != .visible) {
+    if (room == .gutter and (s.overflow_x != .visible or s.overflow_y != .visible)) {
         column.padding = s.withGutter(column.padding);
         if (s.box_sizing == .content_box) column.width = s.withoutGutter(column.width);
     }
@@ -3588,7 +3589,22 @@ pub fn nextRecords(
     // Most elements set no property of the group, which transforms nothing.
     if (declared_records.transform != null or (s.transforms != null and has_box)) result.transform = try s.nextTransform(gpa, arena, rules, node, declared_records.transform, current.transform, clips or s.opacity != 1);
 
-    if (declared_records.clip != null or (clips and has_box)) {
+    // The insets of a static element do nothing but wait for a child whose
+    // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.
+    const is_inherited = rules.inherits_inset and placement.hasInset();
+    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) {
+        result.position = try Records.copyOne(arena, Tape.Position{
+            .node = node,
+            .position = placement.position,
+            .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
+            .z_index = placement.z_index,
+            .text_align = outer_align,
+        });
+    }
+
+    // `overflow` applies to no inline box (css-overflow-3 §3.1), which the
+    // records above tell.
+    if (declared_records.clip != null or (clips and has_box and (s.display == .none or !isInlineBox(tape, node, result)))) {
         var clip = nextClip(tape, node, current);
         clip.scroll = used.scroll;
         clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
@@ -3609,22 +3625,6 @@ pub fn nextRecords(
         }
         result.clip = try Records.copyOne(arena, clip);
     }
-
-    // The insets of a static element do nothing but wait for a child whose
-    // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.
-    const is_inherited = rules.inherits_inset and placement.hasInset();
-    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) {
-        result.position = try Records.copyOne(arena, Tape.Position{
-            .node = node,
-            .position = placement.position,
-            .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
-            .z_index = placement.z_index,
-            .text_align = outer_align,
-        });
-    }
-
-    // `overflow` applies to no inline box (css-overflow-3 §3.1).
-    if (result.clip != null and declared_records.clip == null and s.display != .none and isInlineBox(tape, node, result)) result.clip = null;
 
     // Only an element that its body opened as a paragraph has lines to put
     // in place, and the body keeps the paragraph's record. Such an element
@@ -3948,7 +3948,7 @@ test declared {
     try std.testing.expectEqual(geometry.Edges.all(2), found.border_widths);
     try std.testing.expectEqual(0.5, found.opacity);
     try std.testing.expectEqual(null, found.color);
-    try std.testing.expectEqual(tape.nodes.items(.layout)[0], found.layoutColumn(tape.nodes.items(.layout)[0]));
+    try std.testing.expectEqual(tape.nodes.items(.layout)[0], found.layoutColumn(.no_gutter, tape.nodes.items(.layout)[0]));
 }
 
 const testing = std.testing;
