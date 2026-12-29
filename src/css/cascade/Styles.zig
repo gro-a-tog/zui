@@ -2649,6 +2649,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     }
     // A target the sheet changed has a record only once paint reaches it.
     if (change == .none and !has_run and styles.settleTargets(extended, tape, view)) change = .paint;
+    if (change != .none and styles.rules.sets.contains(.shadow)) forgetRecords(tape.targets.items);
     if (counts) try styles.counters.endView(styles, core, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.noteStyled(core, row, view.motions.items);
@@ -3506,6 +3507,13 @@ fn settleTargets(styles: *const Styles, comptime extended: bool, tape: *Tape, vi
     return false;
 }
 
+/// Takes the record of each of `targets`, which a restyle changed and a paint
+/// draws again, until that paint: a look would rewrite the record from the
+/// restyled columns, and the damage of the paint would miss where a shadow was.
+fn forgetRecords(targets: []Tape.Target) void {
+    for (targets) |*target| target.record = Tape.Target.no_record;
+}
+
 fn orderSavedTarget(node: u32, saved: SavedTarget) std.math.Order {
     return std.math.order(node, saved.node);
 }
@@ -4111,7 +4119,10 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
     var needed = styles.neededFlags(core, tape, element);
     if (styles.rules.features.contains(.pointer_events)) needed.restores = tape.pointerEventsOf(node) == .auto;
     if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
-    if (change != .none) return change;
+    if (change != .none) {
+        if (held != null and styles.rules.sets.contains(.shadow)) if (tape.targetOf(node)) |i| forgetRecords(tape.targets.items[i..][0..1]);
+        return change;
+    }
     const found = tape.targetOf(node) orelse return if (held == null) .none else .paint;
     if (before) |*was| if (was.settle(&tape.targets.items[found])) return .none;
     return .paint;
