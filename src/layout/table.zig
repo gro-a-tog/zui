@@ -472,8 +472,10 @@ pub const Table = struct {
     /// the cell at each slot.
     pub fn finish(table: *Table, gpa: Allocator) Allocator.Error!void {
         table.closeGroup();
-        var count: u32 = @intCast(table.columns.items.len);
-        for (table.cells.items) |cell| count = @max(count, cell.column + cell.columns);
+        var reached: u32 = 0;
+        for (table.cells.items) |cell| reached = @max(reached, cell.column + cell.columns);
+        const count: u32 = @intCast(@max(reached, table.columns.items.len));
+        if (reached != 0 and reached < table.columns.items.len and table.options.layout != .fixed) table.dropColumns(reached);
         while (table.columns.items.len < count) try table.columns.append(gpa, .{});
         table.column_count = count;
         const rows = table.rows.items.len;
@@ -486,6 +488,18 @@ pub const Table = struct {
         }
         for (table.cells.items) |*cell| cell.used = cell.insets;
         if (table.options.is_right_to_left) table.mirror();
+    }
+
+    /// Leaves the columns from `reached` on, which no cell reaches, no width,
+    /// no spacing and no border where nothing gives them a width
+    /// (css-tables-3 §track-merging).
+    noinline fn dropColumns(table: *Table, reached: u32) void {
+        for (table.columns.items[reached..]) |*column| {
+            if (table.elementWidth(column) != .auto) continue;
+            column.border = .{};
+            if (!column.is_collapsed) table.collapsed_columns += 1;
+            column.is_collapsed = true;
+        }
     }
 
     /// Numbers the columns from the left in a table whose first is the
@@ -4854,6 +4868,29 @@ test "a table with no cell takes its border and padding, and no spacing (css-tab
     }), .{}, .{ .size = .{ .w = 300, .h = 100 } });
     try expectRect(driver, .named("apart"), .{ .w = 40, .h = 40 });
     try expectRect(driver, .named("joined"), .{ .y = 40, .w = 30, .h = 10 });
+}
+
+test "a column that no cell reaches and nothing gives a width takes no spacing (css-tables-3 §track-merging)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const spacing: style.BorderSpacing = comptime .{ .horizontal = 10, .vertical = 10 };
+    const column: Node = comptime .{ .box = .{ .display = .table_column } };
+    const wide: Node = comptime .{ .box = .{ .display = .table_column, .width = .{ .fixed = 30 } } };
+    const group: Node = comptime .{ .box = .{ .display = .table_column_group } };
+    const row: Node = comptime .{ .box = .{ .display = .table_row }, .inside = &.{.{ .box = .{ .display = .table_cell }, .inside = &.{.{ .box = .{ .display = .block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } } }} }} };
+    const bordered: Node = comptime .{ .box = .{ .display = .table_column, .border = .{ .widths = .all(8), .color = .rgb(0xff0000) } } };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = .{ .id = .named("columns"), .display = .table, .border_spacing = spacing }, .inside = &.{ column, column, column, row } },
+        .{ .box = .{ .id = .named("groups"), .display = .table, .border_spacing = spacing }, .inside = &.{ group, group, row } },
+        .{ .box = .{ .id = .named("wide"), .display = .table, .border_spacing = spacing }, .inside = &.{ column, wide, column, row } },
+        .{ .box = .{ .id = .named("fixed"), .display = .table, .table_layout = .fixed, .width = .{ .fixed = 160 }, .border_spacing = spacing }, .inside = &.{ column, column, row } },
+        .{ .box = .{ .id = .named("joined"), .display = .table, .border_collapse = .collapse }, .inside = &.{ column, bordered, row } },
+    }), .{}, .{ .size = .{ .w = 300, .h = 300 } });
+    try expectRect(driver, .named("columns"), .{ .w = 40, .h = 40 });
+    try expectRect(driver, .named("groups"), .{ .y = 40, .w = 40, .h = 40 });
+    try expectRect(driver, .named("wide"), .{ .y = 80, .w = 80, .h = 40 });
+    try expectRect(driver, .named("fixed"), .{ .y = 120, .w = 160, .h = 40 });
+    try expectRect(driver, .named("joined"), .{ .y = 160, .w = 20, .h = 20 });
 }
 
 test "the limits of a cell and of a group of columns bound its column (css-tables-3 §computing-column-measures)" {
