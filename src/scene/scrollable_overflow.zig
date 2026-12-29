@@ -129,7 +129,7 @@ noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32
     const rects = nodes.items(.rect);
     const padding = nodes.items(.layout)[n].padding;
     const widths = nodes.items(.paint)[n].border_widths;
-    if (tape.layout_scratch.?.scrolls) |scrolls| {
+    if (tape.layout_scratch.?.scrolls()) |scrolls| {
         // Layout asks a tape without such a record nothing of its containers.
         if (tape.rare_layouts.items.len == 0) scrolls.forget(clip);
         if (scrolls.contentOf(n)) |held| return .{ .w = @max(held.w, inner.w), .h = @max(held.h, inner.h) };

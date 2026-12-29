@@ -117,7 +117,7 @@ pub const Scratch = struct {
 /// the start of what it holds, in the last layout until the next one settles.
 pub fn startOf(tape: *const Tape, key: Tape.Key) geometry.Point {
     const scratch = tape.layout_scratch orelse return .{};
-    return Scratch.shiftIn((scratch.scrolls orelse return .{}).origins.items, key);
+    return Scratch.shiftIn((scratch.scrolls() orelse return .{}).origins.items, key);
 }
 
 /// Notes whether a clip of `tape` scrolls, and whether a scroll container of
@@ -134,9 +134,9 @@ pub noinline fn mark(tape: *Tape, stands_in: bool) bool {
 
 fn markScrollers(tape: *Tape) void {
     const scratch = tape.layout_scratch.?;
-    const is_held = if (scratch.scrolls) |own| hidden.open(tape) or own.origins.items.len != 0 else false;
+    const is_held = if (scratch.scrolls()) |own| hidden.open(tape) or own.origins.items.len != 0 else false;
     const clips = tape.clips.items;
-    scratch.apart.has_scrollers = scratch.scrolls != null or for (clips) |*clip| {
+    scratch.apart.has_scrollers = scratch.scrolls() != null or for (clips) |*clip| {
         if (clip.scroll != .none) break true;
     } else false;
     scratch.apart.has_origins = is_held or for (clips) |*clip| {
@@ -256,7 +256,7 @@ const Reaching = struct {
 pub fn measure(tape: *Tape, scale: f32) void {
     const scratch = tape.layout_scratch.?;
     const frame = flows.frameIn(scratch);
-    for (scratch.scrolls.?.origins.items) |*origin| {
+    for (scratch.scrolls().?.origins.items) |*origin| {
         if (scratch.apart.has_modes) flows.turnTo(tape, origin.mode, scratch.flows.?.screen);
         const n = origin.node;
         const corner = origin.corner;
@@ -307,7 +307,7 @@ pub fn tracksPast(grid: *const css_grid.Layout) geometry.Edges {
 
 /// Moves what the containers of `measure` hold, once `tape` is on screen.
 pub fn settle(tape: *Tape, scale: f32) void {
-    const own = tape.layout_scratch.?.scrolls.?;
+    const own = tape.layout_scratch.?.scrolls().?;
     for (own.origins.items) |*origin| {
         const index = tape.clipOf(origin.node).?;
         const clip = &tape.clips.items[index];

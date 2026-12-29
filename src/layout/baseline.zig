@@ -24,7 +24,7 @@ pub const GridEdges = struct {
         first: Item = .{},
         last: Item = .{},
         /// How far its tracks reach past its content box, on a tape with
-        /// `LayoutScratch.scrolls`.
+        /// `flows.Scratch.scrolls`.
         tracks: geometry.Edges = .{},
     };
 

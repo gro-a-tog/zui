@@ -1972,7 +1972,7 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
 /// those that a program scrolled are open again.
 noinline fn eqlOpened(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
-    const own = scratch.scrolls orelse return false;
+    const own = scratch.scrolls() orelse return false;
     if (own.opened.items.len == 0) return false;
     _ = hidden.open(tape);
     return eqlItems(Clip, tape.clips.items, tape.last_clips.items);
@@ -2265,13 +2265,10 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the blocks whose lines a `line-clamp` cuts, or
     /// null for a tape that never had one.
     clamp: ?*css_clamp.Scratch = null,
-    /// What layout keeps for the writing modes, or null for a tape that never
-    /// had a vertical one.
+    /// What layout keeps for the writing modes and for the scroll containers
+    /// whose content starts elsewhere than at the left and the top, or null for
+    /// a tape that never had a vertical mode or such a container.
     flows: ?*css_flows.Scratch = null,
-    /// What layout keeps for the scroll containers whose content starts
-    /// elsewhere than at the left and the top, or null for a tape that never
-    /// had one.
-    scrolls: ?*scroll_origin.Scratch = null,
     /// What has `Window.layoutStandingIn` lay the tape out. A clip may scroll
     /// before the tape has a layout scratch, so the first layout looks.
     apart: Apart = .{ .has_scrollers = true },
@@ -2486,6 +2483,12 @@ pub const LayoutScratch = struct {
     /// or of padding is of.
     pub const Containing = struct { size: geometry.Size, edges: f32 };
 
+    /// What layout keeps for the scroll containers of the tape, or null where
+    /// it keeps nothing.
+    pub fn scrolls(scratch: *const LayoutScratch) ?*scroll_origin.Scratch {
+        return if (scratch.flows) |flows| &flows.scrolls else null;
+    }
+
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
         scratch.content_maxima.deinit(gpa);
@@ -2538,10 +2541,6 @@ pub const LayoutScratch = struct {
             gaps.deinit(gpa);
             gpa.destroy(gaps);
         }
-        if (scratch.scrolls) |scrolls| {
-            scrolls.deinit(gpa);
-            gpa.destroy(scrolls);
-        }
         scratch.* = undefined;
     }
 
@@ -2581,14 +2580,9 @@ noinline fn makeLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// What layout keeps for the scroll containers of the tape, which it makes
 /// with `gpa` when it has none.
 pub fn ensureScrolls(tape: *Tape, gpa: Allocator) Allocator.Error!*scroll_origin.Scratch {
-    try tape.ensureLayoutScratch(gpa);
-    const scratch = tape.layout_scratch.?;
-    if (scratch.scrolls) |scrolls| return scrolls;
-    const made = try scratch.gpa.create(scroll_origin.Scratch);
-    made.* = .{};
-    scratch.scrolls = made;
-    scratch.apart.has_scrollers = true;
-    return made;
+    const flows = try tape.ensureFlows(gpa);
+    tape.layout_scratch.?.apart.has_scrollers = true;
+    return &flows.scrolls;
 }
 
 /// What layout keeps for the writing modes of the tape, which it makes with

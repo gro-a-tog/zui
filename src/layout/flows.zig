@@ -53,6 +53,8 @@ pub const Scratch = struct {
     /// Where the baselines of the tape lay in its last layout, which its
     /// rectangles on screen no longer say, or null where nothing asked.
     baselines: ?layout.Baselines = null,
+    /// What the scroll containers of the whole tape hold.
+    scrolls: scroll_origin.Scratch = .{},
     /// What `regions.zig` lays out in, one for each region around the one
     /// being laid out, the outermost first, and those a deeper layout left.
     levels: std.ArrayList(*regions.Level) = .empty,
@@ -66,6 +68,7 @@ pub const Scratch = struct {
         scratch.modes.deinit(gpa);
         scratch.sideways.deinit(gpa);
         scratch.ratios.deinit(gpa);
+        scratch.scrolls.deinit(gpa);
         for (scratch.levels.items) |level| {
             level.deinit(gpa);
             gpa.destroy(level);

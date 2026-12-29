@@ -66,7 +66,7 @@ const Port = struct {
 /// Chooses what stays in each container of `tape` that is scrolled away from
 /// its start, before the first layout of a frame, by the places of the last.
 pub fn hold(core: *const Core, tape: *const Tape) void {
-    const own = tape.layout_scratch.?.scrolls.?;
+    const own = tape.layout_scratch.?.scrolls().?;
     const is_again = own.frame == core.frame;
     own.frame = core.frame;
     for (own.origins.items) |*origin| {
@@ -88,7 +88,7 @@ pub fn hold(core: *const Core, tape: *const Tape) void {
 /// The views inside are laid out.
 pub fn keep(core: *Core, index: u32) Allocator.Error!void {
     const tape = &core.views.items(.tape)[index];
-    const own = tape.layout_scratch.?.scrolls.?;
+    const own = tape.layout_scratch.?.scrolls().?;
     own.places.clearRetainingCapacity();
     for (own.origins.items) |*origin| {
         const clip = &tape.clips.items[tape.clipOf(origin.node).?];

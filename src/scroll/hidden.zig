@@ -60,7 +60,7 @@ pub fn want(gpa: Allocator, tape: *Tape, key: Tape.Key, offset: Point, behavior:
 /// layout gives it. `clip` is its clip, or null before a sheet has given it one.
 pub fn offsetOf(tape: *const Tape, key: Tape.Key, clip: ?*const Tape.Clip) Point {
     const scratch = tape.layout_scratch orelse return if (clip) |found| found.offset else .{};
-    if (scratch.scrolls) |own| for (own.opened.items) |*opened| {
+    if (scratch.scrolls()) |own| for (own.opened.items) |*opened| {
         if (opened.key != key) continue;
         const wanted = opened.wanted orelse break;
         if (wanted.frame != null) break;
@@ -80,7 +80,7 @@ fn lastOffset(tape: *const Tape, key: Tape.Key) ?Point {
 /// Lets the offsets of the boxes that programs moved move the boxes of `tape`,
 /// before a layout, and returns whether one waits for it.
 pub fn open(tape: *const Tape) bool {
-    const own = tape.layout_scratch.?.scrolls.?;
+    const own = tape.layout_scratch.?.scrolls().?;
     var is_wanted = false;
     var i: usize = 0;
     while (i < own.opened.items.len) {
@@ -108,7 +108,7 @@ pub fn open(tape: *const Tape) bool {
 /// Scrolls each box of view `index` that waited for its layout.
 pub fn arrive(core: *Core, index: u32) void {
     const tape = &core.views.items(.tape)[index];
-    const own = tape.layout_scratch.?.scrolls.?;
+    const own = tape.layout_scratch.?.scrolls().?;
     for (own.opened.items) |*opened| {
         const wanted = if (opened.wanted) |*found| found else continue;
         if (wanted.frame) |frame| if (frame != core.frame) {

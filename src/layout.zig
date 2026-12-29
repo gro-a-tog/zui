@@ -6301,7 +6301,7 @@ fn Pass(
             if (edges.is_asked) pass.noteLanes(parts, null);
             const own = pass.columns.gridOf(n).?.edges;
             edges.mark(own, parts.layout, parts.template, parts.items, null);
-            if (pass.scratch.scrolls != null and own < edges.edges.items.len) edges.edges.items[own].tracks = scroll_origin.tracksPast(parts.layout);
+            if (pass.scratch.scrolls() != null and own < edges.edges.items.len) edges.edges.items[own].tracks = scroll_origin.tracksPast(parts.layout);
             for (parts.nodes, parts.items, 0..) |node, *item, index| {
                 if (item.subgrid == null) continue;
                 if (edges.is_asked) pass.noteLanes(parts, index);

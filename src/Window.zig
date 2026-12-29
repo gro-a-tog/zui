@@ -2242,7 +2242,7 @@ fn destroyView(core: *Self, index: u32) void {
     tape.clearRetainingCapacity();
     // The next view in this row starts with no offsets.
     tape.last_clips.clearRetainingCapacity();
-    if (tape.layout_scratch) |scratch| if (scratch.scrolls) |scrolls| scrolls.clearRetainingCapacity();
+    if (tape.layout_scratch) |scratch| if (scratch.scrolls()) |scrolls| scrolls.clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     if (core.scene.spatial.items.len != 0) dropSpatial(&core.scene, views.items(.segment)[index]);
