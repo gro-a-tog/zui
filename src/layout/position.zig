@@ -1552,6 +1552,19 @@ fn isInLines(tape: *const Tape, n: u32) bool {
     }
 }
 
+/// Whether a float or an atomic inline stands between element `n` of `tape`,
+/// out of flow, and the nearest paragraph around it.
+fn isInsideWhole(tape: *const Tape, n: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (at != 0) {
+        at = parents[at];
+        if (isParagraphBox(tape, at)) return false;
+        if (inline_layout.floatOf(tape, at) != .none or inline_layout.isWhole(tape, at)) return true;
+    }
+    return false;
+}
+
 /// Whether element `n` of the tape is in the part that `gather` made last.
 fn isKept(scratch: *const Scratch, n: u32) bool {
     const at = scratch.before.items[n];
@@ -1598,6 +1611,8 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         context: Context,
         nodes: []const u32,
         scratch: *Scratch,
+        /// The tape that `nodes` index.
+        tape: *const Tape,
         /// Whether the part's first element stands at its static position
         /// across, and down.
         is_static: [2]bool = .{ false, false },
@@ -1619,10 +1634,13 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
-        /// atomic inline around it stands from its device pixel: along an axis where
+        /// atomic inline around it stood from its device pixel: along an axis where
         /// the part's element keeps its static position it keeps that shift too
-        /// (CSS 2.2 §10.3.7 and §10.6.4), and along an axis with an inset none.
+        /// (CSS 2.2 §10.3.7 and §10.6.4), and along an axis with an inset none. The
+        /// element itself may have been that box before it left the flow, which
+        /// leaves none.
         pub fn shiftOf(part: @This(), shift: LineCache.Corner) LineCache.Corner {
+            if (shift.eql(.{}) or !isInsideWhole(part.tape, part.nodes[0])) return .{};
             return .{ .x = if (part.is_static[0]) shift.x else 0, .y = if (part.is_static[1]) shift.y else 0 };
         }
 
@@ -1661,7 +1679,7 @@ fn layOutPart(
     is_static: [2]bool,
 ) Error!geometry.Size {
     const part = &scratch.part;
-    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .is_static = is_static };
+    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .tape = tape, .is_static = is_static };
     const leaf = leaf_callback.given(&own);
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
@@ -1705,7 +1723,7 @@ fn leastWidthOfPart(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!f32 {
     const part = &scratch.part;
-    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch };
+    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .tape = tape };
     const leaf = leaf_callback.given(&own);
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
