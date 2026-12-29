@@ -55,7 +55,7 @@ pub fn refresh(core: *Core, ref: Pointer.Ref, near: u32) void {
     // not inline it on its own, and each hover would pay for the call.
     if (@call(.always_inline, apply, .{ core, at, stateOf(core, ref.element) })) {
         core.pending.records_patched += 1;
-        core.relit.add(ref);
+        core.relit.add(ref, target.record);
     }
 }
 
@@ -291,8 +291,7 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
             .box => {},
             .slot => if (tintSlot(core, index, @intCast(n), node, state)) {
                 changed = true;
-                // `Window.damageTints` looks into no view.
-                core.relit.refs_len = null;
+                core.relit.elements_len = null;
             },
             .text => {
                 const run = tape.texts.items[payload];
@@ -312,7 +311,11 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
     if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, node, node, state, null, .tint) or changed;
     if (!changed) return false;
     segment.generation +%= 1;
-    core.relit.has_tints = true;
+    const drawn = core.scene.drawn.items;
+    const of = views.items(.segment)[index];
+    // `Window.damageLooks` damages the element, outside which a text may stand,
+    // and `compose` compares a painted segment with what was drawn.
+    if (core.scene.has_damage and of < drawn.len and drawn[of].state == .composed) animation.damageInside(core, index, node + 1, node, false);
     return true;
 }
 

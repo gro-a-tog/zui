@@ -171,9 +171,12 @@ pub const Hover = struct {
     /// Which elements the rule styles, from `node`.
     pub const Relation = enum { itself, inside, child, after, around };
 
-    /// Whether the rule floats what it styles.
-    pub fn floats(hover: Hover) bool {
-        return std.mem.startsWith(u8, restyles[hover.restyle], "float");
+    /// Whether the rule makes a block of an inline box that it styles: it floats
+    /// it, or gives it another writing mode than the line has
+    /// (css-writing-modes-4 §3.2).
+    pub fn blockifies(hover: Hover) bool {
+        const css = restyles[hover.restyle];
+        return std.mem.startsWith(u8, css, "float") or std.mem.startsWith(u8, css, "writing-mode");
     }
 
     /// Writes the rules of `hovers` that hold as `is_held` says, each by its
