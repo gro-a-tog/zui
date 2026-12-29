@@ -22,6 +22,9 @@ pub const Figure = union(enum) {
     oval: struct { center: Point, radii: Size },
     polygon: struct { shape: Shape.Polygon, on: Basis },
     path: struct { shape: Shape.Path, on: Basis },
+    /// One that math functions give lengths, which each walk works out.
+    calculated_polygon: struct { shape: Shape.Calculated.Polygon, on: Basis },
+    calculated_path: struct { shape: Shape.Calculated.Path, on: Basis },
 
     /// The box that lengths are measured in, and where it stands.
     pub const Basis = struct {
@@ -29,7 +32,8 @@ pub const Figure = union(enum) {
         size: Size,
         scale: f32 = 1,
 
-        fn place(on: Basis, position: paint.Position) Point {
+        /// Where `position`, of a kind that `ShapeOf` has, lies.
+        fn place(on: Basis, position: anytype) Point {
             return .{
                 .x = on.origin.x + position.x.resolve(on.size.w) * on.scale,
                 .y = on.origin.y + position.y.resolve(on.size.h) * on.scale,
@@ -39,31 +43,45 @@ pub const Figure = union(enum) {
 
     /// `shape` measured in `box`.
     pub fn of(shape: Shape, box: Rect) Figure {
+        return switch (shape) {
+            .calculated => |calculated| ofCalculated(calculated, box),
+            else => ofKind(shape, box),
+        };
+    }
+
+    /// Out of line, as few shapes have a function.
+    noinline fn ofCalculated(shape: *const Shape.Calculated, box: Rect) Figure {
+        return ofKind(shape.*, box);
+    }
+
+    fn ofKind(shape: anytype, box: Rect) Figure {
         const size: Size = .{ .w = box.w, .h = box.h };
+        const is_plain = @TypeOf(shape) == Shape;
         switch (shape) {
             .inset => |inset| {
-                var radii: [4]?Shape.CornerRadius = undefined;
-                for (&radii, inset.radii) |*to, from| to.* = .{ .x = .pixels(from.x.resolve(box.w)), .y = .pixels(from.y.resolve(box.h)) };
+                var radii: [4]paint.Contour.AnyRadius = undefined;
+                for (&radii, inset.radii) |*to, from| to.* = .{ .radius = .{ .x = .pixels(from.x.resolve(box.w)), .y = .pixels(from.y.resolve(box.h)) } };
                 return .{ .box = .{ .corners = .init(inset.within(box), .{ .radii = radii }, .{}) } };
             },
             .circle => |circle| {
-                const center = inside(circle.center orelse .center, box);
+                const center = inside(circle.center orelse @TypeOf(shape).Place.center, box);
                 const radius = @max(circle.radius.ofCircle(center, size), 0);
                 return .{ .oval = .{ .center = .{ .x = box.x + center.x, .y = box.y + center.y }, .radii = .{ .w = radius, .h = radius } } };
             },
             .ellipse => |ellipse| {
-                const center = inside(ellipse.center orelse .center, box);
+                const center = inside(ellipse.center orelse @TypeOf(shape).Place.center, box);
                 return .{ .oval = .{ .center = .{ .x = box.x + center.x, .y = box.y + center.y }, .radii = .{
                     .w = @max(ellipse.x.ofEllipse(false, center, size), 0),
                     .h = @max(ellipse.y.ofEllipse(true, center, size), 0),
                 } } };
             },
-            .polygon => |polygon| return .{ .polygon = .{ .shape = polygon, .on = .{ .origin = .{ .x = box.x, .y = box.y }, .size = size } } },
-            .path => |path| return .{ .path = .{ .shape = path, .on = .{ .origin = .{ .x = box.x, .y = box.y }, .size = size } } },
+            .polygon => |polygon| return @unionInit(Figure, if (is_plain) "polygon" else "calculated_polygon", .{ .shape = polygon, .on = .{ .origin = .{ .x = box.x, .y = box.y }, .size = size } }),
+            .path => |path| return @unionInit(Figure, if (is_plain) "path" else "calculated_path", .{ .shape = path, .on = .{ .origin = .{ .x = box.x, .y = box.y }, .size = size } }),
+            .calculated => unreachable,
         }
     }
 
-    fn inside(position: paint.Position, box: Rect) Point {
+    fn inside(position: anytype, box: Rect) Point {
         return .{ .x = position.x.resolve(box.w), .y = position.y.resolve(box.h) };
     }
 
@@ -73,7 +91,7 @@ pub const Figure = union(enum) {
         const x: *f32, const y: *f32 = switch (figure.*) {
             .box => |*box| .{ &box.corners.rect.x, &box.corners.rect.y },
             .oval => |*oval| .{ &oval.center.x, &oval.center.y },
-            inline .polygon, .path => |*drawn| .{ &drawn.on.origin.x, &drawn.on.origin.y },
+            inline .polygon, .path, .calculated_polygon, .calculated_path => |*drawn| .{ &drawn.on.origin.x, &drawn.on.origin.y },
         };
         defer {
             x.* = 0;
@@ -82,12 +100,23 @@ pub const Figure = union(enum) {
         return .{ .x = x.*, .y = y.* };
     }
 
-    /// `figure` with the lists it points at copied into `arena`.
+    /// `figure` with the lists it points at copied into `arena`, and with
+    /// what a function gives worked out.
     pub fn dupe(figure: Figure, arena: std.mem.Allocator) std.mem.Allocator.Error!Figure {
         var copy = figure;
         switch (copy) {
             .polygon => |*drawn| drawn.shape.points = try arena.dupe(paint.Position, drawn.shape.points),
             .path => |*drawn| drawn.shape.commands = try arena.dupe(Shape.Command, drawn.shape.commands),
+            .calculated_polygon => |drawn| {
+                const points = try arena.alloc(paint.Position, drawn.shape.points.len);
+                for (points, drawn.shape.points) |*to, from| to.* = from.in(drawn.on.size);
+                return .{ .polygon = .{ .shape = .{ .points = points, .rule = drawn.shape.rule, .round = .pixels(drawn.shape.round.resolve(shapes.diagonalOf(drawn.on.size))) }, .on = drawn.on } };
+            },
+            .calculated_path => |drawn| {
+                const commands = try arena.alloc(Shape.Command, drawn.shape.commands.len);
+                for (commands, drawn.shape.commands) |*to, from| to.* = from.in(drawn.on.size);
+                return .{ .path = .{ .shape = .{ .commands = commands, .rule = drawn.shape.rule }, .on = drawn.on } };
+            },
             .box, .oval => {},
         }
         return copy;
@@ -135,7 +164,7 @@ pub const Figure = union(enum) {
                 oval.center = .{ .x = (oval.center.x + by.x) * scale, .y = (oval.center.y + by.y) * scale };
                 oval.radii = .{ .w = oval.radii.w * scale, .h = oval.radii.h * scale };
             },
-            inline .polygon, .path => |*drawn| {
+            inline .polygon, .path, .calculated_polygon, .calculated_path => |*drawn| {
                 drawn.on.origin = .{ .x = (drawn.on.origin.x + by.x) * scale, .y = (drawn.on.origin.y + by.y) * scale };
                 drawn.on.scale *= scale;
             },
@@ -151,18 +180,18 @@ pub const Figure = union(enum) {
                 if (!std.meta.eql(box.insets, .{})) return null;
                 return .{ box.corners.rect, box.corners.plain() orelse return null };
             },
-            .polygon => |drawn| {
+            inline .polygon, .calculated_polygon => |drawn| {
                 const rect = uprightRect(drawn.shape.points, drawn.on) orelse return null;
                 const radius = drawn.shape.round.resolve(shapes.diagonalOf(drawn.on.size)) * drawn.on.scale;
                 return .{ rect, .all(@min(radius, rect.w / 2, rect.h / 2)) };
             },
-            .oval, .path => return null,
+            .oval, .path, .calculated_path => return null,
         }
     }
 
     /// The rectangle that `points` are the corners of in their order, with
     /// sides along the axes, or null.
-    fn uprightRect(points: []const paint.Position, on: Basis) ?Rect {
+    fn uprightRect(points: anytype, on: Basis) ?Rect {
         if (points.len != 4) return null;
         const a, const b, const c, const d = .{ on.place(points[0]), on.place(points[1]), on.place(points[2]), on.place(points[3]) };
         const is_across = a.y == b.y and b.x == c.x and c.y == d.y and d.x == a.x;
@@ -174,15 +203,16 @@ pub const Figure = union(enum) {
     pub fn rule(figure: *const Figure) shapes.FillRule {
         return switch (figure.*) {
             .box, .oval => .nonzero,
-            inline .polygon, .path => |drawn| drawn.shape.rule,
+            inline .polygon, .path, .calculated_polygon, .calculated_path => |drawn| drawn.shape.rule,
         };
     }
 
     /// Whether the outline ends where it starts.
     pub fn isClosed(figure: *const Figure) bool {
-        if (figure.* != .path) return true;
-        const commands = figure.path.shape.commands;
-        return commands.len != 0 and commands[commands.len - 1] == .close;
+        return switch (figure.*) {
+            inline .path, .calculated_path => |drawn| drawn.shape.commands.len != 0 and drawn.shape.commands[drawn.shape.commands.len - 1] == .close,
+            .box, .oval, .polygon, .calculated_polygon => true,
+        };
     }
 
     /// Where the outline starts.
@@ -191,8 +221,8 @@ pub const Figure = union(enum) {
         const first = pieces.next() orelse return switch (figure.*) {
             .box => |box| .{ .x = box.corners.rect.x, .y = box.corners.rect.y },
             .oval => |oval| oval.center,
-            .polygon => |drawn| if (drawn.shape.points.len == 0) drawn.on.origin else drawn.on.place(drawn.shape.points[0]),
-            .path => pieces.pen,
+            inline .polygon, .calculated_polygon => |drawn| if (drawn.shape.points.len == 0) drawn.on.origin else drawn.on.place(drawn.shape.points[0]),
+            .path, .calculated_path => pieces.pen,
         };
         return first.from;
     }
@@ -202,7 +232,7 @@ pub const Figure = union(enum) {
         switch (figure.*) {
             .box => |box| if (std.meta.eql(box.insets, .{})) return box.corners.rect,
             .oval => |oval| return .{ .x = oval.center.x - oval.radii.w, .y = oval.center.y - oval.radii.h, .w = 2 * oval.radii.w, .h = 2 * oval.radii.h },
-            .polygon, .path => {},
+            .polygon, .path, .calculated_polygon, .calculated_path => {},
         }
         var low: Vec2 = @splat(std.math.inf(f32));
         var high: Vec2 = @splat(-std.math.inf(f32));
@@ -481,8 +511,8 @@ pub const Outline = struct {
         const segment = switch (outline.figure.*) {
             .box => outline.nextOfBox(),
             .oval => |oval| outline.nextOfOval(oval.center, oval.radii),
-            .polygon => |drawn| if (drawn.shape.round.px == 0 and drawn.shape.round.percent == 0) outline.nextOfPolygon() else outline.nextOfRounded(),
-            .path => outline.nextOfPath(),
+            inline .polygon, .calculated_polygon => |*drawn| if (drawn.shape.round.isNothing()) outline.nextOfPolygon(drawn) else outline.nextOfRounded(drawn),
+            inline .path, .calculated_path => |*drawn| outline.nextOfPath(drawn),
         } orelse return null;
         outline.pen = segment.to;
         return segment;
@@ -597,8 +627,7 @@ pub const Outline = struct {
 
     const right_angle = std.math.pi / 2.0;
 
-    fn nextOfPolygon(outline: *Outline) ?Segment {
-        const drawn = &outline.figure.polygon;
+    fn nextOfPolygon(outline: *Outline, drawn: anytype) ?Segment {
         const points = drawn.shape.points;
         if (outline.index == points.len) return null;
         if (outline.index == 0) outline.pen = drawn.on.place(points[0]);
@@ -607,20 +636,19 @@ pub const Outline = struct {
     }
 
     /// Each side of a polygon and then the arc of the corner it ends in.
-    fn nextOfRounded(outline: *Outline) ?Segment {
-        const points = outline.figure.polygon.shape.points;
+    fn nextOfRounded(outline: *Outline, drawn: anytype) ?Segment {
+        const points = drawn.shape.points;
         if (outline.index == 2 * points.len) return null;
-        if (outline.index == 0) outline.pen = outline.roundedAt(0).to;
-        const corner = outline.roundedAt((outline.index / 2 + 1) % points.len);
+        if (outline.index == 0) outline.pen = roundedAt(drawn, 0).to;
+        const corner = roundedAt(drawn, (outline.index / 2 + 1) % points.len);
         outline.index += 1;
         return if (outline.index % 2 == 1) outline.lineTo(corner.from) else corner;
     }
 
-    /// The arc of the corner of a polygon at point `index`. It starts no
-    /// farther from the point than the middle of either side (css-shapes-1
-    /// §funcdef-basic-shape-polygon).
-    fn roundedAt(outline: *const Outline, index: usize) Segment {
-        const drawn = &outline.figure.polygon;
+    /// The arc of the corner of the polygon `drawn` at point `index`. It
+    /// starts no farther from the point than the middle of either side
+    /// (css-shapes-1 §funcdef-basic-shape-polygon).
+    fn roundedAt(drawn: anytype, index: usize) Segment {
         const points = drawn.shape.points;
         const point = drawn.on.place(points[index]);
         const before = minus(drawn.on.place(points[(index + points.len - 1) % points.len]), point);
@@ -643,8 +671,7 @@ pub const Outline = struct {
         return .{ .from = from, .to = to, .bend = .{ .arc = arc } };
     }
 
-    fn nextOfPath(outline: *Outline) ?Segment {
-        const drawn = &outline.figure.path;
+    fn nextOfPath(outline: *Outline, drawn: anytype) ?Segment {
         while (outline.index < drawn.shape.commands.len) {
             const command = drawn.shape.commands[outline.index];
             if (command == .move) if (outline.closing()) |segment| return segment;
@@ -661,10 +688,7 @@ pub const Outline = struct {
                 } },
                 .arc => |arc| {
                     const to = drawn.on.place(arc.to);
-                    const size: Size = if (arc.is_shared) shared: {
-                        const diagonal = shapes.diagonalOf(drawn.on.size);
-                        break :shared .{ .w = diagonal, .h = diagonal };
-                    } else drawn.on.size;
+                    const size = arc.basisOfRadii(drawn.on.size);
                     const radii: Size = .{ .w = arc.radii.x.resolve(size.w) * drawn.on.scale, .h = arc.radii.y.resolve(size.h) * drawn.on.scale };
                     const bend = curve.Arc.between(outline.pen, radii, arc.degrees, arc.is_large, arc.is_clockwise, to) orelse return outline.lineTo(to);
                     return .{ .from = outline.pen, .to = to, .bend = .{ .arc = bend } };

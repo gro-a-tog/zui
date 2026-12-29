@@ -1951,7 +1951,7 @@ pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, nam
         .radius => {
             var corners = value.corners;
             inline for (.{ &corners.top_left, &corners.top_right, &corners.bottom_right, &corners.bottom_left }, given) |length, radius| {
-                if (radius) |held| length.* = try radii.numberOf(gpa, held);
+                if (radius != .box) length.* = try radii.numberOf(gpa, radius);
             }
             return .{ .corners = corners };
         },
@@ -1961,7 +1961,7 @@ pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, nam
         .radius_bottom_left => 3,
         else => return value,
     };
-    return if (given[corner]) |held| .{ .length = try radii.numberOf(gpa, held) } else value;
+    return if (given[corner] == .box) value else .{ .length = try radii.numberOf(gpa, given[corner]) };
 }
 
 /// Whether a declaration gives an element a `style.paint.Contour`, or may
@@ -3615,6 +3615,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .padding_right => .ofPadding(.right, box.padding orelse return null, box.lengths orelse null),
         .padding_bottom => .ofPadding(.bottom, box.padding orelse return null, box.lengths orelse null),
         .padding_left => .ofPadding(.left, box.padding orelse return null, box.lengths orelse null),
+        inline .row_gap, .column_gap => |tag| .ofGap(@field(named.longhands, @tagName(tag)) orelse return null),
         .border_top_width => .{ .length = (named.border_widths orelse return null).top },
         .border_right_width => .{ .length = (named.border_widths orelse return null).right },
         .border_bottom_width => .{ .length = (named.border_widths orelse return null).bottom },

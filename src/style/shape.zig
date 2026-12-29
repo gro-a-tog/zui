@@ -7,9 +7,12 @@ const std = @import("std");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const deep = @import("deep.zig");
 const paint = @import("paint.zig");
 const Distance = paint.Distance;
+const AnyDistance = paint.AnyDistance;
 const Position = paint.Position;
+const AnyPosition = paint.AnyPosition;
 const Rect = geometry.Rect;
 
 pub const Figure = @import("figure.zig").Figure;
@@ -17,291 +20,350 @@ pub const Lines = @import("figure.zig").Lines;
 pub const hashValue = @import("figure.zig").hashValue;
 pub const FillRule = @import("../path.zig").FillRule;
 
-pub const Shape = union(enum) {
-    /// `inset()`, `rect()` and `xywh()`, all as insets.
-    inset: Inset,
-    circle: Circle,
-    ellipse: Ellipse,
-    polygon: Polygon,
-    /// `path()` and `shape()`.
-    path: Path,
+/// A basic shape, whose lengths are pixels and shares of its box.
+pub const Shape = ShapeOf(Distance);
 
-    /// The box moved in by each side's distance, with rounded corners.
-    pub const Inset = struct {
-        top: Distance = .{},
-        right: Distance = .{},
-        bottom: Distance = .{},
-        left: Distance = .{},
-        /// From the top left clockwise.
-        radii: [4]CornerRadius = @splat(.{}),
+/// The basic shapes with lengths of the type `Length`, which is `Distance`, or
+/// `AnyDistance` for one that a math function gives a length.
+pub fn ShapeOf(comptime Length: type) type {
+    return union(enum) {
+        /// `inset()`, `rect()` and `xywh()`, all as insets.
+        inset: Inset,
+        circle: Circle,
+        ellipse: Ellipse,
+        polygon: Polygon,
+        /// `path()` and `shape()`.
+        path: Path,
+        /// A shape with a length that a math function gives.
+        calculated: if (Length == Distance) *const Calculated else noreturn,
 
-        /// The rectangle it leaves of `box`. Two insets longer than the box
-        /// together shrink until they meet (css-shapes-1
-        /// §funcdef-basic-shape-inset).
-        pub fn within(inset: Inset, box: Rect) Rect {
-            const x, const w = span(inset.left.resolve(box.w), inset.right.resolve(box.w), box.w);
-            const y, const h = span(inset.top.resolve(box.h), inset.bottom.resolve(box.h), box.h);
-            return .{ .x = box.x + x, .y = box.y + y, .w = w, .h = h };
-        }
+        const Self = @This();
 
-        /// Where a side of `length` starts between two insets, and what they
-        /// leave of it.
-        fn span(before: f32, after: f32, length: f32) struct { f32, f32 } {
-            const left = length - before - after;
-            if (left >= 0) return .{ before, left };
-            return .{ before * length / (before + after), 0 };
-        }
-    };
+        pub const Calculated = ShapeOf(AnyDistance);
+        pub const Place = if (Length == Distance) Position else AnyPosition;
+        pub const CornerRadius = if (Length == Distance) paint.Contour.Radius else paint.Contour.CalculatedRadius;
 
-    pub const CornerRadius = paint.Contour.Radius;
+        /// The box moved in by each side's distance, with rounded corners.
+        pub const Inset = struct {
+            top: Length = .{},
+            right: Length = .{},
+            bottom: Length = .{},
+            left: Length = .{},
+            /// From the top left clockwise.
+            radii: [4]CornerRadius = @splat(.{}),
 
-    pub const Circle = struct {
-        radius: Radius = .closest_side,
-        /// Null where the shape names none, which is the middle of its box
-        /// but where `offset-position` says another place.
-        center: ?Position = null,
-    };
+            /// The rectangle it leaves of `box`. Two insets longer than the box
+            /// together shrink until they meet (css-shapes-1
+            /// §funcdef-basic-shape-inset).
+            pub fn within(inset: Inset, box: Rect) Rect {
+                const x, const w = span(inset.left.resolve(box.w), inset.right.resolve(box.w), box.w);
+                const y, const h = span(inset.top.resolve(box.h), inset.bottom.resolve(box.h), box.h);
+                return .{ .x = box.x + x, .y = box.y + y, .w = w, .h = h };
+            }
 
-    pub const Ellipse = struct {
-        x: Radius = .closest_side,
-        y: Radius = .closest_side,
-        /// As `Circle.center`.
-        center: ?Position = null,
-    };
-
-    pub const Polygon = struct {
-        points: []const Position,
-        rule: FillRule = .nonzero,
-        /// The radius that rounds each corner.
-        round: Distance = .{},
-    };
-
-    /// Contours of lines and curves, the first command a `move`.
-    pub const Path = struct {
-        commands: []const Command,
-        rule: FillRule = .nonzero,
-    };
-
-    /// One step of a path, with every point measured from the corner of the
-    /// box. A step after a `close` starts where the closed contour did.
-    pub const Command = union(enum) {
-        move: Position,
-        line: Position,
-        /// The control point and the end.
-        quad: [2]Position,
-        /// The control points and the end.
-        cubic: [3]Position,
-        arc: Arc,
-        close,
-
-        /// SVG's `A` command.
-        pub const Arc = struct {
-            to: Position,
-            radii: CornerRadius,
-            /// Whether a share of a radius is of `diagonalOf` the box, for
-            /// one that `shape()` gives both axes.
-            is_shared: bool = false,
-            degrees: f32 = 0,
-            is_large: bool = false,
-            is_clockwise: bool = false,
+            /// Where a side of `length` starts between two insets, and what
+            /// they leave of it.
+            fn span(before: f32, after: f32, length: f32) struct { f32, f32 } {
+                const left = length - before - after;
+                if (left >= 0) return .{ before, left };
+                return .{ before * length / (before + after), 0 };
+            }
         };
-    };
 
-    /// The part of a picture of `size` that the shape shows as an
-    /// `object-view-box`, in the picture's own pixels, which is all of it
-    /// where the shape has no area (css-images-5 §object-view-box).
-    pub fn viewOf(shape: Shape, size: geometry.Size) Rect {
-        const whole: Rect = .{ .w = size.w, .h = size.h };
-        const figure: Figure = .of(shape, whole);
-        const view = figure.bounds();
-        return if (view.w > 0 and view.h > 0) view else whole;
-    }
-
-    /// `shape` with its lists copied into `arena`.
-    pub fn dupe(shape: Shape, arena: Allocator) Allocator.Error!Shape {
-        var copy = shape;
-        switch (copy) {
-            .polygon => |*polygon| polygon.points = try arena.dupe(Position, polygon.points),
-            .path => |*path| path.commands = try arena.dupe(Command, path.commands),
-            .inset, .circle, .ellipse => {},
-        }
-        return copy;
-    }
-
-    /// Whether a motion between `a` and `b` goes through shapes of their
-    /// kind (css-shapes-1 §basic-shape-interpolation).
-    pub fn isMovable(a: Shape, b: Shape) bool {
-        if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
-        return switch (a) {
-            .inset => true,
-            .circle => |circle| circle.radius == .length and b.circle.radius == .length,
-            .ellipse => |ellipse| ellipse.x == .length and ellipse.y == .length and b.ellipse.x == .length and b.ellipse.y == .length,
-            .polygon => |polygon| polygon.points.len == b.polygon.points.len and polygon.rule == b.polygon.rule,
-            .path => |path| path.commands.len == b.path.commands.len and path.rule == b.path.rule and
-                for (path.commands, b.path.commands) |from, to| {
-                    if (std.meta.activeTag(from) != std.meta.activeTag(to)) break false;
-                    if (from == .arc and from.arc.is_shared != to.arc.is_shared) break false;
-                } else true,
+        pub const Circle = struct {
+            radius: RadiusOf(Length) = .closest_side,
+            /// Null where the shape names none, which is the middle of its box
+            /// but where `offset-position` says another place.
+            center: ?Place = null,
         };
-    }
 
-    /// Whether `a` and `b` are one shape, whatever lists they point at.
-    pub fn eql(a: Shape, b: Shape) bool {
-        if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
-        switch (a) {
-            .polygon => |polygon| {
-                const other = b.polygon;
-                if (polygon.rule != other.rule or !std.meta.eql(polygon.round, other.round) or polygon.points.len != other.points.len) return false;
-                return for (polygon.points, other.points) |one, two| {
-                    if (!std.meta.eql(one, two)) break false;
-                } else true;
-            },
-            .path => |path| {
-                if (path.rule != b.path.rule or path.commands.len != b.path.commands.len) return false;
-                return for (path.commands, b.path.commands) |one, two| {
-                    if (!std.meta.eql(one, two)) break false;
-                } else true;
-            },
-            .inset, .circle, .ellipse => return std.meta.eql(a, b),
+        pub const Ellipse = struct {
+            x: RadiusOf(Length) = .closest_side,
+            y: RadiusOf(Length) = .closest_side,
+            /// As `Circle.center`.
+            center: ?Place = null,
+        };
+
+        pub const Polygon = struct {
+            points: []const Place,
+            rule: FillRule = .nonzero,
+            /// The radius that rounds each corner.
+            round: Length = .{},
+        };
+
+        /// Contours of lines and curves, the first command a `move`.
+        pub const Path = struct {
+            commands: []const Command,
+            rule: FillRule = .nonzero,
+        };
+
+        /// One step of a path, with every point measured from the corner of the
+        /// box. A step after a `close` starts where the closed contour did.
+        pub const Command = union(enum) {
+            move: Place,
+            line: Place,
+            /// The control point and the end.
+            quad: [2]Place,
+            /// The control points and the end.
+            cubic: [3]Place,
+            arc: Arc,
+            close,
+
+            /// SVG's `A` command.
+            pub const Arc = struct {
+                to: Place,
+                radii: CornerRadius,
+                /// Whether a share of a radius is of `diagonalOf` the box, for
+                /// one that `shape()` gives both axes.
+                is_shared: bool = false,
+                degrees: f32 = 0,
+                is_large: bool = false,
+                is_clockwise: bool = false,
+
+                /// What a share of the radii is of in a box of `size`.
+                pub fn basisOfRadii(arc: Arc, size: geometry.Size) geometry.Size {
+                    if (!arc.is_shared) return size;
+                    const diagonal = diagonalOf(size);
+                    return .{ .w = diagonal, .h = diagonal };
+                }
+            };
+
+            /// The command with each length worked out in a box of `size`.
+            pub fn in(command: Command, size: geometry.Size) Shape.Command {
+                switch (command) {
+                    inline .move, .line => |to, tag| return @unionInit(Shape.Command, @tagName(tag), to.in(size)),
+                    .quad => |points| return .{ .quad = .{ points[0].in(size), points[1].in(size) } },
+                    .cubic => |points| return .{ .cubic = .{ points[0].in(size), points[1].in(size), points[2].in(size) } },
+                    .arc => |arc| {
+                        const basis = arc.basisOfRadii(size);
+                        return .{ .arc = .{
+                            .to = arc.to.in(size),
+                            .radii = .{ .x = .pixels(arc.radii.x.resolve(basis.w)), .y = .pixels(arc.radii.y.resolve(basis.h)) },
+                            .degrees = arc.degrees,
+                            .is_large = arc.is_large,
+                            .is_clockwise = arc.is_clockwise,
+                        } };
+                    },
+                    .close => return .close,
+                }
+            }
+        };
+
+        /// The part of a picture of `size` that the shape shows as an
+        /// `object-view-box`, in the picture's own pixels, which is all of it
+        /// where the shape has no area (css-images-5 §object-view-box).
+        pub fn viewOf(shape: Self, size: geometry.Size) Rect {
+            const whole: Rect = .{ .w = size.w, .h = size.h };
+            const figure: Figure = .of(shape, whole);
+            const view = figure.bounds();
+            return if (view.w > 0 and view.h > 0) view else whole;
         }
-    }
 
-    /// The lists of a shape that something holds, kept for their capacity.
-    pub const Lists = struct {
-        points: std.ArrayList(Position) = .empty,
-        commands: std.ArrayList(Command) = .empty,
-
-        pub fn deinit(lists: *Lists, gpa: Allocator) void {
-            lists.points.deinit(gpa);
-            lists.commands.deinit(gpa);
-            lists.* = undefined;
-        }
-
-        /// Makes room for the lists of `shape`, or of one that moves to it.
-        pub fn ensureRoom(lists: *Lists, gpa: Allocator, shape: Shape) Allocator.Error!void {
-            switch (shape) {
-                .polygon => |polygon| try lists.points.ensureTotalCapacity(gpa, polygon.points.len),
-                .path => |path| try lists.commands.ensureTotalCapacity(gpa, path.commands.len),
+        /// `shape` with its lists copied into `arena`.
+        pub fn dupe(shape: Self, arena: Allocator) Allocator.Error!Self {
+            var copy = shape;
+            switch (copy) {
+                .polygon => |*polygon| polygon.points = try arena.dupe(Place, polygon.points),
+                .path => |*path| path.commands = try arena.dupe(Command, path.commands),
                 .inset, .circle, .ellipse => {},
+                .calculated => |calculated| copy = .{ .calculated = try deep.dupe(arena, calculated) },
+            }
+            return copy;
+        }
+
+        /// Whether a motion between `a` and `b` goes through shapes of their
+        /// kind (css-shapes-1 §basic-shape-interpolation).
+        pub fn isMovable(a: Self, b: Self) bool {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            return switch (a) {
+                .inset => true,
+                .circle => |circle| circle.radius == .length and b.circle.radius == .length,
+                .ellipse => |ellipse| ellipse.x == .length and ellipse.y == .length and b.ellipse.x == .length and b.ellipse.y == .length,
+                .polygon => |polygon| polygon.points.len == b.polygon.points.len and polygon.rule == b.polygon.rule,
+                .path => |path| path.commands.len == b.path.commands.len and path.rule == b.path.rule and
+                    for (path.commands, b.path.commands) |from, to| {
+                        if (std.meta.activeTag(from) != std.meta.activeTag(to)) break false;
+                        if (from == .arc and from.arc.is_shared != to.arc.is_shared) break false;
+                    } else true,
+                .calculated => false,
+            };
+        }
+
+        /// Whether `a` and `b` are one shape, whatever lists they point at.
+        pub fn eql(a: Self, b: Self) bool {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            switch (a) {
+                .polygon => |polygon| {
+                    const other = b.polygon;
+                    if (polygon.rule != other.rule or !std.meta.eql(polygon.round, other.round) or polygon.points.len != other.points.len) return false;
+                    return for (polygon.points, other.points) |one, two| {
+                        if (!std.meta.eql(one, two)) break false;
+                    } else true;
+                },
+                .path => |path| {
+                    if (path.rule != b.path.rule or path.commands.len != b.path.commands.len) return false;
+                    return for (path.commands, b.path.commands) |one, two| {
+                        if (!std.meta.eql(one, two)) break false;
+                    } else true;
+                },
+                .inset, .circle, .ellipse => return std.meta.eql(a, b),
+                .calculated => |calculated| return deep.eql(calculated, b.calculated),
             }
         }
 
-        /// `shape` with its lists copied over these.
-        pub fn hold(lists: *Lists, gpa: Allocator, shape: Shape) Allocator.Error!Shape {
-            try lists.ensureRoom(gpa, shape);
-            var held = shape;
-            switch (held) {
-                .polygon => |*polygon| {
-                    lists.points.clearRetainingCapacity();
-                    lists.points.appendSliceAssumeCapacity(polygon.points);
-                    polygon.points = lists.points.items;
-                },
-                .path => |*path| {
-                    lists.commands.clearRetainingCapacity();
-                    lists.commands.appendSliceAssumeCapacity(path.commands);
-                    path.commands = lists.commands.items;
-                },
-                .inset, .circle, .ellipse => {},
+        /// The lists of a shape that something holds, kept for their capacity.
+        pub const Lists = struct {
+            points: std.ArrayList(Place) = .empty,
+            commands: std.ArrayList(Command) = .empty,
+            /// What a calculated shape and all it points at are in.
+            calculated: std.heap.ArenaAllocator.State = .{},
+
+            pub fn deinit(lists: *Lists, gpa: Allocator) void {
+                lists.points.deinit(gpa);
+                lists.commands.deinit(gpa);
+                lists.calculated.promote(gpa).deinit();
+                lists.* = undefined;
             }
-            return held;
+
+            /// Makes room for the lists of `shape`, or of one that moves to it.
+            pub fn ensureRoom(lists: *Lists, gpa: Allocator, shape: Self) Allocator.Error!void {
+                switch (shape) {
+                    .polygon => |polygon| try lists.points.ensureTotalCapacity(gpa, polygon.points.len),
+                    .path => |path| try lists.commands.ensureTotalCapacity(gpa, path.commands.len),
+                    .inset, .circle, .ellipse, .calculated => {},
+                }
+            }
+
+            /// `shape` with its lists copied over these.
+            pub fn hold(lists: *Lists, gpa: Allocator, shape: Self) Allocator.Error!Self {
+                try lists.ensureRoom(gpa, shape);
+                var held = shape;
+                switch (held) {
+                    .polygon => |*polygon| {
+                        lists.points.clearRetainingCapacity();
+                        lists.points.appendSliceAssumeCapacity(polygon.points);
+                        polygon.points = lists.points.items;
+                    },
+                    .path => |*path| {
+                        lists.commands.clearRetainingCapacity();
+                        lists.commands.appendSliceAssumeCapacity(path.commands);
+                        path.commands = lists.commands.items;
+                    },
+                    .inset, .circle, .ellipse => {},
+                    .calculated => |calculated| {
+                        var arena = lists.calculated.promote(gpa);
+                        defer lists.calculated = arena.state;
+                        _ = arena.reset(.retain_capacity);
+                        held = .{ .calculated = try deep.dupe(arena.allocator(), calculated) };
+                    },
+                }
+                return held;
+            }
+        };
+
+        /// The shape `t` of the way from `a` to `b`, whose lists are in `lists`,
+        /// which has room for them. Asserts that `isMovable` says that one moves
+        /// into the other.
+        pub fn mix(a: Self, b: Self, t: f32, lists: *Lists) Self {
+            switch (a) {
+                .polygon => |polygon| {
+                    assert(lists.points.capacity >= polygon.points.len);
+                    lists.points.items.len = polygon.points.len;
+                    for (lists.points.items, polygon.points, b.polygon.points) |*point, from, to| point.* = between(from, to, t);
+                    return .{ .polygon = .{ .points = lists.points.items, .rule = polygon.rule, .round = between(polygon.round, b.polygon.round, t) } };
+                },
+                .path => |path| {
+                    assert(lists.commands.capacity >= path.commands.len);
+                    lists.commands.items.len = path.commands.len;
+                    for (lists.commands.items, path.commands, b.path.commands) |*command, from, to| command.* = between(from, to, t);
+                    return .{ .path = .{ .commands = lists.commands.items, .rule = path.rule } };
+                },
+                inline .inset, .circle, .ellipse => |from, tag| return @unionInit(Self, @tagName(tag), between(from, @field(b, @tagName(tag)), t)),
+                .calculated => unreachable,
+            }
+        }
+
+        /// Every number of `a` moved `t` of the way to that of `b`. An arc whose
+        /// flags differ is the clockwise and the large one on the way
+        /// (css-shapes-1 §interpolating-shape).
+        fn between(a: anytype, b: @TypeOf(a), t: f32) @TypeOf(a) {
+            const T = @TypeOf(a);
+            switch (@typeInfo(T)) {
+                .float => return a + (b - a) * t,
+                .bool => return if (t <= 0) a else if (t >= 1) b else a or b,
+                .void => return,
+                .optional => return if (a == null and b == null) null else between(a orelse Place.center, b orelse Place.center, t),
+                .@"struct" => |info| {
+                    var result: T = undefined;
+                    inline for (info.field_names) |name| @field(result, name) = between(@field(a, name), @field(b, name), t);
+                    return result;
+                },
+                .@"union" => switch (a) {
+                    inline else => |from, tag| return @unionInit(T, @tagName(tag), between(from, @field(b, @tagName(tag)), t)),
+                },
+                .array => {
+                    var result: T = undefined;
+                    for (&result, a, b) |*to, from, target| to.* = between(from, target, t);
+                    return result;
+                },
+                else => comptime unreachable,
+            }
         }
     };
-
-    /// The shape `t` of the way from `a` to `b`, whose lists are in `lists`,
-    /// which has room for them. Asserts that `isMovable` says that one moves
-    /// into the other.
-    pub fn mix(a: Shape, b: Shape, t: f32, lists: *Lists) Shape {
-        switch (a) {
-            .polygon => |polygon| {
-                assert(lists.points.capacity >= polygon.points.len);
-                lists.points.items.len = polygon.points.len;
-                for (lists.points.items, polygon.points, b.polygon.points) |*point, from, to| point.* = between(from, to, t);
-                return .{ .polygon = .{ .points = lists.points.items, .rule = polygon.rule, .round = between(polygon.round, b.polygon.round, t) } };
-            },
-            .path => |path| {
-                assert(lists.commands.capacity >= path.commands.len);
-                lists.commands.items.len = path.commands.len;
-                for (lists.commands.items, path.commands, b.path.commands) |*command, from, to| command.* = between(from, to, t);
-                return .{ .path = .{ .commands = lists.commands.items, .rule = path.rule } };
-            },
-            inline .inset, .circle, .ellipse => |from, tag| return @unionInit(Shape, @tagName(tag), between(from, @field(b, @tagName(tag)), t)),
-        }
-    }
-
-    /// Every number of `a` moved `t` of the way to that of `b`. An arc whose
-    /// flags differ is the clockwise and the large one on the way
-    /// (css-shapes-1 §interpolating-shape).
-    fn between(a: anytype, b: @TypeOf(a), t: f32) @TypeOf(a) {
-        const T = @TypeOf(a);
-        switch (@typeInfo(T)) {
-            .float => return a + (b - a) * t,
-            .bool => return if (t <= 0) a else if (t >= 1) b else a or b,
-            .void => return,
-            .optional => return if (a == null and b == null) null else between(a orelse Position.center, b orelse Position.center, t),
-            .@"struct" => |info| {
-                var result: T = undefined;
-                inline for (info.field_names) |name| @field(result, name) = between(@field(a, name), @field(b, name), t);
-                return result;
-            },
-            .@"union" => switch (a) {
-                inline else => |from, tag| return @unionInit(T, @tagName(tag), between(from, @field(b, @tagName(tag)), t)),
-            },
-            .array => {
-                var result: T = undefined;
-                for (&result, a, b) |*to, from, target| to.* = between(from, target, t);
-                return result;
-            },
-            else => comptime unreachable,
-        }
-    }
-};
+}
 
 /// A radius of a circle or an ellipse, as css-shapes-1
 /// §typedef-shape-radius gives one.
-pub const Radius = union(enum) {
-    closest_side,
-    farthest_side,
-    closest_corner,
-    farthest_corner,
-    length: Distance,
+pub const Radius = RadiusOf(Distance);
 
-    /// The radius of a circle whose center is at `center` of a box of
-    /// `size`.
-    pub fn ofCircle(radius: Radius, center: geometry.Point, size: geometry.Size) f32 {
-        return switch (radius) {
-            .closest_side => @min(near(center.x, size.w), near(center.y, size.h)),
-            .farthest_side => @max(far(center.x, size.w), far(center.y, size.h)),
-            .length => |length| length.resolve(diagonalOf(size)),
-            .closest_corner, .farthest_corner => radius.toCorner(center, size),
-        };
-    }
+pub fn RadiusOf(comptime Length: type) type {
+    return union(enum) {
+        const Self = @This();
 
-    /// The radius across, or down when `is_down`, of an ellipse whose center
-    /// is at `center` of a box of `size`.
-    pub fn ofEllipse(radius: Radius, is_down: bool, center: geometry.Point, size: geometry.Size) f32 {
-        const at = if (is_down) center.y else center.x;
-        const length = if (is_down) size.h else size.w;
-        return switch (radius) {
-            .closest_side => near(at, length),
-            .farthest_side => far(at, length),
-            .length => |given| given.resolve(length),
-            .closest_corner, .farthest_corner => radius.toCorner(center, size),
-        };
-    }
+        closest_side,
+        farthest_side,
+        closest_corner,
+        farthest_corner,
+        length: Length,
 
-    fn toCorner(radius: Radius, center: geometry.Point, size: geometry.Size) f32 {
-        if (radius == .closest_corner) return std.math.hypot(near(center.x, size.w), near(center.y, size.h));
-        return std.math.hypot(far(center.x, size.w), far(center.y, size.h));
-    }
+        /// The radius of a circle whose center is at `center` of a box of
+        /// `size`.
+        pub fn ofCircle(radius: Self, center: geometry.Point, size: geometry.Size) f32 {
+            return switch (radius) {
+                .closest_side => @min(near(center.x, size.w), near(center.y, size.h)),
+                .farthest_side => @max(far(center.x, size.w), far(center.y, size.h)),
+                .length => |length| length.resolve(diagonalOf(size)),
+                .closest_corner, .farthest_corner => radius.toCorner(center, size),
+            };
+        }
 
-    fn near(at: f32, length: f32) f32 {
-        return @min(@abs(at), @abs(length - at));
-    }
+        /// The radius across, or down when `is_down`, of an ellipse whose center
+        /// is at `center` of a box of `size`.
+        pub fn ofEllipse(radius: Self, is_down: bool, center: geometry.Point, size: geometry.Size) f32 {
+            const at = if (is_down) center.y else center.x;
+            const length = if (is_down) size.h else size.w;
+            return switch (radius) {
+                .closest_side => near(at, length),
+                .farthest_side => far(at, length),
+                .length => |given| given.resolve(length),
+                .closest_corner, .farthest_corner => radius.toCorner(center, size),
+            };
+        }
 
-    fn far(at: f32, length: f32) f32 {
-        return @max(@abs(at), @abs(length - at));
-    }
-};
+        fn toCorner(radius: Self, center: geometry.Point, size: geometry.Size) f32 {
+            if (radius == .closest_corner) return std.math.hypot(near(center.x, size.w), near(center.y, size.h));
+            return std.math.hypot(far(center.x, size.w), far(center.y, size.h));
+        }
+
+        fn near(at: f32, length: f32) f32 {
+            return @min(@abs(at), @abs(length - at));
+        }
+
+        fn far(at: f32, length: f32) f32 {
+            return @max(@abs(at), @abs(length - at));
+        }
+    };
+}
 
 /// What a share of a length that belongs to neither axis of a box of `size`
 /// is of: its diagonal over the square root of two (css-shapes-1
@@ -395,6 +457,7 @@ pub const ClipPath = struct {
 };
 
 test {
+    _ = @import("deep.zig");
     _ = @import("figure.zig");
 }
 

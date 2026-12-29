@@ -768,7 +768,7 @@ const Contours = struct {
                 for (0..4) |quarter| try appendArc(points, arena, oval.center, .{ oval.radii.w, oval.radii.h }, @floatFromInt(quarter), across);
                 return true;
             },
-            .polygon, .path => {},
+            .polygon, .path, .calculated_polygon, .calculated_path => {},
         }
         var line = contours.pending orelse contours.walk.next() orelse return false;
         while (true) {

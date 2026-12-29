@@ -185,7 +185,7 @@ const Contoured = struct {
 
     const shaped: style.Images = .{ .contour = .{ .shapes = .{ style.paint.Contour.squircle, style.paint.Contour.scoop, style.paint.Contour.notch, style.paint.Contour.bevel } } };
     const half: style.paint.Contour.Radius = .{ .x = .share(0.5), .y = .share(0.5) };
-    const round: style.Images = .{ .contour = .{ .radii = @splat(half) } };
+    const round: style.Images = .{ .contour = .{ .radii = @splat(.{ .radius = half }) } };
     const held: style.paint.BorderShape = .{
         .outer = .{ .shape = .{ .circle = .{} }, .box = .border_box },
         .inner = .{ .shape = .{ .inset = .{ .top = .pixels(14), .right = .pixels(10), .bottom = .pixels(12), .left = .pixels(11), .radii = .{ .{ .x = .pixels(8), .y = .pixels(8) }, .{}, .{ .x = .pixels(14), .y = .pixels(14) }, .{} } } }, .box = .padding_box },

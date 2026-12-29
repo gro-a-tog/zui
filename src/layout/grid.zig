@@ -71,11 +71,11 @@ pub const Length = union(enum) {
     pub const Mixed = struct {
         percent: f32,
         px: f32,
-        /// What gives a size or a margin in place of the fraction, or null.
+        /// What gives the length in place of the fraction, or null.
         calculation: ?*const style.Calculation = null,
 
         /// The fraction beside a calculation whose length may be negative,
-        /// as a margin's may. That of a size holds 0.
+        /// as a margin's may. That of any other length holds 0.
         pub const of_either_sign: f32 = 1;
 
         fn resolve(mixed: Mixed, basis: f32) f32 {
@@ -116,7 +116,7 @@ pub const Length = union(enum) {
     fn limitOf(limit: Mixed, area: ?f32, room: f32) f32 {
         if (!std.math.isFinite(limit.px)) return room;
         if (limit.percent == 0) return limit.px;
-        return if (area) |known| limit.percent * known + limit.px else room;
+        return if (area) |known| limit.resolve(known) else room;
     }
 };
 
@@ -924,7 +924,7 @@ fn resolveBreadth(breadth: Breadth, basis: ?f32) Function {
         // §track-sizes: a percentage of a size that depends on the tracks is
         // `auto`.
         .percent => |fraction| if (basis) |known| .{ .fixed = @max(fraction * known, 0) } else .auto,
-        .mixed => |mixed| if (basis) |known| .{ .fixed = @max(mixed.percent * known + mixed.px, 0) } else .auto,
+        .mixed => |mixed| if (basis) |known| .{ .fixed = @max(mixed.resolve(known), 0) } else .auto,
         .fr => |factor| .{ .fr = @max(factor, 0) },
         .min_content => .min_content,
         .max_content => .max_content,
@@ -4041,7 +4041,7 @@ fn hashBreadth(hasher: *std.hash.Wyhash, breadth: Breadth) void {
     hasher.update(&.{@backingInt(breadth)});
     switch (breadth) {
         .fixed, .percent, .fr => |value| hasher.update(std.mem.asBytes(&value)),
-        .mixed => |mixed| hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px })),
+        .mixed => |mixed| hashMixed(hasher, mixed),
         .min_content, .max_content, .auto => {},
     }
 }
@@ -4050,12 +4050,14 @@ fn hashLength(hasher: *std.hash.Wyhash, length: Length) void {
     hasher.update(&.{@backingInt(length)});
     switch (length) {
         .fixed, .percent => |value| hasher.update(std.mem.asBytes(&value)),
-        .mixed, .fit_content => |mixed| {
-            hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px }));
-            if (mixed.calculation) |calculation| hasher.update(std.mem.asBytes(&@intFromPtr(calculation)));
-        },
+        .mixed, .fit_content => |mixed| hashMixed(hasher, mixed),
         .auto, .min_content, .max_content => {},
     }
+}
+
+fn hashMixed(hasher: *std.hash.Wyhash, mixed: Length.Mixed) void {
+    hasher.update(std.mem.asBytes(&[2]f32{ mixed.percent, mixed.px }));
+    if (mixed.calculation) |calculation| hasher.update(std.mem.asBytes(&@intFromPtr(calculation)));
 }
 
 fn hashPlacement(hasher: *std.hash.Wyhash, placement: Placement) void {

@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="200x320 520x320">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A grid whose columns are as wide as `min()` says and never wider than
+   the page, tracks and gutters that a function of a length and a
+   percentage sizes, and the gaps of a flex container (css-values-4
+   §10.9). The narrow page takes one argument, and the wide page the other. */
+.page { display: block; width: 100%; padding: 10px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 6px min(5%, 12px); margin-bottom: 10px; background-color: #e2e8f0; }
+.tracks { display: grid; align-items: stretch; grid-template-columns: fit-content(min(30%, 80px)) clamp(20px, 25%, 90px) auto; grid-auto-rows: 24px; column-gap: max(3%, 8px); margin-bottom: 10px; background-color: #e2e8f0; }
+.row { display: flex; flex-flow: row wrap; align-items: stretch; gap: 6px clamp(4px, 10% - 10px, 30px); background-color: #e2e8f0; }
+.card { height: 40px; background-color: #2563eb; }
+.cell { min-width: 0; background-color: #f59e0b; }
+.item { width: 50px; height: 24px; background-color: #059669; }
+</style>
+<div class="page">
+  <div class="cards"><div class="card"></div><div class="card"></div><div class="card"></div></div>
+  <div class="tracks"><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div></div>
+  <div class="row"><div class="item"></div><div class="item"></div><div class="item"></div><div class="item"></div><div class="item"></div></div>
+</div>

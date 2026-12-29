@@ -1,0 +1,310 @@
+//! Every property that takes a length and a percentage takes a function of
+//! both, such as `min(50%, 40px)` (css-values-4 §10.9). Each example draws a
+//! page with the function, and beside it the page written with the argument
+//! that the function comes to, on both sides of where that turns.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../../geometry.zig");
+const Software = @import("../../software/Renderer.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("examples.zig");
+const compiled_classes = @import("../classes.zig");
+const Element = examples.Element;
+const classes = examples.classes;
+
+const narrow: geometry.Size = .{ .w = 120, .h = 90 };
+const wide: geometry.Size = .{ .w = 480, .h = 260 };
+
+/// A window of a page beside the picture of its last frame.
+const Drawn = struct {
+    window: TestWindow,
+    software: Software,
+
+    fn init(drawn: *Drawn, root: *const Element, sheet: []const u8, size: geometry.Size) !void {
+        drawn.window = try .init(testing.allocator, testing.io, examples.Page, .{ .root = root }, .{ .sheet = sheet, .size = size, .background = .rgb(0xffffff) });
+        errdefer drawn.window.deinit();
+        drawn.software = try .init(testing.allocator, testing.io, .headless, drawn.window.core.scene.pixelSize());
+        errdefer drawn.software.deinit();
+        try drawn.draw();
+    }
+
+    fn deinit(drawn: *Drawn) void {
+        drawn.software.deinit();
+        drawn.window.deinit();
+    }
+
+    fn draw(drawn: *Drawn) !void {
+        const core = &drawn.window.core;
+        _ = try core.update(&drawn.window.text);
+        try drawn.software.draw(&core.scene);
+        core.scene.damage.clear();
+        core.scene.uploads.clearRetainingCapacity();
+        core.scene.upload_bytes.clearRetainingCapacity();
+    }
+
+    fn resize(drawn: *Drawn, size: geometry.Size) !void {
+        try drawn.window.resize(size, 1);
+        try drawn.software.resize(drawn.window.core.scene.pixelSize());
+        try drawn.draw();
+    }
+};
+
+/// A declaration of an element whose `*` stands for a value.
+const Case = struct {
+    []const u8,
+    /// The function, and what it comes to in the narrow window and in the
+    /// wide one.
+    [3][]const u8,
+};
+
+/// Fails unless each of `cases`, put for `*` in `sheet`, draws `root` as the
+/// argument does that its function comes to, in a window that starts narrow
+/// and grows, with no element styled again, and also in one that is zoomed.
+fn expectTurns(root: *const Element, sheet: []const u8, cases: []const Case) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    for (cases) |case| for ([_][]const u8{ "1", "1.5" }) |zoom| {
+        defer _ = arena_state.reset(.retain_capacity);
+        const arena = arena_state.allocator();
+        errdefer std.debug.print("{s} with {s} at zoom {s}\n", .{ case[0], case[1][0], zoom });
+        var sheets: [3][]const u8 = undefined;
+        for (&sheets, case[1]) |*written, value| {
+            const declaration = try std.mem.replaceOwned(u8, arena, case[0], "*", value);
+            written.* = try std.mem.replaceOwned(u8, arena, sheet, "*", try std.mem.concat(arena, u8, &.{ declaration, "; zoom: ", zoom }));
+        }
+        var tested: Drawn = undefined;
+        try tested.init(root, sheets[0], narrow);
+        defer tested.deinit();
+        try testing.expectEqual(0, tested.window.core.styles.?.rules.skipped.len);
+        try expectPicture(&tested, root, sheets[1], sheets[2], narrow);
+        tested.window.core.styles.?.stats = .{};
+        try tested.resize(wide);
+        const stats = &tested.window.core.styles.?.stats;
+        try testing.expectEqual(0, stats.elements + stats.rematched + stats.alone + stats.conditioned);
+        try expectPicture(&tested, root, sheets[2], sheets[1], wide);
+    };
+}
+
+/// Fails unless `tested` shows what `sheet` draws, and not what `other` does.
+fn expectPicture(tested: *const Drawn, root: *const Element, sheet: []const u8, other: []const u8, size: geometry.Size) !void {
+    errdefer std.debug.print("at {d} by {d}\n", .{ size.w, size.h });
+    for ([_][]const u8{ sheet, other }, [_]bool{ true, false }) |expected_sheet, is_same| {
+        var expected: Drawn = undefined;
+        try expected.init(root, expected_sheet, size);
+        defer expected.deinit();
+        try testing.expectEqual(is_same, std.mem.eql(u8, expected.software.pixels(), tested.software.pixels()));
+    }
+}
+
+/// An element of the classes `list` around `children`.
+fn box(comptime list: []const []const u8, comptime children: []const Element) Element {
+    return .{ .box = .{ .classes = classes(list) }, .children = children };
+}
+
+const items = [_]Element{ box(&.{ "item", "red" }, &.{}), box(&.{ "item", "blue" }, &.{}), box(&.{ "item", "red" }, &.{}), box(&.{ "item", "blue" }, &.{}) };
+const page_sheet =
+    \\.page { width: 100%; height: 100%; font-size: 10px }
+    \\.red { background-color: #c00 }
+    \\.blue { background-color: #00c }
+    \\
+;
+
+test "the tracks of a grid" {
+    const root = comptime box(&.{ "page", "grid" }, &items);
+    try expectTurns(&root, page_sheet ++
+        \\.grid { display: grid; width: 80%; grid-auto-rows: 8px; gap: 2px; * }
+        \\.item { min-width: 5px }
+    , &.{
+        .{ "grid-template-columns: repeat(auto-fill, minmax(*, 1fr))", .{ "min(100%, 120px)", "100%", "120px" } },
+        .{ "grid-template-columns: minmax(10px, *) 1fr", .{ "max(20%, 40px)", "40px", "20%" } },
+        .{ "grid-template-columns: * auto", .{ "clamp(10px, 25%, 60px)", "25%", "60px" } },
+        .{ "grid-template-columns: * auto", .{ "min(50%, 10em)", "50%", "100px" } },
+        .{ "grid-template-columns: [a] * [b] auto", .{ "calc(2px + min(50%, 100px))", "calc(50% + 2px)", "102px" } },
+        .{ "grid-template-columns: 20px; grid-auto-flow: column; grid-auto-columns: *", .{ "min(20%, 40px)", "20%", "40px" } },
+        .{ "grid-template-columns: 20px; grid-auto-rows: *", .{ "min(20%, 30px)", "20%", "30px" } },
+        .{ "grid-template-rows: * 10px; grid-template-columns: 1fr 1fr", .{ "min(20%, 30px)", "20%", "30px" } },
+    });
+}
+
+test "the limit of a fit-content() track" {
+    const root = comptime box(&.{ "page", "grid" }, &.{ box(&.{ "item", "red" }, &.{box(&.{"wide"}, &.{})}), box(&.{ "item", "blue" }, &.{}) });
+    try expectTurns(&root, page_sheet ++
+        \\.grid { display: grid; grid-auto-rows: 8px; * }
+        \\.item { min-width: 0 }
+        \\.wide { width: 300px }
+    , &.{
+        .{ "grid-template-columns: fit-content(*) 1fr", .{ "min(50%, 100px)", "50%", "100px" } },
+        .{ "grid-template-columns: fit-content(*) 1fr", .{ "max(50%, 7em)", "70px", "50%" } },
+    });
+}
+
+test "the limit of a fit-content() width" {
+    // Two words of 30 pixels, which stand below each other in no more than 59.
+    const inside = comptime box(&.{ "fit", "blue" }, &.{box(&.{"words"}, &.{ box(&.{ "word", "red" }, &.{}), box(&.{ "word", "red" }, &.{}), box(&.{ "word", "red" }, &.{}) })});
+    const sheet = page_sheet ++
+        \\.fit { display: block; padding: 2px; * }
+        \\.words { display: flex; flex-flow: wrap }
+        \\.word { width: 30px; height: 10px; box-sizing: border-box }
+    ;
+    const cases = [_]Case{
+        .{ "width: fit-content(*)", .{ "min(30%, 7em)", "30%", "70px" } },
+        .{ "width: fit-content(*)", .{ "clamp(10px, 60% - 40px, 65px)", "calc(60% - 40px)", "65px" } },
+    };
+    inline for (.{ "block", "row", "column", "grid", "placed" }) |parent| {
+        errdefer std.debug.print("in {s}\n", .{parent});
+        const root = comptime box(&.{ "page", parent }, &.{inside});
+        try expectTurns(&root, sheet ++
+            \\.block { display: block }
+            \\.row { display: flex; flex-direction: row; align-items: flex-start }
+            \\.column { display: flex; flex-direction: column; align-items: flex-start }
+            \\.grid { display: grid; grid-template-columns: 100%; justify-items: start; align-items: start }
+            \\.placed { position: relative }
+            \\.placed > .fit { position: absolute; left: 0; top: 0 }
+        , &cases);
+    }
+}
+
+test "the gaps of a grid, a flex container and columns" {
+    const root = comptime box(&.{ "page", "container" }, &items);
+    try expectTurns(&root, page_sheet ++
+        \\.container { width: 80%; height: 80%; align-items: start; * }
+        \\.item { width: 10px; height: 8px }
+    , &.{
+        .{ "display: grid; grid-template-columns: auto auto; justify-content: start; column-gap: *", .{ "min(25%, 5em)", "25%", "50px" } },
+        .{ "display: grid; grid-template-columns: auto auto; row-gap: *", .{ "max(10%, 10px)", "10px", "10%" } },
+        .{ "display: grid; grid-template-columns: repeat(auto-fill, 10px); gap: *", .{ "min(15%, 25px)", "15%", "25px" } },
+        .{ "display: flex; flex-direction: row; column-gap: *", .{ "min(10%, 2em)", "10%", "20px" } },
+        .{ "display: flex; flex-direction: row; gap: *", .{ "clamp(3px, 10%, 20px)", "10%", "20px" } },
+        .{ "display: flex; flex-direction: column; row-gap: *", .{ "min(15%, 20px)", "15%", "20px" } },
+        .{ "display: flex; flex-flow: row wrap; align-content: start; gap: * 45%", .{ "min(20%, 25px)", "20%", "25px" } },
+        .{ "display: flex; flex-flow: column wrap; align-content: start; gap: 45% *", .{ "min(20%, 25px)", "20%", "25px" } },
+        .{ "display: flex; flex-direction: row-reverse; writing-mode: vertical-lr; gap: *", .{ "min(10%, 8px)", "10%", "8px" } },
+        .{ "display: block; columns: 2; column-gap: *", .{ "min(20%, 30px)", "20%", "30px" } },
+    });
+}
+
+test "a gap in a container of no definite height is what the function gives for a percentage of nothing" {
+    const root = comptime box(&.{ "page", "outer" }, &.{box(&.{ "column", "blue" }, &.{ box(&.{ "item", "red" }, &.{}), box(&.{ "item", "red" }, &.{}) })});
+    var drawn: [2]Drawn = undefined;
+    inline for (&drawn, .{ "max(50%, 7px)", "7px" }) |*one, gap| {
+        try one.init(&root, page_sheet ++
+            \\.outer { display: block }
+            \\.item { width: 10px; height: 8px }
+            \\.column { display: flex; flex-direction: column; width: 50px; gap:
+        ++ gap ++ "}", narrow);
+    }
+    defer for (&drawn) |*one| one.deinit();
+    try testing.expectEqualSlices(u8, drawn[1].software.pixels(), drawn[0].software.pixels());
+}
+
+test "a class holds the function of a gap, and one over it takes it away" {
+    const app = comptime compiled_classes.sheet(
+        \\.row { flex-direction: row; column-gap: min(50%, 20px); row-gap: 3px }
+        \\.over { display: flex; gap: 100% }
+        \\.turned { flex-direction: column }
+        \\.grid { display: grid; gap: min(50%, 20px) }
+    );
+    const calculations = app.class("row").box.lengths.?.?.calculations;
+    try testing.expect(calculations.column_gap != null and calculations.row_gap == null);
+    try testing.expectEqual(null, app.class("row").with(app.class("over")).box.lengths.?);
+    const turned = comptime app.class("row").with(app.class("turned"));
+    try testing.expect(turned.box.lengths.?.?.calculations.row_gap != null);
+    try testing.expect(app.class("grid").box.grid.?.?.column_gap.mixed.calculation != null);
+}
+
+test "the radii, the center and the stops of a gradient" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{"shown"}, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 80%; * }
+    , &.{
+        .{ "background-image: linear-gradient(90deg, #c00 *, #00c 0)", .{ "min(50%, 9em)", "50%", "90px" } },
+        .{ "background-image: linear-gradient(to top left, #c00, #0c0 *, #00c)", .{ "max(20%, 40px)", "40px", "20%" } },
+        .{ "background-image: linear-gradient(90deg, #c00, *, #00c)", .{ "clamp(10px, 70%, 120px)", "70%", "120px" } },
+        .{ "background-image: linear-gradient(in lch, #c00 *, #00c)", .{ "min(50%, 60px)", "50%", "60px" } },
+        .{ "background-image: repeating-linear-gradient(90deg, #c00 0 4px, #00c 0 *)", .{ "min(20%, 40px)", "20%", "40px" } },
+        .{ "background-image: radial-gradient(* 20px, #c00, #00c)", .{ "min(50%, 80px)", "50%", "80px" } },
+        .{ "background-image: radial-gradient(20px *, #c00, #00c)", .{ "min(50%, 50px)", "50%", "50px" } },
+        .{ "background-image: radial-gradient(circle at * 30%, #c00, #00c 60px)", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "background-image: radial-gradient(closest-side at right * top 10px, #c00, #00c)", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "background-image: radial-gradient(circle closest-side at 50% *, #c00 10%, #00c)", .{ "min(40%, 45px)", "40%", "45px" } },
+        .{ "background-image: conic-gradient(from 20deg at *, #c00, #00c)", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "background: linear-gradient(#c00 *, #00c) 0 0 / 7px 100%", .{ "min(50%, 60px)", "50%", "60px" } },
+        .{ "background-image: image-set(linear-gradient(90deg, #c00 *, #00c 0) 1x)", .{ "min(50%, 90px)", "50%", "90px" } },
+        .{ "background-image: cross-fade(linear-gradient(90deg, #c00 *, #00c 0) 50%, #0c0)", .{ "min(50%, 90px)", "50%", "90px" } },
+        .{ "background-color: #c00; mask-image: linear-gradient(90deg, #000 *, #0000 0)", .{ "min(50%, 90px)", "50%", "90px" } },
+        .{ "box-sizing: border-box; border: 6px solid #0000; border-image: linear-gradient(90deg, #c00 *, #00c 0) 6", .{ "min(50%, 90px)", "50%", "90px" } },
+    });
+}
+
+test "a gradient that math functions place gives a float its shape" {
+    const beside: Element = .{ .box = .{ .classes = classes(&.{ "page", "ground" }) }, .children = &.{box(&.{"float"}, &.{})}, .text = "beside" };
+    try expectTurns(&beside, page_sheet ++
+        \\.ground { display: block }
+        \\.float { float: left; width: 50%; height: 40px; * }
+    , &.{
+        .{ "shape-outside: linear-gradient(90deg, #000 *, #0000 0)", .{ "min(50%, 50px)", "50%", "50px" } },
+    });
+}
+
+test "the radii of a border's corners" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{ "shown", "red" }, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 80%; * }
+    , &.{
+        .{ "border-radius: *", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "border-radius: * 10px / 5px 20%", .{ "min(40%, 5em)", "40%", "50px" } },
+        .{ "border-radius: 10px 50% / *", .{ "clamp(5px, 40%, 50px)", "40%", "50px" } },
+        .{ "border-top-left-radius: *", .{ "max(40%, 40px)", "40px", "40%" } },
+        .{ "border-end-start-radius: 20px *", .{ "min(50%, 60px)", "50%", "60px" } },
+        .{ "border-radius: *; corner-shape: bevel", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "corner-top: * bevel", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "box-sizing: border-box; border: 6px solid #0c0; border-radius: *", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "overflow: hidden; background: linear-gradient(#c00, #00c); border-radius: *", .{ "min(30%, 40px)", "30%", "40px" } },
+    });
+}
+
+test "the lengths of a basic shape" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{ "shown", "red" }, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 80%; * }
+    , &.{
+        .{ "clip-path: inset(* 10px)", .{ "min(20%, 2em)", "20%", "20px" } },
+        .{ "clip-path: inset(5px * 0 0 round 10px)", .{ "max(20%, 40px)", "40px", "20%" } },
+        .{ "clip-path: inset(0 round *)", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "clip-path: rect(5px * 90% 3px)", .{ "min(50%, 100px)", "50%", "100px" } },
+        .{ "clip-path: xywh(* 5px 50% 50%)", .{ "min(20%, 40px)", "20%", "40px" } },
+        .{ "clip-path: xywh(10px 5px * 50%)", .{ "min(50% - 50px, 60px)", "0px", "60px" } },
+        .{ "clip-path: circle(*)", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "clip-path: circle(30px at right * top 40%) padding-box", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "clip-path: ellipse(* 20px)", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "clip-path: polygon(round 4px, 0 0, * 10%, 50% 90%)", .{ "min(90%, 120px)", "90%", "120px" } },
+        .{ "clip-path: shape(from * 5px, line to 90% 20%, line to 40% 90%, close)", .{ "min(20%, 40px)", "20%", "40px" } },
+        .{ "clip-path: shape(from 10px 10px, hline by *, vline to 80%, close)", .{ "min(50%, 100px)", "50%", "100px" } },
+        .{ "clip-path: shape(from 10% 10%, curve by * 40% with 10px 30%, smooth to 20% 90%, close)", .{ "min(60%, 90px)", "60%", "90px" } },
+        .{ "clip-path: shape(from 10% 50%, arc to 40% 50% of *, close)", .{ "min(45%, 60px)", "45%", "60px" } },
+        .{ "border: 6px solid #0c0; border-shape: circle(*) inset(20%)", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "width: 20px; height: 10px; offset-distance: 30%; offset-path: inset(*)", .{ "min(20%, 30px)", "20%", "30px" } },
+        .{ "width: 20px; height: 10px; offset-distance: 30%; offset-position: 50% 40%; offset-path: circle(*)", .{ "min(20%, 30px)", "20%", "30px" } },
+        .{ "width: 20px; height: 10px; offset-distance: 60%; offset-path: shape(from * 10px, line to 90% 90%)", .{ "min(20%, 30px)", "20%", "30px" } },
+    });
+}
+
+test "a shape that math functions measure gives a float its shape, and a picture its view" {
+    const beside: Element = .{ .box = .{ .classes = classes(&.{ "page", "ground" }) }, .children = &.{box(&.{"float"}, &.{})}, .text = "beside" };
+    try expectTurns(&beside, page_sheet ++
+        \\.ground { display: block }
+        \\.float { float: left; width: 50%; height: 40px; * }
+    , &.{
+        .{ "shape-outside: inset(0 * 0 0)", .{ "min(40%, 60px)", "40%", "60px" } },
+        .{ "shape-outside: polygon(0 0, * 0, * 100%, 0 100%) border-box", .{ "min(50%, 5em)", "50%", "50px" } },
+    });
+
+    const app = comptime compiled_classes.sheet(".part { object-view-box: inset(0 min(50%, 20px) 0 0) }");
+    const view = app.classes[0].longhands.object_view_box.?.?;
+    try testing.expectEqual(geometry.Rect{ .w = 15, .h = 10 }, view.viewOf(.{ .w = 30, .h = 10 }));
+    try testing.expectEqual(geometry.Rect{ .w = 80, .h = 10 }, view.viewOf(.{ .w = 100, .h = 10 }));
+}
