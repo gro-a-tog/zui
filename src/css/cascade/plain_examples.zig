@@ -152,6 +152,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .gap_rule_motions => ".a { rule: 2px solid red; transition: rule 1s }",
         .timelines => ".a { pointer-timeline: --card }",
         .moved_inherited => ".a { visibility: hidden; transition: visibility 1s }",
+        .waiting_motions => ".a { animation: grow 1s } @keyframes grow { to { width: inherit } }",
     };
 }
 
@@ -199,6 +200,8 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .timelines => window.core.scene.animations.timelines.named.count() != 0,
         // The view inside notes what it inherits, for its transitions.
         .moved_inherited => styles.views.items[1].handed_visibility == .hidden,
+        // The keyframes are those of the element.
+        .waiting_motions => styles.own_keyframes.memo.count() != 0,
     };
 }
 

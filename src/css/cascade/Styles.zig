@@ -44,6 +44,7 @@ const line_snap = @import("line_snap.zig");
 const logical = @import("../logical.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
 const gap_rule_motions = @import("gap_rule_motions.zig");
+const keyframe_words = @import("keyframe_words.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
@@ -1193,6 +1194,7 @@ fn noteMotions(styles: *Styles) void {
     if (styles.motions.stepping.len != 0) styles.noteStepping();
     if (styles.motions.mayMove(styles.handedDown())) styles.rules.features.insert(.moved_inherited);
     if (styles.motions.follows_flow) styles.rules.features.insert(.flow);
+    if (styles.motions.waits) styles.rules.features.insert(.waiting_motions);
     if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
     styles.matched.marked = if (styles.rules.has_records) &styles.rules.record_rules else null;
 }
@@ -2500,14 +2502,20 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list, .whole);
-                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{
-                    .node = node,
-                    .transition = moves.transition,
-                    .animation = if (styles.motions.waiting_rules.len != 0) try styles.readKeyframes(core, element, outer, own, own_customs, subject.flow, moves.animation) else moves.animation,
-                    .transform = moves.transform,
-                    .starting = moves.starting,
-                    .sizes = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only,
-                });
+                if (moves.transition != null or moves.animation != null) {
+                    const animated, const starting = if (features.contains(.waiting_motions))
+                        try styles.readMoves(core, element, outer, own, own_customs, subject.flow, computed, shared.applicable.items, moves.animation, moves.starting)
+                    else
+                        .{ moves.animation, moves.starting };
+                    try view.motions.append(gpa, .{
+                        .node = node,
+                        .transition = moves.transition,
+                        .animation = animated,
+                        .transform = moves.transform,
+                        .starting = starting,
+                        .sizes = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only,
+                    });
+                }
             }
             const directions = tape.inherited.items.len;
             if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
@@ -3611,7 +3619,8 @@ noinline fn handToViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!
 
 fn follow(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
     switch (try styles.takenBy(core, element)) {
-        .nothing => {},
+        // An inherited value goes through it to a keyframe inside.
+        .nothing => if (styles.rules.hands_through) try styles.handDown(core, element),
         // A value that reads `currentcolor` may look the same here and
         // another in an element inside.
         .same => if (styles.rules.hands_own_color) try styles.handDown(core, element),
@@ -3656,6 +3665,8 @@ fn takenBy(styles: *Styles, core: *const Core, element: tree.Element) Allocator.
         if (up.failure) |err| return err;
         if (!Style.eqlDeep(held.?.inheritedOf(application.property), handed)) return .other;
     };
+    // So may its keyframes and its starting style.
+    if (rules.has_words) if (std.sort.binarySearch(animation.Declared, view.motions.items, node, orderMotion)) |at| if (view.motions.items[at].animation != null or view.motions.items[at].starting != null) return .other;
     return if (held == null) .nothing else .same;
 }
 
@@ -3787,7 +3798,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // change starts them.
     if (view.flows.items.len > node) subject.flow = view.flowOf(tape, node, &styled.computed);
     var moves = try styles.motions.resolve(gpa, &styles.rules, applicable, &subject);
-    if (styles.motions.waiting_rules.len != 0) moves.animation = try styles.readKeyframes(core, element, outer, own, own_customs, subject.flow, moves.animation);
+    if (styles.motions.waits) moves.animation, moves.starting = try styles.readMoves(core, element, outer, own, own_customs, subject.flow, &styled.computed, applicable, moves.animation, moves.starting);
     try styles.setMotions(core, row, node, moves);
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
@@ -3932,12 +3943,12 @@ fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, outer: 
     }, tape, .{ .customs = &styles.customs, .resolver = &styles.resolver, .rules = &styles.rules, .motions = &styles.custom_motions });
 }
 
-/// `declared`, the animation of `element`, with its keyframes read where their values need
-/// what the element knows: its custom properties `customs`, and the font
-/// and the color that its `own` over those of the group `outer` give it, and its
-/// `flow`.
-noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, flow: logical.Flow, declared: ?*const style.Animation) Allocator.Error!?*const style.Animation {
-    const animated = declared orelse return null;
+/// `animated` and `starting`, which the sheet gives `element`, read where their
+/// values need what the element knows: its custom properties `customs`, the
+/// font and the color that its `own` over those of the group `outer` give it,
+/// its `flow`, and what the rules `entries` `computed` for it.
+noinline fn readMoves(styles: *Styles, core: *const Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, flow: logical.Flow, computed: *const Style, entries: []const u32, animated: ?*const style.Animation, starting: ?*const animation.Starting) Allocator.Error!struct { ?*const style.Animation, ?*const animation.Starting } {
+    if (animated == null and starting == null) return .{ null, null };
     const around = core.groups.get(outer);
     const shown = around.with(own);
     var up: Parent = .init(styles, core, element, around, customs);
@@ -3953,9 +3964,14 @@ noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Elem
         // Below 0 it is a number.
         if (shown.line_height > 0) up.line_height.? /= zoom;
     }
-    const read = try styles.own_keyframes.resolve(core.gpa, styles, &up, animated, zoom, flow);
+    var inside = up;
+    const has_words = styles.rules.has_words;
+    if (has_words and styles.rules.has_zoom) zooming.enter(&inside);
+    const running: keyframe_words.Element = .{ .styles = styles, .up = &inside, .entries = entries, .own = computed, .zoom = zoom };
+    const own_animated = if (animated) |list| try styles.own_keyframes.resolve(core.gpa, styles, &up, list, zoom, flow, if (has_words) &running else null) else null;
+    const own_starting = if (starting) |values| try styles.own_keyframes.resolveStarting(core.gpa, &running, values) else null;
     if (up.failure) |err| return err;
-    return read;
+    return .{ own_animated, own_starting };
 }
 
 /// Gives element `node` of view `row` the transition and the animation
@@ -5830,7 +5846,7 @@ fn resolve(
 
 /// The rest of `resolve`, from the winner of rank `start_rank` whose value
 /// `start_at` names.
-noinline fn resolveFrom(
+pub noinline fn resolveFrom(
     rules: *const Rules,
     entries: []const u32,
     property: Style.Property,
@@ -5923,14 +5939,14 @@ noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.V
 
 /// The rank that every declaration of the user agent origin is below and
 /// no declaration of the program's sheet is.
-const lowest_author: Rules.Rank = .{ .band = .author };
+pub const lowest_author: Rules.Rank = .{ .band = .author };
 
 /// An application of a property that won, and its rank.
 const Winner = struct { rank: Rules.Rank, value: u32 };
 
 /// The application of `property` of the largest rank below `ceiling`
 /// among `entries`, leaving out those of the style rule `outside`.
-fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32, parent: *const Parent) ?Winner {
+pub fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32, parent: *const Parent) ?Winner {
     var below: Winners = .{};
     for (entries) |entry| {
         if (outside) |rule| if (rules.index.entries[entry].rule == rule) continue;
@@ -5985,7 +6001,7 @@ pub fn valueAt(rules: *const Rules, value: u32, parent: *Parent) ?Style.Value {
 }
 
 /// The initial value of `property`, with `currentcolor` as `color`.
-fn initialOf(property: Style.Property, color: Color) Style.Value {
+pub fn initialOf(property: Style.Property, color: Color) Style.Value {
     return switch (property) {
         .border_color => .{ .color = color },
         // A side's color that is null is the whole border's.

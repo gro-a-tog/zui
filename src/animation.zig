@@ -1156,6 +1156,9 @@ pub const Starting = struct {
     values: style.Keyframe = .{ .offset = 0 },
     /// The functions of the `transform` they give, when a list holds them.
     transform: ?*const style.TransformList = null,
+    /// The place in `rares` of `css.Motions` of what gives them, where a CSS-wide
+    /// keyword has a part in that.
+    place: ?u32 = null,
 };
 
 /// What a sheet gives one element of a view: the transition and the
