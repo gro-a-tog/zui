@@ -3813,11 +3813,14 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
     if (next.position) |record| {
         if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.positionScratch().?.records.items[i] = record.* else {
             try tape.appendPosition(gpa, record.*);
-            moveIntoPlace(Tape.Position, tape.positionScratch().?.records.items);
+            const positions = tape.positionScratch().?;
+            moveIntoPlace(Tape.Position, positions.records.items);
+            try positions.followRecord(gpa, tape, node);
         }
     } else if (current.position != null) {
-        const placed = &tape.positionScratch().?.records;
-        _ = placed.orderedRemove(find(Tape.Position, placed.items, node).?);
+        const positions = tape.positionScratch().?;
+        _ = positions.records.orderedRemove(find(Tape.Position, positions.records.items, node).?);
+        try positions.followRecord(gpa, tape, node);
     }
 
     if (next.text_align) |text_align| {

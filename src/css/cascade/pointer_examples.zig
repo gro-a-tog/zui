@@ -63,3 +63,44 @@ test "a box and the view inside it take the direction of a rule for the pointer"
 test "a box gives back the margin of a rule for the pointer that gives it a text shadow" {
     try expectPointed("text-shadow: 1px 1px red", "text-shadow: 2px 2px blue; margin-left: 20px");
 }
+
+/// A box of the class `box` before one of the class `inner` around a text.
+const Beside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Beside, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .classes = classesOf(&.{"box"}) }));
+        const inner = ui.open(.{ .classes = classesOf(&.{"inner"}) });
+        defer ui.close(inner);
+        ui.write("some words", .{});
+    }
+};
+
+test "a press finds each text where it stands while a rule for the pointer waits for a layout to position a box or to let it go" {
+    const plain = ".box { width: 100px; height: 100px } .inner { width: 100px; height: 20px } ";
+    for ([_][]const u8{
+        ".inner { position: absolute; top: 300px } .box:hover { position: relative; margin-top: 200px }",
+        ".inner { position: absolute; top: 300px } .box { position: relative } .box:hover { position: static; margin-top: 200px }",
+        ".box { position: relative } .inner { margin-top: 200px } .box:hover { position: static; margin-top: 200px }",
+        ".box { position: relative } .box:hover, .inner { position: static; margin-top: 200px }",
+        ".inner { height: 100px } .box:hover { display: none } .inner:hover { position: relative }",
+    }) |rules| {
+        errdefer std.debug.print("{s}\n", .{rules});
+        var buffer: [512]u8 = undefined;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Beside, .{}, .{ .sheet = try std.mem.print(&buffer, "{s}{s}", .{ plain, rules }) });
+        defer window.deinit();
+        try window.frame();
+        // The box moves away from the pointer in the layout that a press asks
+        // for, and is styled as before in the same press.
+        try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 50 } });
+        for (0..2) |_| {
+            try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = true } });
+            const is_out = std.mem.find(u8, rules, "absolute") != null;
+            try testing.expectEqual(is_out, window.core.tapeOf(0).positionScratch().?.positionOf(2).isOutOfFlow());
+            try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = false } });
+        }
+        try window.frame();
+    }
+}
