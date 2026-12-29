@@ -101,8 +101,8 @@ pub const Context = struct {
         return context.matchesWithoutLast(entry, element);
     }
 
-    /// Whether the selector of entry `entry` with the last part of its
-    /// subject compound left out, a pseudo-element, matches `element`.
+    /// Whether the selector of entry `entry` with the last parts of its
+    /// subject compound left out, its pseudo-elements, matches `element`.
     /// An entry inside `@scope` matches under each scoping root that
     /// `element` is in the scope of, as `scopedMatch` matches it.
     fn matchesWithoutLast(context: *Context, entry: u32, element: tree.Element) bool {
@@ -115,14 +115,14 @@ pub const Context = struct {
         return context.matchesSubjectWithoutLast(filed, element);
     }
 
-    /// Whether the selector of `filed` with the last part of its subject
+    /// Whether the selector of `filed` with the pseudo-elements of its subject
     /// compound left out matches `element`, with the user action
     /// pseudo-classes that `deferred` names left to the cascade.
     fn matchesSubjectWithoutLast(context: *Context, filed: Index.Entry, element: tree.Element) bool {
         const complex = context.index.complexes[filed.selector];
         const at = complex.compounds.end - 1;
         var subject = context.index.compounds[at];
-        subject.end -= 1;
+        subject.end -= complex.pseudoLen();
         const scope: Scope = .{ .rule = filed.rule, .anchor = null };
         if (!context.matchesCompound(subject, element, scope)) return false;
         const left: ?u32 = if (at > complex.compounds.start) at - 1 else null;

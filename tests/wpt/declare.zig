@@ -25,7 +25,8 @@ pub const Display = struct {
     is_out_of_flow: bool = false,
     /// Whether it floats.
     is_floating: bool = false,
-    /// Whether it is positioned in flow: `relative` or `sticky`.
+    /// Whether it is positioned in flow, `relative` or `sticky`, or an inline
+    /// box whose filter makes it a containing block as such a position does.
     is_offset: bool = false,
     /// Whether it is a part of a table, which CSS makes a table around where
     /// none holds it: an inline table in an inline box (CSS 2.2 §17.2.1).
@@ -74,6 +75,11 @@ pub const Display = struct {
         result.is_floating = result.outer != .none and float != .none and position != .absolute and position != .fixed;
         result.is_offset = result.outer != .none and (position == .relative or position == .sticky);
         return result;
+    }
+
+    /// Whether it is positioned out of flow and would stand on a line in it.
+    fn isPlacedOnLine(display: Display) bool {
+        return display.is_out_of_flow and !display.is_floating and (display.outer == .inline_box or display.outer == .atomic);
     }
 
     fn eql(a: Display, b: Display) bool {
@@ -141,6 +147,9 @@ pub const Plan = struct {
     /// Whether its `text-indent` indents each line after a forced break too,
     /// as the cascade said, and with it each line after a block.
     indents_each_line: []bool,
+    /// Whether its `text-indent` or its `text-align` moves its first line, and
+    /// with it a box out of flow that would be alone on it, as the cascade said.
+    moves_line: []bool,
     /// The floats that the line after a `br` goes below, as the cascade said.
     clears: []style.Clear,
     /// Which elements span the columns around them.
@@ -246,6 +255,8 @@ pub const Plan = struct {
         @memset(starts_with_block, false);
         const indents_each_line = try arena.alloc(bool, n);
         @memset(indents_each_line, false);
+        const moves_line = try arena.alloc(bool, n);
+        @memset(moves_line, false);
         const clears = try arena.alloc(style.Clear, n);
         @memset(clears, .none);
         const is_spanner = try arena.alloc(bool, n);
@@ -286,7 +297,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .pictures = try page.pictures.clone(arena), .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .pictures = try page.pictures.clone(arena), .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .moves_line = moves_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -301,6 +312,7 @@ pub const Plan = struct {
             const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node });
             const position: style.Position = if (computed.placement) |placement| placement.position else .static;
             var now: Display = .of(computed.display, computed.float, position);
+            if (now.outer == .inline_box and isFiltered(&computed)) now.is_offset = true;
             const kind: Ruby = .of(computed.display);
             if (kind != plan.rubies[i]) is_changed = true;
             plan.rubies[i] = kind;
@@ -312,6 +324,12 @@ pub const Plan = struct {
                 }) });
                 now.outer = .atomic;
             }
+            // The root always makes a box (css-display-3 §2.8).
+            if (i == 0 and now.outer == .contents) {
+                plan.boxes[0] = plan.boxes[0].with(.{ .display = .block });
+                now = .of(.block, .none, position);
+                is_changed = true;
+            }
             // An element whose content is no child box of its own shows
             // nothing without its box (css-display-3 §unbox-html).
             if (now.outer == .contents and isUnboxedWhole(&plan.page.document, @intCast(i))) now = .{ .outer = .none };
@@ -322,6 +340,13 @@ pub const Plan = struct {
             // A `br` ends the line and makes no box, whatever a sheet displays
             // it as, as browsers have it.
             if (now.outer == .atomic and !now.is_out_of_flow and plan.page.document.isHtml(@intCast(i), "br")) {
+                plan.boxes[i] = plan.boxes[i].with(.{ .display = .@"inline" });
+                now = .of(.@"inline", .none, position);
+                is_changed = true;
+            }
+            // A replaced element that a sheet displays as a part of a table is
+            // `inline` (css-display-3 §2.4).
+            if (now.is_part and isUnboxedWhole(&plan.page.document, @intCast(i))) {
                 plan.boxes[i] = plan.boxes[i].with(.{ .display = .@"inline" });
                 now = .of(.@"inline", .none, position);
                 is_changed = true;
@@ -345,6 +370,9 @@ pub const Plan = struct {
             const spacing = spacingOf(core, tape_node);
             if (spacing.text_indent.each_line != plan.indents_each_line[i]) is_changed = true;
             plan.indents_each_line[i] = spacing.text_indent.each_line;
+            const moves_line = !spacing.text_indent.isZero() or isAligned(core, tape_node);
+            if (moves_line and !plan.moves_line[i] and plan.holdsPlacedLine(@intCast(i))) is_changed = true;
+            plan.moves_line[i] = moves_line;
             const collapse = spacing.wrapping.collapse;
             if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
             plan.collapses[i] = collapse;
@@ -394,6 +422,7 @@ pub const Plan = struct {
         }
         if (!plan.is_viewport_known) {
             plan.is_viewport_known = true;
+            if (try plan.moveBackground(arena, core)) is_changed = true;
             if (try plan.placeRoot(arena, core)) is_changed = true;
             if (try plan.fillLines(arena, core)) is_changed = true;
             if (try plan.overflowSource(arena, core)) |node| {
@@ -401,6 +430,9 @@ pub const Plan = struct {
                 is_changed = true;
             }
         }
+        // The next declaration gives some elements the keys that others have
+        // now, and with them the positions that those tried.
+        if (is_changed) if (core.views.items(.tape)[0].anchors()) |declared| declared.forgetChoice(null);
         return is_changed;
     }
 
@@ -428,10 +460,15 @@ pub const Plan = struct {
         const has_place = has_width or is_table or position != .static or computed.float != .none or inherits_font;
         // The images of a root belong to the canvas (css-backgrounds-3
         // §2.11.1), and zui paints them in its box, so such a root stays the
-        // window's.
-        if (computed.display == .none or computed.display == .contents or !has_place or hasImages(computed)) {
+        // window's. One whose images hang from its top has the window's height
+        // too.
+        if (computed.display == .none or computed.display == .contents or !has_place or hasImages(computed) or plan.boxes[0].gradient != null or plan.boxes[0].backgrounds.len != 0) {
             plan.boxes[0].width = .fill;
-            return plan.may_have_width;
+            const layers = if (plan.boxes[0].backgrounds.len != 0) plan.boxes[0].backgrounds else if (computed.layers) |own| own.backgrounds else &.{};
+            const is_from_top = plan.boxes[0].gradient == null and computed.gradient == null and areFromTop(layers);
+            if (computed.height != .fit or computed.min_height != .auto or !is_from_top) return plan.may_have_width;
+            plan.boxes[0] = plan.boxes[0].with(.{ .min_height = .{ .fixed = core.scene.viewport.h } });
+            return true;
         }
         plan.placed_root = .{ .size = computed.font_size.?, .is_reversed = computed.text_direction == .right_to_left };
         plan.boxes[0].width = .auto;
@@ -439,6 +476,26 @@ pub const Plan = struct {
         // formatting context (css-display-3 §root).
         plan.boxes[0] = plan.boxes[0].with(.{ .blend = .isolate });
         if (computed.display == .block) plan.boxes[0] = plan.boxes[0].with(.{ .display = .flow_root });
+        return true;
+    }
+
+    /// Has the root of an HTML page paint the background of its body where it has
+    /// none of its own, as if it declared it (css-backgrounds-3
+    /// §body-background). Returns whether the page must be declared again.
+    fn moveBackground(plan: *Plan, arena: Allocator, core: anytype) Allocator.Error!bool {
+        const body = plan.bodyOf() orelse return false;
+        if (plan.tape_nodes[0] == no_node or plan.tape_nodes[body] == no_node or plan.mayContain(body)) return false;
+        const root = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = plan.tape_nodes[0] });
+        if (root.background.a != 0 or hasImages(root)) return false;
+        const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = plan.tape_nodes[body] });
+        if (computed.display == .none or computed.display == .contents or (computed.background.a == 0 and !hasImages(computed))) return false;
+        const layers: []const style.Background = if (computed.layers) |layers| layers.backgrounds else &.{};
+        plan.boxes[0] = plan.boxes[0].with(.{
+            .background = computed.background,
+            .gradient = try copied(plan.arena, computed.gradient),
+            .backgrounds = try copied(plan.arena, layers),
+        });
+        plan.boxes[body] = plan.boxes[body].with(.{ .background = .transparent, .backgrounds = &.{} });
         return true;
     }
 
@@ -515,21 +572,29 @@ pub const Plan = struct {
     /// when both are (css-overflow-3 §overflow-propagation). The window cuts
     /// what the viewport would.
     fn overflowSource(plan: *const Plan, arena: Allocator, core: anytype) Allocator.Error!?Document.Index {
-        const document = &plan.page.document;
         if (try plan.isClipping(arena, core, 0)) return 0;
+        const body = plan.bodyOf() orelse return null;
+        return if (!plan.mayContain(body) and try plan.isClipping(arena, core, body)) body else null;
+    }
+
+    /// The body of an HTML page, or null.
+    fn bodyOf(plan: *const Plan) ?Document.Index {
+        const document = &plan.page.document;
         if (!document.isHtml(0, "html")) return null;
         var children = document.children(0);
         while (children.next()) |child| {
-            if (document.kind(child) != .element or !document.isHtml(child, "body")) continue;
-            // Containment of either keeps the overflow of the body its own
-            // (css-contain-2 §contain-property).
-            for ([_]Document.Index{ 0, child }) |node| {
-                if (document.attribute(node, "style")) |declarations| if (setsContain(declarations)) return null;
-            }
-            if (hasRuleOfRoots(plan.page.sheet, setsContain)) return null;
-            return if (try plan.isClipping(arena, core, child)) child else null;
+            if (document.kind(child) == .element and document.isHtml(child, "body")) return child;
         }
         return null;
+    }
+
+    /// Whether the root or `body` may be contained, which keeps what the body
+    /// declares its own (css-contain-2 §contain-property).
+    fn mayContain(plan: *const Plan, body: Document.Index) bool {
+        for ([_]Document.Index{ 0, body }) |node| {
+            if (plan.page.document.attribute(node, "style")) |declarations| if (setsContain(declarations)) return true;
+        }
+        return hasRuleOfRoots(plan.page.sheet, setsContain);
     }
 
     /// Whether `sets` holds for the declarations of a rule of `sheet` whose
@@ -659,6 +724,15 @@ pub const Plan = struct {
         return false;
     }
 
+    /// Whether a box out of flow that would stand on a line is a child of `node`.
+    fn holdsPlacedLine(plan: *const Plan, node: Document.Index) bool {
+        var children = plan.page.document.children(node);
+        while (children.next()) |child| {
+            if (plan.page.document.kind(child) == .element and plan.displays[child].isPlacedOnLine()) return true;
+        }
+        return false;
+    }
+
     /// Whether an element in flow or a text that is not white space alone is a
     /// child of `node`.
     fn hasContent(plan: *const Plan, node: Document.Index) bool {
@@ -729,6 +803,13 @@ fn isDecorating(tape: *const Tape, node: u32) bool {
     return index != 0 and !std.meta.eql(tape.decorations.?.entries.items[index - 1].declared.line, .none);
 }
 
+/// Whether an element of `computed` has a filter, which makes it the containing
+/// block of what is out of flow in it (filter-effects-1 §5).
+fn isFiltered(computed: anytype) bool {
+    const layers = computed.layers orelse return false;
+    return layers.filter.len != 0 or layers.backdrop_filter.len != 0;
+}
+
 /// Whether the element at `node` of `tape` draws its picture as the file
 /// stores it, whatever way up the file says it is.
 fn isStored(tape: *const Tape, node: u32) bool {
@@ -773,6 +854,14 @@ fn isUnboxedWhole(document: *const Document, node: Document.Index) bool {
         if (std.mem.eql(u8, document.name(node), name)) return true;
     }
     return false;
+}
+
+/// Whether `node` is one of the lists of HTML, which the user agent sheet starts
+/// a counter for.
+fn isList(document: *const Document, node: Document.Index) bool {
+    if (document.namespace(node) != .html) return false;
+    const name = document.name(node);
+    return std.mem.eql(u8, name, "ol") or std.mem.eql(u8, name, "ul") or std.mem.eql(u8, name, "menu");
 }
 
 fn isLineBreak(document: *const Document, node: Document.Index) bool {
@@ -947,6 +1036,63 @@ fn hasImages(computed: Computed) bool {
     return false;
 }
 
+/// Whether `layers` have images, each of which has its place and its size
+/// whatever the height of the element.
+fn areFromTop(layers: []const style.Background) bool {
+    var has_image = false;
+    for (layers) |layer| {
+        if (layer.image != .none) has_image = true;
+        const is_picture = switch (layer.image) {
+            .none => continue,
+            .url, .picture => true,
+            else => false,
+        };
+        const height = switch (layer.size) {
+            .contain, .cover => return false,
+            .size => |size| size.height,
+        };
+        const has_height = switch (height) {
+            .auto => is_picture,
+            .length => |length| length.percent == 0,
+            .calculation => false,
+        };
+        const is_tiled = layer.repeat_y == .repeat or layer.repeat_y == .no_repeat;
+        if (!has_height or !is_tiled or layer.position.y.percent != 0 or layer.attachment != .scroll) return false;
+    }
+    return has_image;
+}
+
+/// `value` with all that it points at in `arena`.
+fn copied(arena: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    const T = @TypeOf(value);
+    switch (@typeInfo(T)) {
+        .optional => return if (value) |one| try copied(arena, one) else null,
+        .pointer => |pointer| switch (pointer.size) {
+            .one => {
+                const made = try arena.create(pointer.child);
+                made.* = try copied(arena, value.*);
+                return made;
+            },
+            .slice => {
+                const made = try arena.dupe(pointer.child, value);
+                for (made) |*one| one.* = try copied(arena, one.*);
+                return made;
+            },
+            .many, .c => comptime unreachable,
+        },
+        .@"struct" => |container| {
+            var made = value;
+            if (container.layout != .auto) return made;
+            inline for (container.field_names) |name| @field(made, name) = try copied(arena, @field(value, name));
+            return made;
+        },
+        .@"union" => switch (value) {
+            inline else => |payload, tag| return @unionInit(T, @tagName(tag), try copied(arena, payload)),
+        },
+        else => return value,
+    }
+}
+
 /// The box of an anonymous paragraph, which no selector counts: a block
 /// whose box properties are their initial values, set so that they beat a
 /// sheet's `*` rule.
@@ -1095,9 +1241,10 @@ const Walk = struct {
         // offset moves too, and one that draws lines draws them across the
         // text of its blocks (css-text-decor-4 §2), as no element without a
         // box does. One in a 3D space keeps its blocks out of the space, since
-        // it is their parent (css-transforms-2 §3d-rendering-contexts).
+        // it is their parent (css-transforms-2 §3d-rendering-contexts). A list
+        // counts its items, as no element without a box does.
         const own = walk.plan.boxes[node];
-        const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node] or
+        const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node] or isList(walk.document, node) or
             (walk.plan.isInlineBox(node) and walk.plan.is_space[walk.document.parent(node).?]);
         const box = if (!has_box) own.with(.{ .display = .contents }) else own.with(.{
             // Outside a paragraph it lays out as a block, and its blocks
@@ -1351,7 +1498,7 @@ const Walk = struct {
     /// or where the indent moves each line after a break (css-text-3 §7.1).
     fn run(walk: *Walk, steps: []const Step, around: *Around, holders: *Holders, is_first: bool) void {
         const has_inline = for (steps) |step| switch (step) {
-            .item => |node| if (walk.classOf(node) == .inline_level) break true,
+            .item => |node| if (walk.classOf(node) == .inline_level or (is_first and walk.isMovedWithLine(node))) break true,
             .parts => break true,
             .enter, .leave => |node| if (walk.plan.has_edges[node]) break true,
             .block => unreachable,
@@ -1392,6 +1539,12 @@ const Walk = struct {
             .block => unreachable,
         };
         for (0..around.len) |depth| walk.ui.close(opened[around.len - 1 - depth]);
+    }
+
+    /// Whether `node` is out of flow where its block moves the line that it
+    /// would start (CSS 2.2 §10.3.7).
+    fn isMovedWithLine(walk: *const Walk, node: Document.Index) bool {
+        return walk.document.kind(node) == .element and walk.plan.displays[node].isPlacedOnLine() and walk.plan.moves_line[walk.document.parent(node).?];
     }
 
     /// Whether `node`, which starts a line, floats as a child of its block.
@@ -1475,7 +1628,9 @@ const Walk = struct {
         while (children.next()) |child| {
             const is_text = walk.document.kind(child) == .text;
             const makes_box = !is_text and walk.plan.displays[child].outer != .none and !walk.isHidden(child);
-            if (makes_box and walk.plan.displays[child].outer == .contents and walk.holdsTextAlone(child)) {
+            // A forced line break is text (css-text-3 §5.1).
+            const is_break = makes_box and !walk.plan.displays[child].is_out_of_flow and isLineBreak(walk.document, child);
+            if (is_break or (makes_box and walk.plan.displays[child].outer == .contents and walk.holdsTextAlone(child))) {
                 if (run_start == null) run_start = child;
                 run_has_text = true;
                 continue;

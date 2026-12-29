@@ -257,6 +257,25 @@ pub inline fn rounded(reach: f32, is_central: bool) f32 {
     return if (is_central) @round(2 * reach) / 2 else @round(reach);
 }
 
+/// How much of a font's line gap `gap`, in whole pixels, goes above a line of
+/// `line-height: normal`. The odd pixel goes below, as Blink and Gecko have it,
+/// but a baseline that `is_central` stays in the middle.
+pub inline fn halfGap(gap: f32, is_central: bool) f32 {
+    return if (is_central) gap / 2 else @floor(gap / 2);
+}
+
+/// The ascent and the descent of a line of `line-height: normal` in a font of
+/// `own` that a font of `other` draws part of, so that it holds both with their
+/// line gaps once `own`'s is added (css-inline-3 §4.2).
+pub fn grown(own: text.Metrics, other: text.Metrics, is_central: bool) [2]f32 {
+    const gaps: [2]f32 = .{ @round(own.line_gap), @round(other.line_gap) };
+    const above: [2]f32 = .{ halfGap(gaps[0], is_central), halfGap(gaps[1], is_central) };
+    return .{
+        @max(rounded(own.ascent, is_central), rounded(other.ascent, is_central) + above[1] - above[0]),
+        @max(rounded(own.descent, is_central), rounded(other.descent, is_central) + (gaps[1] - above[1]) - (gaps[0] - above[0])),
+    };
+}
+
 /// How far under the central baseline of a font of `metrics` its alphabetic
 /// one stands.
 pub fn alphabeticDrop(metrics: text.Metrics) f32 {
@@ -482,6 +501,16 @@ test centered {
     const metrics: text.Metrics = .{ .ascent = 11.6, .descent = 3.4, .line_gap = 1 };
     try testing.expectEqual(text.Metrics{ .ascent = 7.5, .descent = 7.5, .line_gap = 1 }, centered(metrics));
     try testing.expectEqual(4.5, alphabeticDrop(metrics));
+}
+
+test grown {
+    const own: text.Metrics = .{ .ascent = 21.7, .descent = 5.1, .line_gap = 0.8 };
+    const other: text.Metrics = .{ .ascent = 27.8, .descent = 6.9, .line_gap = 0 };
+    // The pixel of the first font's line gap goes below, so the second font
+    // needs its whole ascent and one pixel less of its descent.
+    try std.testing.expectEqual([2]f32{ 28, 6 }, grown(own, other, false));
+    try std.testing.expectEqual([2]f32{ 22, 5 }, grown(own, own, false));
+    try std.testing.expectEqual([2]f32{ 27.5, 6.5 }, grown(own, other, true));
 }
 
 test rectOf {

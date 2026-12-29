@@ -159,6 +159,14 @@ pub fn generatedOf(nodes: std.MultiArrayList(Element).Slice, node: u32) ?Generat
     return null;
 }
 
+/// The element that has the generated box at `node` of `nodes`, which for the
+/// marker of a generated box is the one that has that box.
+pub fn originOf(nodes: std.MultiArrayList(Element).Slice, node: u32) u32 {
+    const parents = nodes.items(.parent);
+    const up = parents[node];
+    return if (generatedOf(nodes, up) == null) up else parents[up];
+}
+
 /// The boxes generated for the element at `node`, as indices into `nodes`,
 /// by the tags of `Generated`.
 pub fn generatedBoxes(nodes: std.MultiArrayList(Element).Slice, node: u32) [3]?u32 {
@@ -1506,7 +1514,9 @@ pub const Clip = struct {
         is_fixed_across: bool = false,
         /// Whether it is no scroll container along y.
         is_fixed_down: bool = false,
-        _: u2 = 0,
+        /// The room that its element's padding holds for the vertical bar
+        /// (css-overflow-3 §5.2).
+        gutter: style.ScrollbarGutter = .auto,
 
         pub fn isOpen(edge: Edge) bool {
             return edge.is_open_across or edge.is_open_down;
@@ -1517,6 +1527,7 @@ pub const Clip = struct {
             var cut = edge;
             cut.is_fixed_across = false;
             cut.is_fixed_down = false;
+            cut.gutter = .auto;
             return cut == Edge{};
         }
     };
@@ -2270,6 +2281,14 @@ pub const LayoutScratch = struct {
     /// Written by layout: `has_content_limit` or `has_height_share`, which a
     /// flex container asks in one test.
     has_late_limit: bool = false,
+    /// Written by layout: whether an element measured in this layout has a
+    /// minimum or a maximum height that is a share of its containing block's,
+    /// which a block container holds its children to only on a tape that has one.
+    has_height_share: bool = false,
+    /// Written by layout: whether `block.entries` holds an entry for each
+    /// element of the tape being laid out, which it does once the tape has a
+    /// block container.
+    has_block_entries: bool = false,
     /// Written by layout: whether an element of the tape aligns itself by a
     /// baseline, for which a column looks only on a tape that has one.
     has_baseline_item: bool = false,
@@ -2283,10 +2302,6 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether a slot held its content as its least width
     /// while a row prepared its items.
     has_held_slot: bool = false,
-    /// Written by layout: whether an element measured in this layout has a
-    /// minimum or a maximum height that is a share of its containing block's,
-    /// which a block container holds its children to only on a tape that has one.
-    has_height_share: bool = false,
     /// Whether a rare layout record is of a picture whose `Lengths` sets
     /// `is_width_natural` or `is_height_share`, for which `runHeld` of
     /// layout.zig looks only on a tape that has one.
@@ -2303,17 +2318,17 @@ pub const LayoutScratch = struct {
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
-    /// The heights of the content boxes around those pictures that the first
-    /// of two layouts made definite, by element, for the second to size widths
-    /// by. NaN for one that is not definite, and empty outside the second.
+    /// Written by layout: whether the passes met a box whose ratio had to wait
+    /// for the rows of a grid to give it a width.
+    waits_for_rows: bool = false,
+    /// The heights of the content boxes around those pictures and boxes that
+    /// the first of two layouts made definite, by element, for the second to
+    /// size widths by. NaN for one that is not definite, and empty outside
+    /// the second.
     held_heights: std.ArrayList(f32) = .empty,
     /// Written by layout: what each column that wraps and each of its items
     /// has across before its edges move to device pixels, by its element.
     wrapped: std.ArrayList(Wrapped) = .empty,
-    /// Written by layout: whether `block.entries` holds an entry for each
-    /// element of the tape being laid out, which it does once the tape has a
-    /// block container.
-    has_block_entries: bool = false,
     /// Written by layout: each element's parent. Past the layout that wrote
     /// it, it names memory the tape may have moved.
     parents: []const u32 = &.{},
@@ -2323,11 +2338,10 @@ pub const LayoutScratch = struct {
     /// Written by layout: the height of the space being laid out in, which a
     /// share of the first element's containing block is of.
     room_height: f32 = std.math.inf(f32),
-    /// Written by the positioned layout: the width a share of the root's
-    /// padding is of while it lays out an element out of flow (CSS 2.2 §8.4),
-    /// or null where it is the space's width. Kept here, not in `layout.Space`,
-    /// which every view's layout fills.
-    padding_basis: ?f32 = null,
+    /// Written by the positioned layout: what the shares of the root are of while
+    /// it is an element out of flow (CSS 2.2 §10.1), or null where that is the
+    /// space. Not in `layout.Space`, which every view's layout fills.
+    containing: ?Containing = null,
     /// Written by layout: the width of the root of the tape that it laid out
     /// last, before the root's edges moved to device pixels, where the root
     /// has a record.
@@ -2337,14 +2351,12 @@ pub const LayoutScratch = struct {
     /// Written by layout: whether the space it laid a root out in left the root
     /// narrower than its content.
     is_root_held: bool = false,
-    /// Written by layout: whether an element of the last layout has an
-    /// `order`, which paint follows too.
-    is_ordered: bool = false,
     /// Whether an element of the tape was ever a table or a part of one, for
     /// which layout and paint look only on a tape that has had one.
     has_tables: bool = false,
     /// Whether an element of the tape ever had a negative margin above or below,
-    /// for which `position.isLayered` looks only on a tape that has had one.
+    /// or a `has_spill`, for which `position.isLayered` looks only on a tape that
+    /// has had one.
     may_overlap: bool = false,
     /// Written by layout: whether an element of the tape ever made no box, as
     /// one whose `display` is `contents` or `none`, for which paint looks only
@@ -2354,10 +2366,17 @@ pub const LayoutScratch = struct {
     /// its right or below it, as `scene/scrollable_overflow.zig` finds it when
     /// a scroll container first asks. Null since the last layout.
     end_margin: ?f32 = null,
+    /// Written by layout: whether an element of the last layout has an
+    /// `order`, which paint follows too.
+    is_ordered: bool = false,
     /// Whether the last layout met a container that is no flex container, such
     /// as a block container. Only such a one has blocks to stand over one
     /// another.
     has_block: bool = false,
+    /// Whether in the last layout an element that clips nothing had content past
+    /// the height it declares, which paints over the background of a block after
+    /// it.
+    has_spill: bool = false,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,
@@ -2403,7 +2422,10 @@ pub const LayoutScratch = struct {
         /// Whether the last layout moved the offsets of scroll containers to
         /// where their vertical modes start, as `scroll_origin` says.
         has_origins: bool = false,
-        _: u4 = 0,
+        /// Whether a clip of the tape ever kept room for a bar beside its
+        /// content.
+        has_gutters: bool = false,
+        _: u3 = 0,
 
         pub const none: Apart = .{};
     };
@@ -2439,6 +2461,10 @@ pub const LayoutScratch = struct {
     /// width as an item of a column that wraps, and where its content box
     /// starts and how wide it is as such a column.
     pub const Wrapped = struct { width: f32, start: f32, inner: f32 };
+
+    /// A containing block, and how long its lines are, which a share of a margin
+    /// or of padding is of.
+    pub const Containing = struct { size: geometry.Size, edges: f32 };
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -2696,6 +2722,13 @@ pub fn declaredLengths(tape: *const Tape) []style.Lengths {
 pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.layout_scratch.?.has_tables = true;
     try tape.markTable(gpa);
+}
+
+/// Notes that a clip of the tape has a `Clip.Edge.gutter`. Out of line, as only a sheet
+/// that sets one asks.
+pub noinline fn noteGutters(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.apart.has_gutters = true;
 }
 
 /// Notes that an element of the tape has a `line-clamp` or a `max-lines`. Out

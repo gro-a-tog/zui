@@ -1132,7 +1132,7 @@ fn apply(counters: *Counters, styles: *Styles, core: *Core, row: u32, noted: Ste
     const parents = nodes.items(.parent);
     var up = parents[node];
     const is_first = up == node;
-    while (up != parents[up] and inline_layout.isContents(tape, up)) up = parents[up];
+    while (up != parents[up] and (inline_layout.isContents(tape, up) or tree.isAnonymous(tape, up))) up = parents[up];
     const parent = if (is_first) Instance.whole else up;
     const end = if (is_first) Instance.whole else nodes.items(.end)[up];
     for (counters.ops.items[step.reset.start..step.reset.end]) |op| try counters.reset(gpa, row, node, parent, end, op);
@@ -1313,7 +1313,7 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
             .string => |string| w.writeAll(counters.bytes.items[string.start..string.end]) catch {},
         },
         .parts => |range| {
-            const element = nodes.items(.parent)[step.node];
+            const element = Tape.originOf(nodes, step.node);
             if (styles.generated.hasQuotes(range)) values.quoting = try counters.quotingOf(styles, core, .{ .view = row, .node = step.node });
             if (styles.generated.picturesOf(.{ .parts = range }) != 0) return styles.generated.writeRuns(gpa, tape, &styles.views.items[row].rooms, step.node, range, tape.declaredBy(element), &values, step.flow);
             styles.generated.writeParts(range, tape.declaredBy(element), &values, step.flow, &w) catch {};
@@ -1405,6 +1405,22 @@ test "a marker and counter() write a @counter-style with its prefix and suffix, 
     // `counter()` writes no prefix and no suffix.
     try testing.expectEqualStrings("Part \u{4E00} / i", shownBy(&window, .named("c1"), .before));
     try testing.expectEqualStrings("Part \u{4E8C} / ii", shownBy(&window, .named("c2"), .before));
+}
+
+test "an element that an anonymous box holds has its counter's scope in the element around that box (css-lists-3 §4.4, CSS 2.2 §9.2.1.1)" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .tag = tree.anonymous }, .children = &.{listItem("a", &.{"starts"})} },
+        listItem("b", &.{"counts"}),
+        .{ .box = .{ .tag = tree.anonymous }, .children = &.{listItem("c", &.{"counts"})} },
+    } };
+    var window = try examples.open(&root,
+        \\.starts { counter-reset: c 4 }
+        \\.counts { counter-increment: c }
+        \\.counts::before { content: counters(c, ".") }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("5", shownBy(&window, .named("b"), .before));
+    try testing.expectEqualStrings("6", shownBy(&window, .named("c"), .before));
 }
 
 test "open-quote and close-quote nest, each depth taking its pair of quotes, and the no- forms move the depth (css-content-3 §quotes)" {

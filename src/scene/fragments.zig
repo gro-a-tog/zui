@@ -569,10 +569,11 @@ const Repeater = struct {
     }
 };
 
-/// `scene.openPlane` for a tape with columns, where the plane may be that of
-/// one fragment of the element.
+/// `scene.openPlane` for a tape that may have columns, where the plane may be
+/// that of one fragment of the element.
 pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *scene.Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
-    const cut = &tape.columnScratch().?.cut;
+    const columns = tape.columnScratch() orelse return scene.openPlane(gpa, tape, view, held, spatial, animations, index);
+    const cut = &columns.cut;
     const turn = cut.turns.items[cut.turned];
     cut.turned += 1;
     cut.shown = turn.spot;
@@ -587,10 +588,10 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
     return scene.openPlane(gpa, tape, view, held, spatial, animations, index);
 }
 
-/// `scene.closePlane` for a tape with columns.
+/// `scene.closePlane` for a tape that may have columns.
 pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *scene.Spatial, index: u32) void {
-    const cut = &tape.columnScratch().?.cut;
     scene.closePlane(tape, held, spatial, index);
+    const cut = if (tape.columnScratch()) |columns| &columns.cut else return;
     cut.shown = cut.turns.items[cut.turned].spot;
     cut.turned += 1;
 }
@@ -1265,39 +1266,40 @@ fn expectColored(props: CollapsedRows.Props, color: geometry.Color, expected: []
 }
 
 test "the collapsed borders of a table go on in each column that it stands in, css-tables-3 §fragmentation" {
+    // The borders of the first cell are over those of the second.
     // A column breaks the second row.
     try expectColored(.{ .first = 40, .second = 40 }, black, &.{
-        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
-        .{ .x = 0, .y = 40, .w = 90, .h = 4 },
         .{ .x = 110, .y = 20, .w = 90, .h = 4 },
-        .{ .x = 0, .y = 0, .w = 4, .h = 44 },
-        .{ .x = 86, .y = 0, .w = 4, .h = 44 },
         .{ .x = 0, .y = 40, .w = 4, .h = 20 },
         .{ .x = 110, .y = 0, .w = 4, .h = 24 },
         .{ .x = 86, .y = 40, .w = 4, .h = 20 },
         .{ .x = 196, .y = 0, .w = 4, .h = 24 },
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 40, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 44 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 44 },
     });
     // A column ends between the rows and takes half of the border there.
     try expectColored(.{ .first = 58, .second = 40 }, black, &.{
+        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
         .{ .x = 0, .y = 0, .w = 90, .h = 4 },
         .{ .x = 0, .y = 58, .w = 90, .h = 2 },
         .{ .x = 110, .y = 0, .w = 90, .h = 2 },
-        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
         .{ .x = 0, .y = 0, .w = 4, .h = 60 },
         .{ .x = 86, .y = 0, .w = 4, .h = 60 },
-        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
-        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
     });
     // The first column has room left under its row.
     try expectColored(.{ .first = 48, .second = 40, .break_inside = .avoid }, black, &.{
+        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
         .{ .x = 0, .y = 0, .w = 90, .h = 4 },
         .{ .x = 0, .y = 48, .w = 90, .h = 2 },
         .{ .x = 110, .y = 0, .w = 90, .h = 2 },
-        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
         .{ .x = 0, .y = 0, .w = 4, .h = 50 },
         .{ .x = 86, .y = 0, .w = 4, .h = 50 },
-        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
-        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
     });
 }
 

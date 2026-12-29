@@ -8,7 +8,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const grapheme = @import("edit/grapheme.zig");
 const word = @import("edit/word.zig");
-const inline_layout = @import("layout/inline.zig");
 const css_flows = @import("layout/flows.zig");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
@@ -25,10 +24,12 @@ const typographic = @import("css/cascade/typographic.zig");
 const Highlight = @import("selection/Highlight.zig");
 const nearest = @import("selection/nearest.zig");
 const paint = @import("selection/paint.zig");
+const pointed = @import("selection/pointed.zig");
 const Writer = @import("selection/Writer.zig");
 const Pointer = @import("Pointer.zig");
 const Core = @import("Window.zig");
 const style = @import("style.zig");
+const visibility = @import("visibility.zig");
 const WritingMode = style.WritingMode;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -163,8 +164,8 @@ pub const Source = struct {
 
     /// Whether `point` of the window is on what shows of its box.
     fn isUnder(source: Source, core: *const Core, point: Point) bool {
-        const at = source.pointOf(core, point) orelse return false;
-        return holds(source.shownPart(source.box()), at);
+        if (source.is_turned) return nearest.isUnder(core, source, point);
+        return holds(source.shownPart(source.box()), point);
     }
 
     /// `point`, in window coordinates, in the flow of the lines, from the
@@ -213,6 +214,12 @@ const Declared = struct {
     /// The view's `renders` when its body declared it, so that a render
     /// that declares none forgets it, as `element_rect.Read` is forgotten.
     renders: u32,
+
+    /// Whether the body still declares it.
+    pub fn isLive(declared: Declared, core: *const Core) bool {
+        const views = core.columns;
+        return declared.view < views.len and core.by_key.get(declared.view_key) == declared.view and views.items(.renders)[declared.view] == declared.renders;
+    }
 };
 
 /// The rows a copy waits for a body to give.
@@ -274,6 +281,8 @@ pub const State = struct {
     last_press: ?struct { at: Point, time: i64, count: u32 } = null,
     /// What `isOnText` found last, and in which frame.
     pointed: ?struct { at: Point, frame: u32, is_on_text: bool } = null,
+    /// The elements that `isOnText` found under the pointer.
+    under: std.ArrayList(hit.Element) = .empty,
     sources: std.ArrayList(Source) = .empty,
     breaks: std.ArrayList(Writer.Break) = .empty,
     lists: std.ArrayList(Listed) = .empty,
@@ -295,6 +304,7 @@ pub const State = struct {
     pub const empty: State = .{};
 
     pub fn deinit(state: *State, gpa: Allocator) void {
+        state.under.deinit(gpa);
         state.sources.deinit(gpa);
         state.breaks.deinit(gpa);
         state.lists.deinit(gpa);
@@ -378,7 +388,7 @@ pub fn press(core: *Core, at: Point, is_extending: bool) Allocator.Error!void {
     const is_plain = count == 1 and !is_extending;
     // A first press starts over, so what waited before it counts no more.
     if (is_plain) state.gestures_len = 0;
-    try walk(core, null);
+    try walk(core);
     const target: ?Gesture.Target = if (findNearest(core, at)) |found| .of(core, found, at) else null;
     state.push(.{ .press = .{ .at = at, .count = count, .is_extending = is_extending, .target = target } });
     if (!is_plain or state.isActive() or (target != null and target.?.is_whole)) return ask(core);
@@ -433,29 +443,13 @@ pub fn clear(core: *Core) void {
 /// from.
 pub fn isOnText(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!bool {
     const state = made(core);
-    if (state.pointed) |last| if (last.frame == core.frame and std.meta.eql(last.at, point)) return last.is_on_text;
-    const is_on_text = try isOnLine(core, system, point);
+    if (state.pointed) |last| {
+        // A window that waits for its layout shows what it showed before.
+        if (last.frame == core.frame and (std.meta.eql(last.at, point) or hit.isBlind(core))) return last.is_on_text;
+    }
+    const is_on_text = try pointed.isOnLine(core, system, point);
     state.pointed = .{ .at = point, .frame = core.frame, .is_on_text = is_on_text };
     return is_on_text;
-}
-
-fn isOnLine(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!bool {
-    try walk(core, point);
-    const found = findNearest(core, point) orelse return false;
-    const source = core.selection.sources.items[found.index];
-    if (!source.isUnder(core, point)) return false;
-    const bytes = try rowsOf(core, system, found.index);
-    const at = source.flowPoint(found.at);
-    for (core.selection.rows.list.items) |row| {
-        const by = source.rowMove(core, row.top, row.bottom);
-        if (at.y - by.y < row.top or at.y - by.y >= row.bottom) continue;
-        for (core.selection.rows.clustersOf(row)) |cluster| {
-            if (at.x - by.x < cluster.left or at.x - by.x >= cluster.right) continue;
-            // A box in the line, such as a picture, is no text.
-            return !std.mem.startsWith(u8, bytes[cluster.start..], inline_layout.object_replacement);
-        }
-    }
-    return false;
 }
 
 /// The text the last gesture that ended selected, or nothing, for a
@@ -579,7 +573,7 @@ fn settleEnds(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
 /// keeps a small stack frame.
 pub noinline fn finish(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const state = &core.selection;
-    try walk(core, null);
+    try walk(core);
     try settleEnds(core, system);
     const gestures = state.gestures[0..state.gestures_len];
     state.gestures_len = 0;
@@ -664,30 +658,26 @@ const Context = struct {
     }
 };
 
-/// Fills `sources` with the texts of the window, or for a point only those of
-/// the views that may show something there, in the order their bodies
+/// Fills `sources` with the texts of the window in the order their bodies
 /// declared them, a mounted view's where its slot stands, `breaks` with where
 /// its tables part them, and `lists` with its measured lists.
-fn walk(core: *Core, point: ?Point) Allocator.Error!void {
+fn walk(core: *Core) Allocator.Error!void {
     const state = &core.selection;
     state.sources.clearRetainingCapacity();
     state.breaks.clearRetainingCapacity();
     state.lists.clearRetainingCapacity();
     forgetStale(core);
     const viewport = core.scene.viewport;
-    try walkView(core, Core.root, .{}, .{ .w = viewport.w, .h = viewport.h }, .{}, point);
+    try walkView(core, Core.root, .{}, .{ .w = viewport.w, .h = viewport.h }, .{});
 }
 
 /// Drops what a body declared and no longer declares.
 fn forgetStale(core: *Core) void {
     const declared = &core.selection.declared;
     if (declared.count() == 0) return;
-    const views = core.columns;
     var it = declared.iterator();
     while (it.next()) |entry| {
-        const found = entry.value_ptr.*;
-        const is_live = found.view < views.len and core.by_key.get(found.view_key) == found.view and views.items(.renders)[found.view] == found.renders;
-        if (is_live) continue;
+        if (entry.value_ptr.isLive(core)) continue;
         declared.removeByPtr(entry.key_ptr);
         // The table moved under the iterator, which starts over.
         it = declared.iterator();
@@ -696,11 +686,11 @@ fn forgetStale(core: *Core) void {
 
 /// How the clips around an element place it: how far they move it up and
 /// to the left, and the part of the view they show, when they cut any.
-const Placed = struct {
+pub const Placed = struct {
     shift: Point = .{},
     cut: ?Rect = null,
 
-    fn of(tape: *const Tape, node: u32, scale: f32) Placed {
+    pub fn of(tape: *const Tape, node: u32, scale: f32) Placed {
         if (tape.positionScratch()) |positions| {
             if (positions.records.items.len != 0) return .{ .shift = hit.shift(tape, node, scale), .cut = css_position.shownPart(tape, node, scale) };
         }
@@ -742,7 +732,7 @@ fn annotatedAt(state: *const State, place: ruby.Place) ?Annotated {
 
 /// The layer that element `node` of view `index` starts, as `Context.layer`
 /// says, or null where it is no open element.
-fn layerOf(core: *const Core, index: u32, node: u32) ?u32 {
+pub fn layerOf(core: *const Core, index: u32, node: u32) ?u32 {
     for (core.overlays.open.items, 1..) |entry, layer| {
         if (entry.view == index and entry.node == node and entry.isPlaced(core)) return @intCast(layer);
     }
@@ -750,7 +740,7 @@ fn layerOf(core: *const Core, index: u32, node: u32) ?u32 {
 }
 
 /// The first layer that takes input: that of the last modal element to open.
-fn liveLayer(core: *const Core) u32 {
+pub fn liveLayer(core: *const Core) u32 {
     const open = core.overlays.open.items;
     var layer = open.len;
     while (layer != 0) : (layer -= 1) {
@@ -760,7 +750,7 @@ fn liveLayer(core: *const Core) u32 {
 }
 
 /// The layer that the pointer finds at `point`.
-fn layerAt(core: *const Core, point: Point) u32 {
+pub fn layerAt(core: *const Core, point: Point) u32 {
     const open = core.overlays.open.items;
     var layer = open.len;
     while (layer != 0) : (layer -= 1) {
@@ -770,7 +760,7 @@ fn layerAt(core: *const Core, point: Point) u32 {
     return @intCast(layer);
 }
 
-fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Context, only: ?Point) Allocator.Error!void {
+fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Context) Allocator.Error!void {
     const state = &core.selection;
     const tape = &core.columns.items(.tape)[index];
     const nodes = tape.nodes.slice();
@@ -790,6 +780,8 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     const rare_layouts = tape.rare_layouts.items;
     const described = tape.accessibles.items;
     const live = liveLayer(core);
+    const seen = visibility.inheritedBy(core, index);
+    const hides = !seen.isShown() or visibility.hasHidden(tape);
     var paragraph: usize = 0;
     var target: usize = 0;
     var clip: usize = 0;
@@ -912,8 +904,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             context.is_turned = is_turned;
             if (child >= core.views.len) continue;
             const inside: Point = .{ .x = corner.x + padding.left, .y = corner.y + padding.top };
-            if (only) |point| if (!is_turned and !mayShowAt(core, child, inside, point)) continue;
-            try walkView(core, child, inside, shown, context, only);
+            try walkView(core, child, inside, shown, context);
             continue;
         }
         var annotated: ?Annotated = null;
@@ -931,8 +922,9 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .mode = css_flows.Lines.of(tape, n).mode,
             .visible = shown,
             .is_turned = is_turned,
-            // HTML §6.3.1: what a modal dialog makes inert acts as `none`.
-            .used = if (context.layer < live) .none else context.used,
+            // HTML §6.3.1: what a modal dialog makes inert acts as `none`. A
+            // person cannot select what does not show, as in every browser.
+            .used = if (context.layer < live or (hides and visibility.isHiddenUnder(tape, n, seen))) .none else context.used,
             .layer = context.layer,
             .all = context.all,
             .contain = context.contain,
@@ -941,31 +933,6 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .annotated = annotated,
         });
     }
-}
-
-/// Whether view `index`, which starts at `origin`, or a view inside it may show
-/// something at `point`. A view may overflow its slot.
-fn mayShowAt(core: *const Core, index: u32, origin: Point, point: Point) bool {
-    const views = core.columns;
-    const segment = views.items(.segment)[index];
-    const bounds = core.scene.segments.items[segment].bounds;
-    if (holds(.{ .x = origin.x + bounds.x, .y = origin.y + bounds.y, .w = bounds.w, .h = bounds.h }, point)) return true;
-    // The bounds leave out what it hands to a view around it.
-    const lifted = core.scene.lifted.items;
-    if (segment < lifted.len and lifted[segment].hands.items.len != 0) return true;
-    const tape = &views.items(.tape)[index];
-    const nodes = tape.nodes.slice();
-    const transforms = tape.declaredTransforms();
-    for (views.items(.children)[index].items) |child| {
-        const slot = views.items(.slot)[child];
-        if (transforms.len != 0 and css_position.planeAround(transforms, nodes.items(.end), slot) != Tape.Transform.none) return true;
-        const rect = nodes.items(.rect)[slot];
-        const padding = nodes.items(.layout)[slot].padding;
-        const shift = Placed.of(tape, slot, core.scene.scale).shift;
-        const inside: Point = .{ .x = origin.x + rect.x + padding.left - shift.x, .y = origin.y + rect.y + padding.top - shift.y };
-        if (mayShowAt(core, child, inside, point)) return true;
-    }
-    return false;
 }
 
 /// Adds where a table parts the text before from the next one.
@@ -1564,6 +1531,7 @@ test {
     _ = @import("selection/copy_test.zig");
     _ = @import("selection/drag_test.zig");
     _ = @import("selection/look_test.zig");
+    _ = @import("selection/pointed_test.zig");
 }
 
 const testing = std.testing;

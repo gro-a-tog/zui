@@ -926,6 +926,9 @@ const Planner = struct {
     is_after_item: bool = false,
 
     pub fn visit(planner: *Planner, filing: @import("../match/Generated.zig").Filing) error{}!void {
+        // The marker of a generated box has the room that `itemMarker` gives,
+        // which grows with its text.
+        if (filing.around != null) return;
         const box = switch (filing.generated) {
             .before => &planner.plan.before,
             .after => &planner.plan.after,

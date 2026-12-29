@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* What a cell holds takes its part of the height that the rows give the cell
+   (css-tables-3), and the cell then puts it where its vertical-align says
+   (CSS 2.2 17.5.3). */
+.page { display: block; padding: 10px; width: 400px }
+.table { display: table; height: 60px; margin-bottom: 10px; background-color: #e2e8f0 }
+.row { display: table-row }
+.top { display: table-cell; vertical-align: top; background-color: #fde68a }
+.middle { display: table-cell; vertical-align: middle; background-color: #a7f3d0 }
+.bottom { display: table-cell; vertical-align: bottom; background-color: #fecaca }
+.block { display: block; width: 30px; height: 40%; background-color: #dc2626 }
+.inline { display: inline-block; width: 30px; height: 40%; vertical-align: top; background-color: #9333ea }
+.line { line-height: 0; margin: 0 }
+.large { height: 100% }
+/* No part of a height that nothing declares (CSS 2.2 10.5). */
+.free { display: table; background-color: #e2e8f0 }
+.high { display: table-cell; width: 40px; height: 60px; background-color: #fde68a }
+/* A box out of flow with no inset stands where its own row or cell would
+   start (CSS 2.2 10.3.7 and 17.2.1). */
+.lone { display: table; margin-top: 10px; background-color: #e2e8f0 }
+.cell { display: table-cell; width: 40px; height: 20px; background-color: #a7f3d0 }
+.out { position: absolute; width: 10px; height: 10px; background-color: #1d4ed8 }
+</style>
+<div class="page">
+<div class="table"><div class="row"><div class="top"><div class="block"></div></div><div class="middle"><div class="block"></div></div><div class="bottom"><div class="block"></div></div></div></div>
+<div class="table"><div class="row"><p class="top line"><span class="inline"></span></p><p class="middle line"><span class="inline"></span></p><p class="bottom line"><span class="inline"></span></p></div></div>
+<div class="free"><div class="row"><div class="top"><img class="large" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAICAIAAAB2/0i6AAAAF0lEQVR42mOU9bvBQC5gYqAAjGqmp2YAdb0BU4YFTasAAAAASUVORK5CYII="></div><div class="high"></div></div></div>
+<div class="lone"><div class="row"><div class="cell"></div><div class="out"></div></div><div class="out"></div><div class="row"><div class="cell"></div></div></div>
+</div>

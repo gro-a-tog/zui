@@ -5,6 +5,7 @@
 //! and a view whose tape changed since its layout is passed over.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const contoured = @import("scene/contoured.zig");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
@@ -1338,6 +1339,222 @@ pub const PointIn = struct {
         const rect = inside.views.tape[inside.index].nodes.items(.rect)[node];
         return .{ .x = seen.x - rect.x, .y = seen.y - rect.y };
     }
+
+    /// Whether the point is on the box of the element at `node` of the view,
+    /// where the clips around it in the view show it.
+    pub fn isOnBox(inside: *const PointIn, node: u32) bool {
+        const at = inside.at orelse return false;
+        const seen = pointAmongRects(&inside.views, inside.drawn, inside.index, node, at) orelse return false;
+        if (!contains(inside.views.tape[inside.index].nodes.items(.rect)[node], seen)) return false;
+        return shownAmongRects(&inside.views, inside.drawn, inside.index, node, at) != null;
+    }
+
+    /// Whether the clips in the view let the point through to the view that
+    /// the slot at `node` mounts.
+    pub fn isInSlot(inside: *const PointIn, node: u32) bool {
+        return shownInSlot(&inside.views, inside.drawn, inside.index, node, inside.at orelse return false) != null;
+    }
+};
+
+/// An element of a view.
+pub const Element = struct {
+    view: u32,
+    node: u32,
+
+    /// Whether `other` is inside the element or is the element, through the
+    /// slots that mount the views between them.
+    pub fn holds(element: Element, core: *const Core, other: Element) bool {
+        const views = core.columns;
+        var at = other;
+        while (at.view != element.view) {
+            const mounted = at.view;
+            if (mounted == Core.root) return false;
+            at = .{ .view = views.items(.parent)[mounted], .node = views.items(.slot)[mounted] };
+        }
+        return at.node >= element.node and at.node < views.items(.tape)[at.view].nodes.items(.end)[element.node];
+    }
+
+    /// Whether the last paint drew the element after `other`, by the stacking
+    /// contexts of the innermost view that holds both.
+    pub fn isOver(element: Element, core: *const Core, other: Element) bool {
+        const views = core.columns;
+        const parents = views.items(.parent);
+        const slots = views.items(.slot);
+        var a = element;
+        var b = other;
+        var a_depth = depthOf(parents, a.view);
+        var b_depth = depthOf(parents, b.view);
+        while (a.view != b.view) {
+            const inner, const depth = if (a_depth >= b_depth) .{ &a, &a_depth } else .{ &b, &b_depth };
+            const mounted = inner.view;
+            inner.* = .{ .view = parents[mounted], .node = slots[mounted] };
+            depth.* -= 1;
+        }
+        const tape = &views.items(.tape)[a.view];
+        if (isStacked(tape)) {
+            const ranks = tape.positionScratch().?.rank.items;
+            if (ranks[a.node] != position.none and ranks[b.node] != position.none) return ranks[a.node] > ranks[b.node];
+        }
+        return a.node > b.node;
+    }
+
+    fn depthOf(parents: []const u32, index: u32) u32 {
+        var depth: u32 = 0;
+        var at = index;
+        while (at != Core.root) : (at = parents[at]) depth += 1;
+        return depth;
+    }
+};
+
+/// Adds to `out` each element whose box holds `point`, in window coordinates,
+/// where the last paint put it and its clips show it: those inside `from`, or
+/// of the whole window for null. A view that shows nothing at the point adds
+/// none where its slot is elsewhere.
+pub fn findAll(core: *const Core, gpa: Allocator, point: Point, from: ?Element, out: *std.ArrayList(Element)) Allocator.Error!void {
+    const search: All = .{ .gpa = gpa, .views = .of(core), .drawn = &core.scene, .out = out };
+    const start = from orelse return search.addNodes(Core.root, 0, @intCast(search.views.tape[Core.root].nodes.len), point);
+    const at = pointInView(&search.views, core.columns.items(.parent), &core.scene, start.view, point) orelse return;
+    try search.addNodes(start.view, start.node, core.columns.items(.tape)[start.view].nodes.items(.end)[start.node], at);
+}
+
+const All = struct {
+    gpa: Allocator,
+    views: Views,
+    drawn: *const scene.Scene,
+    out: *std.ArrayList(Element),
+
+    /// Whether view `index` may show something of its own at `at`.
+    fn shows(search: *const All, index: u32, at: Point) bool {
+        const segment = search.views.segment[index];
+        if (contains(search.drawn.segments.items[segment].bounds, at)) return true;
+        // They hold the ink alone of a text that a plane draws.
+        if (hasPlanes(&search.views, search.drawn, index)) return true;
+        // The bounds leave out what it hands to a view around it.
+        const lifted = search.drawn.lifted.items;
+        return segment < lifted.len and lifted[segment].hands.items.len != 0;
+    }
+
+    /// Adds the elements of view `index` from `first` up to `end` at `at`, in
+    /// the view's coordinates.
+    fn addNodes(search: *const All, index: u32, first: u32, end: u32, at: Point) Allocator.Error!void {
+        if (search.views.dirty[index].layout) return;
+        const tape = &search.views.tape[index];
+        const nodes = tape.nodes.slice();
+        const kinds = nodes.items(.kind);
+        const rects = nodes.items(.rect);
+        const payloads = nodes.items(.payload);
+        var runs: Runs = .init(tape, first, end);
+        var n = first;
+        while (runs.next()) |run_end| : (n = run_end) {
+            const seen = pointAmongRects(&search.views, search.drawn, index, n, at) orelse continue;
+            for (kinds[n..run_end], rects[n..run_end], n..) |kind, rect, i| {
+                const node: u32 = @intCast(i);
+                if (contains(rect, seen) and shownAmongRects(&search.views, search.drawn, index, node, at) != null) try search.out.append(search.gpa, .{ .view = index, .node = node });
+                if (kind == .slot and payloads[node] < search.views.tape.len) try search.addMounted(index, node, payloads[node], at);
+            }
+        }
+    }
+
+    /// Adds the elements at `at` of view `child`, which element `slot` of view
+    /// `index` mounts.
+    fn addMounted(search: *const All, index: u32, slot: u32, child: u32, at: Point) Allocator.Error!void {
+        const seen = pointAmongRects(&search.views, search.drawn, index, slot, at) orelse return;
+        const nodes = search.views.tape[index].nodes.slice();
+        const rect = nodes.items(.rect)[slot];
+        const padding = nodes.items(.layout)[slot].padding;
+        const inside: Point = .{ .x = seen.x - rect.x - padding.left, .y = seen.y - rect.y - padding.top };
+        const is_seen = contains(rect, seen) or search.shows(child, inside);
+        // This passes over most views of a list.
+        if (!is_seen and search.views.children[child].items.len == 0) return;
+        if (shownInSlot(&search.views, search.drawn, index, slot, at) == null) return;
+        if (is_seen) return search.addNodes(child, 0, @intCast(search.views.tape[child].nodes.len), inside);
+        // A view mounted in it may reach past what it painted.
+        for (search.views.children[child].items) |inner| try search.addMounted(child, search.views.slot[inner], inner, inside);
+    }
+};
+
+/// The elements of a tape in runs that the same scroll containers, sticky
+/// elements and planes move, so that a point falls in one place among the
+/// rectangles of a run.
+const Runs = struct {
+    ends: []const u32,
+    clips: []const Tape.Clip,
+    positions: []const Tape.Position,
+    transforms: []const Tape.Transform,
+    /// The first element of the next run, and one past the last of all.
+    at: u32,
+    end: u32,
+    /// Where the elements that move what is inside them end, from the
+    /// outermost in.
+    open: [16]u32 = undefined,
+    depth: usize = 0,
+    /// One past the last element of a run too deep for `open`, whose elements
+    /// come one at a time.
+    single_until: u32 = 0,
+
+    fn init(tape: *const Tape, first: u32, end: u32) Runs {
+        const clips = tape.clips.items;
+        const positions = if (tape.positionScratch()) |scratch| scratch.records.items else &.{};
+        const transforms = tape.declaredTransforms();
+        return .{
+            .ends = tape.nodes.items(.end),
+            .clips = clips[std.sort.lowerBound(Tape.Clip, clips, first, orderBy(Tape.Clip))..],
+            .positions = positions[std.sort.lowerBound(Tape.Position, positions, first, orderBy(Tape.Position))..],
+            .transforms = transforms[std.sort.lowerBound(Tape.Transform, transforms, first, orderBy(Tape.Transform))..],
+            .at = first,
+            .end = end,
+        };
+    }
+
+    fn orderBy(comptime T: type) fn (u32, T) std.math.Order {
+        return struct {
+            fn order(node: u32, record: T) std.math.Order {
+                return std.math.order(node, record.node);
+            }
+        }.order;
+    }
+
+    /// One past the last element of the next run, or null after the last.
+    fn next(runs: *Runs) ?u32 {
+        const at = runs.at;
+        if (at >= runs.end) return null;
+        while (runs.depth != 0 and runs.open[runs.depth - 1] <= at) runs.depth -= 1;
+        // A clip moves what is inside its element, and not the element.
+        while (runs.clips.len != 0 and runs.clips[0].node < at) runs.enter(&runs.clips);
+        while (runs.positions.len != 0 and (!moves(runs.positions[0]) or runs.positions[0].node <= at)) {
+            if (moves(runs.positions[0])) runs.enter(&runs.positions) else runs.positions = runs.positions[1..];
+        }
+        while (runs.transforms.len != 0 and runs.transforms[0].node <= at) runs.enter(&runs.transforms);
+        var end = runs.end;
+        if (runs.depth != 0) end = @min(end, runs.open[runs.depth - 1]);
+        if (runs.clips.len != 0) end = @min(end, runs.clips[0].node + 1);
+        if (runs.positions.len != 0) end = @min(end, runs.positions[0].node);
+        if (runs.transforms.len != 0) end = @min(end, runs.transforms[0].node);
+        if (at < runs.single_until) end = at + 1;
+        runs.at = end;
+        return end;
+    }
+
+    /// Whether an element with `record` moves otherwise than what is around it.
+    fn moves(record: Tape.Position) bool {
+        return switch (record.position) {
+            .static, .relative => false,
+            .absolute, .fixed, .anchored, .sticky => true,
+        };
+    }
+
+    /// Takes the first of `records`, whose element's inside starts here.
+    fn enter(runs: *Runs, records: anytype) void {
+        const end = runs.ends[records.*[0].node];
+        records.* = records.*[1..];
+        if (end <= runs.at) return;
+        if (runs.depth == runs.open.len) {
+            runs.single_until = @max(runs.single_until, end);
+        } else {
+            runs.open[runs.depth] = end;
+            runs.depth += 1;
+        }
+    }
 };
 
 /// Where `point`, in window coordinates, falls in the coordinates of view
@@ -1386,6 +1603,50 @@ fn pointAmongRects(views: *const Views, drawn: *const scene.Scene, index: u32, n
     }
     const moved = shift(tape, node, scale);
     return .{ .x = point.x + moved.x, .y = point.y + moved.y };
+}
+
+/// `pointAmongRects`, or null where a clip around the element at `node` of the
+/// view leaves the point out. Each plane around the element cuts what it holds
+/// in its own coordinates.
+fn shownAmongRects(views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, point: Point) ?Point {
+    const tape = &views.tape[index];
+    const scale = drawn.scale;
+    const declared = tape.declaredTransforms();
+    var record = if (hasPlanes(views, drawn, index)) position.planeAround(declared, tape.nodes.items(.end), node) else Tape.Transform.none;
+    if (record == Tape.Transform.none) return reachFrom(tape, node, point, scale, position.none);
+    const spatial = &drawn.spatial.items[views.segment[index]];
+    var outermost = record;
+    while (declared[outermost].outer != Tape.Transform.none) outermost = declared[outermost].outer;
+    const root = reachFrom(tape, declared[outermost].node, point, scale, position.none) orelse return null;
+    const device: Point = .{ .x = root.x * scale, .y = root.y * scale };
+    var seen: ?Point = null;
+    var at = node;
+    while (record != Tape.Transform.none) : (record = declared[record].outer) {
+        // The last fragment stands for an element that is broken.
+        var fragments = scene.PlaneFragment.of(spatial.fragments.items, declared[record].plane);
+        const plane = fragments.next() orelse return null;
+        if (plane >= spatial.planes.items.len) return null;
+        const local = into(spatial.planes.items[plane].placed, device) orelse return null;
+        const reached = reachFrom(tape, at, local, scale, declared[record].node) orelse return null;
+        seen = seen orelse reached;
+        at = declared[record].node;
+    }
+    return seen;
+}
+
+/// `shownAmongRects` in the view that the slot at `node` mounts, or null where
+/// the slot's own clip leaves the point out too.
+fn shownInSlot(views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, point: Point) ?Point {
+    return slotPoint(&views.tape[index], node, shownAmongRects(views, drawn, index, node, point) orelse return null);
+}
+
+/// `reach` for a tape that may position an element, inside the plane of the
+/// element at `outermost`, or with `outermost` of `none`, in the view.
+fn reachFrom(tape: *const Tape, node: u32, point: Point, scale: f32, outermost: u32) ?Point {
+    if (tape.positionScratch()) |positions| {
+        if (positions.records.items.len != 0) return position.reachWithin(tape, node, point, scale, outermost);
+    }
+    return if (outermost == position.none) reach(tape, node, point, scale) else reachWithin(tape, node, point, scale, outermost);
 }
 
 /// How far the scroll containers from the element at `outermost` inward

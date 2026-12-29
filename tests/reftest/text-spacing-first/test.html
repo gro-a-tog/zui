@@ -20,7 +20,8 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .lead { width: 300px }
 .lead::first-line { letter-spacing: 2px; color: #0f766e }
 .drop { width: 300px }
-.drop::first-letter { font-family: serif; font-size: 28px; color: #1d4ed8 }
+/* 36 pixels of the serif have a line gap of two, which every browser halves. */
+.drop::first-letter { font-family: serif; font-size: 36px; color: #1d4ed8 }
 .both { width: 300px; color: #334155 }
 .both::first-line { word-spacing: 4px; font-weight: 600 }
 .both::first-letter { font-family: serif; float: left; font-size: 40px; line-height: 40px; padding-right: 4px }

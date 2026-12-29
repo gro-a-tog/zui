@@ -129,7 +129,7 @@ pub fn writeCall(connection: *Connection, request: *const desktop.Request, paren
         // What the app asks has calls of its own, in `application.zig`,
         // `notifications.zig` and `secrets.zig`, and a hold of the screen
         // has `writeInhibit` and `writeClose`.
-        .quit, .claim, .notify, .withdraw, .store, .lookup, .delete, .awake => unreachable,
+        .quit, .claim, .release, .notify, .withdraw, .store, .lookup, .delete, .awake => unreachable,
     }
 }
 

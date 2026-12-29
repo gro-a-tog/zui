@@ -233,6 +233,9 @@ pub const Caption = struct {
 pub const Edge = struct {
     side: Side = .{},
     precedence: Precedence = .table,
+    /// The cell whose border it is, as an index into `Table.cells`, or `none`
+    /// for the border of another box.
+    cell: u32 = none,
 
     /// Whether it draws, which a border whose style is `none` or `hidden`
     /// does not.
@@ -634,8 +637,8 @@ pub const Table = struct {
         // A line through a cell that spans it has no border.
         if (above != none and above == below) return .{};
         var chosen: Chosen = .{};
-        if (above != none) chosen.offer(table.cells.items[above].border.bottom, .cell);
-        if (below != none) chosen.offer(table.cells.items[below].border.top, .cell);
+        if (above != none) chosen.offerCell(above, table.cells.items[above].border.bottom);
+        if (below != none) chosen.offerCell(below, table.cells.items[below].border.top);
         if (y > 0) {
             const row = table.rows.items[y - 1];
             chosen.offer(row.border.bottom, .row);
@@ -673,9 +676,9 @@ pub const Table = struct {
         // Of two borders that tie, the one nearer the first column wins,
         // which `offer` keeps when it comes first.
         const is_reversed = table.options.is_right_to_left;
-        if (is_reversed and after != none) chosen.offer(table.cells.items[after].border.left, .cell);
-        if (before != none) chosen.offer(table.cells.items[before].border.right, .cell);
-        if (!is_reversed and after != none) chosen.offer(table.cells.items[after].border.left, .cell);
+        if (is_reversed and after != none) chosen.offerCell(after, table.cells.items[after].border.left);
+        if (before != none) chosen.offerCell(before, table.cells.items[before].border.right);
+        if (!is_reversed and after != none) chosen.offerCell(after, table.cells.items[after].border.left);
         const row = table.rows.items[r];
         const group = table.row_groups.items[row.group];
         if (x == 0) {
@@ -728,12 +731,9 @@ pub const Table = struct {
         }
         // A column element's width, or its group's, comes first, and a
         // fixed one is the least the column's largest width is.
-        for (table.columns.items) |*column| {
-            var width = column.width;
-            if (width == .auto and column.group != none) width = table.groupWidth(column.group);
-            if (isZero(width)) width = .auto;
-            column.declared = width;
-            switch (width) {
+        for (columns) |*column| {
+            column.declared = table.elementWidth(column);
+            switch (column.declared) {
                 .fixed => |length| column.max = @max(column.max, length),
                 .auto, .percent => {},
             }
@@ -747,8 +747,14 @@ pub const Table = struct {
                 continue;
             }
             column.min = @max(column.min, cell.min);
-            const is_largest = cell.max > column.max;
-            if (is_largest) column.max = cell.max;
+            // In a column of a fixed width, a cell of none of its own is as wide as
+            // the column (css-tables-3 §outer-max-content).
+            const most = if (cell.width != .auto) cell.max else switch (table.elementWidth(column)) {
+                .fixed => |length| @max(cell.min, length),
+                .auto, .percent => cell.max,
+            };
+            const is_largest = most > column.max;
+            if (is_largest) column.max = most;
             switch (cell.width) {
                 .fixed => |length| if (length >= 0 and column.declared != .percent) {
                     switch (column.declared) {
@@ -808,6 +814,13 @@ pub const Table = struct {
 
     fn groupWidth(table: *const Table, group: u32) Width {
         return table.column_groups.items[group].width;
+    }
+
+    /// The width that the element of `column` states, or its group's, where
+    /// zero states none.
+    fn elementWidth(table: *const Table, column: *const Column) Width {
+        const width = if (column.width == .auto and column.group != none) table.groupWidth(column.group) else column.width;
+        return if (isZero(width)) .auto else width;
     }
 
     /// Gives the least and the largest width of each cell that spans
@@ -1800,6 +1813,13 @@ const Chosen = struct {
         }
     }
 
+    fn offerCell(chosen: *Chosen, cell: u32, side: Side) void {
+        if (!chosen.has_any or beats(side, .cell, chosen.edge.side, chosen.edge.precedence)) {
+            chosen.edge = .{ .side = side, .precedence = .cell, .cell = cell };
+            chosen.has_any = true;
+        }
+    }
+
     fn result(chosen: Chosen) Edge {
         if (chosen.edge.side.style == .hidden) return .{};
         return chosen.edge;
@@ -1919,11 +1939,15 @@ pub const Segment = struct {
         width: f32,
         style: u4,
         precedence: Precedence,
+        cell: u32,
 
+        /// Of the borders of two cells that tie, that of the earlier cell is
+        /// over the other, as it wins an edge (CSS 2.2 §17.6.2.1).
         fn isBelow(a: Rank, b: Rank) bool {
             if (a.width != b.width) return a.width < b.width;
             if (a.style != b.style) return a.style < b.style;
-            return @backingInt(a.precedence) < @backingInt(b.precedence);
+            if (a.precedence != b.precedence) return @backingInt(a.precedence) < @backingInt(b.precedence);
+            return a.cell > b.cell;
         }
     };
 
@@ -2595,6 +2619,12 @@ pub const Scratch = struct {
         return .{ .x = rect.x, .y = top, .w = rect.w, .h = own.y + own.h - padding.bottom - table.spacingDown() - top };
     }
 
+    /// Puts `line` at `exact`, where it stands there but for being rounded to a
+    /// device pixel by the layout and again by a column.
+    fn settle(line: *f32, exact: f32, scale: f32) void {
+        if (@abs(line.* - exact) * scale < 1.5) line.* = exact;
+    }
+
     fn fragmentsOf(tape: *const Tape, n: u32) []const css_fragments.Fragment {
         const columns = tape.columnScratch() orelse return &.{};
         return columns.cut.fragmentsOf(n);
@@ -2626,6 +2656,13 @@ pub const Scratch = struct {
         const down = scratch.lines.items[count + 1 ..];
         Span.lines(scratch.spans.items[0..count], across);
         Span.lines(scratch.spans.items[count..], down);
+        if (table.node != none) if (breaks) |columns| {
+            // The cells of a column stand on device pixels, and a table as wide
+            // as the column on its edges, which each column rounds anew.
+            const box = columns.rectInFlow(table.node);
+            settle(&across[0], box.x + table.used.left, scale);
+            settle(&across[count], box.x + box.w - table.used.right, scale);
+        };
         var last: u32 = none;
         for (table.cells.items) |*cell| {
             if (cell.node != none and table.shownPartOf(cell) != .nothing) last = if (last == none) cell.node else @max(last, cell.node);
@@ -2893,7 +2930,7 @@ pub const Scratch = struct {
             .color = edge.side.color,
             .style = segment_style,
             .is_down = is_down,
-            .rank = .{ .width = edge.side.width, .style = styleRank(edge.side.style), .precedence = edge.precedence },
+            .rank = .{ .width = edge.side.width, .style = styleRank(edge.side.style), .precedence = edge.precedence, .cell = edge.cell },
         });
     }
 
@@ -3453,6 +3490,21 @@ fn contentAlign(alignment: style.AlignContent) VerticalAlign {
     return if (share == 0) .top else if (share == 1) .bottom else .middle;
 }
 
+fn alignOf(cell: *const Tape.RareLayout) VerticalAlign {
+    return if (cell.align_content == .stretch) cell.vertical_align else contentAlign(cell.align_content);
+}
+
+/// How far down its content box `cell` holds lines that leave `free` of it once
+/// a part of them has its share of the height, where they were to stand `shift`
+/// down before.
+pub fn lateShift(cell: *const Tape.RareLayout, shift: f32, free: f32) f32 {
+    return switch (alignOf(cell)) {
+        .top, .baseline => shift,
+        .middle => @max(free, 0) / 2,
+        .bottom => @max(free, 0),
+    };
+}
+
 /// The cell element `c` declares, which takes `handed` of what CSS
 /// inherits.
 fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
@@ -3484,7 +3536,7 @@ fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
         .min_width = min_width,
         .max_width = max_width,
         .height = height,
-        .vertical_align = if (own.align_content == .stretch) own.vertical_align else contentAlign(own.align_content),
+        .vertical_align = alignOf(own),
         .border = source.borderOf(c),
         .insets = insets,
         .padding = .{
@@ -3604,6 +3656,19 @@ test "a fixed width is a column's width while the table has room, and the rest g
     table.sizeColumns(200);
     try testing.expectEqual(80, table.columns.items[0].size);
     try testing.expectEqual(120, table.columns.items[1].size);
+}
+
+test "in a column whose element states a width, a cell of none of its own asks for no more than that (css-tables-3 §outer-max-content)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{});
+    defer table.deinit(gpa);
+    try table.addColumn(gpa, .{ .width = .{ .fixed = 50 } }, 1, false);
+    try table.addColumn(gpa, .{ .width = .{ .fixed = 50 } }, 1, false);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try addTestRow(&table, &.{ .{ 10, 120 }, .{ 70, 120 } });
+    try table.finish(gpa);
+    table.measure();
+    try testing.expectEqual(50 + 70, table.max);
 }
 
 test "a cell that spans columns widens them by their largest widths" {
@@ -4412,6 +4477,106 @@ test "a collapsing table paints each edge's border once, the wider over the narr
         try testing.expectEqual(want.rect, record.rect);
         try testing.expectEqual(want.color, record.color);
         try testing.expectEqual([4]u16{ 0, 0, 0, 0 }, record.b);
+    }
+}
+
+test "at a joint of collapsed borders that tie, the border of the earlier cell is over the others (CSS 2.2 §17.6.2.1)" {
+    const colors = [_]Color{ .rgb(0x0000ff), .rgb(0xff0000), .rgb(0xffff00), .rgb(0x008000) };
+    const cell = struct {
+        fn of(color: Color) Node {
+            return .{ .box = .{ .display = .table_cell, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .border = .{ .widths = .all(4), .color = color } } };
+        }
+    };
+    const Cells = Boxes(&.{.{ .box = .{ .display = .table, .border_collapse = .collapse }, .inside = &.{
+        .{ .box = .{ .display = .table_row }, .inside = &.{ cell.of(.rgb(0x0000ff)), cell.of(.rgb(0xff0000)) } },
+        .{ .box = .{ .display = .table_row }, .inside = &.{ cell.of(.rgb(0xffff00)), cell.of(.rgb(0x008000)) } },
+    } }});
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Cells, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // Each cell is 10 pixels wide and high with half of each border, 4 pixels
+    // wide, so the joints stand 10 pixels apart.
+    const expected = [3][3]usize{ .{ 0, 0, 1 }, .{ 0, 0, 1 }, .{ 2, 2, 3 } };
+    for (expected, 0..) |line, y| {
+        for (line, 0..) |over, x| {
+            const at: geometry.Point = .{ .x = 2 + 10 * @as(f32, @floatFromInt(x)), .y = 2 + 10 * @as(f32, @floatFromInt(y)) };
+            var top: ?Color = null;
+            for (records) |record| {
+                const beside: geometry.Point = .{ .x = at.x - record.rect.x, .y = at.y - record.rect.y };
+                if (beside.x >= 0 and beside.x < record.rect.w and beside.y >= 0 and beside.y < record.rect.h) top = record.color;
+            }
+            errdefer std.debug.print("at joint {d}, {d}\n", .{ x, y });
+            try testing.expectEqual(colors[over], top.?);
+        }
+    }
+}
+
+test "a height of its own content is no limit to a table (css-sizing-3 §3.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const Tables = Boxes(&.{.{ .box = .{ .id = .named("table"), .display = .table, .classes = &.{.named("table")} }, .inside = &.{
+        .{ .box = .{ .display = .table_row }, .inside = &.{.{ .box = .{ .display = .table_cell }, .inside = &.{comptime blockOf("content", 20, 10)} }} },
+    } }});
+    const driver = try harness.openWindow(Tables, .{}, .{ .size = .{ .w = 100, .h = 100 }, .sheet = ".table { height: 50px; max-height: min-content }" });
+    try testing.expectEqual(50, (try driver.find(.{ .id = .named("table") })).rect.h);
+}
+
+test "a child as high as a percent past its cell overflows the cell, whose row does not grow (css-tables-3 §computing-the-table-height)" {
+    const child: Node = comptime .{ .box = .{ .id = .named("child"), .display = .block, .width = .{ .fixed = 10 }, .height = .{ .percent = 2 } } };
+    const Cells = Boxes(&.{.{ .box = .{ .display = .table }, .inside = &.{
+        .{ .box = .{ .display = .table_row }, .inside = &.{.{ .box = .{ .id = .named("cell"), .display = .table_cell, .height = .{ .fixed = 40 } }, .inside = &.{child} }} },
+    } }});
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Cells, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try testing.expectEqual(40, (try driver.find(.{ .id = .named("cell") })).rect.h);
+    try testing.expectEqual(80, (try driver.find(.{ .id = .named("child") })).rect.h);
+}
+
+const Shares = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Shares, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .height = .{ .fixed = 60 } });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        const half: style.Box = .{ .width = .{ .fixed = 10 }, .height = .{ .percent = 0.5 } };
+        inline for (.{ .top, .middle, .bottom }, 0..) |vertical_align, i| {
+            const cell: style.Box = .{ .display = .table_cell, .vertical_align = vertical_align };
+            {
+                const blocks = ui.open(cell);
+                defer ui.close(blocks);
+                var block = half;
+                block.id = .index(2 * i);
+                block.display = .block;
+                ui.close(ui.open(block));
+            }
+            const lines = ui.openParagraph(cell, .{});
+            defer ui.closeParagraph(lines);
+            var inline_block = half;
+            inline_block.id = .index(2 * i + 1);
+            inline_block.display = .inline_block;
+            inline_block.classes = comptime &.{.fromName("half")};
+            ui.close(ui.open(inline_block));
+        }
+    }
+};
+
+test "a block and an inline block take their part of the height that the rows give a cell, which then aligns them (css-tables-3 §computing-the-table-height, CSS 2.2 §17.5.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Shares, .{}, .{ .size = .{ .w = 100, .h = 100 }, .sheet = ".half { vertical-align: top }" });
+    // A second layout measures the columns by the same widths.
+    for ([_]f32{ 100, 90 }) |width| {
+        try driver.act(&.{.{ .resize = .{ .size = .{ .w = width, .h = 100 }, .scale = 1 } }});
+        for ([_]f32{ 0, 0, 15, 15, 30, 30 }, 0..) |y, i| {
+            try expectRect(driver, .index(i), .{ .x = @floatFromInt(10 * i), .y = y, .w = 10, .h = 30 });
+        }
     }
 }
 

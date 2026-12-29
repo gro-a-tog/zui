@@ -199,6 +199,8 @@ css/CSS2/backgrounds/background-image-cover-004.xht
 css/CSS2/backgrounds/background-image-cover-attachment-001.xht
 css/CSS2/backgrounds/background-image-transparency-001.xht
 css/CSS2/backgrounds/background-intrinsic-010.xht
+css/CSS2/backgrounds/background-position-001.xht
+css/CSS2/backgrounds/background-position-002.xht
 css/CSS2/backgrounds/background-position-004.xht
 css/CSS2/backgrounds/background-position-005.xht
 css/CSS2/backgrounds/background-position-006.xht
@@ -1196,6 +1198,7 @@ css/CSS2/css1/c542-letter-sp-001.xht
 css/CSS2/css1/c544-valgn-001.xht
 css/CSS2/css1/c545-txttrans-000.xht
 css/CSS2/css1/c547-indent-000.xht
+css/CSS2/css1/c547-indent-001.xht
 css/CSS2/css1/c548-leadin-000.xht
 css/CSS2/css1/c548-ln-ht-000.xht
 css/CSS2/css1/c548-ln-ht-001.xht
@@ -1652,6 +1655,7 @@ css/CSS2/fonts/font-032.xht
 css/CSS2/fonts/font-042.xht
 css/CSS2/fonts/font-043.xht
 css/CSS2/fonts/font-051.xht
+css/CSS2/fonts/font-146.xht
 css/CSS2/fonts/font-148.xht
 css/CSS2/fonts/font-applies-to-001.xht
 css/CSS2/fonts/font-applies-to-002.xht
@@ -2165,6 +2169,7 @@ css/CSS2/linebox/vertical-align-applies-to-014.xht
 css/CSS2/linebox/vertical-align-applies-to-015.xht
 css/CSS2/linebox/vertical-align-baseline-001.xht
 css/CSS2/linebox/vertical-align-baseline-002.xht
+css/CSS2/linebox/vertical-align-baseline-003.xht
 css/CSS2/linebox/vertical-align-baseline-004a.xht
 css/CSS2/linebox/vertical-align-baseline-005a.xht
 css/CSS2/linebox/vertical-align-baseline-006.xht
@@ -2433,6 +2438,7 @@ css/CSS2/margin-padding-clear/margin-collapse-016.xht
 css/CSS2/margin-padding-clear/margin-collapse-017.xht
 css/CSS2/margin-padding-clear/margin-collapse-019.xht
 css/CSS2/margin-padding-clear/margin-collapse-020.xht
+css/CSS2/margin-padding-clear/margin-collapse-021.xht
 css/CSS2/margin-padding-clear/margin-collapse-022.xht
 css/CSS2/margin-padding-clear/margin-collapse-025.xht
 css/CSS2/margin-padding-clear/margin-collapse-026.xht
@@ -3689,6 +3695,7 @@ css/CSS2/normal-flow/min-width-percentage-002.xht
 css/CSS2/normal-flow/negative-margin-001.html
 css/CSS2/normal-flow/negative-margin-shrinking-container-size-001.html
 css/CSS2/normal-flow/negative-margin-shrinking-container-size-002.html
+css/CSS2/normal-flow/overflow-scroll-paint-order.html
 css/CSS2/normal-flow/root-box-001.xht
 css/CSS2/normal-flow/table-in-inline-001.xht
 css/CSS2/normal-flow/unresolvable-max-height.html # positions
@@ -3902,6 +3909,7 @@ css/CSS2/positioning/abspos-containing-block-007.xht
 css/CSS2/positioning/abspos-containing-block-008.xht
 css/CSS2/positioning/abspos-containing-block-009.xht
 css/CSS2/positioning/abspos-containing-block-010.xht
+css/CSS2/positioning/abspos-float-with-inline-container.html
 css/CSS2/positioning/abspos-inline-007.xht
 css/CSS2/positioning/abspos-inline-008.xht
 css/CSS2/positioning/abspos-negative-margin-001.html
@@ -3914,6 +3922,7 @@ css/CSS2/positioning/abspos-overflow-006.xht
 css/CSS2/positioning/abspos-overflow-007.xht
 css/CSS2/positioning/abspos-overflow-008.xht
 css/CSS2/positioning/abspos-overflow-009.xht
+css/CSS2/positioning/abspos-overflow-010.xht
 css/CSS2/positioning/abspos-overflow-011.xht
 css/CSS2/positioning/abspos-overflow-012.xht
 css/CSS2/positioning/abspos-width-001.xht
@@ -5052,6 +5061,7 @@ css/CSS2/tables/border-collapse-visibility-collapse-002.tentative.html
 css/CSS2/tables/border-conflict-element-001a.xht
 css/CSS2/tables/border-conflict-element-001b.xht
 css/CSS2/tables/border-conflict-element-001c.xht
+css/CSS2/tables/border-conflict-element-001d.xht
 css/CSS2/tables/border-conflict-element-001e.xht
 css/CSS2/tables/border-spacing-095.html
 css/CSS2/tables/border-spacing-applies-to-016.xht
@@ -5318,6 +5328,7 @@ css/CSS2/tables/table-anonymous-objects-199.xht
 css/CSS2/tables/table-anonymous-objects-200.xht
 css/CSS2/tables/table-anonymous-objects-203.xht
 css/CSS2/tables/table-anonymous-objects-204.xht
+css/CSS2/tables/table-anonymous-objects-211.xht
 css/CSS2/tables/table-anonymous-objects-212.xht
 css/CSS2/tables/table-anonymous-objects-213.xht
 css/CSS2/tables/table-anonymous-objects-214.html
@@ -5597,6 +5608,7 @@ css/CSS2/text/white-space-collapsing-bidi-002.xht
 css/CSS2/text/white-space-collapsing-bidi-003.xht
 css/CSS2/text/white-space-collapsing-breaks-001.xht
 css/CSS2/text/white-space-generated-content-before-001.xht
+css/CSS2/text/white-space-mixed-002.xht
 css/CSS2/text/white-space-mixed-003.xht
 css/CSS2/text/white-space-normal-001.xht
 css/CSS2/text/white-space-normal-002.xht
@@ -5744,6 +5756,8 @@ css/CSS2/text/word-spacing-remove-space-005.xht
 css/CSS2/text/word-spacing-remove-space-006.xht
 css/CSS2/ui/outline-applies-to-005.xht
 css/CSS2/ui/outline-applies-to-006.xht
+css/CSS2/ui/outline-applies-to-016.xht
+css/CSS2/ui/outline-applies-to-017.xht
 css/CSS2/ui/outline-color-applies-to-005.xht
 css/CSS2/ui/outline-color-applies-to-006.xht
 css/CSS2/ui/outline-style-001.xht
@@ -6401,6 +6415,7 @@ css/css-align/content-distribution/place-content-shorthand-007.html
 css/css-align/distribution-values/space-evenly-001.html
 css/css-align/gaps/gap-normal-used-001.html
 css/css-align/gaps/gap-normal-used-002.html
+css/css-align/self-alignment/block-justify-self.html
 css/css-align/self-alignment/self-align-normal-flex.html
 css/css-align/self-alignment/self-align-safe-unsafe-flex-001.html
 css/css-align/self-alignment/self-align-safe-unsafe-flex-002.html
@@ -6565,6 +6580,7 @@ css/css-anchor-position/position-area-overflow-icb-007-ltr.html
 css/css-anchor-position/position-area-overflow-icb-007-rtl.html
 css/css-anchor-position/position-area-overflow-icb-008-ltr.html
 css/css-anchor-position/position-area-overflow-icb-008-rtl.html
+css/css-anchor-position/position-area-percents-001.html
 css/css-anchor-position/position-area-pseudo-element-implicit-anchor-dynamic.html
 css/css-anchor-position/position-area-pseudo-element-implicit-anchor.html
 css/css-anchor-position/position-try-001.html # positions
@@ -6578,6 +6594,7 @@ css/css-anchor-position/position-try-fallbacks-multicol-001.html
 css/css-anchor-position/position-try-fallbacks-multicol-002.html
 css/css-anchor-position/position-try-grid-001.html # positions
 css/css-anchor-position/position-try-order-include-base-001.html
+css/css-anchor-position/position-try-order-logical.html
 css/css-anchor-position/position-try-position-anchor.html # positions
 css/css-anchor-position/position-try-tree-scoped-pseudo.html
 css/css-anchor-position/position-visibility-add-no-overflow.html
@@ -6671,6 +6688,7 @@ css/css-backgrounds/background-clip-009.html
 css/css-backgrounds/background-clip-010.html
 css/css-backgrounds/background-clip-border-area-and-blend-mode.html
 css/css-backgrounds/background-clip-color-repaint.html
+css/css-backgrounds/background-clip-color.html
 css/css-backgrounds/background-clip-content-box-001.html
 css/css-backgrounds/background-clip-content-box-002.html
 css/css-backgrounds/background-clip-content-box-with-border-radius-002.html
@@ -6733,6 +6751,7 @@ css/css-backgrounds/background-color-body-propagation-005.html
 css/css-backgrounds/background-color-body-propagation-006.html
 css/css-backgrounds/background-color-body-propagation-007.html
 css/css-backgrounds/background-color-body-propagation-008.html
+css/css-backgrounds/background-color-body-propagation-009.html
 css/css-backgrounds/background-color-body-propagation-010.html
 css/css-backgrounds/background-color-clip.html
 css/css-backgrounds/background-color-root-propagation-001.html
@@ -6788,6 +6807,7 @@ css/css-backgrounds/background-position-negative-percentage-comparison-002.html
 css/css-backgrounds/background-position-negative-percentage-comparison.html
 css/css-backgrounds/background-position-three-four-values.html
 css/css-backgrounds/background-position/background-position-bottom-right-repeat-round.html
+css/css-backgrounds/background-position/background-position-right-in-body.html
 css/css-backgrounds/background-position/subpixel-position-center.tentative.html
 css/css-backgrounds/background-repeat-round-1a.html
 css/css-backgrounds/background-repeat-round-1b.html
@@ -7404,6 +7424,7 @@ css/css-break/flexbox/multi-line-column-flex-fragmentation-045.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-046.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-047.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-048.html
+css/css-break/flexbox/multi-line-column-flex-fragmentation-049.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-050.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-051.html
 css/css-break/flexbox/multi-line-column-flex-fragmentation-052.html
@@ -7552,6 +7573,7 @@ css/css-break/flexbox/single-line-column-flex-fragmentation-046.html
 css/css-break/flexbox/single-line-column-flex-fragmentation-047.html
 css/css-break/flexbox/single-line-column-flex-fragmentation-048.html
 css/css-break/flexbox/single-line-column-flex-fragmentation-049.html
+css/css-break/flexbox/single-line-column-flex-fragmentation-050.html
 css/css-break/flexbox/single-line-column-flex-fragmentation-051.html
 css/css-break/flexbox/single-line-column-flex-fragmentation-052.html
 css/css-break/flexbox/single-line-column-flex-fragmentation-053.html
@@ -7613,6 +7635,7 @@ css/css-break/flexbox/single-line-row-flex-fragmentation-039.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-040.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-041.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-043.html
+css/css-break/flexbox/single-line-row-flex-fragmentation-044.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-047.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-048.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-049.html
@@ -7657,6 +7680,7 @@ css/css-break/grid/grid-container-fragmentation-011.html
 css/css-break/grid/grid-container-fragmentation-012.html
 css/css-break/grid/grid-container-fragmentation-013.html
 css/css-break/grid/grid-item-008.html
+css/css-break/grid/grid-item-009.html
 css/css-break/grid/grid-item-fragmentation-001.html
 css/css-break/grid/grid-item-fragmentation-002.html
 css/css-break/grid/grid-item-fragmentation-003.html
@@ -8030,6 +8054,12 @@ css/css-break/out-of-flow-in-multicolumn-081.html
 css/css-break/out-of-flow-in-multicolumn-082.html
 css/css-break/out-of-flow-in-multicolumn-083.html
 css/css-break/out-of-flow-in-multicolumn-084.html
+css/css-break/out-of-flow-in-multicolumn-085.html
+css/css-break/out-of-flow-in-multicolumn-086.html
+css/css-break/out-of-flow-in-multicolumn-087.html
+css/css-break/out-of-flow-in-multicolumn-088.html
+css/css-break/out-of-flow-in-multicolumn-089.html
+css/css-break/out-of-flow-in-multicolumn-090.html
 css/css-break/out-of-flow-in-multicolumn-091.html
 css/css-break/out-of-flow-in-multicolumn-092.html
 css/css-break/out-of-flow-in-multicolumn-093.html
@@ -8087,6 +8117,7 @@ css/css-break/overflow-clip-020.html
 css/css-break/overflow-clip-021.html
 css/css-break/overflow-clip-022.html
 css/css-break/overflow-clip-024.html
+css/css-break/overflow-clip-025.html
 css/css-break/overflowed-block-with-no-room-after-000.html
 css/css-break/overflowed-block-with-no-room-after-001.html
 css/css-break/overflowed-block-with-room-after-000.html
@@ -8099,6 +8130,7 @@ css/css-break/overflowing-block-004.html
 css/css-break/parallel-flow-trailing-margin-001.html
 css/css-break/parallel-flow-trailing-margin-002.html
 css/css-break/relpos-inline.html
+css/css-break/ruby-000.html
 css/css-break/soft-break-before-margin-001.html
 css/css-break/table/border-collapse-001.html
 css/css-break/table/border-spacing-at-breaks.tentative.html
@@ -8135,6 +8167,8 @@ css/css-break/table/oof-in-cell-with-alignment-001.html
 css/css-break/table/oof-in-cell-with-alignment-002.html
 css/css-break/table/oof-in-cell-with-alignment-003.html
 css/css-break/table/oof-in-cell-with-alignment-004.html
+css/css-break/table/oof-static-pos-percentage-height-001.html
+css/css-break/table/oof-static-pos-percentage-height-002.html
 css/css-break/table/oof-static-pos-percentage-height-003.html
 css/css-break/table/overflow-scroll-row.html
 css/css-break/table/repeated-section/abspos-in-monolithic.tentative.html
@@ -8192,6 +8226,7 @@ css/css-break/table/table-caption-with-block.html
 css/css-break/table/table-cell-border-001.html
 css/css-break/table/table-cell-border-002.html
 css/css-break/table/table-cell-expansion-001.html
+css/css-break/table/table-cell-expansion-002.html
 css/css-break/table/table-cell-expansion-003.html
 css/css-break/table/table-cell-expansion-004.html
 css/css-break/table/table-cell-expansion-005.html
@@ -8203,6 +8238,9 @@ css/css-break/table/table-cell-expansion-010.html
 css/css-break/table/table-col-paint-htb-ltr.html
 css/css-break/table/table-col-paint-vlr-rtl.html
 css/css-break/table/table-col-paint-vrl-rtl.html
+css/css-break/table/table-collapsed-borders-paint-htb-ltr.html
+css/css-break/table/table-collapsed-borders-paint-vlr-rtl.html
+css/css-break/table/table-collapsed-borders-paint-vrl-ltr.html
 css/css-break/table/table-grid-paint-htb-ltr.html
 css/css-break/table/table-grid-paint-vlr-rtl.html
 css/css-break/table/table-grid-paint-vrl-rtl.html
@@ -8357,6 +8395,7 @@ css/css-color/border-color-currentcolor.html
 css/css-color/border-left-color.xht
 css/css-color/border-right-color.xht
 css/css-color/border-top-color.xht
+css/css-color/clip-opacity-out-of-flow.html
 css/css-color/color-001.html
 css/css-color/color-002.html
 css/css-color/color-003.html
@@ -9010,6 +9049,7 @@ css/css-contain/contain-size-block-002.html
 css/css-contain/contain-size-block-003.html
 css/css-contain/contain-size-block-004.html
 css/css-contain/contain-size-borders.html
+css/css-contain/contain-size-breaks-001.html
 css/css-contain/contain-size-flex-001.html
 css/css-contain/contain-size-flexbox-001.html
 css/css-contain/contain-size-grid-001.html
@@ -9104,6 +9144,7 @@ css/css-contain/quote-scoping-003.html
 css/css-contain/quote-scoping-004.html
 css/css-contain/quote-scoping-empty-style-boundaries.html
 css/css-content/attr-case-sensitivity-001.html
+css/css-content/attr-chained-pseudo-001.html
 css/css-content/element-replacement-display-contents.html
 css/css-content/element-replacement-display-none.html
 css/css-content/element-replacement-gradient.html
@@ -9432,6 +9473,7 @@ css/css-display/display-contents-multicol-001.html
 css/css-display/display-contents-oof-001.html
 css/css-display/display-contents-oof-002.html
 css/css-display/display-contents-replaced-content.html
+css/css-display/display-contents-root-background.html
 css/css-display/display-contents-sharing-001.html
 css/css-display/display-contents-table-001.html
 css/css-display/display-contents-table-002.html
@@ -9927,10 +9969,13 @@ css/css-flexbox/flex-wrap-005.html
 css/css-flexbox/flex-wrap-006.html
 css/css-flexbox/flexbox-align-items-center-nested-001.html
 css/css-flexbox/flexbox-align-self-baseline-compatability.html
+css/css-flexbox/flexbox-align-self-baseline-horiz-001a.xhtml
+css/css-flexbox/flexbox-align-self-baseline-horiz-001b.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-002.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-003.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-004.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-005.xhtml
+css/css-flexbox/flexbox-align-self-baseline-horiz-006.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-007.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-008.xhtml
 css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml
@@ -9990,6 +10035,7 @@ css/css-flexbox/flexbox-break-request-vert-002b.html
 css/css-flexbox/flexbox-column-row-gap-001.html
 css/css-flexbox/flexbox-column-row-gap-002.html
 css/css-flexbox/flexbox-column-row-gap-003.html
+css/css-flexbox/flexbox-column-row-gap-004.html
 css/css-flexbox/flexbox-definite-cross-size-constrained-percentage.html
 css/css-flexbox/flexbox-definite-sizes-001.html
 css/css-flexbox/flexbox-definite-sizes-002.html
@@ -10604,6 +10650,7 @@ css/css-fonts/font-face-stretch-default-variable.html
 css/css-fonts/font-face-style-auto-static.html
 css/css-fonts/font-face-style-auto-variable.html
 css/css-fonts/font-face-style-default-variable.html
+css/css-fonts/font-face-unicode-range-2.html
 css/css-fonts/font-face-unicode-range-nbsp.html
 css/css-fonts/font-face-unicode-range-stretch-isolation.html
 css/css-fonts/font-face-weight-auto-static.html
@@ -12157,6 +12204,7 @@ css/css-grid/grid-items/grid-items-minimum-width-vertical-lr-002.html # position
 css/css-grid/grid-items/grid-items-minimum-width-vertical-rl-001.html # positions
 css/css-grid/grid-items/grid-items-minimum-width-vertical-rl-002.html # positions
 css/css-grid/grid-items/grid-items-painted-once-001.html
+css/css-grid/grid-items/grid-items-painting-order-dom-001.html
 css/css-grid/grid-items/grid-items-percentage-margins-003.html
 css/css-grid/grid-items/grid-items-percentage-margins-004.html
 css/css-grid/grid-items/grid-items-percentage-margins-005.html
@@ -13226,6 +13274,7 @@ css/css-grid/grid-model/grid-first-line-003.html
 css/css-grid/grid-model/grid-float-001.html
 css/css-grid/grid-model/grid-float-002.html # positions
 css/css-grid/grid-model/grid-floats-no-intrude-001.html
+css/css-grid/grid-model/grid-floats-no-intrude-002.html
 css/css-grid/grid-model/grid-gutters-and-tracks-001.html # positions
 css/css-grid/grid-model/grid-gutters-as-percentage-001.html # positions
 css/css-grid/grid-model/grid-inline-first-letter-001.html
@@ -13800,6 +13849,7 @@ css/css-inline/br-line-height-zero-quirks.html
 css/css-inline/br-line-height-zero.html
 css/css-inline/br-line-height.html
 css/css-inline/empty-span-height.html
+css/css-inline/empty-span-size-002.html
 css/css-inline/firefox-bug-2073465.html
 css/css-inline/inline-block-baseline-with-block-in-inline.html
 css/css-inline/inline-block-last-baseline-skips-non-contributing-block-in-inline.html
@@ -13815,6 +13865,7 @@ css/css-inline/text-box-trim/border-padding-003.html
 css/css-inline/text-box-trim/border-padding-004.html
 css/css-inline/text-box-trim/new-fc-001.html
 css/css-inline/text-box-trim/out-of-flow-001.html
+css/css-inline/text-box-trim/out-of-flow-002.html
 css/css-inline/text-box-trim/text-box-on-non-root-inline-box.html # positions
 css/css-inline/text-box-trim/text-box-trim-accumulation-001.html
 css/css-inline/text-box-trim/text-box-trim-accumulation-002.html
@@ -13956,6 +14007,8 @@ css/css-lists/foo-counter-reversed-006d.html
 css/css-lists/foo-counter-reversed-006e.html
 css/css-lists/foo-counter-reversed-008a.html
 css/css-lists/foo-counter-reversed-008b.html
+css/css-lists/inline-block-list-marker.html
+css/css-lists/inline-block-list.html
 css/css-lists/inline-list-with-table-child.html
 css/css-lists/inside-marker-with-block-in-inline.html
 css/css-lists/li-list-item-counter-001.html
@@ -14578,6 +14631,7 @@ css/css-multicol/multicol-span-all-margin-001.xht
 css/css-multicol/multicol-span-all-margin-002.xht
 css/css-multicol/multicol-span-all-margin-003.html
 css/css-multicol/multicol-span-all-margin-bottom-001.xht
+css/css-multicol/multicol-span-all-margin-nested-001.xht
 css/css-multicol/multicol-span-all-margin-nested-firstchild-001.xht
 css/css-multicol/multicol-span-all-restyle-001.html
 css/css-multicol/multicol-span-all-restyle-002.html
@@ -15147,6 +15201,7 @@ css/css-overflow/scrollable-overflow-transform-009.html # positions
 css/css-overflow/scrollable-overflow-transform-010.tentative.html # positions
 css/css-overflow/scrollable-overflow-zero-one-axis.html # positions
 css/css-overflow/scrollbar-empty-001.html
+css/css-overflow/scrollbar-gutter-abspos-001.html
 css/css-overflow/scrollbar-gutter-dynamic-002.html
 css/css-overflow/scrollbar-gutter-dynamic-003.html
 css/css-overflow/scrollbar-gutter-dynamic-004.html
@@ -15614,6 +15669,10 @@ css/css-ruby/ruby-with-floats-002.html
 css/css-ruby/ruby-with-floats-003.html
 css/css-ruby/whitespace-ruby-beside-float.html
 css/css-scroll-snap/scroll-snap-root-003.html
+css/css-scroll-snap/snap-after-initial-layout/scroll-snap-initial-layout-000.html
+css/css-scroll-snap/snap-after-initial-layout/writing-mode-horizontal-tb.html
+css/css-scroll-snap/snap-after-initial-layout/writing-mode-vertical-lr.html
+css/css-scroll-snap/snap-after-initial-layout/writing-mode-vertical-rl.html
 css/css-scrollbars/scrollbar-after-remove-resize.html
 css/css-scrollbars/scrollbar-color-006.html
 css/css-scrollbars/scrollbar-color-007.html
@@ -16093,6 +16152,7 @@ css/css-sizing/aspect-ratio/grid-aspect-ratio-037.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-038.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-039.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-040.html
+css/css-sizing/aspect-ratio/grid-aspect-ratio-041.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-042.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-align-items-center.html
 css/css-sizing/aspect-ratio/intrinsic-size-001.html
@@ -16174,6 +16234,8 @@ css/css-sizing/block-size-with-min-or-max-content-4.html
 css/css-sizing/block-size-with-min-or-max-content-5.html
 css/css-sizing/block-size-with-min-or-max-content-6.html
 css/css-sizing/block-size-with-min-or-max-content-7.html
+css/css-sizing/block-size-with-min-or-max-content-table-1a.html
+css/css-sizing/block-size-with-min-or-max-content-table-1b.html
 css/css-sizing/border-box-and-max-content-001.html
 css/css-sizing/border-box-and-max-content-002.html
 css/css-sizing/border-box-and-max-content-003.html
@@ -16288,8 +16350,10 @@ css/css-sizing/intrinsic-height-abspos-percentage-child-004.html
 css/css-sizing/intrinsic-height-abspos-percentage-child.html
 css/css-sizing/intrinsic-height-abspos-stretch-percentage-child.html
 css/css-sizing/intrinsic-height-fixedpos-percentage-child.html
+css/css-sizing/intrinsic-percent-non-replaced-001.html
 css/css-sizing/intrinsic-percent-non-replaced-002.html
 css/css-sizing/intrinsic-percent-non-replaced-003.html
+css/css-sizing/intrinsic-percent-non-replaced-004.html
 css/css-sizing/intrinsic-percent-non-replaced-005.html
 css/css-sizing/intrinsic-percent-non-replaced-007.html
 css/css-sizing/intrinsic-percent-non-replaced-008.html
@@ -16310,6 +16374,7 @@ css/css-sizing/intrinsic-percent-replaced-014.html
 css/css-sizing/intrinsic-percent-replaced-015.html
 css/css-sizing/intrinsic-percent-replaced-016.html
 css/css-sizing/intrinsic-percent-replaced-017.html
+css/css-sizing/intrinsic-percent-replaced-018.html
 css/css-sizing/intrinsic-percent-replaced-019.html
 css/css-sizing/intrinsic-percent-replaced-024.html
 css/css-sizing/intrinsic-percent-replaced-025.html
@@ -16317,6 +16382,7 @@ css/css-sizing/intrinsic-percent-replaced-026.html
 css/css-sizing/intrinsic-percent-replaced-027.html
 css/css-sizing/intrinsic-percent-replaced-028.html # positions
 css/css-sizing/intrinsic-percent-replaced-029.tentative.html
+css/css-sizing/intrinsic-percent-replaced-030.tentative.html
 css/css-sizing/intrinsic-percent-replaced-031.html
 css/css-sizing/intrinsic-percent-replaced-032.html
 css/css-sizing/intrinsic-percent-replaced-033.html # positions
@@ -17012,6 +17078,7 @@ css/css-text/hyphens/hyphens-vertical-003.html
 css/css-text/hyphens/hyphens-vertical-004.html
 css/css-text/hyphens/hyphens-vs-float-clearance-001.html
 css/css-text/hyphens/hyphens-vs-float-clearance-002.html
+css/css-text/hyphens/shy-styling-001.html
 css/css-text/i18n/css3-text-line-break-opclns-001.html
 css/css-text/i18n/css3-text-line-break-opclns-002.html
 css/css-text/i18n/css3-text-line-break-opclns-003.html
@@ -17663,6 +17730,7 @@ css/css-text/text-indent/text-indent-percentage-003.html
 css/css-text/text-indent/text-indent-percentage-004.html
 css/css-text/text-indent/text-indent-tab-positions-001.html
 css/css-text/text-indent/text-indent-text-align-end.html
+css/css-text/text-indent/text-indent-with-absolute-pos-child.html
 css/css-text/text-justify/text-justify-001.html
 css/css-text/text-justify/text-justify-006.html
 css/css-text/text-justify/text-justify-and-trailing-spaces-001.html
@@ -17673,6 +17741,8 @@ css/css-text/text-justify/text-justify-and-trailing-spaces-005.html
 css/css-text/text-justify/text-justify-and-trailing-spaces-006.html
 css/css-text/text-justify/text-justify-distribute-001.html
 css/css-text/text-justify/text-justify-inter-character-001.html
+css/css-text/text-justify/text-justify-inter-character-atomic-inline.html
+css/css-text/text-justify/text-justify-inter-character-cursive.html
 css/css-text/text-justify/text-justify-inter-word-001.html
 css/css-text/text-justify/text-justify-none-001.html
 css/css-text/text-justify/text-justify-word-separators.html
@@ -17696,6 +17766,7 @@ css/css-text/text-transform/text-transform-capitalize-030.html
 css/css-text/text-transform/text-transform-capitalize-031.html
 css/css-text/text-transform/text-transform-capitalize-032.xht
 css/css-text/text-transform/text-transform-capitalize-033.html
+css/css-text/text-transform/text-transform-capitalize-034.html
 css/css-text/text-transform/text-transform-capitalize-035.html
 css/css-text/text-transform/text-transform-full-size-kana-001.html
 css/css-text/text-transform/text-transform-full-size-kana-002.html
@@ -18329,6 +18400,7 @@ css/css-transforms/css3-transform-rotateY.html
 css/css-transforms/css3-transform-scale-002.html
 css/css-transforms/css3-transform-scale.html
 css/css-transforms/dynamic-fixed-pos-cb-change.html
+css/css-transforms/fractional-scale-gradient-bg-obscure-red-bg.html
 css/css-transforms/individual-transform/animation/individual-transform-combine.html
 css/css-transforms/individual-transform/animation/individual-transform-ordering.html
 css/css-transforms/individual-transform/change-rotate-property.html
@@ -18752,6 +18824,7 @@ css/css-values/calc-max-width-block-1.html
 css/css-values/calc-max-width-block-intrinsic-1.html
 css/css-values/calc-min-height.html
 css/css-values/calc-min-width-block-1.html
+css/css-values/calc-min-width-block-intrinsic-1.html
 css/css-values/calc-offsets-absolute-bottom-1.html
 css/css-values/calc-offsets-absolute-left-1.html
 css/css-values/calc-offsets-absolute-right-1.html
@@ -19141,7 +19214,9 @@ css/css-will-change/will-change-abspos-cb-002.html
 css/css-will-change/will-change-abspos-cb-003.html
 css/css-will-change/will-change-abspos-cb-dynamic-001.html
 css/css-will-change/will-change-fixedpos-cb-001.html
+css/css-will-change/will-change-fixedpos-cb-002.html
 css/css-will-change/will-change-fixedpos-cb-004.html
+css/css-will-change/will-change-fixedpos-cb-005.html
 css/css-will-change/will-change-fixpos-cb-contain-1.html
 css/css-will-change/will-change-fixpos-cb-filter-1.html
 css/css-will-change/will-change-fixpos-cb-height-1.html
@@ -19599,6 +19674,7 @@ css/css-writing-modes/block-plaintext-001.html
 css/css-writing-modes/block-plaintext-002.html
 css/css-writing-modes/block-plaintext-003.html
 css/css-writing-modes/block-plaintext-004.html
+css/css-writing-modes/block-plaintext-006.html
 css/css-writing-modes/block-plaintext-paragraph-after-block-level-box.html
 css/css-writing-modes/border-conflict-element-vlr-003.xht
 css/css-writing-modes/border-conflict-element-vlr-005.xht
@@ -19847,7 +19923,9 @@ css/css-writing-modes/mongolian-orientation-001.html
 css/css-writing-modes/mongolian-orientation-002.html
 css/css-writing-modes/mongolian-span-001.html
 css/css-writing-modes/nested-orthogonal-001.html
+css/css-writing-modes/normal-flow-overconstrained-vlr-003.xht
 css/css-writing-modes/normal-flow-overconstrained-vlr-005.xht
+css/css-writing-modes/normal-flow-overconstrained-vrl-002.xht
 css/css-writing-modes/normal-flow-overconstrained-vrl-004.xht
 css/css-writing-modes/ortho-htb-alongside-vrl-floats-002.xht
 css/css-writing-modes/ortho-htb-alongside-vrl-floats-006.xht
