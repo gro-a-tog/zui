@@ -1265,7 +1265,8 @@ pub const Stacking = struct {
     /// element's run. Empty for a segment painted in declaration order.
     sources: std.ArrayList(u32) = .empty,
     /// The sticky elements' runs, behind a pointer, so that a segment is
-    /// 128 bytes: at 104, `compose` loses a register to the stride.
+    /// 128 bytes: at 104, `compose` loses a register to the stride. A plane
+    /// segment keeps those inside its planes too, for what they reach.
     stickies: ?*std.ArrayList(StickyRun) = null,
 
     /// The run of a sticky element, and what a scroll needs to move it.
@@ -1275,6 +1276,9 @@ pub const Stacking = struct {
         /// The clip whose scroll moves it, as an index into its view's
         /// `Tape.clips`, or `position.none`.
         clip: u32,
+        /// The first record that it moves, as an index into the records of
+        /// the segment that keeps it.
+        first: u32,
         sticky: position.Sticky,
         /// The scrollport as paint found it.
         port: Rect,
@@ -3039,7 +3043,7 @@ fn paintStacked(
         }
         if (is_held) {
             try paintHeldStep(broken, scene, gpa, system, frame, tape, view, held, spatial, segments, step, found);
-            if (broken) try reserve.readyMore(gpa, view);
+            if (broken) for ([2]*Segment{ view, held }) |segment| try reserve.readyMore(gpa, segment);
             if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
             if (broken and step.kind == .group_open) open_groups = try openApart(scene, gpa, tape, held, spatial.segment, &groups, open_groups, isolating, step, steps[at - 1].alpha, true);
             continue;
@@ -3081,7 +3085,7 @@ fn paintStacked(
                 scratch.pending.appendAssumeCapacity(run);
                 openRun(out, if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale), everywhere);
                 out.stacking.sources.appendAssumeCapacity(position.none);
-                out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
+                out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .first = @intCast(out.records.items.len), .sticky = sticky, .port = port, .scale = scene.scale });
                 break :drawn null;
             },
             .floor => drawn: {
@@ -3788,7 +3792,9 @@ fn paintHeldStep(
             const run: u32 = @intCast(view.clips.items.len);
             const offset = if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, offset, everywhere, position.none, false);
-            view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
+            for ([2]*Segment{ view, held }) |segment| {
+                segment.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .first = @intCast(segment.records.items.len), .sticky = sticky, .port = port, .scale = scene.scale });
+            }
         },
         .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, css_clamp.shownOf(tape, step.index).?, position.none, false),
         .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
@@ -5706,7 +5712,7 @@ noinline fn grownByStuck(tape: *const Tape, segment: *const Segment, first: u32,
     var least: Point = .{};
     var most: Point = .{};
     for (segment.stacking.stickyRuns()) |*stuck| {
-        if (segment.clips.items[stuck.run].first < first) continue;
+        if (stuck.first < first) continue;
         const sticky = &stuck.sticky;
         const ends: [2]Point = if (sticky.follow) |follow|
             follow.extremes(tape)
@@ -8730,13 +8736,7 @@ fn paintPlanes(
         if (segment < scene.effects.items.len) scene.effects.items[segment].groups.clearRetainingCapacity();
     }
     if (spatial.segment < scene.contours.items.len) scene.contours.items[spatial.segment].clearRetainingCapacity();
-    for ([2]*Segment{ view, held }) |segment| {
-        segment.records.clearRetainingCapacity();
-        segment.children.clearRetainingCapacity();
-        segment.clips.clearRetainingCapacity();
-        segment.effect_looks.clearRetainingCapacity();
-        segment.generation +%= 1;
-    }
+    for ([2]*Segment{ view, held }) |segment| segment.clearRetainingCapacity();
 
     var low: @Vector(2, f32) = @splat(std.math.inf(f32));
     var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
@@ -9110,7 +9110,7 @@ fn outlineOf(tape: *const Tape, held: *const Segment, spatial: *const Spatial, i
         n += 1;
     }
     if (!(high[0] > low[0] and high[1] > low[1])) return .{};
-    return .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+    return reachOfStuck(tape, held, run.first, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
 }
 
 /// Sorts every 3D context of the view whose segment is `index`: the matrix

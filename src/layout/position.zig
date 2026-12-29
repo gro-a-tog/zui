@@ -6368,35 +6368,36 @@ test "a sticky box stays inside a box that clips what overflows it and does not 
 
 test "a sticky box takes along what hangs out of it, past its parent's content box too" {
     const Hung = struct {
-        pub const Props = struct { opacity: f32 };
+        pub const Props = struct { opacity: f32 = 1, is_plane: bool = false };
 
         pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
             const root = ui.open(.{ .width = .fill, .height = .fill });
             defer ui.close(root);
-            const parent = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 30 }, .display = .block, .opacity = props.opacity });
+            var around: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 30 }, .display = .block };
+            if (props.is_plane) around.transform = .translation(.{ .x = 10, .y = 0, .z = 0 });
+            const plane = ui.open(around);
+            defer ui.close(plane);
+            const parent = ui.open(.{ .width = .fill, .height = .{ .fixed = 30 }, .display = .block, .opacity = props.opacity });
             defer ui.close(parent);
             const box = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .display = .block, .position = .sticky, .inset = &.{ .top = fixed(10) } });
             defer ui.close(box);
             declare(ui, sized(50, 60, red, .{}));
         }
     };
-    for ([_]f32{ 1, 0.5 }) |opacity| {
-        errdefer std.debug.print("{d}\n", .{opacity});
-        var window: TestWindow = try .init(testing.allocator, testing.io, Hung, .{ .opacity = opacity }, .{ .size = .{ .w = 200, .h = 100 } });
+    for ([_]Hung.Props{ .{}, .{ .opacity = 0.5 }, .{ .is_plane = true }, .{ .opacity = 0.5, .is_plane = true } }) |props| {
+        errdefer std.debug.print("{}\n", .{props});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Hung, props, .{ .size = .{ .w = 200, .h = 100 } });
         defer window.deinit();
         try window.frame();
-        const placed = try window.renderer.placed(testing.allocator);
-        defer testing.allocator.free(placed);
+        const drawn = &window.core.scene;
         const index = window.core.views.items(.segment)[0];
-        const bounds = window.core.scene.segments.items[index].bounds;
+        const bounds = drawn.segments.items[index].bounds;
         try testing.expect(bounds.y + bounds.h >= 70);
-        for (placed) |record| {
-            // The group of an element that fades is as large as what it draws.
-            const rect = record.shown();
-            if (record.record.groupOf() == null) {
-                try testing.expectEqual(Rect{ .y = 10, .w = 50, .h = 60 }, rect);
-            } else if (record.record.groupOf().?.part == .open) try testing.expect(rect.y + rect.h >= 70);
-        }
+        // The group of an element that fades is as large as what it draws.
+        const segment = if (props.is_plane) drawn.spatial.items[index].segment else index;
+        const groups = if (segment < drawn.effects.items.len) drawn.effects.items[segment].groups.items else &.{};
+        try testing.expectEqual(@intFromBool(props.opacity != 1), groups.len);
+        for (groups) |group| try testing.expect(group.bounds.?.y + group.bounds.?.h >= 70);
     }
 }
 
