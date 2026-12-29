@@ -1,6 +1,10 @@
 //! Keyframes that say how their own values go with those under them
 //! (css-animations-2 §animation-composition).
 
+const std = @import("std");
+const testing = std.testing;
+const TestWindow = @import("../../testing.zig").Window;
+const Dial = @import("font_size_examples.zig").Dial;
 const origins = @import("origin_motion_examples.zig");
 const Case = origins.Case;
 
@@ -29,4 +33,29 @@ const cases = [_]Case{
 
 test "a keyframe adds, accumulates or replaces as it says itself, and one that says nothing as its animation does (css-animations-2 §keyframes)" {
     try origins.expectShown(&cases);
+}
+
+/// How far right the first plane of `window` is drawn.
+fn drawnAt(window: *const TestWindow) f32 {
+    return window.core.scene.spatial.items[window.core.views.items(.segment)[0]].planes.items[0].transform.r0.w;
+}
+
+test "a paint leaves a transform where its animation has it, though a transition of it has another value (css-cascade-5 §cascade-sort)" {
+    for ([_][]const u8{ "translateX(50%)", "translateX(30px)" }) |own| {
+        errdefer std.debug.print("{s}\n", .{own});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer,
+            \\@keyframes slide {{ from {{ transform: translateX(100px) }} to {{ transform: translateX(200px) }} }}
+            \\.card {{ width: 80px; height: 40px; transform: {s}; animation: slide 1s linear -0.5s paused; transition: transform 0s }}
+            \\.on {{ transform: translateX(20px) }}
+        , .{own}));
+        defer dial.window.deinit();
+        try testing.expectEqual(150, drawnAt(&dial.window));
+        dial.window.invalidate();
+        try dial.window.frame();
+        try testing.expectEqual(150, drawnAt(&dial.window));
+        try dial.turn(true);
+        try testing.expectEqual(150, drawnAt(&dial.window));
+    }
 }

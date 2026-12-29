@@ -3449,15 +3449,15 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
             // the element moves with no transition.
             if (declared.sized != null) {
                 transform.target = target;
-                if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, transform.pre.times(target));
+                if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared));
             }
             continue;
         }
         change(table, transform, target, functions, declared_transition.*, size);
         table.follow(found.index);
         // A change that starts no transition jumps, and the paint drew the
-        // plane where it was.
-        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, transform.pre.times(target));
+        // plane where it was. An animation's value wins over both.
+        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared));
     }
     if (table.heldOf(index).transforms != found_count) sweep(table, index, stamp);
     count(table);
