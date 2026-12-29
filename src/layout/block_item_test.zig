@@ -263,6 +263,39 @@ test "a paragraph asked for its least width after a frame hides nothing for what
     try testing.expectEqualSlices(u32, &.{}, tape.layout_scratch.?.block.hidden.items);
 }
 
+/// A block out of the flow of one 20 wide, three blocks deep around a
+/// paragraph with an inline block on its line.
+fn declareOutOfFlow(ui: *Ui) void {
+    const around = ui.open(.{ .display = .block, .position = .relative, .width = .{ .fixed = 20 } });
+    defer ui.close(around);
+    const out = ui.open(.{ .display = .block, .position = .absolute });
+    defer ui.close(out);
+    const outer = ui.open(.{ .display = .block });
+    defer ui.close(outer);
+    const inner = ui.open(.{ .display = .block });
+    defer ui.close(inner);
+    const p = ui.openParagraph(.{ .display = .block }, .{});
+    defer ui.closeParagraph(p);
+    ui.write("bbbb ", .{});
+    const box = ui.open(.{ .display = .inline_block });
+    defer ui.close(box);
+    ui.write("a", .{});
+}
+
+test "a block out of flow is no narrower than the longest word of a paragraph deep in it that holds an inline block" {
+    try expectRects(declareOutOfFlow, &.{
+        .{ .w = 20 },
+        .{ .w = 32, .h = 32 },
+        .{ .w = 32, .h = 32 },
+        .{ .w = 32, .h = 32 },
+        .{ .w = 32, .h = 32 },
+        null,
+        .{ .w = 40, .h = 16 },
+        .{ .y = 16, .w = 8, .h = 16 },
+        .{ .y = 16, .w = 8, .h = 16 },
+    });
+}
+
 test "a warm frame of a block inside an inline box allocates nothing" {
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
     var window: TestWindow = try .init(failing.allocator(), testing.io, Page(declareInInline), .{}, .{});
