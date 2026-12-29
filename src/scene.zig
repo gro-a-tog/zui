@@ -1066,7 +1066,15 @@ pub const Extras = bitpack struct(u8) {
     /// Text or a picture shows selected, which `Highlight.splice` puts
     /// among the items.
     highlight: bool = false,
-    reserved: u3 = 0,
+    /// `PlaneGroups.spread` copied a group for this frame, by a stamp of what
+    /// the group draws. A look that rewrites a record in it makes the copy old.
+    group_copies: bool = false,
+    reserved: u2 = 0,
+
+    /// Whether what looks alone rewrote shows only once `compose` ran.
+    pub fn composesLooks(extras: Extras) bool {
+        return extras.highlight or extras.group_copies;
+    }
 };
 
 /// The curve of a rounded clip, as `compose` hands it to a renderer: what

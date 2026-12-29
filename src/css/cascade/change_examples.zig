@@ -7,6 +7,7 @@ const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
 const geometry = @import("../../geometry.zig");
 const Rect = geometry.Rect;
+const scene = @import("../../scene.zig");
 const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
@@ -50,6 +51,19 @@ pub fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
     defer gpa.free(expected);
     const found = try window.renderer.records(gpa);
     defer gpa.free(found);
+    try expectSame(expected, found);
+    // What the planes of the first view hold.
+    try expectSame(heldBy(&renewed.core), heldBy(&window.core));
+    try expectSameTexts(&renewed.core, &window.core, Core.root, Core.root);
+    const tapes = [_]*const Tape{ &renewed.core.views.items(.tape)[0], &window.core.views.items(.tape)[0] };
+    for (0..tapes[0].declaredParagraphs().len) |i| {
+        const places = [_]geometry.Point{ placeOf(tapes[0], i), placeOf(tapes[1], i) };
+        try testing.expectApproxEqAbs(places[0].x, places[1].x, 1e-3);
+        try testing.expectApproxEqAbs(places[0].y, places[1].y, 1e-3);
+    }
+}
+
+fn expectSame(expected: []const scene.Record, found: []const scene.Record) !void {
     try testing.expectEqual(expected.len, found.len);
     for (expected, found) |a, b| switch (a.kind) {
         // A window that drew other glyphs before keeps them in its atlas, and
@@ -59,15 +73,20 @@ pub fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
             try testing.expectEqual(a.rect, b.rect);
             try testing.expectEqual(a.color, b.color);
         },
-        .quad, .shadow, .gradient => try testing.expectEqual(a, b),
+        .quad, .shadow, .gradient => if (a.contextIndex() == null) try testing.expectEqual(a, b) else {
+            // Its stamp counts what the window has drawn.
+            try testing.expectEqual(a.contextIndex(), b.contextIndex());
+            try testing.expectEqual(a.rect, b.rect);
+        },
     };
-    try expectSameTexts(&renewed.core, &window.core, Core.root, Core.root);
-    const tapes = [_]*const Tape{ &renewed.core.views.items(.tape)[0], &window.core.views.items(.tape)[0] };
-    for (0..tapes[0].declaredParagraphs().len) |i| {
-        const places = [_]geometry.Point{ placeOf(tapes[0], i), placeOf(tapes[1], i) };
-        try testing.expectApproxEqAbs(places[0].x, places[1].x, 1e-3);
-        try testing.expectApproxEqAbs(places[0].y, places[1].y, 1e-3);
-    }
+}
+
+/// The records that the planes of the first view of `core` hold.
+fn heldBy(core: *const Core) []const scene.Record {
+    const index = core.views.items(.segment)[Core.root];
+    if (index >= core.scene.spatial.items.len) return &.{};
+    const held = core.scene.spatial.items[index].segment;
+    return if (held == scene.Plane.none) &.{} else core.scene.segments.items[held].records.items;
 }
 
 /// Where the content of paragraph `i` of `tape` stands. Its corner counts from

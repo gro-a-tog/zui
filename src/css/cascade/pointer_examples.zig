@@ -113,6 +113,10 @@ test "the markers inside a box take the list style of a rule that the pointer ov
     }
 }
 
+test "a box that fades inside a transformed one shows the color of a rule for the pointer" {
+    try expectPointed("transform: rotate(0.1deg); opacity: 0.5", "background-color: teal");
+}
+
 test "a box keeps its bullet through a rule for the pointer on a sheet that has a picture for another marker and inherits a border's color" {
     try expectHeld(
         \\.box { width: 100px; height: 100px }
