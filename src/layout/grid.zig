@@ -632,8 +632,13 @@ pub const Item = struct {
         };
     }
 
-    /// Whether its content gives it its size along `axis`, so that padding
-    /// it takes once its area is known makes it larger: a size of content,
+    /// Takes the sizes, the limits and the padding of `sized`, which are of
+    /// border boxes, and keeps its place.
+    pub fn takeSizes(item: *Item, sized: *const Item) void {
+        inline for (.{ "width", "height", "min_width", "min_height", "max_width", "max_height", "padding" }) |name| @field(item, name) = @field(sized, name);
+    }
+
+    /// Whether its content gives it its size along `axis`: a size of content,
     /// or `auto` where it does not stretch.
     pub fn isContentSized(item: *const Item, axis: Axis, template: *const Template) bool {
         return switch (item.size(axis)) {
@@ -3659,6 +3664,15 @@ pub const Layout = struct {
     /// `placeItem` for an item that stacking gave other tracks.
     pub noinline fn placeInTracks(layout: *const Layout, axis: Axis, template: *const Template, items: []const Item, item: *const Item, placed: *Placed) void {
         if (layout.isTurned(axis)) layout.placeItem(true, axis, template, items, item, placed) else layout.placeItem(false, axis, template, items, item, placed);
+    }
+
+    /// Sizes and places item `index` along `axis` again in the area that it
+    /// has, now that its content with its padding is `grown` larger.
+    pub noinline fn placeGrown(layout: *const Layout, axis: Axis, template: *const Template, items: []const Item, index: usize, grown: f32) void {
+        const placed = &layout.view[index];
+        for (&placed.content[@backingInt(axis)]) |*size| size.* += grown;
+        placed.automatic[@backingInt(axis)] = @max(layout.automaticMinimum(axis, &items[index], placed, null), items[index].padding[@backingInt(axis)]);
+        layout.placeInTracks(axis, template, items, &items[index], placed);
     }
 
     /// Sizes and places one item along `axis` in an area that starts at

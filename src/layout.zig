@@ -6134,7 +6134,7 @@ fn Pass(
             }
             if (flexible and axis == .horizontal and pass.has_shares) {
                 @branchHint(.unlikely);
-                pass.resolveGridPadding(parts);
+                pass.resolveGridPadding(n, parts, start);
             }
             if (flexible and axis == .vertical and pass.scratch.has_block_entries) {
                 @branchHint(.unlikely);
@@ -6324,14 +6324,15 @@ fn Pass(
             for (parts.nodes, parts.items) |node, *item| entries[node].has_definite_height = !item.isContentSized(.vertical, parts.template);
         }
 
-        /// Gives each item of a grid whose padding has a share of its
-        /// containing block's width that share of its area's width, since
-        /// a grid item's containing block is its area (css-grid-2 §5.2,
-        /// CSS 2.2 §8.4), and makes one whose content sizes it larger by
-        /// as much, as `resolvePadding` does in any other container.
-        fn resolveGridPadding(pass: Self, parts: GridParts) void {
+        /// Gives each item of grid `n` whose padding has a share of its
+        /// containing block's width that share of its area's width, since a
+        /// grid item's containing block is its area (css-grid-2 §5.2, CSS 2.2
+        /// §8.4), and sizes and places it there again, as its content and
+        /// its padding make it.
+        fn resolveGridPadding(pass: Self, n: usize, parts: GridParts, start: f32) void {
             const columns = pass.columns;
-            for (parts.nodes, parts.items, 0..) |node, *item, index| {
+            const items = pass.scratch.grid_items.items[columns.gridOf(n).?.first..][0..parts.items.len];
+            for (parts.nodes, items, 0..) |node, *item, index| {
                 const at = columns.flexbox[node];
                 if (at == Tape.RareLayout.none) continue;
                 const flexbox = &columns.rare_layouts[at];
@@ -6342,7 +6343,11 @@ fn Pass(
                 layout.padding = addEdges(subtractEdges(layout.padding, flexbox.padding_added), added);
                 const grown = (added.left + added.right) - (flexbox.padding_added.left + flexbox.padding_added.right);
                 flexbox.padding_added = added;
-                if (item.isContentSized(.horizontal, parts.template)) columns.rect[node].w += grown;
+                item.takeSizes(&gridItem(columns, node));
+                parts.layout.placeGrown(.horizontal, parts.template, items, index, grown);
+                const rect = parts.layout.itemRect(index);
+                columns.rect[node].x = start + rect.x;
+                columns.rect[node].w = rect.w;
             }
         }
 
@@ -13202,6 +13207,32 @@ test "a grid item's fit-content(L) takes its own limit, and a share of its paddi
         .{ .x = 0, .y = 10, .w = 30, .h = 10 },
         .{ .x = 100, .y = 0, .w = 40, .h = 10 },
         .{ .x = 120, .y = 0, .w = 20, .h = 10 },
+    }, tape);
+}
+
+test "a grid item of a set size takes its percent padding beside it, and is placed by both (css-grid-2 §6.2, CSS 2.2 §8.4)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .fixed(100) }, .{ .track = .fixed(200) } }, .justify_items = .center, .align_items = .start };
+    const root = try appendGridded(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .grid = &template });
+    // A tenth of an area 100 and of one 200 wide, on each side.
+    const lengths: style.Lengths = .{ .padding = .all(0.1) };
+    _ = try appendGridded(&tape, .box, root, .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 10 }, .box_sizing = .content_box, .lengths = &lengths });
+    _ = try appendGridded(&tape, .box, root, .{ .width = .{ .percent = 0.25 }, .height = .{ .fixed = 10 }, .box_sizing = .content_box, .lengths = &lengths });
+    // A border box holds its padding and is no less than that.
+    _ = try appendGridded(&tape, .box, root, .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 10 }, .lengths = &lengths });
+    const padded = try appendGridded(&tape, .box, root, .{ .lengths = &lengths });
+    _ = try appendGridded(&tape, .box, padded, fixed(20, 10));
+
+    for (0..2) |_| _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 100 },
+        .{ .x = 20, .y = 0, .w = 60, .h = 30 },
+        .{ .x = 155, .y = 0, .w = 90, .h = 50 },
+        .{ .x = 30, .y = 50, .w = 40, .h = 20 },
+        .{ .x = 170, .y = 50, .w = 60, .h = 50 },
+        .{ .x = 190, .y = 70, .w = 20, .h = 10 },
     }, tape);
 }
 
