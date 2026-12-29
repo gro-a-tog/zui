@@ -2391,8 +2391,10 @@ fn Pass(
 
         /// What the children of element `n`, which declared a flexbox
         /// record, need along `axis`: as blocks when it stacks them, and as
-        /// flex items otherwise.
+        /// flex items otherwise. Nothing of a subgrid, which the grid around it
+        /// measures after it.
         fn ownContent(noalias pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
+            if (gridded and pass.columns.isSubgrid(n)) return 0;
             return if (pass.columns.isBlock(n)) pass.blockContent(axis, n) else pass.flexContent(axis, n);
         }
 

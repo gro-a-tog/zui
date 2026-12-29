@@ -1132,10 +1132,10 @@ pub const Sharer = struct {
     /// where it shares none after all.
     shim: ?f32 = null,
 
-    /// Whether its size along `axis` is a share of `tracks` that their content
-    /// sizes, which leaves the item its fallback alignment (§row-align).
-    pub fn isCyclic(axis: Axis, item: *const Item, placed: *const Placed, tracks: []const Track) bool {
-        const run = placed.outer[@backingInt(axis)];
+    /// Whether its size along `axis` is a share of the `run` of `tracks` that
+    /// their content sizes, which leaves the item its fallback alignment
+    /// (§row-align).
+    pub fn isCyclic(axis: Axis, item: *const Item, run: Run, tracks: []const Track) bool {
         return switch (item.size(axis)) {
             .percent, .mixed => for (tracks[run.start..run.end]) |track| {
                 if (track.max.isIntrinsic() or (track.min.isIntrinsic() and track.max != .fr)) break true;
@@ -1228,7 +1228,7 @@ pub const Layout = struct {
     /// Whether a subgrid has no item at one of its edges.
     has_bare_edges: bool = false,
     /// Whether a subgrid has a percent gap along an axis it takes from its
-    /// parent.
+    /// parent, or its parent has.
     has_share_gap: bool = false,
     /// The size of the content box that `arrange` last placed the tracks of
     /// each axis in.
@@ -1393,7 +1393,8 @@ pub const Layout = struct {
             // Gaps, margins and insets move no item to other tracks, but the
             // margins of subgrid edges come from them.
             if (layout.has_subgrids) {
-                layout.gapSubgrids(items);
+                grid_lanes.restartSubgrids(layout);
+                layout.gapSubgrids(template, items);
                 layout.lift(items);
             }
             return false;
@@ -1438,7 +1439,10 @@ pub const Layout = struct {
             if (!std.meta.eql(item.is_reversed, item.is_in_reversed)) layout.has_turned_subgrids = true;
             try child.placeSubgrid(gpa, subgrid, items[index + 1 ..][0..count], parent, placed);
         }
-        if (layout.has_subgrids) grid_lanes.markSizers(layout, items);
+        if (layout.has_subgrids) {
+            layout.gapSubgrids(template, items);
+            grid_lanes.markSizers(layout, items);
+        }
         layout.lift(items);
     }
 
@@ -1601,10 +1605,7 @@ pub const Layout = struct {
             const index = @backingInt(axis);
             if (subgrid.axis(axis)) {
                 spans[index] = placed.run[index].count();
-                // A gap of normal is its parent's (§subgrid-gaps).
-                layout.gap[index] = if (template.gap(axis) == .auto) parent.gap[index] else resolveGap(template.gap(axis), null);
             } else {
-                layout.gap[index] = resolveGap(template.gap(axis), null);
                 repeats[index] = autoRepeatCount(template.tracks(axis), Space.max_content, template.gap(axis));
             }
         }
@@ -1666,8 +1667,9 @@ pub const Layout = struct {
         try layout.placeItems(gpa, template, items, spans);
     }
 
-    /// Resolves the gaps of every subgrid, from the outermost in.
-    fn gapSubgrids(layout: *Layout, items: []const Item) void {
+    /// Resolves the gaps of every subgrid of the grid of `template`, from the
+    /// outermost in.
+    fn gapSubgrids(layout: *Layout, template: *const Template, items: []const Item) void {
         layout.has_share_gap = false;
         for (items, layout.view) |*item, *placed| {
             const subgrid = item.subgrid orelse continue;
@@ -1679,7 +1681,8 @@ pub const Layout = struct {
                 // A gap of normal is its parent's along an axis it takes
                 // (§subgrid-gaps).
                 child.gap[index] = if (subgrid.axis(axis) and gap == .auto) parent.gap[index] else resolveGap(gap, null);
-                if (subgrid.axis(axis) and gap.isShare()) layout.has_share_gap = true;
+                const around = if (placed.owner == Placed.none) template else &items[placed.owner].subgrid.?.template;
+                if (subgrid.axis(axis) and (gap.isShare() or around.gap(axis).isShare())) layout.has_share_gap = true;
             }
         }
     }
@@ -2437,7 +2440,11 @@ pub const Layout = struct {
     pub fn measure(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, context: anytype) !void {
         if (layout.has_subgrids) try layout.measureSubgrids(gpa, axis, items, 0, items.len, context);
         try layout.measureOwn(gpa, layout, axis, template, items, context);
-        if (axis == .vertical or !layout.has_subgrids) return;
+        if (axis == .vertical) {
+            if (layout.stack.is_moved) try grid_lanes.realign(layout, gpa, template, items, context);
+            return;
+        }
+        if (!layout.has_subgrids) return;
         for (layout.subgrids.items) |child| layout.has_height_dependent = layout.has_height_dependent or child.has_height_dependent;
     }
 
@@ -2805,12 +2812,12 @@ pub const Layout = struct {
         const tracks = layout.tracks[index].items;
         const reaches = &layout.baseline_reaches;
         try reaches.resize(gpa, tracks.len);
-        @memset(reaches.items, .{ 0, 0 });
+        @memset(reaches.items, .{ -inf, -inf });
         for (layout.sharers[index].items) |*sharer| {
             const item = &items[sharer.number];
             const placed = &layout.view[sharer.number];
             sharer.shim = null;
-            if (Sharer.isCyclic(axis, item, placed, tracks)) continue;
+            if (Sharer.isCyclic(axis, item, placed.outer[index], tracks)) continue;
             const reach = &reaches.items[layout.sharedTrack(axis, sharer)][@intFromBool(sharer.baseline.is_high)];
             reach.* = @max(reach.*, sharer.reach(axis, item, placed));
             sharer.shim = 0;
@@ -3516,19 +3523,41 @@ pub const Layout = struct {
         layout.arrangeOwn(axis, template, items, size, 0);
         if (!layout.has_subgrids) return;
         try layout.arrangeSubgrids(gpa, axis, items, 0, items.len);
-        if (!layout.has_share_gap) return;
-        // A percent gap is of the subgrid's content box, which its parent
-        // has sized by now, and counts nothing before (css-align-3 §gaps).
-        const index = @backingInt(axis);
-        for (items, layout.view) |*item, *placed| {
+        if (layout.has_share_gap) try layout.arrangeShares(gpa, axis, template, items, size);
+    }
+
+    /// `arrange` for a grid where a percent gap has a say in how far the items
+    /// of a subgrid reach. It is of a content box that has its size by now, and
+    /// counts nothing before (css-align-3 §gaps).
+    noinline fn arrangeShares(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, size: f32) Allocator.Error!void {
+        if (template.gap(axis).isShare()) try layout.arrangeAgain(gpa, axis, template, items, size);
+        for (items, 0..) |*item, number| {
             const subgrid = item.subgrid orelse continue;
-            const gap = subgrid.template.gap(axis);
-            if (!subgrid.axis(axis) or !gap.isShare()) continue;
-            layout.subgrids.items[placed.child].gap[index] = resolveGap(gap, subgrid.content(axis, placed));
-            layout.lift(items);
-            layout.arrangeOwn(axis, template, items, size, 0);
-            try layout.arrangeSubgrids(gpa, axis, items, 0, items.len);
+            const is_changed = if (subgrid.axis(axis)) layout.regap(axis, items, number) else subgrid.template.gap(axis).isShare();
+            if (is_changed) try layout.arrangeAgain(gpa, axis, template, items, size);
         }
+    }
+
+    /// Resolves the gap of the subgrid at `number` along `axis`, which it takes
+    /// from its parent, in the content box that it has now, and returns whether
+    /// it is another than before.
+    pub fn regap(layout: *Layout, axis: Axis, items: []const Item, number: usize) bool {
+        const index = @backingInt(axis);
+        const placed = &layout.view[number];
+        const subgrid = items[number].subgrid.?;
+        const gap = subgrid.template.gap(axis);
+        const parent: *const Layout = if (placed.owner == Placed.none) layout else &layout.subgrids.items[layout.view[placed.owner].child];
+        const own = if (gap == .auto) parent.gap[index] else resolveGap(gap, subgrid.content(axis, placed));
+        const child = &layout.subgrids.items[placed.child];
+        defer child.gap[index] = own;
+        return own != child.gap[index];
+    }
+
+    fn arrangeAgain(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, size: f32) Allocator.Error!void {
+        layout.lift(items);
+        if (layout.sharers[@backingInt(axis)].items.len != 0) try layout.shimBaselines(gpa, axis, items);
+        layout.arrangeOwn(axis, template, items, size, 0);
+        try layout.arrangeSubgrids(gpa, axis, items, 0, items.len);
     }
 
     /// `arrange` for the subgrids among the items from `first` up to `last`,
@@ -3954,6 +3983,7 @@ fn placementKey(template: *const Template, items: []const Item, repeats: [2]u32)
             hasher.update("|");
             for (own.autoTracks(.vertical)) |size| hashSize(&hasher, size);
             hasher.update(&.{ @backingInt(own.flow), @intFromBool(own.is_dense) });
+            if (own.lanes) |lanes| hasher.update(&.{ @backingInt(lanes.direction), @intFromBool(lanes.is_track_reversed), @intFromBool(lanes.is_dense) });
         }
     }
     return hasher.final();
@@ -4801,6 +4831,15 @@ test "§algo-baseline-shims: the items of a row line up their first baselines, a
     try expectRect(&layout, 2, .{ .x = 20, .y = 5, .w = 10, .h = 30 });
 }
 
+test "§algo-baseline-shims: a baseline that is alone in its row leaves the item where its margin has it" {
+    const template: Template = .{ .align_items = .baseline };
+    const items = [_]Item{.{ .margin = .{ .top = .{ .fixed = -8 } } }};
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.layOut(testing.allocator, &template, &items, fitting, Lettered{ .heights = &.{20}, .baselines = &.{.{ .first = 5 }} });
+    try expectRect(&layout, 0, .{ .x = 0, .y = -8, .w = 10, .h = 20 });
+}
+
 test "§algo-baseline-shims: the items that end in a row line up their last baselines at its end" {
     const template: Template = .{ .columns = trackList(&.{ .auto, .auto }), .rows = trackList(&.{.fixed(50)}), .align_items = .last_baseline };
     const items = [_]Item{ .{}, .{} };
@@ -5022,9 +5061,9 @@ test "§subgrid-gaps: the specification's subgrid with gaps of its own" {
         // A percent is of the 300px of the subgrid.
         .{ .gap = .{ .percent = 0.25 }, .left = 87.5, .right = 137.5 },
     };
-    var layout: Layout = .empty;
-    defer layout.deinit(testing.allocator);
     for (cases) |case| {
+        var layout: Layout = .empty;
+        defer layout.deinit(testing.allocator);
         const subgrid: Subgrid = .{ .columns = true, .template = .{ .column_gap = case.gap }, .count = 2 };
         const items = [_]Item{ .{ .column = .lines(1, 3), .subgrid = &subgrid }, .{ .column = .at(1) }, .{ .column = .at(2) } };
         _ = try layout.layOut(testing.allocator, &parent, &items, .{ .definite(300), .max_content }, Boxes{ .contents = &no_content });
@@ -5032,6 +5071,31 @@ test "§subgrid-gaps: the specification's subgrid with gaps of its own" {
         try expectRect(&layout, 1, .{ .x = 0, .y = 0, .w = case.left, .h = 0 });
         try expectRect(&layout, 2, .{ .x = 300 - case.right, .y = 0, .w = case.right, .h = 0 });
     }
+}
+
+test "§subgrid-gaps: the items of a subgrid reach half of a percent gap of the grid around it" {
+    const parent: Template = .{ .columns = trackList(&.{ .fixed(100), .fixed(100) }), .column_gap = .{ .percent = 0.1 } };
+    const subgrid: Subgrid = .{ .columns = true, .template = .{ .column_gap = .zero }, .count = 2 };
+    const items = [_]Item{ .{ .column = .lines(1, 3), .subgrid = &subgrid }, .{ .column = .at(1) }, .{ .column = .at(2) } };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.layOut(testing.allocator, &parent, &items, fitting, Boxes{ .contents = &no_content });
+    try expectRect(&layout, 1, .{ .x = 0, .y = 0, .w = 110, .h = 0 });
+    try expectRect(&layout, 2, .{ .x = 110, .y = 0, .w = 110, .h = 0 });
+}
+
+test "css-grid-3 §intrinsic-repeat: a subgrid takes as many of the tracks that are counted as it spans" {
+    const columns = [_]TrackPart{.{ .repeat = .{ .count = .auto_fill, .parts = trackList(&.{.auto}) } }};
+    const template: Template = .{ .columns = &columns, .lanes = .{} };
+    var subgrid: Subgrid = .{ .columns = true, .count = 1 };
+    _ = grid_lanes.join(&subgrid, template.stackingAxis(.{}));
+    const items = [_]Item{ .{ .column = .span(4), .subgrid = &subgrid }, .{ .column = .at(2) } };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.layOut(testing.allocator, &template, &items, .{ .definite(300), .max_content }, Boxes{ .contents = &.{ .{}, .{ .min = 50, .max = 50 } } });
+    try testing.expectEqual(6, layout.trackCount(.horizontal));
+    try expectRect(&layout, 0, .{ .x = 0, .y = 0, .w = 200, .h = 0 });
+    try expectRect(&layout, 1, .{ .x = 50, .y = 0, .w = 50, .h = 0 });
 }
 
 test "§subgrid-margins: a subgrid's padding counts as margin of the items at its edges" {
