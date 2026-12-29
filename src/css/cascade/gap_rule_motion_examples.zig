@@ -60,6 +60,24 @@ test "a transition moves the widths, the colors and the insets of lines with no 
     }
 }
 
+test "the width of a line that moves is a whole number of device pixels (css-values-4 §snap-a-length-as-a-border-width)" {
+    for ([_][]const u8{
+        ".card { transition: row-rule-width 1s linear } .on { row-rule-width: 4px }",
+        "@keyframes grow { to { row-rule-width: 4px } } .on { animation: grow 1s linear }",
+    }) |moves| {
+        errdefer std.debug.print("{s}\n", .{moves});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ display: grid; row-rule: 1px solid red }} {s}", .{moves}));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        try dial.step(500);
+        try expectWidths(&dial, &.{2});
+        try dial.step(750);
+        try expectWidths(&dial, &.{3});
+    }
+}
+
 test "an inset of a line moves between functions as between what they come to (css-values-4 §combine-math)" {
     for ([_][]const u8{
         ".card { transition: row-rule-inset 1s linear } .on { row-rule-inset-cap: 5px max(10%, 1em) }",

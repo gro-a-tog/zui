@@ -1572,3 +1572,20 @@ test "a side of an inset or a margin that turns from auto or to it flips half wa
         try testing.expectEqual(.{ at[1], at[2] }, .{ rect.x, rect.y });
     }
 }
+
+test "the width of a border or an outline that moves is a whole number of device pixels, and none is thinner than one (css-values-4 §snap-a-length-as-a-border-width)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\@keyframes grow { from { border-width: 0 1px 3px 5px; outline-width: 1px } to { border-width: 1px 2px 4px 10px; outline-width: 4px } }
+        \\.card { width: 80px; height: 40px; border: 1px solid #000000; outline: 1px solid #ff0000; animation: grow 1s linear -0.5s paused }
+    );
+    defer dial.window.deinit();
+    for ([_]f32{ 1, 2 }, [_]geometry.Edges{ .{ .top = 1, .right = 1, .bottom = 3, .left = 7 }, .{ .top = 0.5, .right = 1.5, .bottom = 3.5, .left = 7.5 } }, [_]f32{ 2, 2.5 }) |scale, widths, outline| {
+        try dial.window.dispatch(.{ .resize = .{ .size = dial.window.core.scene.viewport, .scale = scale } });
+        try dial.window.frame();
+        const tape = &dial.window.core.views.items(.tape)[Core.root];
+        const node = examples.find(&dial.window, .named("card"));
+        try testing.expectEqual(widths, tape.nodes.items(.paint)[node].border_widths);
+        try testing.expectEqual(outline, tape.decors.items[tape.decorOf(node).?].effect.outline.?.width);
+    }
+}

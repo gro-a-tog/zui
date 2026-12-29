@@ -598,7 +598,7 @@ test "an outline grows out of an element that has none, whose style jumps, and t
     try expectOutline(&dial.window, inner, 2, 4, .dashed, .rgb(0xff0000));
     try dial.step(500);
     try expectQuiet(&dial.window);
-    try expectOutline(&dial.window, card, 4.5, 2, .solid, .rgb(0x000080));
+    try expectOutline(&dial.window, card, 4, 2, .solid, .rgb(0x000080));
     try expectOutline(&dial.window, inner, 4, 4, .dashed, .rgb(0x800080));
     try dial.step(1000);
     try expectOutline(&dial.window, inner, 6, 4, .dashed, .rgb(0x0000ff));
@@ -607,7 +607,7 @@ test "an outline grows out of an element that has none, whose style jumps, and t
     try testing.expectEqual(.none, (decorOf(&dial.window, card).effect.outline orelse style.Outline{ .style = .none }).style);
     try dial.step(1500);
     try dial.turn(true);
-    try expectOutline(&dial.window, card, 4.5, 2, .solid, .rgb(0x000080));
+    try expectOutline(&dial.window, card, 4, 2, .solid, .rgb(0x000080));
 }
 
 /// How many parts of an outline the motions of `window` hold.

@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const line_snap = @import("css/cascade/line_snap.zig");
 const Rules = @import("css/cascade/Rules.zig");
 const geometry = @import("geometry.zig");
 const grid = @import("layout/grid.zig");
@@ -772,6 +773,9 @@ pub const Table = struct {
     /// The window's clock, as `Window.runTimers` last set it, which paint
     /// samples a running transition at.
     now: Io.Timestamp align(8) = .zero,
+    /// The device pixels in a logical one, to which the width of a line snaps
+    /// as it moves.
+    scale: f32 = 1,
     /// The views that declared a transition or an animation since the last
     /// take-in, by row, which `takeDeclared` takes in.
     declared: std.ArrayList(u32) = .empty,
@@ -6138,7 +6142,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         inline .row_gap, .column_gap => |gap| writeGap(table, tape, node, gap, shown),
         .border_widths => {
             const padding = minus(layout.padding, paint.border_widths);
-            paint.border_widths = edgesOf(v);
+            paint.border_widths = line_snap.snappedEdges(edgesOf(v), table.scale);
             layout.padding = plus(paint.border_widths, padding);
         },
         .color => if (shown.class != .discrete) {
@@ -6259,7 +6263,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                 .outline_color => if (shown.class == .discrete) return false else {
                     outline.color = colorOf(v, 0);
                 },
-                .outline_width => outline.width = @max(v[0], 0),
+                .outline_width => outline.width = line_snap.snapped(@max(v[0], 0), table.scale),
                 .outline_offset => outline.offset = v[0],
                 .outline_style => outline.style = @fromBackingInt(@intFromFloat(v[0])),
                 else => unreachable,

@@ -367,6 +367,7 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     try accessibility.setWindowName(&core, options.title);
     core.scene.viewport = options.size;
     core.scene.scale = options.scale;
+    core.scene.animations.scale = options.scale;
     core.scene.background = options.background;
     core.scene.has_damage = options.has_damage;
     core.scene.filters = options.filters;
@@ -520,6 +521,7 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
+    scene.animations.scale = scale;
     // A nested view that placed a `fixed` element or a background layer
     // against the window lays out again, whatever space its slot gives it,
     // and so do the views on the way to it, whose layout reaches it. One with

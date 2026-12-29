@@ -20,6 +20,7 @@ const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const font_sizes = @import("font_sizes.zig");
+const line_snap = @import("line_snap.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const zooming = @import("zoom.zig");
@@ -218,7 +219,11 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         if (styled.computed.display == .none) animated = Stepped.gap_rules;
         try transit(styles, core, up, step, own, animated, &shown);
     } else styles.custom_motions.dropGapRules(core.gpa, element);
-    if (!Style.eqlDeep(shown, own.*)) try styled.computed.setRare(up.arena, .gap_rules, shown);
+    if (Style.eqlDeep(shown, own.*)) return;
+    inline for (.{ "column_rule_width", "row_rule_width" }) |name| {
+        @field(shown, name) = try line_snap.snappedList(up.arena, @field(shown, name), core.scene.scale);
+    }
+    try styled.computed.setRare(up.arena, .gap_rules, shown);
 }
 
 /// Gives `shown` each property that the transitions of `step` move, as it is
