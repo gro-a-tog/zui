@@ -113,14 +113,14 @@ pub fn startOf(tape: *const Tape, key: Tape.Key) geometry.Point {
 }
 
 /// Notes whether a scroll container of `tape`, which has a clip, may start
-/// elsewhere than at the left and the top, did in the last layout, or waits for
-/// this one to scroll.
+/// elsewhere than at the left and the top, did in the last layout, is a grid,
+/// whose tracks scroll, or waits for this layout to scroll.
 pub noinline fn mark(tape: *Tape) void {
     const scratch = tape.layout_scratch.?;
     scratch.apart.has_origins = if (scratch.scrolls) |own| hidden.open(tape) or own.origins.items.len != 0 else false;
     if (scratch.apart.has_origins) return;
     scratch.apart.has_origins = for (tape.clips.items) |*clip| {
-        if (clip.scroll != .none and startsElsewhere(tape, clip.node, .horizontal_tb)) break true;
+        if (clip.scroll != .none and standsApart(tape, clip.node, .horizontal_tb)) break true;
     } else false;
 }
 
@@ -135,7 +135,7 @@ pub fn gather(tape: *Tape) Allocator.Error!void {
         if (clip.scroll == .none) continue;
         const mode = if (scratch.apart.has_modes) scratch.flows.?.modes.items[clip.node] else .horizontal_tb;
         const last = own.shiftBefore(clip.key);
-        if (last.x == 0 and last.y == 0 and !startsElsewhere(tape, clip.node, mode)) continue;
+        if (last.x == 0 and last.y == 0 and !standsApart(tape, clip.node, mode)) continue;
         // Layout notes the tracks of its grids where it notes their baselines.
         if (Layout.of(tape, clip.node) == .grid) scratch.grid_edges.is_asked = true;
         try own.origins.append(scratch.gpa, .{ .node = clip.node, .key = clip.key, .mode = mode, .corner = cornerOf(tape, clip.node), .shift = last });
@@ -143,9 +143,12 @@ pub fn gather(tape: *Tape) Allocator.Error!void {
     scratch.apart.has_origins = own.origins.items.len != 0;
 }
 
-fn startsElsewhere(tape: *const Tape, n: u32, mode: style.WritingMode) bool {
+/// Whether scroll container `n` of `tape` may start elsewhere than at the left
+/// and the top, or scroll to more than the boxes it holds.
+fn standsApart(tape: *const Tape, n: u32, mode: style.WritingMode) bool {
     const corner = cornerOf(tape, n);
     if (mode.isVertical() or corner.is_right or corner.is_bottom) return true;
+    if (Layout.of(tape, n) == .grid) return true;
     const reaches = Reaching.of(tape, n, mode, corner);
     return reaches.across > 0 or reaches.down > 0;
 }
@@ -237,29 +240,35 @@ pub fn measure(tape: *Tape, scale: f32) void {
         if (scratch.apart.has_modes) flows.turnTo(tape, origin.mode, scratch.flows.?.screen);
         const n = origin.node;
         const corner = origin.corner;
-        const far = scrollable_overflow.flowPast(tape, n, corner, scale);
+        var far = scrollable_overflow.flowPast(tape, n, corner, scale);
         var near: geometry.Point = .{};
         const reaches: Reaching = .of(tape, n, origin.mode, corner);
         if (Layout.of(tape, n) == .grid) {
             const tracks = corner.edges(scratch.grid_edges.edges.items[gridOf(tape, n).?.edges].tracks);
             near = .{ .x = tracks.left, .y = tracks.top };
+            // A track scrolls into view though no item reaches its end.
+            far = .{ .x = @max(far.x, pastPixel(tracks.right)), .y = @max(far.y, pastPixel(tracks.bottom)) };
         } else if (scrollable_overflow.linesPast(tape, n)) |past| {
             near.y = reaches.down * past;
         } else if (reaches.across > 0 or reaches.down > 0) {
             const before = scrollable_overflow.flowBefore(tape, n, corner, scale);
             near = .{ .x = if (reaches.across > 0) before.x else 0, .y = if (reaches.down > 0) before.y else 0 };
         }
-        // Every edge stands on a device pixel, so content that fits may seem
-        // to start less than a pixel before its container does.
         const own: geometry.Edges = .{
-            .left = if (near.x >= 1) near.x else 0,
-            .top = if (near.y >= 1) near.y else 0,
+            .left = pastPixel(near.x),
+            .top = pastPixel(near.y),
             .right = far.x,
             .bottom = far.y,
         };
         origin.past = flows.turned(geometry.Edges, corner.edges(own), origin.mode, .horizontal_tb);
     }
     if (scratch.apart.has_modes) flows.turnTo(tape, frame, scratch.flows.?.screen);
+}
+
+/// `length`, or zero for one under a pixel: every edge stands on a device pixel,
+/// so content that fits may seem to end that far past its container.
+fn pastPixel(length: f32) f32 {
+    return if (length >= 1) length else 0;
 }
 
 /// How far the tracks of `grid`, which is laid out, reach past its content box.
@@ -290,10 +299,19 @@ pub fn settle(tape: *Tape, scale: f32) void {
         const inside = scrollable_overflow.insidePast(tape, index, corner, .{ .x = near_x.*, .y = near_y.* });
         far_x.* = @max(far_x.*, inside.x);
         far_y.* = @max(far_y.*, inside.y);
+        // The rows of a virtual list that stack upward stay at its bottom.
+        if (clip.list) |list| if (list.row_height != 0 and corner.is_bottom) {
+            past.top = 0;
+        };
         const shift: geometry.Point = .{ .x = onPixel(past.left, scale), .y = onPixel(past.top, scale) };
         origin.content = .{ .w = port.w + shift.x + past.right, .h = port.h + shift.y + past.bottom };
         origin.shift = .{ .x = if (clip.scroll.isHorizontal()) shift.x else 0, .y = if (clip.scroll.isVertical()) shift.y else 0 };
         moveInside(tape, origin.node, origin.shift);
+        if (clip.list) |list| if (list.row_height != 0 or !corner.is_bottom) {
+            // A virtual list counts its rows from the top, wherever they stand.
+            origin.shift.y = 0;
+            origin.content.h = @max(port.h, scrollable_overflow.rowsBottom(list, port, tape.nodes.items(.layout)[origin.node].padding, tape.nodes.items(.paint)[origin.node].border_widths) - port.y);
+        };
         const last = own.shiftBefore(origin.key);
         origin.moved = .{ .x = origin.shift.x - last.x, .y = origin.shift.y - last.y };
         clip.offset.x += origin.moved.x;

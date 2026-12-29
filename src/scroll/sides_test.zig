@@ -160,6 +160,27 @@ test "the focus brings its item into view" {
     }
 }
 
+test "a sticky item stays by the edge of the start as the list scrolls away" {
+    for (Side.all) |side| {
+        errdefer std.debug.print("{s}\n", .{side.css});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: List.State = .{};
+        const driver = try side.open(&harness, &state, ".item:first-child { position: sticky; inset: 5px; background: #7c3aed }");
+        for (0..3) |_| {
+            const records = try driver.records(testing.allocator);
+            defer testing.allocator.free(records);
+            const stuck = for (records) |record| {
+                if (std.meta.eql(record.color, geometry.Color.rgb(0x7c3aed))) break record.rect;
+            } else return error.TestUnexpectedResult;
+            // Five from the edge of the start, and five from the other side.
+            const at: Point = if (side.away.x != 0) .{ .x = 35, .y = 5 } else .{ .x = 5, .y = 35 };
+            try testing.expectEqual(geometry.Rect{ .x = at.x, .y = at.y, .w = 60, .h = 60 }, stuck);
+            try driver.scroll(target, side.by(200));
+        }
+    }
+}
+
 test "a click reaches the item that a scroll brought under the pointer" {
     for (Side.all) |side| {
         errdefer std.debug.print("{s}\n", .{side.css});

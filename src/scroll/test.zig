@@ -812,3 +812,20 @@ test "a virtual list coasts after a flick, glides to a row, and snaps to its row
         try testing.expectApproxEqAbs(1740, (try stepping.scrollOffset(rows)).y, 0.01);
     }
 }
+
+test "the rows of a virtual list stand from its top though its sheet aligns them to its end" {
+    for ([_]bool{ false, true }) |is_measured| {
+        errdefer std.debug.print("measured {}\n", .{is_measured});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Listed.State = .{ .is_measured = is_measured };
+        const driver = try harness.openWindow(Listed, .{ .state = &state }, .{ .size = .{ .w = 120, .h = 200 }, .sheet = ".list { justify-content: flex-end }" });
+        // Under a bar 20 high.
+        for ([_]f32{ 0, 45, 1000, 1e6, -15 }, [_]f32{ 0, 45, 1045, 2900, 2885 }, [_]usize{ 0, 1, 34, 97, 96 }) |by, offset, row| {
+            try driver.scroll(rows, .{ .y = by });
+            try testing.expectEqual(Point{ .y = offset }, try driver.scrollOffset(rows));
+            const top = @as(f32, @floatFromInt(row)) * 30;
+            try testing.expectEqual(20 + top - offset, (try driver.find(.{ .id = .index(row) })).rect.y);
+        }
+    }
+}

@@ -292,7 +292,7 @@ pub noinline fn flowRectOf(tape: *const Tape, n: u32, inner: Rect, scale: f32) R
 /// Where the rows of virtual list `list` end with the padding below them, for
 /// a container whose padding box is `inner`. It holds every row, declared or
 /// not.
-fn rowsBottom(list: Tape.List, inner: Rect, padding: geometry.Edges, widths: geometry.Edges) f32 {
+pub fn rowsBottom(list: Tape.List, inner: Rect, padding: geometry.Edges, widths: geometry.Edges) f32 {
     const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
     return inner.y - widths.top + padding.top + rows + padding.bottom - widths.bottom;
 }
