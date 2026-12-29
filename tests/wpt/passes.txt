@@ -11649,6 +11649,7 @@ css/css-grid/abspos/descendant-static-position-001.html
 css/css-grid/abspos/descendant-static-position-002.html
 css/css-grid/abspos/descendant-static-position-003.html
 css/css-grid/abspos/descendant-static-position-004.html
+css/css-grid/abspos/empty-grid-001.html # positions
 css/css-grid/abspos/grid-abspos-sibling-of-anonymous-grid-item-001.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-center-large-border-padding.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-center.html
