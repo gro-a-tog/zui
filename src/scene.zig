@@ -1399,21 +1399,19 @@ pub const Drawn = struct {
     /// How many paints of the segment ended since `compose` last placed it.
     /// Each moved its generation on by one, as each rewrite of a look does.
     paints: u32 = 0,
-    /// How often the body of the segment's view had run at its last paint,
-    /// for a view that mounts others.
-    renders: u32 = 0,
     state: State = .composed,
-    /// Whether `children` holds what the segment was drawn with, which it
-    /// does where the paints since then may have put its views in another
-    /// order.
+    /// Whether `Scene.drawn_children` holds the views the segment was drawn
+    /// with, which it does where the paints since then may have put them in
+    /// another order.
     has_order: bool = false,
-    /// The records, clips and children the segment was drawn with, which a
-    /// paint leaves here for `compose` to compare with what it wrote. Swapped
-    /// with the segment's own lists and never copied, so each keeps its
-    /// capacity.
+    /// How often the body of the segment's view had run at its last paint,
+    /// modulo 2^16, for a view that mounts others.
+    renders: u16 = 0,
+    /// The records and clips the segment was drawn with, which a paint
+    /// leaves here for `compose` to compare with what it wrote. Swapped with
+    /// the segment's own lists and never copied, so each keeps its capacity.
     records: std.ArrayList(Record) = .empty,
     clips: std.ArrayList(Segment.Clip) = .empty,
-    children: std.ArrayList(Segment.Child) = .empty,
     /// Where each run of the segment was moved to when `compose` last
     /// placed it, by the run's index, so that it finds a run that a scroll
     /// moved since. A paint gives it the room.
@@ -1429,6 +1427,12 @@ pub const Drawn = struct {
         /// covers, or what the planes of a view hold.
         held,
     };
+
+    comptime {
+        // A size that is a power of two saves `compose` and each look a step
+        // where they index by the segment. A debug build's lists are larger.
+        if (@sizeOf(usize) == 8 and @sizeOf(std.debug.SafetyLock) == 0) std.safety.assert(@sizeOf(Drawn) == 128);
+    }
 };
 
 /// A rectangle of whole device pixels, from the window's top-left corner.
@@ -1872,6 +1876,10 @@ pub const Scene = struct {
     /// What damage keeps of each segment, by the segment's index. A
     /// renderer does not read it.
     drawn: std.ArrayList(Drawn) = .empty,
+    /// The views that each segment was drawn with, by the segment's index,
+    /// where its `Drawn.has_order` says so. Swapped with the segment's own list
+    /// as `Drawn.records` is, and no longer than the segments that needed one.
+    drawn_children: std.ArrayList(std.ArrayList(Segment.Child)) = .empty,
     /// Whether the core works out `damage`, which it does for a renderer
     /// that draws only the damage. Without, `damage` stays empty and no
     /// frame does any work for it.
@@ -2002,10 +2010,11 @@ pub const Scene = struct {
         for (scene.drawn.items) |*drawn| {
             drawn.records.deinit(gpa);
             drawn.clips.deinit(gpa);
-            drawn.children.deinit(gpa);
             drawn.origins.deinit(gpa);
         }
         scene.drawn.deinit(gpa);
+        for (scene.drawn_children.items) |*children| children.deinit(gpa);
+        scene.drawn_children.deinit(gpa);
         scene.reaches.deinit(gpa);
         scene.view_cuts.deinit(gpa);
         for (scene.spatial.items) |*spatial| spatial.deinit(gpa);
@@ -3118,7 +3127,7 @@ fn paintStacked(
                 if (curves) try curveRun(scene, gpa, tape, out, out_index, step.index);
                 out.stacking.sources.appendAssumeCapacity(step.index);
                 // What it holds shows inside it, wherever layout put that.
-                break :drawn if (movesWhatItHolds(scratch, tape, step.index)) rect else null;
+                break :drawn shownInCopy(scratch, tape, step.index);
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];
@@ -7035,14 +7044,17 @@ pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     return clip.rect;
 }
 
-/// Whether clip `index` of `tape`, measured, may show what it holds elsewhere
-/// than layout put it: by a scroll, or by the inset of a sticky element.
-fn movesWhatItHolds(scratch: *const position.Scratch, tape: *const Tape, index: u32) bool {
-    const limit = tape.clips.items[index].limit();
-    if (limit.x != 0 or limit.y != 0) return true;
+/// The rectangle of clip `index` of `tape`, measured, where what it holds may
+/// show elsewhere than layout put it, by a scroll or by the inset of a sticky
+/// element, and null where it may not. Out of line, so that `paintStacked`
+/// keeps its registers.
+noinline fn shownInCopy(scratch: *const position.Scratch, tape: *const Tape, index: u32) ?Rect {
+    const clip = &tape.clips.items[index];
+    const limit = clip.limit();
+    if (limit.x != 0 or limit.y != 0) return clip.rect;
     return for (scratch.stickies.items) |*sticky| {
-        if (sticky.clip == index) break true;
-    } else false;
+        if (sticky.clip == index) break clip.rect;
+    } else null;
 }
 
 /// The rectangle that clip `index` of `tape` cuts at after the last layout,
@@ -7853,12 +7865,12 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
 noinline fn damageReordered(scene: *Scene, index: u32) void {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
-    if (std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(drawn.children.items))) return;
+    var before = scene.drawn_children.items[index].items;
+    if (std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(before))) return;
     // Where they differ, the segment is damaged whole.
     const has_same_records = segment.records.items.len == drawn.records.items.len;
     // How many views that went are passed over to find one that stays.
     const reach = 32;
-    var before = drawn.children.items;
     for (segment.children.items) |child| {
         const found = for (before[0..@min(reach, before.len)], 0..) |other, at| {
             if (other.segment == child.segment) break at;
