@@ -141,9 +141,12 @@ fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, k
     const kept = animation.keptTape(core, element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
-    const groups = styles.views.items[element.view].groups.items;
+    const view = &styles.views.items[element.view];
+    const groups = view.groups.items;
     if (groups.len != tape.nodes.len or animation.isHidden(tape, node)) return null;
-    return core.groups.get(groups[node]).size;
+    const size = core.groups.get(groups[node]).size;
+    // The groups hold sizes that the zoom of that restyle multiplied.
+    return if (node < view.zooms.items.len) size / view.zooms.items[node] else size;
 }
 
 /// Forgets the groups of view `row`, whose body ran since its restyle, where

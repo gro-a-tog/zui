@@ -361,6 +361,21 @@ test "a font size that reads a custom property in a transition goes along with i
     try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
 }
 
+test "a transition that comes with a change of the size starts from what zoom multiplied once" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { zoom: 2; font-size: 10px; width: 10em }
+        \\.inner { width: 1em; height: 10px }
+        \\.on { font-size: 20px; transition: font-size 1s linear }
+    );
+    defer dial.window.deinit();
+    dial.window.core.allowKeep(0);
+    try dial.turn(true);
+    try dial.expect(20, 200, 20);
+    try dial.step(500);
+    try dial.expect(30, 300, 30);
+}
+
 test "zoom multiplies the size under way, and the root's moves what rem measures" {
     var dial: Dial = .{};
     try dial.init(
