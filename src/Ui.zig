@@ -2206,8 +2206,9 @@ pub fn scrollDelta(ui: *const Ui, node: Node) ?geometry.Point {
 pub fn scrollOffset(ui: *Ui, node: Node) geometry.Point {
     if (ui.err != null) return .{};
     ui.watch(.{ .scroll = true });
-    const located = ui.locateClip(node) orelse return .{};
-    return located.tape.clips.items[located.clip].offset;
+    const located = ui.locateClip(node);
+    const tape = if (located) |found| found.tape else if (ui.mode == .render) ui.tape else return .{};
+    return scrolling.hidden.offsetOf(tape, ui.keyOf(node), if (located) |found| &found.tape.clips.items[found.clip] else null);
 }
 
 /// The offset at which scroll container `node` shows the start of what it
@@ -2239,11 +2240,16 @@ pub const ScrollOptions = struct {
 /// nearest the offset.
 pub fn scrollToWith(ui: *Ui, node: Node, offset: geometry.Point, options: ScrollOptions) void {
     if (ui.err != null) return;
-    const located = ui.locateClip(node) orelse return;
+    const located = ui.locateClip(node) orelse {
+        // A sheet makes it a scroll container once the body is done.
+        if (ui.mode == .render) scrolling.hidden.want(ui.core.gpa, ui.tape, ui.keyOf(node), offset, options.behavior) catch |err| ui.failText(err);
+        return;
+    };
     switch (ui.mode) {
         // Paint keeps it within the content once layout has measured it.
         .render => {
             const clip = &located.tape.clips.items[located.clip];
+            if (scrolling.hidden.isClosedTo(clip, offset)) return scrolling.hidden.want(ui.core.gpa, located.tape, clip.key, offset, options.behavior) catch |err| ui.failText(err);
             // A body that moves the content shows the bars, as a scroll
             // from the window does. Before layout has measured the content,
             // any offset but the one it has moves it.

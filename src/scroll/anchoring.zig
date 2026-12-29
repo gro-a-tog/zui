@@ -112,6 +112,7 @@ pub fn keep(core: *Core, index: u32) Allocator.Error!void {
         }
         if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
     }
+    if (own.opened.items.len != 0) scroll.hidden.arrive(core, index);
 }
 
 fn alongBlocks(origin: *const Origin, point: geometry.Point) f32 {

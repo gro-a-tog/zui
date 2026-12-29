@@ -15,6 +15,7 @@ const css_grid = @import("grid.zig");
 const flows = @import("flows.zig");
 const fragments = @import("fragments.zig");
 const geometry = @import("../geometry.zig");
+const hidden = @import("../scroll/hidden.zig");
 const position = @import("position.zig");
 const scrollable_overflow = @import("../scene/scrollable_overflow.zig");
 const style = @import("../style.zig");
@@ -50,6 +51,8 @@ pub const Scratch = struct {
     origins: std.ArrayList(Origin) = .empty,
     before: std.ArrayList(Origin) = .empty,
     places: std.ArrayList(anchoring.Place) = .empty,
+    /// The boxes of `overflow: hidden` that programs moved.
+    opened: std.ArrayList(hidden.Opened) = .empty,
     /// The frame of the window that last laid the tape out.
     frame: u32 = 0,
 
@@ -57,6 +60,7 @@ pub const Scratch = struct {
         scratch.origins.deinit(gpa);
         scratch.before.deinit(gpa);
         scratch.places.deinit(gpa);
+        scratch.opened.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -109,10 +113,11 @@ pub fn startOf(tape: *const Tape, key: Tape.Key) geometry.Point {
 }
 
 /// Notes whether a scroll container of `tape`, which has a clip, may start
-/// elsewhere than at the left and the top, or did in the last layout.
+/// elsewhere than at the left and the top, did in the last layout, or waits for
+/// this one to scroll.
 pub noinline fn mark(tape: *Tape) void {
     const scratch = tape.layout_scratch.?;
-    scratch.apart.has_origins = if (scratch.scrolls) |own| own.origins.items.len != 0 else false;
+    scratch.apart.has_origins = if (scratch.scrolls) |own| hidden.open(tape) or own.origins.items.len != 0 else false;
     if (scratch.apart.has_origins) return;
     scratch.apart.has_origins = for (tape.clips.items) |*clip| {
         if (clip.scroll != .none and startsElsewhere(tape, clip.node, .horizontal_tb)) break true;
@@ -123,12 +128,7 @@ pub noinline fn mark(tape: *Tape) void {
 /// writing modes are known.
 pub fn gather(tape: *Tape) Allocator.Error!void {
     const scratch = tape.layout_scratch.?;
-    const own = scratch.scrolls orelse made: {
-        const made = try scratch.gpa.create(Scratch);
-        made.* = .{};
-        scratch.scrolls = made;
-        break :made made;
-    };
+    const own = try tape.ensureScrolls(scratch.gpa);
     std.mem.swap(std.ArrayList(Origin), &own.origins, &own.before);
     own.origins.clearRetainingCapacity();
     for (tape.clips.items) |*clip| {

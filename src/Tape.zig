@@ -24,6 +24,7 @@ const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const css_clamp = @import("layout/clamp.zig");
 const css_flows = @import("layout/flows.zig");
+const hidden = @import("scroll/hidden.zig");
 const scroll_origin = @import("layout/scroll_origin.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
@@ -1924,7 +1925,7 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
     if (!eqlItems(Paint, nodes.items(.paint), kept.items(.paint))) return false;
     if (!eqlItems(u8, tape.bytes.items, tape.last_bytes.items)) return false;
     if (!eqlItems(Text, tape.texts.items, tape.last_texts.items)) return false;
-    if (!eqlItems(Clip, tape.clips.items, tape.last_clips.items)) return false;
+    if (!eqlItems(Clip, tape.clips.items, tape.last_clips.items) and !eqlOpened(tape)) return false;
     inline for (info.field_names, info.field_types) |name, Field| {
         if (comptime isList(Field) and isSpared(name) and !isLazy(name)) {
             if (@field(tape, name).items.len != @field(spare, name).items.len) return false;
@@ -1965,6 +1966,16 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
         if (!eqlItems(u8, tape.values.items, spare.values.items)) return false;
     }
     return eqlPaths(tape, spare) and Decorations.eqlDrawn(tape.decorations, spare.decorations, tape.decors.items);
+}
+
+/// Whether the clips that a render declared are those of the one before once
+/// those that a program scrolled are open again.
+noinline fn eqlOpened(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    const own = scratch.scrolls orelse return false;
+    if (own.opened.items.len == 0) return false;
+    _ = hidden.open(tape);
+    return eqlItems(Clip, tape.clips.items, tape.last_clips.items);
 }
 
 /// Whether `layouts`, which a render declared, are `kept`, into which the
@@ -2561,6 +2572,18 @@ noinline fn makeLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void 
     const scratch = try gpa.create(LayoutScratch);
     scratch.* = .{ .gpa = gpa };
     tape.layout_scratch = scratch;
+}
+
+/// What layout keeps for the scroll containers of the tape, which it makes
+/// with `gpa` when it has none.
+pub fn ensureScrolls(tape: *Tape, gpa: Allocator) Allocator.Error!*scroll_origin.Scratch {
+    try tape.ensureLayoutScratch(gpa);
+    const scratch = tape.layout_scratch.?;
+    if (scratch.scrolls) |scrolls| return scrolls;
+    const made = try scratch.gpa.create(scroll_origin.Scratch);
+    made.* = .{};
+    scratch.scrolls = made;
+    return made;
 }
 
 /// What layout keeps for the writing modes of the tape, which it makes with

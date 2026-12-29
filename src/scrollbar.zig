@@ -326,6 +326,15 @@ const Placed = struct {
     thumb: Rect,
 };
 
+/// Clip `clip` of `tape`, with no scroll along an axis that a program alone
+/// scrolls, which shows no bar.
+inline fn barredOf(tape: *const Tape, clip: u32) Tape.Clip {
+    var barred = tape.clips.items[clip];
+    const declared = tape.nodes.items(.layout)[barred.node].scroll;
+    if (declared != .none and declared != .both) barred.scroll = declared;
+    return barred;
+}
+
 /// Where the bar of `clip` along `axis` stands, as wide as `is_wide` says,
 /// or null when the clip does not scroll along that axis or its content
 /// fits.
@@ -386,7 +395,7 @@ pub fn place(core: *Core) Allocator.Error!void {
             continue;
         }
         const tape = &views.items(.tape)[bar.view];
-        const entry = tape.clips.items[clip.?];
+        const entry = barredOf(tape, clip.?);
         if (visibility.isHiddenIn(core, bar.view, entry.node)) continue;
         const segment_index = views.items(.segment)[bar.view];
         const run = runOf(&core.scene.segments.items[segment_index], entry) orelse continue;
@@ -488,7 +497,7 @@ pub fn move(core: *Core, to: ?Point) Allocator.Error!void {
     if (over == null and to != null and hit.isBlind(core)) return;
     unhover(core, if (over) |found| core.views.items(.tape)[found.view].clips.items[found.clip].key else null);
     const found = over orelse return;
-    const entry = core.views.items(.tape)[found.view].clips.items[found.clip];
+    const entry = barredOf(&core.views.items(.tape)[found.view], found.clip);
     if (entry.limit().x == 0 and entry.limit().y == 0) return;
     show(core, found.view, found.clip);
     const bar = store.bars.getPtr(entry.key) orelse return;
@@ -526,7 +535,7 @@ pub fn press(core: *Core, at: Point, button: input.Event.Button) bool {
     if (button != .left) return false;
     const found = overAt(core, at) orelse return false;
     const tape = &core.views.items(.tape)[found.view];
-    const entry = tape.clips.items[found.clip];
+    const entry = barredOf(tape, found.clip);
     const bar = core.scrollbars.bars.getPtr(entry.key) orelse return false;
     if (!bar.is_hovered) return false;
     const axis = nearAxis(entry, found.at) orelse return false;
@@ -559,7 +568,7 @@ pub fn press(core: *Core, at: Point, button: input.Event.Button) bool {
 fn dragTo(core: *Core, drag: Drag, point: Point) void {
     const index = indexOf(core, drag.key) orelse return;
     const tape = &core.views.items(.tape)[index.view];
-    const entry = tape.clips.items[index.clip];
+    const entry = barredOf(tape, index.clip);
     const placed = placedOf(entry, drag.axis, .of(entry.scrollbar), true) orelse return;
     const limit = entry.limit();
     const room = if (drag.axis == .vertical) placed.track.h - placed.thumb.h else placed.track.w - placed.thumb.w;

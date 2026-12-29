@@ -22,6 +22,7 @@ pub const cornerOf = scroll_origin.screenCornerOf;
 pub const startOf = scroll_origin.startOf;
 pub const anchoring = @import("scroll/anchoring.zig");
 pub const Curve = @import("scroll/Curve.zig");
+pub const hidden = @import("scroll/hidden.zig");
 pub const snap = @import("scroll/snap.zig");
 pub const Velocity = @import("scroll/Velocity.zig");
 
@@ -466,6 +467,7 @@ pub fn to(core: *Core, index: u32, clip: u32, offset: Point, behavior: Behavior)
     const scale = core.scene.scale;
     const container: Container = .{ .view = index, .clip = clip };
     const entry = core.views.items(.tape)[index].clips.items[clip];
+    if (hidden.isClosedTo(&entry, offset)) return hidden.later(core, index, clip, offset, behavior);
     if (behavior == .auto and store.styled.count() == 0) {
         if (store.motions.items.len != 0) forget(core, container);
         _ = core.scrollTo(index, clip, offset);
@@ -993,4 +995,5 @@ test {
     _ = snap;
     _ = Velocity;
     _ = @import("scroll/test.zig");
+    _ = @import("scroll/hidden_test.zig");
 }

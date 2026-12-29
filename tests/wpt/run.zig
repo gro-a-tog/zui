@@ -139,8 +139,6 @@ pub fn Renderer(comptime Backend: type) type {
         const Shot = struct {
             picture: Picture,
             renewed: ?Picture = null,
-            /// Whether a script scrolls what zui keeps where it is.
-            is_unscrolled: bool = false,
 
             fn staleness(shot: Shot) ?fuzzy.Difference {
                 return fuzzy.measure(shot.picture, shot.renewed orelse return null);
@@ -422,11 +420,6 @@ pub fn Renderer(comptime Backend: type) type {
                 defer page.deinit();
                 if (page.blocker) |blocker| break :drawn .{ .not_run = .{ .reason = blocker.reason, .detail = try gpa.dupe(u8, blocker.detail) } };
                 const shot = try renderer.drawPage(&page, report);
-                if (shot.is_unscrolled) {
-                    gpa.free(shot.picture.pixels);
-                    if (shot.renewed) |renewed| gpa.free(renewed.pixels);
-                    break :drawn .{ .not_run = .{ .reason = .script, .detail = try gpa.dupe(u8, "scrolls a box of overflow: hidden") } };
-                }
                 break :drawn .{ .shot = shot };
             };
             if (renderer.pictures.items.len == kept_pictures) renderer.free(renderer.pictures.orderedRemove(0));
@@ -444,9 +437,6 @@ pub fn Renderer(comptime Backend: type) type {
             window: Window,
             /// Whether the page was declared more than once.
             is_redrawn: bool,
-            /// Whether a script scrolls a container that no person can, which
-            /// zui keeps where it is.
-            is_unscrolled: bool,
             /// Where the page's own sheet starts in the window's.
             sheet_start: usize,
             sheet: []const u8,
@@ -455,7 +445,6 @@ pub fn Renderer(comptime Backend: type) type {
             /// the window points into it.
             fn init(shown: *Shown, renderer: *Self, page: *const Page, area: zui.geometry.Size, report: ?*Report) !void {
                 shown.arena = .init(renderer.gpa);
-                shown.is_unscrolled = false;
                 errdefer shown.arena.deinit();
                 const arena = shown.arena.allocator();
                 shown.plan = try .init(arena, page);
@@ -498,7 +487,6 @@ pub fn Renderer(comptime Backend: type) type {
             /// Shows the page of `whole`, whose plan holds, cut into views.
             fn initCut(shown: *Shown, renderer: *Self, whole: *const Shown) !void {
                 shown.arena = .init(renderer.gpa);
-                shown.is_unscrolled = false;
                 errdefer shown.arena.deinit();
                 shown.plan = whole.plan;
                 shown.plan.revisions = try cuts.revisionsOf(shown.arena.allocator(), &whole.plan);
@@ -546,18 +534,18 @@ pub fn Renderer(comptime Backend: type) type {
                         if (document.origin(@intCast(i)) != item.node) continue;
                         for (core.views.items(.tape)[0].clips.items, 0..) |clip, index| {
                             if (clip.node != shown.plan.tape_nodes[i]) continue;
-                            const is_kept = [2]bool{ clip.scroll.isHorizontal() or clip.edge.is_fixed_across, clip.scroll.isVertical() or clip.edge.is_fixed_down };
-                            const has_more = [2]bool{ clip.scroll == .none or clip.content.w > clip.rect.w, clip.scroll == .none or clip.content.h > clip.rect.h };
-                            if ((item.x orelse 0) != 0 and !is_kept[0] and has_more[0]) shown.is_unscrolled = true;
-                            if ((item.y orelse 0) != 0 and !is_kept[1] and has_more[1]) shown.is_unscrolled = true;
-                            if (clip.scroll == .none) continue;
                             // CSSOM View counts from where the content starts, and
                             // zui from its top left corner.
-                            const start: zui.geometry.Point = zui.scroll.startOf(&core.views.items(.tape)[0], clip.key);
-                            var offset = clip.offset;
+                            const tape = &core.views.items(.tape)[0];
+                            const start: zui.geometry.Point = zui.scroll.startOf(tape, clip.key);
+                            var offset = zui.scroll.hidden.offsetOf(tape, clip.key, &clip);
                             if (item.x) |x| offset.x = if (item.is_relative) offset.x + x else start.x + x;
                             if (item.y) |y| offset.y = if (item.is_relative) offset.y + y else start.y + y;
-                            if (core.scrollTo(0, @intCast(index), offset)) shown.is_redrawn = true;
+                            // A box of `overflow: hidden` scrolls once it is laid out.
+                            if (zui.scroll.hidden.isClosedTo(&clip, offset)) {
+                                _ = zui.scroll.to(core, 0, @intCast(index), offset, .instant);
+                                shown.is_redrawn = true;
+                            } else if (core.scrollTo(0, @intCast(index), offset)) shown.is_redrawn = true;
                         }
                     }
                 }
@@ -698,7 +686,7 @@ pub fn Renderer(comptime Backend: type) type {
                 }
             }
             if (report) |r| try r.takeSkipped(&shown.window.core, shown.sheet_start);
-            return .{ .picture = try copied(gpa, shown.picture()), .renewed = renewed, .is_unscrolled = shown.is_unscrolled };
+            return .{ .picture = try copied(gpa, shown.picture()), .renewed = renewed };
         }
 
         /// Makes at most `limit` changes of its own to the page at `path`, each

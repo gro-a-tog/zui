@@ -1093,6 +1093,16 @@ pub const Scroll = enum(u2) {
     pub inline fn isHorizontal(scroll: Scroll) bool {
         return (@backingInt(scroll) & @backingInt(Scroll.horizontal)) != 0;
     }
+
+    /// The axes of either.
+    pub fn with(scroll: Scroll, other: Scroll) Scroll {
+        return @fromBackingInt(@backingInt(scroll) | @backingInt(other));
+    }
+
+    /// The axes of `scroll` that `other` lacks.
+    pub fn without(scroll: Scroll, other: Scroll) Scroll {
+        return @fromBackingInt(@backingInt(scroll) & ~@backingInt(other));
+    }
 };
 
 /// A border is painted inside the element's edge, and takes layout space
