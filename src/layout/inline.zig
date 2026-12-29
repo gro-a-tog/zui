@@ -1391,23 +1391,41 @@ pub const Lines = struct {
     /// `text-wrap-style: balance` asks, for a paragraph of no more than
     /// `wrap.max_balanced_rows` lines. Where a clamp ends at the last line, only
     /// the content the clamp leaves is balanced, with room for its ellipsis
-    /// (css-overflow-4 §5.3).
+    /// (css-overflow-4 §5.3). Where that would cut the word that starts the
+    /// line, the content before the word fills the lines, if it can.
     fn balance(lines: *Lines, gpa: Allocator, content: Content, rooms: Rooms, uses_emergency: bool, hyphen: Hyphen, is_clamped: bool) Allocator.Error!void {
         const count = lines.lines.items.len;
         if (count < 2 or count > wrap.max_balanced_rows or std.math.isInf(rooms.limit)) return;
-        var breaks = content.breaks;
-        var ending: Ending = .{};
         const last = lines.lines.items[count - 1];
-        if (is_clamped or lines.goes_on) {
-            const has_ellipsis = lines.wrapping.clamp.has_ellipsis;
-            const room = rooms.of(false, !lines.lines.items[count - 2].is_soft);
-            var end = if (has_ellipsis) lines.blockEllipsisEnd(content, last, room) else breaks[std.sort.partitionPoint(wrap.Break, breaks, last.end, isBreakBefore)];
-            const hyphen_room = if (has_ellipsis) hyphen.after(end) else 0;
-            end.mandatory = true;
-            end.kind = .soft;
-            breaks = breaks[0 .. std.sort.partitionPoint(wrap.Break, breaks, end.glyph, isBreakBefore) + 1];
-            ending = .{ .last = end, .room = if (has_ellipsis) lines.ellipsis_width + hyphen_room else 0 };
+        if (!is_clamped and !lines.goes_on) return lines.balanceTo(gpa, content.breaks, .{}, rooms, uses_emergency, hyphen, last.is_soft);
+        const has_ellipsis = lines.wrapping.clamp.has_ellipsis;
+        const is_after_soft = lines.lines.items[count - 2].is_soft;
+        const end = if (has_ellipsis) lines.blockEllipsisEnd(content, last, rooms.of(false, !is_after_soft)) else breakAt(content, last.end);
+        const cuts_word = has_ellipsis and end.mandatory and end.glyph < last.end;
+        if (cuts_word and is_after_soft) {
+            try lines.balanceUpTo(gpa, content, breakAt(content, last.first), rooms, uses_emergency, hyphen, true);
+            if (lines.lines.items.len == count) return;
+            try lines.lines.resize(gpa, count);
         }
+        try lines.balanceUpTo(gpa, content, end, rooms, uses_emergency, hyphen, last.is_soft);
+    }
+
+    /// `balanceTo` for the content of a clamped paragraph that ends at `end`,
+    /// before the block ellipsis where the clamp has one.
+    fn balanceUpTo(lines: *Lines, gpa: Allocator, content: Content, end: wrap.Break, rooms: Rooms, uses_emergency: bool, hyphen: Hyphen, is_soft: bool) Allocator.Error!void {
+        const mark = if (lines.wrapping.clamp.has_ellipsis) lines.ellipsis_width + hyphen.after(end) else 0;
+        var last = end;
+        last.mandatory = true;
+        last.kind = .soft;
+        const breaks = content.breaks[0 .. std.sort.partitionPoint(wrap.Break, content.breaks, end.glyph, isBreakBefore) + 1];
+        return lines.balanceTo(gpa, breaks, .{ .last = last, .room = mark }, rooms, uses_emergency, hyphen, is_soft);
+    }
+
+    /// Cuts the lines again at `breaks` up to `ending`, at the narrowest width
+    /// that gives no more of them than there are. The last one is `is_soft`,
+    /// though a clamp cut the paragraph after it.
+    fn balanceTo(lines: *Lines, gpa: Allocator, breaks: []const wrap.Break, ending: Ending, rooms: Rooms, uses_emergency: bool, hyphen: Hyphen, is_soft: bool) Allocator.Error!void {
+        const count = lines.lines.items.len;
         var low: f32 = 0;
         var high: f32 = rooms.limit;
         var narrower = rooms;
@@ -1426,8 +1444,7 @@ pub const Lines = struct {
         }
         narrower.limit = high;
         try cutWrapped(gpa, breaks, narrower, uses_emergency, hyphen, ending, &lines.lines);
-        // A line that the clamp cut after goes on past it.
-        lines.lines.items[lines.lines.items.len - 1].is_soft = last.is_soft;
+        lines.lines.items[lines.lines.items.len - 1].is_soft = is_soft;
     }
 
     /// Shortens `line` to the glyphs that leave room for what
@@ -2860,6 +2877,11 @@ fn firstClusterEnd(content: Content, line: Line) wrap.Break {
         right = @max(right, content.glyphs[end].x + content.glyphs[end].advance);
     }
     return .{ .glyph = end, .x = right, .content_end = right, .mandatory = true };
+}
+
+/// The break of `content` before glyph `glyph`, which a line ends at.
+fn breakAt(content: Content, glyph: u32) wrap.Break {
+    return content.breaks[std.sort.partitionPoint(wrap.Break, content.breaks, glyph, isBreakBefore)];
 }
 
 /// Whether `b` comes before glyph `glyph`, which orders a paragraph's
