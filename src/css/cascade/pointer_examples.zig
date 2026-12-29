@@ -461,3 +461,33 @@ test "a view has the room to let go of each element that a sheet positions, howe
         for (1..101) |n| try testing.expectEqual(.relative, scratch.positionOf(@intCast(n)));
     }
 }
+
+/// A box of the class `box` around a clickable one of the class `inner`.
+const Pressed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pressed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.openParagraph(.{ .classes = classesOf(&.{"box"}) }, .{});
+        defer ui.closeParagraph(box);
+        const inner = ui.open(.{ .display = .@"inline", .classes = classesOf(&.{"inner"}), .clickable = true });
+        defer ui.close(inner);
+        ui.write("words", .{});
+    }
+};
+
+test "a box that lights up under the pointer is drawn again though a press restyles what is inside it before the next frame" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Pressed, .{}, .{ .sheet = ".box:hover { background-color: aqua } .inner:active { color: teal }", .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    drawn.damage.clear();
+    const at: geometry.Point = .{ .x = 10, .y = 10 };
+    try window.dispatch(.{ .pointer_move = at });
+    try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } });
+    try window.frame();
+    const box = drawn.segments.items[0].records.items[0];
+    try testing.expectEqual(geometry.Color.rgb(0x00ffff), box.color);
+    try testing.expect(drawn.damage.holds(.of(box.rect, drawn.scale, drawn.pixelSize())));
+}

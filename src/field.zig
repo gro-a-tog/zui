@@ -1311,7 +1311,7 @@ fn repaintMark(core: *Core, state: *const State, node: u32, color: Color) void {
     paint.background = color;
     if (scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], paint, null, null, target.alpha)) {
         core.pending.records_patched += 1;
-        core.relit.add(.{ .view = views.items(.key)[state.view], .element = tape.nodes.items(.key)[node] });
+        core.relit.add(.{ .view = views.items(.key)[state.view], .element = tape.nodes.items(.key)[node] }, target.record);
     }
 }
 
