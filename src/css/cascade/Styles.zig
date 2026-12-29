@@ -633,18 +633,22 @@ pub const Follower = struct {
     states: Input.States,
 };
 
-/// What a target holds that the sheet sets: its flags and its looks.
+/// What a target holds that the sheet sets, its flags and its looks, and what
+/// paint wrote in it.
 const TargetLooks = struct {
     node: u32,
+    record: u32,
+    alpha: f32,
     flags: Tape.Target.Flags,
     hover: Tape.Target.Look,
     active: Tape.Target.Look,
     focus: Tape.Target.Look,
 
     fn of(target: Tape.Target) TargetLooks {
-        return .{ .node = target.node, .flags = target.flags, .hover = target.hover, .active = target.active, .focus = target.focus };
+        return .{ .node = target.node, .record = target.record, .alpha = target.alpha, .flags = target.flags, .hover = target.hover, .active = target.active, .focus = target.focus };
     }
 
+    /// Whether the sheet set the same in both.
     fn eql(a: TargetLooks, b: TargetLooks) bool {
         return a.node == b.node and a.flags == b.flags and eqlLook(a.hover, b.hover) and eqlLook(a.active, b.active) and eqlLook(a.focus, b.focus);
     }
@@ -2594,7 +2598,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         change = .layout;
     }
     // A target the sheet changed has a record only once paint reaches it.
-    if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
+    if (!has_run and styles.settleTargets(extended, tape, view)) change = change.max(.paint);
     if (counts) try styles.counters.endView(styles, core, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.noteStyled(core, row, view.motions.items);
@@ -3405,16 +3409,19 @@ fn putBackTarget(tape: *Tape, saved: SavedTarget) void {
     }
 }
 
-/// Whether the targets the sheet changed in `view` hold other looks than
-/// `targets_before` says they held.
-fn haveTargetsMoved(styles: *const Styles, comptime extended: bool, tape: *const Tape, view: *const View) bool {
+/// Gives the targets the sheet changed in `view`, some of which it added anew,
+/// what paint had written in them, and returns whether one holds other looks
+/// than `targets_before` says it held, which paint then writes again.
+fn settleTargets(styles: *const Styles, comptime extended: bool, tape: *Tape, view: *const View) bool {
     // Which copy of the restyle calls it, as `restyleView` says.
     _ = extended;
     const before = styles.targets_before.items;
     if (before.len != view.targets.items.len) return true;
     for (before, view.targets.items) |was, saved| {
-        const now = tape.targets.items[tape.targetOf(saved.node) orelse return true];
-        if (!was.eql(.of(now))) return true;
+        const now = &tape.targets.items[tape.targetOf(saved.node) orelse return true];
+        if (!was.eql(.of(now.*))) return true;
+        now.record = was.record;
+        now.alpha = was.alpha;
     }
     return false;
 }
@@ -4007,9 +4014,13 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
     var needed = styles.neededFlags(core, tape, element);
     if (styles.rules.features.contains(.pointer_events)) needed.restores = tape.pointerEventsOf(node) == .auto;
     if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
-    const after: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
-    if (before == null or after == null) return before != null or after != null;
-    return !before.?.eql(after.?);
+    const found = tape.targetOf(node) orelse return before != null;
+    const after = &tape.targets.items[found];
+    if (before == null or !before.?.eql(.of(after.*))) return true;
+    // One that the sheet added is another now, with nothing from paint in it.
+    after.record = before.?.record;
+    after.alpha = before.?.alpha;
+    return false;
 }
 
 /// Keeps in `view` the hash of the open entries of element `node`, or

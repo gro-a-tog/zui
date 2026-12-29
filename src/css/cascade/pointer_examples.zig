@@ -107,3 +107,18 @@ test "the markers inside a box take the list style of a rule that the pointer ov
         try expectHeld(try std.mem.print(&buffer, "{s}{s}", .{ items, rules }));
     }
 }
+
+test "a box shows the background of a rule for the pointer while another gives a box inside a color that shows nowhere" {
+    try expectHeld(
+        \\.box { width: 100px; height: 100px }
+        \\.inner { width: 20px; height: 10px; border-color: gray }
+        \\.box:hover, .box.held { background-color: aqua }
+        \\.box:hover > .inner, .box.held > .inner { color: teal }
+    );
+}
+
+test "a box shows the background of a rule for the pointer that also gives it a list style or a counter" {
+    try expectPointed("counter-reset: a", "background-color: aqua; counter-reset: a 1");
+    try expectPointed("", "background-color: aqua; pointer-events: auto; cursor: pointer");
+    try expectPointed("border-color: gray", "background-color: aqua; color: teal; list-style-type: square");
+}
