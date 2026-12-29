@@ -99,6 +99,22 @@ test "an element's handler runs once the page is read" {
     try expectStages("<head><link rel=stylesheet onload=\"document.body && document.body.append('link')\"></head><body one=1 onload=\"document.body.append('page')\"><p></p>", &.{ "<p></p>", "<p></p>linkpage" });
 }
 
+test "a handler that waits for a pointer, a key or a form never runs, and stays an attribute" {
+    try expectStages("<body><p onclick='a(' OnKeyDown='b' onfocus='c'>x</p><script>document.querySelector('p').setAttribute('onsubmit', 'd')</script>", &.{"<p onclick=\"a(\" onkeydown=\"b\" onfocus=\"c\" onsubmit=\"d\">x</p>"});
+}
+
+test "a picture's handler runs once it has loaded, before the page's own" {
+    const picture = "data:image/png;base64,";
+    try expectStages("<body onload=\"document.body.append('page')\"><img id=i><script>i.src = '" ++ picture ++ "a'; i.onload = () => document.body.append('picture'); i.src = '" ++ picture ++ "b'; document.body.append('script ')</script><p></p>", &.{
+        "<img id=\"i\" src=\"" ++ picture ++ "b\"></img>script <p></p>",
+        "<img id=\"i\" src=\"" ++ picture ++ "b\"></img>script <p></p>picturepage",
+    });
+    try expectStages("<body><img id=i src=x><script>onload = () => { i.onload = () => document.body.append('late'); document.body.offsetTop; i.src = '" ++ picture ++ "' }</script>", &.{
+        "<img id=\"i\" src=\"x\"></img>",
+        "<img id=\"i\" src=\"" ++ picture ++ "\"></img>late",
+    });
+}
+
 test "a promise runs what follows it after the task that settles it" {
     try expectStages(
         \\<html class="reftest-wait"><body><script src="/common/rendering-utils.js"></script><script>
@@ -132,6 +148,19 @@ test "words, sums, loops, conditions and variables give what JavaScript gives" {
     try expectText("const o = { b: 1, a: 'x' }; for (const name in o) p.append(name, o[name]); p.append(o['c'] == null)", "b1axtrue");
     try expectText("let a = [1, 2]; p.append(a.length, a[1]); p.append(a[2] == null)", "22true");
     try expectText("p.append(undefined === null, 1 === '1', 'a' != 'b')", "falsefalsetrue");
+}
+
+test "a list spreads its items, and a loop writes a variable of outside" {
+    try expectText("const a = [2, 3]; [1, ...a, ...[]].forEach(n => p.append(n)); p.append(...a)", "12323");
+    try expectText("let n = 0; for (n of [4, 5]) p.append(n); p.append(n)", "455");
+    try expectText("function f() { for (k in { a: 1 }) {} } f(); p.append(k, void 0 == null)", "atrue");
+    try expectText("window.kept = 7; p.append(kept, window.kept)", "77");
+    try expectStages("<body><i>1</i><i>2</i><script>[...document.querySelectorAll('i')].forEach((e, i) => e.append(i))</script>", &.{"<i>10</i><i>21</i>"});
+}
+
+test "a text changes in place" {
+    const page = "<body><p id=p>abcd</p><script>const t = p.firstChild; ";
+    try expectStages(page ++ "t.appendData('e'); t.insertData(1, '-'); t.deleteData(3, 1); t.replaceData(3, 9, 'xy')</script>", &.{"<p id=\"p\">a-bxy</p>"});
 }
 
 test "nodes are found as the page stands" {
@@ -231,7 +260,11 @@ test "a script with one thing that is not known is unread whole" {
     try expectUnread("<body><script>for (const name in document.body) {}</script>", "the names in node");
     try expectUnread("<body><script>for (const name in { a: 1, '0': 2 }) {}</script>", "the order of 0");
     try expectUnread("<body><script type=module></script>", "script of type module");
-    try expectUnread("<body><p onclick='a()'></p><script></script>", "onclick");
+    try expectUnread("<body><p onscroll='a()'></p><script></script>", "onscroll");
+    try expectUnread("<body><p onfocus='a()' autofocus></p><script></script>", "onfocus");
+    try expectUnread("<body><p id=p></p><script>p.click()</script>", ".click");
+    try expectUnread("<body><p id=p>\u{e9}</p><script>p.firstChild.insertData(1, 'x')</script>", "a place in a text");
+    try expectUnread("<body><img id=i><script>i.onload = () => i.remove(); i.src = 'none.png'</script>", "onload of css/a/none.png");
     try expectUnread("<html class=reftest-wait><body><script></script>", "nothing ends reftest-wait");
     try expectUnread("<body><script>document.body.innerHTML = '</div>a'</script>", "innerHTML that closes what is around it");
     try expectUnread("<body><script>document.body.innerHTML = '<img onerror=x>'</script>", "innerHTML with onerror");

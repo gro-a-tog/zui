@@ -33,6 +33,10 @@ pub const Expression = union(enum) {
     binary: *const Binary,
     not: *const Expression,
     minus: *const Expression,
+    /// A `void`, which gives `undefined` whatever it holds.
+    void: *const Expression,
+    /// Each item of a list, in the list or the call that holds this.
+    spread: *const Expression,
     await: *const Expression,
     step: *const Step,
     condition: *const Condition,
@@ -85,7 +89,10 @@ pub const Statement = union(enum) {
     /// A `for` of three parts, or a `while`, which has the second alone.
     pub const For = struct { start: ?Statement, condition: ?Expression, step: ?Expression, body: Statement };
     /// A loop over what a list holds, or over the names in an object.
-    pub const Each = struct { name: []const u8, is_var: bool, is_names: bool, list: Expression, body: Statement };
+    pub const Each = struct { name: []const u8, holder: Holder, is_names: bool, list: Expression, body: Statement };
+    /// What holds the variable of an `Each`: one round of it, its function, or
+    /// what holds the name already.
+    pub const Holder = enum { round, function, outside };
 };
 
 pub const Result = union(enum) {
@@ -273,18 +280,22 @@ const Parser = struct {
         try parser.expect("(");
         const token = parser.peek();
         var start: ?Statement = null;
-        if (token.is("let") or token.is("const") or token.is("var")) {
-            const before = parser.*;
-            _ = parser.next();
-            const name = parser.next();
-            const is_names = name.tag == .word and parser.take("in");
-            if (is_names or (name.tag == .word and parser.take("of"))) {
-                try parser.declared.append(parser.arena, name.text);
-                const over = try parser.expression();
-                try parser.expect(")");
-                return .{ .each = try parser.make(Statement.Each{ .name = name.text, .is_var = token.is("var"), .is_names = is_names, .list = over, .body = try parser.statement() }) };
-            }
-            parser.at = before.at;
+        const is_declared = token.is("let") or token.is("const") or token.is("var");
+        const before = parser.at;
+        if (is_declared) _ = parser.next();
+        const name = parser.next();
+        const is_names = name.tag == .word and parser.take("in");
+        if (is_names or (name.tag == .word and parser.take("of"))) {
+            if (reserved.has(name.text)) return error.Unread;
+            // A name that nothing declares becomes the window's.
+            try parser.declared.append(parser.arena, name.text);
+            const over = try parser.expression();
+            try parser.expect(")");
+            const holder: Statement.Holder = if (token.is("var")) .function else if (is_declared) .round else .outside;
+            return .{ .each = try parser.make(Statement.Each{ .name = name.text, .holder = holder, .is_names = is_names, .list = over, .body = try parser.statement() }) };
+        }
+        parser.at = before;
+        if (is_declared) {
             start = try parser.declaration();
         } else if (!token.is(";")) start = .{ .expression = try parser.expression() };
         try parser.expect(";");
@@ -338,7 +349,12 @@ const Parser = struct {
         switch (target) {
             // A name that nothing declares becomes the window's.
             .name => |name| try parser.declared.append(parser.arena, name),
-            .member, .index => {},
+            // So does what a script gives the window.
+            .member => |member| if (member.object == .name and std.mem.eql(u8, member.object.name, "window")) {
+                try parser.declared.append(parser.arena, member.name);
+                try parser.fields.append(parser.arena, member.name);
+            },
+            .index => {},
             else => return error.Unread,
         }
         return .{ .assign = try parser.make(Expression.Assign{ .target = target, .operator = operator, .value = try parser.expression() }) };
@@ -420,6 +436,7 @@ const Parser = struct {
         defer parser.depth -= 1;
         if (parser.take("!")) return .{ .not = try parser.make(try parser.unary()) };
         if (parser.take("-")) return .{ .minus = try parser.make(try parser.unary()) };
+        if (parser.take("void")) return .{ .void = try parser.make(try parser.unary()) };
         if (parser.is_async and parser.take("await")) return .{ .await = try parser.make(try parser.unary()) };
         for ([_]struct { []const u8, f64 }{ .{ "++", 1 }, .{ "--", -1 } }) |prefix| {
             const symbol, const by = prefix;
@@ -466,7 +483,9 @@ const Parser = struct {
     fn list(parser: *Parser, closing: []const u8) Error![]const Expression {
         var items: std.ArrayList(Expression) = .empty;
         while (!parser.take(closing)) {
-            try items.append(parser.arena, try parser.expression());
+            const is_spread = parser.take("...");
+            const item = try parser.expression();
+            try items.append(parser.arena, if (is_spread) .{ .spread = try parser.make(item) } else item);
             if (!parser.peek().is(closing)) try parser.expect(",");
         }
         return items.items;
@@ -748,6 +767,21 @@ test "a template, an escape, an object and a function are read" {
     try testing.expectEqual(0.5, arguments[5].number);
 }
 
+test "a list spreads in a list and in a call, and a loop takes a name of outside" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const result = try parse(arena.allocator(), "f(...a, [b, ...c]); for (d of e) void d; for (d in e) d; for (d = 0; ;) window.g = d");
+    const statements = result.syntax.statements;
+    const arguments = statements[0].expression.call.arguments;
+    try testing.expectEqualStrings("a", arguments[0].spread.name);
+    try testing.expectEqualStrings("c", arguments[1].array[1].spread.name);
+    try testing.expectEqual(.outside, statements[1].each.holder);
+    try testing.expectEqualStrings("d", statements[1].each.body.expression.void.name);
+    try testing.expect(statements[2].each.is_names);
+    try testing.expectEqualStrings("d", statements[3].@"for".start.?.expression.assign.target.name);
+    try testing.expectEqualStrings("g", result.syntax.declared[result.syntax.declared.len - 1]);
+}
+
 test "a form that is not known leaves the script unread and names its line" {
     try expectUnread("a();\n  class B {}\nc();", "class B {}");
     try expectUnread("try { a() } catch (e) {}", "try { a() } catch (e) {}");
@@ -755,9 +789,8 @@ test "a form that is not known leaves the script unread and names its line" {
     try expectUnread("a?.b", "a?.b");
     try expectUnread("a, b", "a, b");
     try expectUnread("a b", "a b");
-    try expectUnread("f(...a)", "f(...a)");
     try expectUnread("let {a} = b", "let {a} = b");
-    try expectUnread("for (a in b) c", "for (a in b) c");
+    try expectUnread("for (let [a, b] of c) d", "for (let [a, b] of c) d");
     try expectUnread("x = 'a\nb'", "x = 'a");
     try expectUnread("typeof a", "typeof a");
     try expectUnread("this.a = 1", "this.a = 1");
