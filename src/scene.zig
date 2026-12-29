@@ -2976,17 +2976,23 @@ fn paintStacked(
     var inner_plane: u32 = Tape.Transform.none;
     // Such a tape opens no group, so that an `own` step only paints.
     const is_bare = !planes and !curves and !broken and tape.decors.items.len == 0;
+    const has_isolating = if (curves) isolating.len != 0 else false;
     // Without one, `paintUndecorated` would hand each element on to
     // `paintAnyOwn`.
     const has_plain = tape.declaredParagraphs().len == 0 and substitutesOf(tape) == null;
     var at: usize = 0;
     while (at < steps.len) {
-        if (is_bare and steps[at].kind == .own) {
-            const run = try paintOwnRun(scene, gpa, system, frame, tape, out, segments, steps[at..]);
+        // No group and no plane holds such a step.
+        const is_free = !broken and steps[at].kind == .own and open_groups == 0 and !has_isolating and (!planes or inner_plane == Tape.Transform.none);
+        if (is_free) {
+            const run = if (is_bare)
+                try paintOwnRun(scene, gpa, system, frame, tape, out, segments, steps[at..])
+            else
+                try paintAnyRun(curves, scene, gpa, system, frame, tape, out, segments, steps[at..], runs);
             at += run.len;
             low = @min(low, run.low);
             high = @max(high, run.high);
-            continue;
+            if (run.len != 0) continue;
         }
         var step = steps[at];
         at += 1;
@@ -3047,10 +3053,7 @@ fn paintStacked(
                     try paintAnyOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, found, step.alpha);
                 // A contoured element, the filter of a group and the cuts of a
                 // broken element took runs that no step opened.
-                if (curves and out.clips.items.len != first_run) {
-                    try out.clips.ensureTotalCapacity(gpa, out.clips.items.len + runs);
-                    try out.stacking.sources.ensureTotalCapacity(gpa, out.stacking.sources.items.len + runs);
-                }
+                if (curves and out.clips.items.len != first_run) try reserveRuns(gpa, out, runs);
                 break :drawn rect;
             },
             .open => drawn: {
@@ -3916,6 +3919,47 @@ noinline fn paintOwnRun(
         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
     } else steps.len;
     return .{ .len = len, .low = low, .high = high };
+}
+
+/// `paintOwnRun` for a tape with decors, up to the first element that opens a
+/// group. `runs` is how many runs of clips the steps of the tape open.
+noinline fn paintAnyRun(
+    comptime curves: bool,
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    segments: []const u32,
+    steps: []const position.Step,
+    runs: usize,
+) @TypeOf(system.*).Error!OwnRun {
+    var low: @Vector(2, f32) = @splat(std.math.inf(f32));
+    var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
+    const has_plain = tape.declaredParagraphs().len == 0 and substitutesOf(tape) == null;
+    const len = for (steps, 0..) |*step, i| {
+        if (step.kind != .own) break i;
+        const found = tape.decorOf(step.index) orelse Tape.Decor.none;
+        if (found != Tape.Decor.none and opensGroup(tape, found)) break i;
+        const first_run = if (curves) segment.clips.items.len else {};
+        const drawn = if (has_plain and found == Tape.Decor.none)
+            try paintUndecorated(true, scene, gpa, system, frame, tape, segment, segments, step.index, step.alpha)
+        else
+            try paintAnyOwn(true, scene, gpa, system, frame, tape, segment, segments, step.index, found, step.alpha);
+        if (curves and segment.clips.items.len != first_run) try reserveRuns(gpa, segment, runs);
+        const rect = drawn orelse continue;
+        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+    } else steps.len;
+    return .{ .len = len, .low = low, .high = high };
+}
+
+/// Makes room for `runs` more runs of clips in `segment`, after an element that
+/// took some which no step opened, as a contoured one does.
+noinline fn reserveRuns(gpa: Allocator, segment: *Segment, runs: usize) Allocator.Error!void {
+    try segment.clips.ensureTotalCapacity(gpa, segment.clips.items.len + runs);
+    try segment.stacking.sources.ensureTotalCapacity(gpa, segment.stacking.sources.items.len + runs);
 }
 
 /// Whether an element of `look` shows its background or a border.
@@ -5622,7 +5666,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
 /// Notes the views painted into group `group` of `segment` since it opened, for
 /// `view_groups.hold`. The group draws `own` besides them before its effects,
 /// which cut it to `limit`.
-fn holdViews(scene: *Scene, segment: *const Segment, index: u32, group: u32, own: Rect, limit: ?Rect) void {
+noinline fn holdViews(scene: *Scene, segment: *const Segment, index: u32, group: u32, own: Rect, limit: ?Rect) void {
     const closed = &scene.effects.items[index].groups.items[group];
     closed.end_child = @intCast(segment.children.items.len);
     if (closed.end_child == closed.first_child) return;

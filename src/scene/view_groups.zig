@@ -16,25 +16,38 @@ const Scene = scenes.Scene;
 pub const Reach = struct {
     /// The bounds of the view when `hold` last measured the groups.
     bounds: Rect,
-    /// What the element of the innermost group around the view covers, in the
-    /// pixels of the view, or nothing where the view drew past it.
-    room: Rect,
+    /// The edges of what the element of the innermost group around the view
+    /// covers, in the pixels of the view, or no numbers where the view drew
+    /// past it.
+    room: Edges,
 
-    const unknown: Reach = .{ .bounds = .{ .x = std.math.nan(f32) }, .room = .{} };
+    const unknown: Reach = .{ .bounds = .{ .x = std.math.nan(f32) }, .room = @splat(std.math.nan(f32)) };
     /// That of a view in no group, or whose slot a clip in the group cuts.
-    const free: Reach = .{ .bounds = .{}, .room = scenes.everywhere };
+    const free: Reach = .{ .bounds = .{}, .room = @splat(-std.math.inf(f32)) };
+
+    /// That of a view which draws in `bounds`, in a group whose element covers
+    /// `room`.
+    fn in(bounds: Rect, room: Rect) Reach {
+        const edges = edgesOf(room);
+        return .{ .bounds = bounds, .room = if (isWithin(edgesOf(bounds), edges)) edges else unknown.room };
+    }
 
     fn holds(reach: *const Reach, bounds: Rect) bool {
-        return isWithin(bounds, reach.room) or std.meta.eql(bounds, reach.bounds);
+        return isWithin(edgesOf(bounds), reach.room) or std.meta.eql(bounds, reach.bounds);
     }
 };
 
-/// Whether nothing that draws in `bounds` leaves `room`.
-fn isWithin(bounds: Rect, room: Rect) bool {
-    if (!(room.w > 0 and room.h > 0)) return false;
-    if (!(bounds.w > 0 and bounds.h > 0)) return true;
-    return bounds.x >= room.x and bounds.y >= room.y and
-        bounds.x + bounds.w <= room.x + room.w and bounds.y + bounds.h <= room.y + room.h;
+/// The left and the top edge of a rectangle, and the negated right and bottom
+/// one, so that each is larger the further in it is.
+const Edges = @Vector(4, f32);
+
+fn edgesOf(rect: Rect) Edges {
+    return .{ rect.x, rect.y, -(rect.x + rect.w), -(rect.y + rect.h) };
+}
+
+/// Whether nothing inside `edges` leaves `room`.
+fn isWithin(edges: Edges, room: Edges) bool {
+    return @reduce(.And, edges >= room);
 }
 
 /// Notes that the views of `rows` were painted, whose segments `segments` gives
@@ -160,7 +173,7 @@ fn shownIn(scene: *Scene, segment: *const scenes.Segment, child: u32, opened: u3
 /// element covers `room` in the pixels of its view.
 fn boundsOf(scene: *Scene, index: u32, room: Rect) Rect {
     const painted = scene.segments.items[index].bounds;
-    if (index < scene.reaches.items.len) scene.reaches.items[index] = .{ .bounds = painted, .room = if (isWithin(painted, room)) room else .{} };
+    if (index < scene.reaches.items.len) scene.reaches.items[index] = .in(painted, room);
     const groups = groupsOf(scene, index);
     if (groups.len != 0) holdIn(scene, index);
     const segment = &scene.segments.items[index];
