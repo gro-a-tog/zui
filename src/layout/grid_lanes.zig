@@ -59,6 +59,9 @@ pub const Stack = struct {
     /// from the start of the content box, once `arrange` placed them.
     reach: [2]f32 = .{ 0, 0 },
     is_dense: bool = false,
+    /// How far the left edge of the container was from the pixel that layout
+    /// put it on, for an item that stacking down gives other columns.
+    rest: f32 = 0,
     /// The items whose baselines are the container's first and last, as
     /// `noteBaselines` found them where the items stack down.
     edges: [2]u32 = .{ none, none },

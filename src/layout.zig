@@ -5709,7 +5709,8 @@ fn Pass(
                 // The first item is the first child of the grid.
                 const n = sizes.nodes[0] - 1;
                 const own = &columns.rect[sizes.nodes[item]];
-                own.x = columns.rect[n].x + columns.layout[n].padding.left + rect.x;
+                // The pass across has put the edge of the grid on its pixel.
+                own.x = columns.rect[n].x + sizes.pass.gridParts(n).layout.stack.rest + columns.layout[n].padding.left + rect.x;
                 own.w = rect.w;
             }
 
@@ -5953,6 +5954,11 @@ fn Pass(
             if (axis == .vertical and parts.layout.stack.is_recounted) {
                 @branchHint(.unlikely);
                 try pass.restackLanes(n, parts, space, inner);
+            }
+            if (axis == .horizontal and parts.layout.stack.axis == .vertical) {
+                @branchHint(.unlikely);
+                const x = columns.rect[n].x;
+                parts.layout.stack.rest = x - @floor(x * pass.scale + 0.5) * (1 / pass.scale);
             }
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {

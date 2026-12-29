@@ -262,3 +262,21 @@ test "an empty subgrid that finds its tracks has each of them hold the sides of 
         try testing.expectEqual(case.width, examples.rect(&window, .named("lanes")).w);
     }
 }
+
+test "an item that stacking gives another lane stands as far from its pixel as the lane does" {
+    const word: Element = .{ .box = .{ .classes = classes(&.{"item"}) }, .text = "a" };
+    const items: Element = .{ .box = .{ .classes = classes(&.{"lanes"}) }, .children = &.{ word, word, word, word } };
+    var window = try examples.open(&items,
+        \\.lanes { display: grid-lanes; grid-template-columns: repeat(2, 100px); margin-left: 0.25px }
+        \\.item { height: 60px }
+        \\.item:nth-child(1) { height: 200px }
+    );
+    defer window.deinit();
+    const tape = &window.core.views.items(.tape)[0];
+    var count: u32 = 0;
+    for (tape.nodes.items(.kind), 0..) |kind, n| if (kind == .text) {
+        try testing.expectEqual(0.25, tape.cornerOf(n).x);
+        count += 1;
+    };
+    try testing.expectEqual(items.children.len, count);
+}
