@@ -421,6 +421,9 @@ pub const StepFrame = struct {
     range: ?RangeName = null,
     /// The easing of its keyframe, or null for the animation's own.
     easing: ?motion.Easing,
+    /// How its value goes with the one under it, or null for the animation's
+    /// own.
+    composition: ?style.Animation.Composition,
     property: Stepped,
     /// What it computes to for each element, as `Rules.contextual_value`
     /// names it.
@@ -458,6 +461,8 @@ pub const CustomAnimation = struct {
     timing: motion.css.Iterations,
     /// The easing of each keyframe that names none.
     easing: motion.Easing,
+    /// The composition of each step that names none.
+    composition: style.Animation.Composition,
     play_state: style.Animation.PlayState,
     /// What it follows in place of the clock.
     timeline: ?*const Attachment = null,
@@ -1360,6 +1365,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                     .fill = fills[i % fills.len].fill,
                 },
                 .easing = timed(easings[i % easings.len].easing, duration),
+                .composition = compositions[i % compositions.len].composition,
                 .play_state = states[i % states.len].play_state,
                 .timeline = timeline,
                 .index = count,
@@ -2286,7 +2292,7 @@ const Builder = struct {
         for (b.contextual, 0..) |contextual, i| {
             const property = Stepped.of(contextual.property) orelse continue;
             if (contextual.declaration < rule.declarations.start or contextual.declaration >= rule.declarations.end) continue;
-            const found: StepFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .property = property, .value = Rules.contextual_value | @as(u32, @intCast(i)) };
+            const found: StepFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .composition = frame.composition, .property = property, .value = Rules.contextual_value | @as(u32, @intCast(i)) };
             if (found.range != null) if (earlierOf(StepFrame, b.step_frames.items[start..], &found)) |k| {
                 _ = b.step_frames.orderedRemove(start + k);
             };

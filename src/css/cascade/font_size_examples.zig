@@ -390,6 +390,27 @@ test "zoom multiplies the size under way, and the root's moves what rem measures
     try dial.expect(30, 300, 60);
 }
 
+test "a font size of a keyframe adds to the one under it, and an animation goes over those before it (css-animations-2 §animation-composition)" {
+    for ([_]struct { []const u8, []const u8, f32 }{
+        .{ "from { font-size: 20px } to { font-size: 40px }", "animation-composition: add", 40 },
+        .{ "from { font-size: 20px } to { font-size: 40px; animation-composition: accumulate }", "", 35 },
+        .{ "from { font-size: 20px; animation-composition: replace } to { font-size: 40px }", "animation-composition: add", 35 },
+        .{ "to { font-size: 40px }", "animation: base 1s linear -0.5s paused, grow 1s linear -0.5s paused", 35 },
+    }) |case| {
+        errdefer std.debug.print("{s} | {s}\n", .{ case[0], case[1] });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer,
+            \\@keyframes base {{ from, to {{ font-size: 30px }} }}
+            \\@keyframes grow {{ {s} }}
+            \\.card {{ font-size: 10px; width: 1em; animation: grow 1s linear -0.5s paused; {s} }}
+            \\.inner {{ width: 1em }}
+        , .{ case[0], case[1] }));
+        defer dial.window.deinit();
+        try dial.expect(case[2], case[2], case[2]);
+    }
+}
+
 test "a font size of a keyframe that is a CSS-wide keyword takes what the keyword names (css-cascade-5 §defaulting-keywords)" {
     for ([_]struct { []const u8, f32 }{
         .{ "initial", Style.initial.font_size.? },
