@@ -45,9 +45,9 @@ the first frames.
 
 ## Requirements
 
-- zui follows Zig master. This version is tested with 0.18.0-dev.2015
-  ([x86_64 Linux](https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.2015+515fccac4.tar.xz)),
-  the newest build on ziglang.org on 2026-12-24, and needs that build or a
+- zui follows Zig master. This version is tested with 0.18.0-dev.2034
+  ([x86_64 Linux](https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.2034+ae71867f6.tar.xz)),
+  the newest build on ziglang.org on 2026-12-28, and needs that build or a
   newer one.
 - The development files of Wayland, wayland-protocols, xkbcommon, the
   Vulkan loader, Fontconfig, FreeType and HarfBuzz, and `pkg-config`.
