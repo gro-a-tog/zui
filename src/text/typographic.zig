@@ -589,8 +589,27 @@ fn floatLetter(
         .float = letter.float,
         .pseudo = .first_letter,
     };
+    dropSpace(tape, declared, firsts, &kept.shaped, typographic.letter_unit);
     // Layout sizes the floats of a paragraph that has some.
     try kept.lines.float_sizes.append(own_gpa, .of(typographic.letter_extent));
+}
+
+/// Gives the spaces after the first letter that unit `u` of `shaped` stands for
+/// to that unit, so that no line shows them: the letter is out of the flow, and
+/// a space that collapses goes at the start of a line (css-text-3 §4.1.2).
+fn dropSpace(tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, shaped: *inline_layout.Shaped, u: usize) void {
+    const letter = &shaped.units.items[u];
+    for (shaped.units.items[u + 1 ..]) |*unit| {
+        if (unit.is_atomic) return;
+        const spaces = std.mem.trimStart(u8, shaped.text.items[unit.text_start..unit.text_end], " ");
+        const start: u32 = @intCast(unit.text_end - spaces.len);
+        if (start == unit.text_start and start != unit.text_end) return;
+        const wrapping = spacingOf(tape, declared, firsts, unit.*).wrapping;
+        if (start != unit.text_start and !wrapping.changesText() and !wrapping.isNone()) return;
+        unit.text_start = start;
+        letter.text_end = start;
+        if (spaces.len != 0) return;
+    }
 }
 
 /// What a first letter's margins, border and padding add to its glyphs on

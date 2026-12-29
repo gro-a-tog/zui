@@ -8,6 +8,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const text = @import("../../text.zig");
 const inline_layout = @import("../../layout/inline.zig");
+const examples = @import("examples.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const Ui = @import("../../Ui.zig");
@@ -136,6 +137,27 @@ test "a first letter inherits what its paragraph computed, which is its parent (
     const letter = firstsOf(&window)[0].letter.?;
     try testing.expectEqual(.right, letter.float);
     try testing.expectEqual(geometry.Edges.all(7), letter.padding);
+}
+
+test "the space after a floated first letter goes from the start of its line where the paragraph collapses it (css-text-3 §4.1.2)" {
+    const root: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"p"}) }, .text = "A bc", .is_paragraph = true };
+    const sheet = ".p { display: block; font-size: 10px } .p::first-letter { float: left; margin-right: 3px } ";
+    const Case = struct { sheet: []const u8, starts: [3]f32 };
+    for ([_]Case{
+        .{ .sheet = sheet, .starts = .{ 0, 8, 13 } },
+        .{ .sheet = sheet ++ ".p { white-space: normal }", .starts = .{ 0, 8, 13 } },
+        .{ .sheet = sheet ++ ".p { white-space: pre-wrap }", .starts = .{ 0, 13, 18 } },
+    }) |case| {
+        var window = try examples.open(&root, case.sheet);
+        defer window.deinit();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var starts: std.ArrayList(f32) = .empty;
+        defer starts.deinit(testing.allocator);
+        for (records) |record| if (record.kind == .glyph) try starts.append(testing.allocator, record.rect.x);
+        std.mem.sort(f32, starts.items, {}, std.sort.asc(f32));
+        try testing.expectEqualSlices(f32, &case.starts, starts.items);
+    }
 }
 
 test "a block that starts with a paragraph hands its first line to that paragraph, and one that does not hands it to none" {
