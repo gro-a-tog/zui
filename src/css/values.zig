@@ -2071,9 +2071,7 @@ pub const Substitution = struct {
             const arguments = tokens[i + 1 .. end];
             const replaced = switch (function) {
                 .@"var" => s.replaceVar(arguments),
-                .@"if" => s.replaceIf(arguments),
-                .env => s.replaceEnv(arguments),
-                .attr => error.Context,
+                .@"if", .attr, .env => s.replaceOther(function, arguments),
             };
             const range = replaced catch |err| {
                 // The guaranteed-invalid value wins over a value unknown here.
@@ -2098,6 +2096,17 @@ pub const Substitution = struct {
         return .{ .start = start, .len = s.len - start };
     }
 
+    /// Replaces a function that is no `var()`, given its arguments. Out of
+    /// line, since few values hold one.
+    noinline fn replaceOther(s: *Substitution, function: SubstitutionFunction, arguments: []const Token) Error!Range {
+        return switch (function) {
+            .@"var" => unreachable,
+            .@"if" => s.replaceIf(arguments),
+            .env => s.replaceEnv(arguments),
+            .attr => error.Context,
+        };
+    }
+
     /// "Replace a var() function", given its arguments: the name, and the
     /// fallback after the first comma. Whether each is a `freeForm` was asked
     /// when the value was parsed, so only one in braces is read for it here.
@@ -2119,16 +2128,19 @@ pub const Substitution = struct {
             else => {},
         };
         const first = arguments[0 .. comma orelse arguments.len];
-        // Anything but a name, `--` among it, refers to the
-        // guaranteed-invalid value, which the fallback stands in for.
-        const value: Error!Range = if (s.expand(if (is_braced) freeForm(first) orelse return error.Invalid else first)) |name_range|
-            if (customName(s.buffer[name_range.start..][0..name_range.len], s.source)) |name| s.property(name) else error.Invalid
-        else |err|
-            err;
-        return value catch |err| switch (err) {
-            error.Invalid => if (comma) |c| s.expand(fallbackOf(arguments[c + 1 ..])) else err,
-            error.Context => err,
+        const failure: Error = failed: {
+            // Fast path. Most names are one token, which holds no function.
+            const named = if (first.len == 1) first else named: {
+                const range = s.expand(if (is_braced) freeForm(first) orelse return error.Invalid else first) catch |err| break :failed err;
+                break :named s.buffer[range.start..][0..range.len];
+            };
+            // Anything but a name, `--` among it, refers to the
+            // guaranteed-invalid value, which the fallback stands in for.
+            const name = customName(named, s.source) orelse break :failed error.Invalid;
+            if (s.property(name)) |range| return range else |err| break :failed err;
         };
+        if (failure == error.Context) return failure;
+        return s.expand(fallbackOf(arguments[(comma orelse return failure) + 1 ..]));
     }
 
     /// "Substitute an env()" (css-env-1 §env-function), given its arguments:
@@ -2325,6 +2337,20 @@ pub fn takesFallback(raw: []const u8) bool {
 /// The substitution function a function token `raw`, its name and `(`,
 /// opens, or null for any other function.
 fn substitutionOf(raw: []const u8) ?SubstitutionFunction {
+    // Fast paths. Most of them are a `var()`, and most other functions start
+    // with a letter that no substitution function does.
+    if (raw.len == 4 and int32(raw[0..4]) == int32("var(")) return .@"var";
+    return switch (raw[0]) {
+        'A', 'a', 'E', 'e', 'I', 'i', 'V', 'v', '\\' => lookupSubstitution(raw),
+        else => null,
+    };
+}
+
+inline fn int32(array: *const [4]u8) u32 {
+    return @bitCast(array.*);
+}
+
+noinline fn lookupSubstitution(raw: []const u8) ?SubstitutionFunction {
     const name = raw[0 .. raw.len - 1];
     if (std.mem.findScalar(u8, name, '\\') == null) return substitution_functions.get(name);
     if (tokenizer.eqlKeyword(name, "var")) return .@"var";
@@ -3000,6 +3026,9 @@ test "var() substitutes as css-variables-1 §using-variables says" {
     try expectSubstituted("", "color: var(--a,);");
     try expectSubstituted("red, blue", "color: var(--foo, red, blue);");
     try expectSubstituted("calc(10px * 2)", "--w: 10px; width: calc(var(--w) * 2);");
+    // The function's name has no case and may hold escapes.
+    try expectSubstituted("10px 10px 10px", "--w: 10px; margin: VAR(--w) Var(--w) v\\61r(--w);");
+    try expectSubstituted("1px", "--w: 10px; width: \\76 ar(--none, 1px);");
     // An empty custom property is a value, not the guaranteed-invalid one.
     try expectSubstituted("a  b", "--empty:; content: a var(--empty) b;");
     // Names are compared exactly, and the later of two wins.
