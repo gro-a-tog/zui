@@ -2544,7 +2544,8 @@ pub const Layout = struct {
         if (!item.height.isShare() or item.is_replaced or (layout.fixedArea(&placed) orelse whole.fixedArea(&placed)) != null) return null;
         item.height = .auto;
         const width = placed.size[0];
-        layout.placeInTracks(.horizontal, layout.ownerTemplate(template, items, &placed), items, &item, &placed);
+        // The grid around a subgrid may size the columns, and the area is of those.
+        layout.alignItem(.horizontal, layout.ownerTemplate(template, items, &placed), &item, &placed, 0, placed.area[0]);
         return if (placed.size[0] == width) null else try context.ratioHeight(number, placed.size[0]);
     }
 
