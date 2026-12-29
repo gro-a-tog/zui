@@ -7137,6 +7137,40 @@ test "a box out of flow at its static position in an inline block between two de
     try testing.expectEqual(31, glyphs[4].x);
 }
 
+/// A paragraph whose second text is in an inline block, or out of flow while
+/// `is_out`.
+const Leaving = struct {
+    pub const Props = struct { is_out: *const bool };
+
+    pub fn render(_: *Leaving, ui: *Ui, props: Props) !void {
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 200 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 15.5 });
+        ui.write("abc", .{});
+        const block = ui.openParagraph(.{ .display = .inline_block, .position = if (props.is_out.*) .absolute else .static }, .{});
+        defer ui.closeParagraph(block);
+        ui.write("def", .{});
+    }
+};
+
+test "a box that leaves a line for its static position draws its text as one that never was on it (CSS 2.2 §10.3.7)" {
+    var is_out = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Leaving, .{ .is_out = &is_out }, .{});
+    defer window.deinit();
+    try window.frame();
+    is_out = true;
+    window.invalidate();
+    try window.frame();
+    var renewed: TestWindow = try .init(testing.allocator, testing.io, Leaving, .{ .is_out = &is_out }, .{});
+    defer renewed.deinit();
+    try renewed.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    const expected = try glyphRects(&renewed, testing.allocator);
+    defer testing.allocator.free(expected);
+    try testing.expectEqualSlices(Rect, expected, glyphs);
+}
+
 test "an inline block that starts between two device pixels draws its text from there, and the line goes on from its exact width (CSS 2.2 §10.3.9)" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareBetweenPixels), .{ .width = 200 }, .{});
     defer window.deinit();

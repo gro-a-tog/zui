@@ -64,13 +64,14 @@ pub noinline fn collect(styles: *Styles, core: *const Core) Allocator.Error!void
             std.mem.sort(Below, outside.below.items, {}, Below.lessThan);
         }
         const has_below = row == element.view and outside.below.items.len != 0;
-        const nodes = core.views.items(.tape)[element.view].nodes.slice();
+        const tape = &core.views.items(.tape)[element.view];
+        const nodes = tape.nodes.slice();
         const ends = nodes.items(.end);
         if (has_below) try outside.collectBetween(sets, gpa, core, set.descendants, element.node, ends[element.node], out);
         if (!set.is_wide and (!has_below or set.sibling_descendants.isEmpty())) continue;
         // A family reaches the same around each child, but for what the child
         // holds itself. The last child has the most siblings before it.
-        const up = nodes.items(.parent)[element.node];
+        const up = tree.parentNode(tape, nodes.items(.parent), element.node);
         const family = try outside.families.getOrPutValue(gpa, .{ .feature = change.feature, .view = element.view, .parent = up }, element.node);
         if (!family.found_existing) {
             // The first element of a view is the only child of its slot.

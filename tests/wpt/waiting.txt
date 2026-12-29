@@ -34,7 +34,6 @@ css/css-masking/mask-image/mask-image-ib-split.html
 css/css-masking/mask-image/mask-image-ib-split-2.html
 
 # Wait for a vertical writing mode (css-writing-modes-4). The five of css-grid are grids that are now real inline grids, with an item or a subgrid in `vertical-lr` or `vertical-rl`. (PPP)
-css/css-grid/subgrid/grid-gap-007.html
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 
 # Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)

@@ -1016,11 +1016,12 @@ pub fn writeText(gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, text: []
 
 /// Writes the parts in `range` into the texts of the line of pictures inside
 /// the generated box at `node` of `tape`, as `writeParts` and `writeText` do,
-/// each run of parts between two pictures into a text of its own. Returns
-/// whether a text changed.
+/// each run of parts between two pictures into a text of its own. An empty
+/// range empties those texts and leaves the one before the line, which shows
+/// what has no picture. Returns whether a text changed.
 pub noinline fn writeRuns(generated: *const Generated, gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, range: Sheet.Range, declared: Tape.Declared, values: anytype, flow: logical.Flow) Allocator.Error!bool {
     const end = tape.nodes.items(.end)[node];
-    var is_changed = try writeInto(gpa, tape, rooms, node + 1, "");
+    var is_changed = range.len() != 0 and try writeInto(gpa, tape, rooms, node + 1, "");
     // Past the text child, the box of the line and its anchor.
     var child = node + 4;
     var start = range.start;
