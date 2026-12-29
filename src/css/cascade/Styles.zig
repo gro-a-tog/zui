@@ -4339,6 +4339,11 @@ pub const Own = struct {
             .text_align = text_align,
         };
     }
+
+    /// Whether `finishOwn` has something to do, which most elements have not.
+    fn isFinishing(own: *const Own) bool {
+        return own.keeps_gap or own.keeps_line_gap or own.text_align != .start;
+    }
 };
 
 /// What the parent of an element computed, which `inherit` takes: the
@@ -5382,7 +5387,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
             if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
         }
     }
-    if (parent.own) |own| try finishOwn(&winners, declared, parent, own, computed);
+    if (parent.own) |own| if (own.isFinishing()) try finishOwn(&winners, declared, parent, own, computed);
     if (is_rare and rules.has_widthless_borders) widenBorders(rules, &winners, declared, parent, computed);
     // No origin sets `border-color` in CSS, so a border that no rule and
     // not the element colors takes the initial `currentcolor`, where zui's

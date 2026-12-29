@@ -671,6 +671,9 @@ pub const Lengths = struct {
     max_height: f32 = 0,
     /// What a `percent` flex basis adds.
     basis: f32 = 0,
+    /// What a calculation of the gap along the direction comes to, which
+    /// layout writes into its own copy.
+    gap: f32 = 0,
     /// The share of the containing block's width that each side of the
     /// padding adds to its length in `Box.padding`, along both axes, as CSS
     /// 2.2 §8.4 resolves a percentage of padding. Layout resolves it once
