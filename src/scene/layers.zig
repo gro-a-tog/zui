@@ -207,6 +207,7 @@ fn waitFor(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Ta
             },
             .fallback => |backed| return waitFor(target, gpa, io, wake, tape, backed.image, turn, key),
             .placed => |placed| return waitFor(target, gpa, io, wake, tape, placed.image, turn, key),
+            .calculated => return,
         },
         .none, .linear, .radial, .conic, .set => return,
     };
@@ -227,7 +228,7 @@ pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: P
 /// `appendPlaced` for a layer that is rare to `appendTiles`.
 noinline fn appendRare(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     var inner = layer;
-    var spot: style.paint.LayerPosition = .{ .x = .{ .distance = layer.position.x }, .y = .{ .distance = layer.position.y } };
+    var spot: style.paint.AnyPosition = .{ .x = .{ .distance = layer.position.x }, .y = .{ .distance = layer.position.y } };
     if (layer.image == .composed and layer.image.composed.* == .placed) {
         const placed = layer.image.composed.placed;
         inner.image = placed.image;
@@ -240,7 +241,7 @@ noinline fn appendRare(gpa: Allocator, records: *std.ArrayList(Record), pictures
 /// made of others, for a place that a math function gives and for tiles that
 /// `round` fits. A copy of its own for those, since the calls they take would
 /// cost every other layer registers.
-fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, spot: if (is_rare) style.paint.LayerPosition else style.paint.Position, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, spot: if (is_rare) style.paint.AnyPosition else style.paint.Position, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     if (layer.image == .none) return null;
     if (!(painted.w > 0 and painted.h > 0)) return null;
     const image, const found = if (is_rare) composed_image.find(pictures, layer.image) orelse return null else find(pictures, layer.image);
@@ -308,10 +309,10 @@ noinline fn spreadTiles(pictures: Pictures, layer: Background, found: Found, are
             position.y = painted.y;
             tile.h = painted.h;
         }
-    } else if (layer.image == .linear and layer.image.linear.to_corner == null) {
+    } else if (gradientOf(layer.image) == .linear and gradientOf(layer.image).linear.to_corner == null) {
         // So does a gradient straight down or up repeated across, and one
         // straight across repeated down.
-        const angle = @mod(layer.image.linear.angle, 180);
+        const angle = @mod(gradientOf(layer.image).linear.angle, 180);
         if (angle == 0 and layer.repeat_x == .repeat) {
             position.x = painted.x;
             tile.w = painted.w;
@@ -628,6 +629,11 @@ fn reachedCorners(rect: Rect, painted: Rect, r: [4]f32) [4]bool {
     };
 }
 
+/// `image`, or the gradient whose lengths math functions give that it is.
+fn gradientOf(image: style.paint.Image) style.paint.Image {
+    return if (image == .composed and image.composed.* == .calculated) image.composed.calculated.image else image;
+}
+
 fn stopsOf(image: style.paint.Image) []const style.Stop {
     return switch (image) {
         .linear => |g| g.stops,
@@ -646,7 +652,7 @@ pub fn tintOf(run: []const style.Background, color: geometry.Color) ?geometry.Co
         if (layer.image == .none) continue;
         var sum: [3]u32 = @splat(0);
         var count: u32 = 0;
-        for (stopsOf(layer.image)) |stop| {
+        for (stopsOf(gradientOf(layer.image))) |stop| {
             if (stop.is_hint) continue;
             for (&sum, [_]u8{ stop.color.r, stop.color.g, stop.color.b }) |*channel, value| channel.* += value;
             count += 1;
@@ -913,6 +919,12 @@ const RampOf = struct {
 /// need, as css-images-3 §linear-gradient-syntax measures it.
 pub fn lineLength(direction: geometry.Point, tile: Rect) f32 {
     return @max(@abs(tile.w * direction.x) + @abs(tile.h * direction.y), 1e-3);
+}
+
+/// `lineLength` of `linear` drawn `width` by `height` large.
+pub fn lengthIn(linear: style.paint.Linear, width: f32, height: f32) f32 {
+    const radians = linear.angleIn(width, height) * (std.math.tau / 360.0);
+    return lineLength(.{ .x = @sin(radians), .y = -@cos(radians) }, .{ .x = 0, .y = 0, .w = width, .h = height });
 }
 
 /// The stops a gradient paints between when it mixes colors other than as a

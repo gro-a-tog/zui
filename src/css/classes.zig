@@ -325,17 +325,21 @@ fn radiusPart(corner: Corner) Class.Part {
 
 /// Gives `corner` of `entry` the radius `radius`, which its box holds where it
 /// is one length and `Longhands.corner_radii` elsewhere.
-fn setRadius(entry: *Entry, corner: Corner, radius: style.paint.Contour.Radius) void {
-    const is_length = radius.x.percent == 0 and std.meta.eql(radius.x, radius.y);
+fn setRadius(entry: *Entry, corner: Corner, radius: style.paint.Contour.AnyRadius) void {
+    const length: ?f32 = switch (radius) {
+        .box => 0,
+        .radius => |both| if (both.x.percent == 0 and std.meta.eql(both.x, both.y)) both.x.px else null,
+        .calculated => null,
+    };
     var radii = entry.class.box.radius orelse geometry.Corners{};
     switch (corner) {
-        inline else => |tag| @field(radii, @tagName(tag)) = if (is_length) radius.x.px else 0,
+        inline else => |tag| @field(radii, @tagName(tag)) = length orelse 0,
     }
     entry.class.box.radius = radii;
     const longhands = &entry.longhands;
-    if (is_length and longhands.corner_radii == null) return;
-    var held: [4]?style.paint.Contour.Radius = longhands.corner_radii orelse @splat(null);
-    held[@backingInt(corner)] = if (is_length) null else radius;
+    if (length != null and longhands.corner_radii == null) return;
+    var held: [4]style.paint.Contour.AnyRadius = longhands.corner_radii orelse @splat(.box);
+    held[@backingInt(corner)] = if (length == null) radius else .box;
     longhands.corner_radii = held;
 }
 
@@ -615,7 +619,7 @@ pub const Longhands = struct {
     /// places, tiling and boxes that the layers take in turn.
     background_image: ?[]const style.paint.Image = null,
     background_size: ?[]const style.paint.LayerSize = null,
-    background_position: ?[]const style.paint.LayerPosition = null,
+    background_position: ?[]const style.paint.AnyPosition = null,
     background_repeat: ?[]const Repeats = null,
     background_clip: ?[]const style.paint.BoxEdge = null,
     background_origin: ?[]const style.paint.BoxEdge = null,
@@ -623,7 +627,7 @@ pub const Longhands = struct {
     /// first image is the mask.
     mask_image: ?[]const style.paint.Image = null,
     mask_size: ?[]const style.paint.LayerSize = null,
-    mask_position: ?[]const style.paint.LayerPosition = null,
+    mask_position: ?[]const style.paint.AnyPosition = null,
     mask_repeat: ?[]const Repeats = null,
     /// The lists of css-masking-1's mask that the background has none of,
     /// and of css-backgrounds-3's background that the mask has none of.
@@ -637,8 +641,8 @@ pub const Longhands = struct {
     mask_composite: ?[]const style.paint.Composite = null,
     background_attachment: ?[]const style.paint.Attachment = null,
     background_blend_mode: ?[]const style.Blend = null,
-    background_position_x: ?[]const style.paint.LayerOffset = null,
-    background_position_y: ?[]const style.paint.LayerOffset = null,
+    background_position_x: ?[]const style.paint.AnyDistance = null,
+    background_position_y: ?[]const style.paint.AnyDistance = null,
     /// The longhands of css-backgrounds-3's `border-image` and of
     /// css-masking-1's `mask-border`, which make the border images of
     /// `style.Box.images`.
@@ -676,7 +680,7 @@ pub const Longhands = struct {
     corner_top_right_shape: ?f32 = null,
     corner_bottom_right_shape: ?f32 = null,
     corner_bottom_left_shape: ?f32 = null,
-    corner_radii: ?[4]?style.paint.Contour.Radius = null,
+    corner_radii: ?[4]style.paint.Contour.AnyRadius = null,
     /// css-borders-4's `border-shape`, null within for `none`.
     border_shape: ??*const style.paint.BorderShape = null,
     /// The longhands of css-text-decor-4's `text-decoration`, and the three
@@ -1083,9 +1087,9 @@ pub const Repeats = struct {
 pub const LayerLists = struct {
     images: []const style.paint.Image,
     sizes: []const style.paint.LayerSize = &.{},
-    positions: []const style.paint.LayerPosition = &.{},
-    positions_x: []const style.paint.LayerOffset = &.{},
-    positions_y: []const style.paint.LayerOffset = &.{},
+    positions: []const style.paint.AnyPosition = &.{},
+    positions_x: []const style.paint.AnyDistance = &.{},
+    positions_y: []const style.paint.AnyDistance = &.{},
     repeats: []const Repeats = &.{},
     clips: []const style.paint.BoxEdge = &.{},
     origins: []const style.paint.BoxEdge = &.{},
@@ -1141,7 +1145,7 @@ pub fn layersOf(out: []style.Background, placed: []style.paint.ComposedImage, li
 /// Gives `layer`, the one of index `i` that `lists` make, its place, in
 /// `placed` where a math function gives it.
 fn placeLayer(layer: *style.Background, placed: *style.paint.ComposedImage, lists: LayerLists, i: usize) void {
-    var position: style.paint.LayerPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
+    var position: style.paint.AnyPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
     if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
     if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
     if (!position.isCalculated() or layer.image == .none) {
@@ -1210,7 +1214,7 @@ pub fn borderImageOf(source: style.paint.Image, slice: ?Slice, width: ?ImageWidt
 /// none.
 pub fn contourOf(l: Longhands) ?style.paint.Contour {
     const contour: style.paint.Contour = .{
-        .radii = l.corner_radii orelse @splat(null),
+        .radii = l.corner_radii orelse @splat(.box),
         .shapes = .{
             l.corner_top_left_shape orelse style.paint.Contour.round,
             l.corner_top_right_shape orelse style.paint.Contour.round,
@@ -2115,7 +2119,7 @@ const Builder = struct {
         }
         // The corners that the declaration names go to 0, and the rest stay.
         if (corners.of(mapping.property)) |set| {
-            for (set.corners) |corner| setRadius(entry, corner, .{});
+            for (set.corners) |corner| setRadius(entry, corner, .box);
             return;
         }
         // zui keeps no field for the initial `currentcolor` of a border,
@@ -2374,7 +2378,7 @@ const Builder = struct {
             box.border.widths = values.lineWidths() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
             const radii = values.cornerRadii() orelse return false;
-            for (std.enums.values(Corner), radii) |corner, radius| setRadius(entry, corner, radius);
+            for (std.enums.values(Corner), radii) |corner, radius| setRadius(entry, corner, values.keepRadius(radius) orelse return false);
         } else if (std.mem.startsWith(u8, property, "padding-")) {
             var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding, .calculations = entry.lengths.calculations.padding };
             if (!values.paddingSides(&sides, property["padding-".len..])) return false;
@@ -2657,7 +2661,7 @@ const Builder = struct {
         const set = corners.of(property) orelse return null;
         if (!set.has_shapes) {
             const radii = values.radiiOf(set.corners.len) orelse return false;
-            for (set.corners, radii[0..set.corners.len]) |corner, radius| setRadius(entry, corner, radius);
+            for (set.corners, radii[0..set.corners.len]) |corner, radius| setRadius(entry, corner, values.keepRadius(radius) orelse return false);
             return true;
         }
         // The radii and the shapes come in either order, and one that is left
@@ -2667,8 +2671,8 @@ const Builder = struct {
         const is_shape_first = values.isAtCornerShape();
         if (is_shape_first and !applyCornerShapes(entry, names, values)) return false;
         const has_radii = !values.isEnd();
-        const radii = if (has_radii) values.radiiOf(set.corners.len) orelse return false else @as([4]style.paint.Contour.Radius, @splat(.{}));
-        for (set.corners, radii[0..set.corners.len]) |corner, radius| setRadius(entry, corner, radius);
+        const radii = if (has_radii) values.radiiOf(set.corners.len) orelse return false else @as([4]style.paint.Contour.CalculatedRadius, @splat(.{}));
+        for (set.corners, radii[0..set.corners.len]) |corner, radius| setRadius(entry, corner, values.keepRadius(radius) orelse return false);
         if (is_shape_first) return true;
         if (!values.isEnd()) return applyCornerShapes(entry, names, values);
         for (names) |name| setCornerShape(entry, name, style.paint.Contour.round, at);
@@ -2764,7 +2768,7 @@ const Builder = struct {
                 return true;
             }
             if (eql(u8, property, owner ++ "-position")) {
-                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.LayerPosition, Values.layerPosition) orelse return false, at);
+                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.AnyPosition, Values.layerPosition) orelse return false, at);
                 if (comptime std.mem.eql(u8, owner, "background")) resetPositionAxes(entry, at);
                 return true;
             }
@@ -4091,9 +4095,9 @@ const Builder = struct {
         } else if (eql(u8, property, "background-blend-mode")) {
             setLonghand(entry, .background_blend_mode, values.list(style.Blend, Values.blendMode) orelse return false, at);
         } else if (eql(u8, property, "background-position-x")) {
-            setLonghand(entry, .background_position_x, values.list(style.paint.LayerOffset, Values.positionAcross) orelse return false, at);
+            setLonghand(entry, .background_position_x, values.list(style.paint.AnyDistance, Values.positionAcross) orelse return false, at);
         } else if (eql(u8, property, "background-position-y")) {
-            setLonghand(entry, .background_position_y, values.list(style.paint.LayerOffset, Values.positionDown) orelse return false, at);
+            setLonghand(entry, .background_position_y, values.list(style.paint.AnyDistance, Values.positionDown) orelse return false, at);
         } else if (eql(u8, property, "border-image") or eql(u8, property, "mask-border")) {
             const parsed = values.borderImageShorthand(eql(u8, property, "mask-border")) orelse return false;
             if (eql(u8, property, "border-image")) {
@@ -4955,7 +4959,7 @@ const side_pairs = pairs: {
 fn swapRadii(entry: *Entry, pair: []const Corner) void {
     const a = @backingInt(pair[0]);
     const b = @backingInt(pair[1]);
-    if (entry.longhands.corner_radii) |*held| std.mem.swap(?style.paint.Contour.Radius, &held[a], &held[b]);
+    if (entry.longhands.corner_radii) |*held| std.mem.swap(style.paint.Contour.AnyRadius, &held[a], &held[b]);
     const radii = &(entry.class.box.radius orelse return);
     var lengths = [4]f32{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left };
     std.mem.swap(f32, &lengths[a], &lengths[b]);
@@ -5796,30 +5800,43 @@ const Values = struct {
     /// The radii of `border-radius` (css-backgrounds-3 §border-radius), in
     /// the order of `Corner`: one to four across, and after a slash as many
     /// down.
-    fn cornerRadii(v: *Values) ?[4]style.paint.Contour.Radius {
+    fn cornerRadii(v: *Values) ?[4]style.paint.Contour.CalculatedRadius {
         return v.radiiOf(4);
     }
 
     /// The radii of `count` corners, 1, 2 or 4, up to the end or a shape: the
     /// two radii of one corner, or up to `count` horizontal ones and, after a
     /// slash, as many vertical ones. Only the first `count` are set.
-    fn radiiOf(v: *Values, count: usize) ?[4]style.paint.Contour.Radius {
+    fn radiiOf(v: *Values, count: usize) ?[4]style.paint.Contour.CalculatedRadius {
         if (count == 1) {
-            const x = v.padding() orelse return null;
-            const y = if (v.isEnd() or v.isAtCornerShape()) x else v.padding() orelse return null;
+            const x = v.cornerLength() orelse return null;
+            const y = if (v.isEnd() or v.isAtCornerShape()) x else v.cornerLength() orelse return null;
             return @splat(.{ .x = x, .y = y });
         }
         const across = v.cornerLengths(count) orelse return null;
         const down = if (v.isDelim('/')) v.cornerLengths(count) orelse return null else across;
-        var radii: [4]style.paint.Contour.Radius = undefined;
+        var radii: [4]style.paint.Contour.CalculatedRadius = undefined;
         for (&radii, across, down) |*radius, x, y| radius.* = .{ .x = x, .y = y };
         return radii;
     }
 
-    fn cornerLengths(v: *Values, count: usize) ?[4]style.Distance {
-        var found: [4]style.Distance = undefined;
+    /// One radius of a corner, across or down. One that a function gives is
+    /// zero where that comes to less.
+    fn cornerLength(v: *Values) ?style.paint.AnyDistance {
+        if (v.calculation()) |found| return .{ .calculation = found };
+        return .{ .distance = v.padding() orelse return null };
+    }
+
+    /// `both` as a contour holds it, kept where a function gives a side.
+    fn keepRadius(v: *Values, both: style.paint.Contour.CalculatedRadius) ?style.paint.Contour.AnyRadius {
+        if (both.x.calculation == null and both.y.calculation == null) return .{ .radius = .{ .x = both.x.distance, .y = both.y.distance } };
+        return .{ .calculated = v.builder.keepOne(style.paint.Contour.CalculatedRadius, both) orelse return null };
+    }
+
+    fn cornerLengths(v: *Values, count: usize) ?[4]style.paint.AnyDistance {
+        var found: [4]style.paint.AnyDistance = undefined;
         var len: usize = 0;
-        while (len < count and !v.isEnd() and !v.isAtDelim('/') and !v.isAt(.r_paren) and !v.isAtCornerShape()) : (len += 1) found[len] = v.padding() orelse return null;
+        while (len < count and !v.isEnd() and !v.isAtDelim('/') and !v.isAt(.r_paren) and !v.isAtCornerShape()) : (len += 1) found[len] = v.cornerLength() orelse return null;
         return switch (len) {
             0 => null,
             1 => @splat(found[0]),
@@ -5957,6 +5974,12 @@ const Values = struct {
         const found = v.builder.keepOne(style.Calculation, .{ .nodes = lasting }) orelse return null;
         v.index = @intCast(reader.index);
         return found;
+    }
+
+    /// A length, a percentage, or a function of both.
+    fn anyDistance(v: *Values) ?style.paint.AnyDistance {
+        if (v.calculation()) |found| return .{ .calculation = found };
+        return .{ .distance = v.lengthPercentage() orelse return null };
     }
 
     /// The calculation that the next token starts, where a function in it takes
@@ -7048,12 +7071,14 @@ const Values = struct {
                 }
                 if ((method != null or said_direction) and !v.isDelim(',')) return null;
                 var is_modern = false;
-                linear.stops = v.stops(.length, &is_modern) orelse return null;
+                var calculated: style.paint.CalculatedGradient = .{ .image = undefined };
+                linear.stops = v.stops(.length, &is_modern, &calculated) orelse return null;
                 linear.interpolation = method orelse if (is_modern) .oklab else .srgb;
-                return .{ .linear = linear };
+                return v.gradient(.{ .linear = linear }, &calculated);
             },
             .radial => {
                 var radial: style.paint.Radial = .{ .stops = &.{}, .repeating = repeating };
+                var calculated: style.paint.CalculatedGradient = .{ .image = undefined };
                 var said = false;
                 var sized = false;
                 var method: ?style.paint.Interpolation = null;
@@ -7070,26 +7095,30 @@ const Values = struct {
                     })) |extent| {
                         radial.extent = extent;
                     } else if (!sized and v.isAtDistance()) {
-                        const x = v.lengthPercentage() orelse return null;
-                        const y = if (v.isAtDistance()) v.lengthPercentage() orelse return null else x;
-                        radial.extent = .{ .radii = .{ .x = x, .y = y } };
+                        const x = v.anyDistance() orelse return null;
+                        const y = if (v.isAtDistance()) v.anyDistance() orelse return null else x;
+                        radial.extent = .{ .radii = .{ .x = x.distance, .y = y.distance } };
+                        calculated.radii = .{ x.calculation, y.calculation };
                         sized = true;
                     } else break;
                     said = true;
                 }
                 if (v.isKeyword("at")) {
-                    radial.center = v.position() orelse return null;
+                    const center = v.layerPosition() orelse return null;
+                    radial.center = center.distances();
+                    calculated.center = .{ center.x.calculation, center.y.calculation };
                     said = true;
                 }
                 if (method == null and v.isKeyword("in")) method = v.interpolationMethod() orelse return null;
                 if ((said or method != null) and !v.isDelim(',')) return null;
                 var is_modern = false;
-                radial.stops = v.stops(.length, &is_modern) orelse return null;
+                radial.stops = v.stops(.length, &is_modern, &calculated) orelse return null;
                 radial.interpolation = method orelse if (is_modern) .oklab else .srgb;
-                return .{ .radial = radial };
+                return v.gradient(.{ .radial = radial }, &calculated);
             },
             .conic => {
                 var conic: style.paint.Conic = .{ .stops = &.{}, .repeating = repeating };
+                var calculated: style.paint.CalculatedGradient = .{ .image = undefined };
                 var said = false;
                 var method: ?style.paint.Interpolation = null;
                 if (v.isKeyword("in")) method = v.interpolationMethod() orelse return null;
@@ -7098,17 +7127,32 @@ const Values = struct {
                     said = true;
                 }
                 if (v.isKeyword("at")) {
-                    conic.center = v.position() orelse return null;
+                    const center = v.layerPosition() orelse return null;
+                    conic.center = center.distances();
+                    calculated.center = .{ center.x.calculation, center.y.calculation };
                     said = true;
                 }
                 if (method == null and v.isKeyword("in")) method = v.interpolationMethod() orelse return null;
                 if ((said or method != null) and !v.isDelim(',')) return null;
                 var is_modern = false;
-                conic.stops = v.stops(.angle, &is_modern) orelse return null;
+                conic.stops = v.stops(.angle, &is_modern, &calculated) orelse return null;
                 conic.interpolation = method orelse if (is_modern) .oklab else .srgb;
-                return .{ .conic = conic };
+                return v.gradient(.{ .conic = conic }, &calculated);
             },
         }
+    }
+
+    /// The gradient `plain`, with the functions of `calculated` where it has
+    /// any.
+    fn gradient(v: *Values, plain: style.paint.Image, calculated: *const style.paint.CalculatedGradient) ?style.paint.Image {
+        const functions = calculated.radii ++ calculated.center;
+        const is_calculated = for (functions) |function| {
+            if (function != null) break true;
+        } else calculated.stops.len > 0;
+        if (!is_calculated) return plain;
+        var whole = calculated.*;
+        whole.image = plain;
+        return v.composed(.{ .calculated = whole });
     }
 
     /// Reads the rest of an image that is the function `name` and no gradient.
@@ -7267,15 +7311,21 @@ const Values = struct {
     /// between two of them a transition hint of css-images-4
     /// §color-transition-hint, a place alone. Sets `is_modern` when a color
     /// is written in a syntax past sRGB's legacy ones, which mixes the
-    /// gradient's colors in Oklab by default.
-    fn stops(v: *Values, places: StopPlaces, is_modern: *bool) ?[]const style.Stop {
+    /// gradient's colors in Oklab by default, and keeps in `calculated` the
+    /// functions that give a place.
+    fn stops(v: *Values, places: StopPlaces, is_modern: *bool, calculated: *style.paint.CalculatedGradient) ?[]const style.Stop {
         var read: [32]style.Stop = undefined;
+        var functions: [read.len]?*const style.Calculation = @splat(null);
+        var is_calculated = false;
         var len: usize = 0;
         while (true) {
             if (len == read.len) return null;
             // A hint stands between two color stops, alone.
             if (len != 0 and !read[len - 1].is_hint and v.isAtStopPlace(places)) {
-                read[len] = .hint(v.stopPlace(places) orelse return null);
+                const place = v.stopPlace(places) orelse return null;
+                read[len] = .hint(place.distance);
+                functions[len] = place.calculation;
+                if (place.calculation != null) is_calculated = true;
                 len += 1;
                 if (!v.isDelim(',')) return null;
                 continue;
@@ -7289,7 +7339,10 @@ const Values = struct {
             var count: usize = 0;
             while (count < 2 and !v.isAtDelimOrClose()) : (count += 1) {
                 if (len == read.len) return null;
-                read[len] = .{ .color = stop_color, .exact = exact, .at = v.stopPlace(places) orelse return null };
+                const place = v.stopPlace(places) orelse return null;
+                read[len] = .{ .color = stop_color, .exact = exact, .at = place.distance };
+                functions[len] = place.calculation;
+                if (place.calculation != null) is_calculated = true;
                 len += 1;
             }
             if (count == 0) {
@@ -7301,6 +7354,7 @@ const Values = struct {
             if (!v.isDelim(',')) return null;
         }
         if (read[len - 1].is_hint) return null;
+        if (is_calculated) calculated.stops = v.builder.keep(?*const style.Calculation, functions[0..len]) orelse return null;
         return v.builder.keep(style.Stop, read[0..len]);
     }
 
@@ -7341,9 +7395,9 @@ const Values = struct {
 
     /// The place of a stop or a hint: a length-percentage along a line, or
     /// an angle or a percentage of a turn around a conic gradient.
-    fn stopPlace(v: *Values, places: StopPlaces) ?style.Distance {
+    fn stopPlace(v: *Values, places: StopPlaces) ?style.paint.AnyDistance {
         switch (places) {
-            .length => return v.lengthPercentage(),
+            .length => return v.anyDistance(),
             .angle => {
                 if (v.peek()) |token| if (token.tag == .percentage) {
                     v.index += 1;
@@ -7455,13 +7509,13 @@ const Values = struct {
     }
 
     /// A place of a layer's image, as `background-position` gives one.
-    fn layerPosition(v: *Values) ?style.paint.LayerPosition {
+    fn layerPosition(v: *Values) ?style.paint.AnyPosition {
         return v.placeIn(true);
     }
 
     /// What `position` reads, with the calculations that only the layer
     /// resolves where it `is_layer`.
-    fn placeIn(v: *Values, comptime is_layer: bool) ?style.paint.LayerPosition {
+    fn placeIn(v: *Values, comptime is_layer: bool) ?style.paint.AnyPosition {
         var parts: [4]PositionPart = undefined;
         var len: usize = 0;
         while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart(is_layer) orelse return null;
@@ -7471,8 +7525,8 @@ const Values = struct {
 
     /// The place that one or two parts give, or null when both are of one
     /// axis or a distance stands on the axis of the other.
-    fn placeOf(first: PositionPart, second: ?PositionPart) ?style.paint.LayerPosition {
-        var result: style.paint.LayerPosition = .center;
+    fn placeOf(first: PositionPart, second: ?PositionPart) ?style.paint.AnyPosition {
+        var result: style.paint.AnyPosition = .center;
         if (second) |down| {
             // A vertical keyword first turns the pair around, and a
             // distance keeps the axis of where it stands.
@@ -7491,7 +7545,7 @@ const Values = struct {
     }
 
     const PositionPart = struct {
-        distance: style.paint.LayerOffset,
+        distance: style.paint.AnyDistance,
         axis: enum { x, y, either },
         /// The edge a keyword names, from which a distance after it
         /// measures in a place of three or four values: the near one for
@@ -7502,7 +7556,7 @@ const Values = struct {
     /// The place that three or four parts give, each edge keyword with a
     /// distance from that edge after it or none, or null when they do not
     /// make one across and one down.
-    fn edgePosition(v: *Values, parts: []const PositionPart) ?style.paint.LayerPosition {
+    fn edgePosition(v: *Values, parts: []const PositionPart) ?style.paint.AnyPosition {
         var places: [2]PositionPart = undefined;
         var count: usize = 0;
         var i: usize = 0;
@@ -7544,7 +7598,7 @@ const Values = struct {
         if (v.isKeyword("bottom")) return .{ .distance = .share(1), .axis = .y, .edge = .far };
         if (v.isKeyword("center")) return .{ .distance = .share(0.5), .axis = .either, .edge = .center };
         if (!v.isAtDistance()) return null;
-        if (is_layer) if (v.calculation()) |found| return .{ .distance = .{ .calculation = found }, .axis = .either };
+        if (is_layer) return .{ .distance = v.anyDistance() orelse return null, .axis = .either };
         return .{ .distance = .{ .distance = v.lengthPercentage() orelse return null }, .axis = .either };
     }
 
@@ -7638,12 +7692,12 @@ const Values = struct {
     }
 
     /// A place across, as `background-position-x` gives one.
-    fn positionAcross(v: *Values) ?style.paint.LayerOffset {
+    fn positionAcross(v: *Values) ?style.paint.AnyDistance {
         return v.positionAlong("left", "right");
     }
 
     /// A place down, as `background-position-y` gives one.
-    fn positionDown(v: *Values) ?style.paint.LayerOffset {
+    fn positionDown(v: *Values) ?style.paint.AnyDistance {
         return v.positionAlong("top", "bottom");
     }
 
@@ -7651,12 +7705,12 @@ const Values = struct {
     /// `far`: `center`, a distance, or an edge with a distance from it
     /// after it, as css-backgrounds-4 §background-position-longhands reads
     /// one.
-    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8) ?style.paint.LayerOffset {
+    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8) ?style.paint.AnyDistance {
         if (v.isKeyword("center")) return .share(0.5);
         const is_near = v.isKeyword(near);
         const is_far = !is_near and v.isKeyword(far);
         if (!v.isAtDistance()) return if (is_far) .share(1) else if (is_near) .{} else null;
-        const offset: style.paint.LayerOffset = if (v.calculation()) |found| .{ .calculation = found } else .{ .distance = v.lengthPercentage() orelse return null };
+        const offset = v.anyDistance() orelse return null;
         return if (is_far) v.layerFromFarEdge(offset) else offset;
     }
 
@@ -7665,11 +7719,19 @@ const Values = struct {
         return .{ .px = -offset.px, .percent = 1 - offset.percent };
     }
 
-    /// `fromFarEdge` for a layer, or null when out of memory.
-    fn layerFromFarEdge(v: *Values, offset: style.paint.LayerOffset) ?style.paint.LayerOffset {
-        const calc = offset.calculation orelse return .{ .distance = fromFarEdge(offset.distance) };
-        const less: style.Calculation = .{ .mix = .{ .px = 0, .percent = 1, .weights = .{ -1, 0 }, .parts = .{ calc.nodes, &.{} } } };
-        return .{ .calculation = v.builder.keepOne(style.Calculation, less) orelse return null };
+    /// The sum of `terms`, one of which a function gives, or null where no
+    /// tree holds it.
+    fn weighed(v: *Values, terms: []const style.Calculation.Term) ?style.paint.AnyDistance {
+        var buffer: [css_values.max_nodes]css_values.Node = undefined;
+        const nodes = style.Calculation.sumOf(terms, &buffer) orelse return null;
+        const kept = v.builder.keep(css_values.Node, nodes) orelse return null;
+        return .{ .calculation = v.builder.keepOne(style.Calculation, .{ .nodes = kept }) orelse return null };
+    }
+
+    /// `fromFarEdge` for a layer, or null where no tree holds it.
+    fn layerFromFarEdge(v: *Values, offset: style.paint.AnyDistance) ?style.paint.AnyDistance {
+        if (offset.calculation == null) return .{ .distance = fromFarEdge(offset.distance) };
+        return v.weighed(&.{ .{ .of = .share(1) }, .{ .of = offset, .weight = -1 } });
     }
 
     /// A place of a picture in its box, as `object-position` gives one.
@@ -7811,7 +7873,7 @@ const Values = struct {
     const MaskParts = struct {
         images: []const style.paint.Image,
         sizes: []const style.paint.LayerSize,
-        positions: []const style.paint.LayerPosition,
+        positions: []const style.paint.AnyPosition,
         repeats: []const Repeats,
         clips: []const style.paint.BoxEdge,
         origins: []const style.paint.BoxEdge,
@@ -7828,7 +7890,7 @@ const Values = struct {
         const most = 16;
         var images_read: [most]style.paint.Image = undefined;
         var sizes: [most]style.paint.LayerSize = undefined;
-        var positions: [most]style.paint.LayerPosition = undefined;
+        var positions: [most]style.paint.AnyPosition = undefined;
         var repeat_list: [most]Repeats = undefined;
         var clips: [most]style.paint.BoxEdge = undefined;
         var origins: [most]style.paint.BoxEdge = undefined;
@@ -7840,7 +7902,7 @@ const Values = struct {
             if (len == most) return null;
             var layer_image: ?style.paint.Image = null;
             var size: style.paint.LayerSize = .auto;
-            var place: style.paint.LayerPosition = .top_left;
+            var place: style.paint.AnyPosition = .top_left;
             var tiling: Repeats = .{};
             var boxes: [2]style.paint.BoxEdge = undefined;
             var box_count: usize = 0;
@@ -7885,7 +7947,7 @@ const Values = struct {
         return .{
             .images = b.keep(style.paint.Image, images_read[0..len]) orelse return null,
             .sizes = b.keep(style.paint.LayerSize, sizes[0..len]) orelse return null,
-            .positions = b.keep(style.paint.LayerPosition, positions[0..len]) orelse return null,
+            .positions = b.keep(style.paint.AnyPosition, positions[0..len]) orelse return null,
             .repeats = b.keep(Repeats, repeat_list[0..len]) orelse return null,
             .clips = b.keep(style.paint.BoxEdge, clips[0..len]) orelse return null,
             .origins = b.keep(style.paint.BoxEdge, origins[0..len]) orelse return null,
@@ -8081,7 +8143,13 @@ const Values = struct {
     /// `round` and the radii after it as `border-radius` gives them, or square
     /// corners where a rectangle names none.
     fn roundedCorners(v: *Values) ?[4]style.Shape.CornerRadius {
-        return if (v.isKeyword("round")) v.cornerRadii() else @splat(.{});
+        var radii: [4]style.Shape.CornerRadius = @splat(.{});
+        if (!v.isKeyword("round")) return radii;
+        for (&radii, v.cornerRadii() orelse return null) |*to, from| {
+            if (from.x.calculation != null or from.y.calculation != null) return null;
+            to.* = .{ .x = from.x.distance, .y = from.y.distance };
+        }
+        return radii;
     }
 
     /// The fill rule that a polygon or a path starts with, or null with
@@ -8435,7 +8503,7 @@ const Values = struct {
         color: Color = .transparent,
         images: []const style.paint.Image = &.{},
         sizes: []const style.paint.LayerSize = &.{},
-        positions: []const style.paint.LayerPosition = &.{},
+        positions: []const style.paint.AnyPosition = &.{},
         repeats: []const Repeats = &.{},
         clips: []const style.paint.BoxEdge = &.{},
         origins: []const style.paint.BoxEdge = &.{},
@@ -8452,7 +8520,7 @@ const Values = struct {
         const most = 16;
         var images_read: [most]style.paint.Image = undefined;
         var sizes: [most]style.paint.LayerSize = undefined;
-        var positions: [most]style.paint.LayerPosition = undefined;
+        var positions: [most]style.paint.AnyPosition = undefined;
         var repeat_list: [most]Repeats = undefined;
         var clips: [most]style.paint.BoxEdge = undefined;
         var origins: [most]style.paint.BoxEdge = undefined;
@@ -8466,7 +8534,7 @@ const Values = struct {
         while (true) {
             var layer_image: ?style.paint.Image = null;
             var size: style.paint.LayerSize = .auto;
-            var place: style.paint.LayerPosition = .top_left;
+            var place: style.paint.AnyPosition = .top_left;
             var tiling: Repeats = .{};
             var boxes: [2]style.paint.BoxEdge = undefined;
             var box_count: usize = 0;
@@ -8528,7 +8596,7 @@ const Values = struct {
             .color = final orelse .transparent,
             .images = b.keep(style.paint.Image, images_read[0..len]) orelse return null,
             .sizes = b.keep(style.paint.LayerSize, sizes[0..len]) orelse return null,
-            .positions = b.keep(style.paint.LayerPosition, positions[0..len]) orelse return null,
+            .positions = b.keep(style.paint.AnyPosition, positions[0..len]) orelse return null,
             .repeats = b.keep(Repeats, repeat_list[0..len]) orelse return null,
             .clips = b.keep(style.paint.BoxEdge, clips[0..len]) orelse return null,
             .origins = b.keep(style.paint.BoxEdge, origins[0..len]) orelse return null,
@@ -10552,11 +10620,11 @@ test "a percentage waits for layout where zui's field holds pixels" {
     const p = app.class("p").box;
     try expectSome(style.Sizing, .{ .percent = 0.25 }, p.width);
     try std.testing.expectEqual(geometry.Edges.all(0.05), lengthsOf(p).padding);
-    try std.testing.expectEqual(style.paint.Contour.Radius{ .x = .share(0.5), .y = .share(0.5) }, p.images.?.?.contour.?.radii[0].?);
+    try std.testing.expectEqual(style.paint.Contour.Radius{ .x = .share(0.5), .y = .share(0.5) }, p.images.?.?.contour.?.radii[0].radius);
 }
 
 test "border-radius gives each corner a radius across and down, and a later one takes the corner back (css-backgrounds-3 §border-radius)" {
-    const Radius = style.paint.Contour.Radius;
+    const Radius = style.paint.Contour.AnyRadius;
     const app = comptime sheet(
         \\.slash { border-radius: 10px 20% / 5px 6px 7px }
         \\.even { border-radius: 4px / 4px }
@@ -10566,20 +10634,20 @@ test "border-radius gives each corner a radius across and down, and a later one 
         \\.bad { border-radius: 1px /; border-radius: -1px; border-radius: 1px 2px 3px 4px 5px }
     );
     try expectReasons(app, &.{ .value, .value, .value });
-    try std.testing.expectEqual([4]?Radius{
-        .{ .x = .pixels(10), .y = .pixels(5) },
-        .{ .x = .share(0.2), .y = .pixels(6) },
-        .{ .x = .pixels(10), .y = .pixels(7) },
-        .{ .x = .share(0.2), .y = .pixels(6) },
+    try std.testing.expectEqual([4]Radius{
+        .{ .radius = .{ .x = .pixels(10), .y = .pixels(5) } },
+        .{ .radius = .{ .x = .share(0.2), .y = .pixels(6) } },
+        .{ .radius = .{ .x = .pixels(10), .y = .pixels(7) } },
+        .{ .radius = .{ .x = .share(0.2), .y = .pixels(6) } },
     }, app.class("slash").box.images.?.?.contour.?.radii);
     try expectSome(geometry.Corners, .all(4), app.class("even").box.radius);
     try std.testing.expectEqual(null, app.class("even").box.images);
     const corner = app.class("corner").box.images.?.?.contour.?.radii;
-    try std.testing.expectEqual([4]?Radius{ .{ .x = .pixels(10), .y = .pixels(20) }, null, .{ .x = .{ .px = -2, .percent = 0.5 }, .y = .{ .px = -2, .percent = 0.5 } }, null }, corner);
+    try std.testing.expectEqual([4]Radius{ .{ .radius = .{ .x = .pixels(10), .y = .pixels(20) } }, .box, .{ .radius = .{ .x = .{ .px = -2, .percent = 0.5 }, .y = .{ .px = -2, .percent = 0.5 } } }, .box }, corner);
     const back = app.class("back").box;
     try expectSome(geometry.Corners, .{ .top_left = 3 }, back.radius);
-    try std.testing.expectEqual(null, back.images.?.?.contour.?.radii[0]);
-    try std.testing.expect(back.images.?.?.contour.?.radii[1] != null);
+    try std.testing.expectEqual(.box, back.images.?.?.contour.?.radii[0]);
+    try std.testing.expect(back.images.?.?.contour.?.radii[1] != .box);
     // A class of plain radii over one of percentages takes every corner.
     const both = app.class("slash").with(app.class("plain")).box;
     try std.testing.expectEqual(@as(?*const style.Images, null), both.images.?);

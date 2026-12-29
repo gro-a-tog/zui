@@ -6,6 +6,7 @@ const std = @import("std");
 const geometry = @import("../geometry.zig");
 const values = @import("../css/values.zig");
 const Distance = @import("paint.zig").Distance;
+const AnyDistance = @import("paint.zig").AnyDistance;
 const Anchored = @import("anchor.zig").Anchored;
 
 /// A length that only layout knows. It stands where a percentage stands,
@@ -58,6 +59,41 @@ pub const Calculation = union(enum) {
     pub fn standIn(calculation: *const Calculation) Distance {
         return .{ .px = @max(calculation.resolve(0, 0), 0), .percent = placeholder };
     }
+
+    /// The tree in `buffer` of the sum of `terms`, each times its weight, or
+    /// null where that takes more nodes than a tree has. A calculation among
+    /// them is one of `nodes` or a `mix` of two.
+    pub fn sumOf(terms: []const Term, buffer: *[values.max_nodes]values.Node) ?[]const values.Node {
+        var base: values.LengthPercentage = .{ .length = 0, .fraction = 0 };
+        var parts: [8]values.Weighted = undefined;
+        var len: usize = 0;
+        for (terms) |term| {
+            const calculation = term.of.calculation orelse {
+                base.length += term.weight * term.of.distance.px;
+                base.fraction += term.weight * term.of.distance.percent;
+                continue;
+            };
+            switch (calculation.*) {
+                .nodes => |nodes| {
+                    parts[len] = .{ .nodes = nodes, .weight = term.weight };
+                    len += 1;
+                },
+                .mix => |*mix| {
+                    base.length += term.weight * mix.px;
+                    base.fraction += term.weight * mix.percent;
+                    for (mix.parts, mix.weights) |nodes, weight| {
+                        parts[len] = .{ .nodes = nodes, .weight = term.weight * weight };
+                        len += 1;
+                    }
+                },
+                .stretch, .of_content, .limit, .anchored => unreachable,
+            }
+        }
+        return values.weightedSum(base, parts[0..len], buffer);
+    }
+
+    /// A length, and how many times it counts in a sum.
+    pub const Term = struct { of: AnyDistance, weight: f32 = 1 };
 
     /// What a side of a margin or an inset adds while its containing block is
     /// not known, where a percentage counts for nothing (css-sizing-3

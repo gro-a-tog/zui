@@ -8,7 +8,6 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const Software = @import("../../software/Renderer.zig");
 const TestWindow = @import("../../testing.zig").Window;
-const Tape = @import("../../Tape.zig");
 const examples = @import("examples.zig");
 const compiled_classes = @import("../classes.zig");
 const Element = examples.Element;
@@ -212,4 +211,57 @@ test "a class holds the function of a gap, and one over it takes it away" {
     const turned = comptime app.class("row").with(app.class("turned"));
     try testing.expect(turned.box.lengths.?.?.calculations.row_gap != null);
     try testing.expect(app.class("grid").box.grid.?.?.column_gap.mixed.calculation != null);
+}
+
+test "the radii, the center and the stops of a gradient" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{"shown"}, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 80%; * }
+    , &.{
+        .{ "background-image: linear-gradient(90deg, #c00 *, #00c 0)", .{ "min(50%, 9em)", "50%", "90px" } },
+        .{ "background-image: linear-gradient(to top left, #c00, #0c0 *, #00c)", .{ "max(20%, 40px)", "40px", "20%" } },
+        .{ "background-image: linear-gradient(90deg, #c00, *, #00c)", .{ "clamp(10px, 70%, 120px)", "70%", "120px" } },
+        .{ "background-image: linear-gradient(in lch, #c00 *, #00c)", .{ "min(50%, 60px)", "50%", "60px" } },
+        .{ "background-image: repeating-linear-gradient(90deg, #c00 0 4px, #00c 0 *)", .{ "min(20%, 40px)", "20%", "40px" } },
+        .{ "background-image: radial-gradient(* 20px, #c00, #00c)", .{ "min(50%, 80px)", "50%", "80px" } },
+        .{ "background-image: radial-gradient(20px *, #c00, #00c)", .{ "min(50%, 50px)", "50%", "50px" } },
+        .{ "background-image: radial-gradient(circle at * 30%, #c00, #00c 60px)", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "background-image: radial-gradient(closest-side at right * top 10px, #c00, #00c)", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "background-image: radial-gradient(circle closest-side at 50% *, #c00 10%, #00c)", .{ "min(40%, 45px)", "40%", "45px" } },
+        .{ "background-image: conic-gradient(from 20deg at *, #c00, #00c)", .{ "min(30%, 60px)", "30%", "60px" } },
+        .{ "background: linear-gradient(#c00 *, #00c) 0 0 / 7px 100%", .{ "min(50%, 60px)", "50%", "60px" } },
+        .{ "background-image: image-set(linear-gradient(90deg, #c00 *, #00c 0) 1x)", .{ "min(50%, 90px)", "50%", "90px" } },
+        .{ "background-image: cross-fade(linear-gradient(90deg, #c00 *, #00c 0) 50%, #0c0)", .{ "min(50%, 90px)", "50%", "90px" } },
+        .{ "background-color: #c00; mask-image: linear-gradient(90deg, #000 *, #0000 0)", .{ "min(50%, 90px)", "50%", "90px" } },
+        .{ "box-sizing: border-box; border: 6px solid #0000; border-image: linear-gradient(90deg, #c00 *, #00c 0) 6", .{ "min(50%, 90px)", "50%", "90px" } },
+    });
+}
+
+test "a gradient that math functions place gives a float its shape" {
+    const beside: Element = .{ .box = .{ .classes = classes(&.{ "page", "ground" }) }, .children = &.{box(&.{"float"}, &.{})}, .text = "beside" };
+    try expectTurns(&beside, page_sheet ++
+        \\.ground { display: block }
+        \\.float { float: left; width: 50%; height: 40px; * }
+    , &.{
+        .{ "shape-outside: linear-gradient(90deg, #000 *, #0000 0)", .{ "min(50%, 50px)", "50%", "50px" } },
+    });
+}
+
+test "the radii of a border's corners" {
+    const root = comptime box(&.{ "page", "ground" }, &.{box(&.{ "shown", "red" }, &.{})});
+    try expectTurns(&root, page_sheet ++
+        \\.ground { display: block }
+        \\.shown { width: 80%; height: 80%; * }
+    , &.{
+        .{ "border-radius: *", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "border-radius: * 10px / 5px 20%", .{ "min(40%, 5em)", "40%", "50px" } },
+        .{ "border-radius: 10px 50% / *", .{ "clamp(5px, 40%, 50px)", "40%", "50px" } },
+        .{ "border-top-left-radius: *", .{ "max(40%, 40px)", "40px", "40%" } },
+        .{ "border-end-start-radius: 20px *", .{ "min(50%, 60px)", "50%", "60px" } },
+        .{ "border-radius: *; corner-shape: bevel", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "corner-top: * bevel", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "box-sizing: border-box; border: 6px solid #0c0; border-radius: *", .{ "min(30%, 40px)", "30%", "40px" } },
+        .{ "overflow: hidden; background: linear-gradient(#c00, #00c); border-radius: *", .{ "min(30%, 40px)", "30%", "40px" } },
+    });
 }

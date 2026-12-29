@@ -1337,7 +1337,7 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.float_shapes.forgetUnnamed(core.gpa);
     rules.gap_rules.forgetUnnamed(core.gpa);
     rules.offsets.forgetUnnamed(core.gpa);
-    if (has_radii) rules.corner_radii.forgetUnnamed();
+    if (has_radii) rules.corner_radii.forgetUnnamed(core.gpa);
 }
 
 /// Names for the sweep under way what the elements of `tape` have.
@@ -1356,6 +1356,10 @@ fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
     }
     if (!has_radii) return;
     for (tape.nodes.items(.paint)) |*paint| rules.corner_radii.name(paint.radius);
+    for (tape.decors.items) |*decor| {
+        const group = decor.effect.images orelse continue;
+        if (group.contour) |*contour| rules.corner_radii.nameContour(contour);
+    }
 }
 
 /// Steps the custom properties and font sizes that follow a timeline which

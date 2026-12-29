@@ -231,8 +231,8 @@ pub const MoreLayers = struct {
     mask_composite: []const style.paint.Composite = &.{},
     background_attachment: []const style.paint.Attachment = &.{},
     background_blend_mode: []const style.Blend = &.{},
-    background_position_x: []const style.paint.LayerOffset = &.{},
-    background_position_y: []const style.paint.LayerOffset = &.{},
+    background_position_x: []const style.paint.AnyDistance = &.{},
+    background_position_y: []const style.paint.AnyDistance = &.{},
     border_image_source: style.paint.Image = .none,
     border_image_slice: classes.Slice = .{},
     border_image_width: classes.ImageWidths = @splat(.{ .times = 1 }),
@@ -274,7 +274,7 @@ pub const Layers = struct {
     more_shadows: []const style.Shadow = &.{},
     background_image: []const style.paint.Image = &.{},
     background_size: []const style.paint.LayerSize = &.{},
-    background_position: []const style.paint.LayerPosition = &.{},
+    background_position: []const style.paint.AnyPosition = &.{},
     background_repeat: []const classes.Repeats = &.{},
     background_clip: []const style.paint.BoxEdge = &.{},
     background_origin: []const style.paint.BoxEdge = &.{},
@@ -287,7 +287,7 @@ pub const Layers = struct {
     images: ?*const style.Images = null,
     mask_image: []const style.paint.Image = &.{},
     mask_size: []const style.paint.LayerSize = &.{},
-    mask_position: []const style.paint.LayerPosition = &.{},
+    mask_position: []const style.paint.AnyPosition = &.{},
     mask_repeat: []const classes.Repeats = &.{},
     /// The scrollbars of a scroll container, which few elements set, out of
     /// line.
@@ -1476,7 +1476,7 @@ pub const Value = union(enum) {
     shadows: []const style.Shadow,
     images: []const style.paint.Image,
     layer_sizes: []const style.paint.LayerSize,
-    positions: []const style.paint.LayerPosition,
+    positions: []const style.paint.AnyPosition,
     repeats: []const classes.Repeats,
     box_edges: []const style.paint.BoxEdge,
     clip_path: ?*const style.ClipPath,
@@ -1487,7 +1487,7 @@ pub const Value = union(enum) {
     image_group: ?*const style.Images,
     attachments: []const style.paint.Attachment,
     blends: []const style.Blend,
-    layer_offsets: []const style.paint.LayerOffset,
+    layer_offsets: []const style.paint.AnyDistance,
     mask_modes: []const style.paint.MaskMode,
     composites: []const style.paint.Composite,
     image: style.paint.Image,
@@ -1745,12 +1745,12 @@ pub const Value = union(enum) {
             .{ style.Position, .position },                                     .{ ?i32, .level },
             .{ style.BorderStyle, .border_style },                              .{ ?Color, .side_color },
             .{ []const style.Background, .layers },                             .{ []const style.paint.Image, .images },
-            .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.LayerPosition, .positions },
+            .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.AnyPosition, .positions },
             .{ []const classes.Repeats, .repeats },                             .{ []const style.paint.BoxEdge, .box_edges },
             .{ ?*const style.ClipPath, .clip_path },                            .{ []const style.Filter, .filters },
             .{ ?*const style.Images, .image_group },                            .{ style.Blend, .blend },
             .{ []const style.paint.Attachment, .attachments },                  .{ []const style.Blend, .blends },
-            .{ []const style.paint.LayerOffset, .layer_offsets },               .{ []const style.paint.MaskMode, .mask_modes },
+            .{ []const style.paint.AnyDistance, .layer_offsets },               .{ []const style.paint.MaskMode, .mask_modes },
             .{ []const style.paint.Composite, .composites },                    .{ style.paint.Image, .image },
             .{ classes.Slice, .slice },                                         .{ classes.ImageWidths, .image_widths },
             .{ classes.ImageRepeats, .image_repeats },                          .{ style.paint.MaskMode, .mask_mode },
@@ -3200,7 +3200,7 @@ const agent_values: [Property.count]Value = values: {
 pub fn eqlDeep(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
     // Two sheets, and an element and its parent, keep calculations apart.
-    if (T == *const style.Calculation or T == *const style.CalculatedSides) return a == b or eqlDeep(a.*, b.*);
+    if (T == *const style.Calculation or T == *const style.CalculatedSides or T == *const style.paint.Contour.CalculatedRadius) return a == b or eqlDeep(a.*, b.*);
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             inline for (info.field_names) |name| {

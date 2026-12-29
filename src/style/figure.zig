@@ -42,8 +42,8 @@ pub const Figure = union(enum) {
         const size: Size = .{ .w = box.w, .h = box.h };
         switch (shape) {
             .inset => |inset| {
-                var radii: [4]?Shape.CornerRadius = undefined;
-                for (&radii, inset.radii) |*to, from| to.* = .{ .x = .pixels(from.x.resolve(box.w)), .y = .pixels(from.y.resolve(box.h)) };
+                var radii: [4]paint.Contour.AnyRadius = undefined;
+                for (&radii, inset.radii) |*to, from| to.* = .{ .radius = .{ .x = .pixels(from.x.resolve(box.w)), .y = .pixels(from.y.resolve(box.h)) } };
                 return .{ .box = .{ .corners = .init(inset.within(box), .{ .radii = radii }, .{}) } };
             },
             .circle => |circle| {

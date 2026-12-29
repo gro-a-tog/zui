@@ -229,25 +229,22 @@ pub const AnyDistance = struct {
     }
 };
 
-/// Where a background layer's image lies along one side of the area it is
-/// placed in, against how much larger the area is than the image, which is
-/// below zero for an image larger than the area.
-pub const LayerOffset = AnyDistance;
+/// A `Position`, or one that math functions give a side of. That of a
+/// background layer's image is against how much larger the area it lies in is
+/// than the image, which is below zero for an image larger than the area.
+pub const AnyPosition = struct {
+    x: AnyDistance = .share(0.5),
+    y: AnyDistance = .share(0.5),
 
-/// Where a background layer's image lies, as `background-position`.
-pub const LayerPosition = struct {
-    x: LayerOffset = .share(0.5),
-    y: LayerOffset = .share(0.5),
+    pub const center: AnyPosition = .{};
+    pub const top_left: AnyPosition = .{ .x = .{}, .y = .{} };
 
-    pub const center: LayerPosition = .{};
-    pub const top_left: LayerPosition = .{ .x = .{}, .y = .{} };
-
-    pub fn isCalculated(position: LayerPosition) bool {
+    pub fn isCalculated(position: AnyPosition) bool {
         return position.x.calculation != null or position.y.calculation != null;
     }
 
     /// The place that its distances give, for one that no function gives.
-    pub fn distances(position: LayerPosition) Position {
+    pub fn distances(position: AnyPosition) Position {
         return .{ .x = position.x.distance, .y = position.y.distance };
     }
 };
@@ -484,6 +481,8 @@ pub const ComposedImage = union(enum) {
     /// An image that lies in its layer where a math function says, in place of
     /// the layer's `position`.
     placed: PlacedImage,
+    /// A gradient whose lengths math functions give.
+    calculated: CalculatedGradient,
 
     /// `Image.namesPicture` for the images it is made of.
     pub fn namesPicture(composed: *const ComposedImage) bool {
@@ -494,6 +493,7 @@ pub const ComposedImage = union(enum) {
             } else false,
             .fallback => |backed| backed.image.namesPicture(),
             .placed => |placed| placed.image.namesPicture(),
+            .calculated => false,
         };
     }
 
@@ -506,6 +506,7 @@ pub const ComposedImage = union(enum) {
             } else false,
             .fallback => |backed| backed.image.spreads(),
             .placed => |placed| placed.image.spreads(),
+            .calculated => false,
         };
     }
 };
@@ -543,7 +544,22 @@ pub const FallbackImage = struct {
 /// The image of a background layer or a mask, and where it lies.
 pub const PlacedImage = struct {
     image: Image,
-    position: LayerPosition,
+    position: AnyPosition,
+};
+
+/// A gradient, and the math functions that give lengths of it, such as
+/// `min(50%, 20px)`, in place of those it holds. Paint resolves them against
+/// the size that it draws the gradient at.
+pub const CalculatedGradient = struct {
+    /// `linear`, `radial` or `conic`.
+    image: Image,
+    /// Those of a radial gradient's radii, across and down.
+    radii: [2]?*const Calculation = @splat(null),
+    /// Those of the center, across and down.
+    center: [2]?*const Calculation = @splat(null),
+    /// Those of the places of the stops, one for each stop, or none where no
+    /// stop has one.
+    stops: []const ?*const Calculation = &.{},
 };
 
 /// One image of an `image-set()`, and how many of its pixels lie in a logical
@@ -776,10 +792,7 @@ pub const BorderImage = struct {
 /// The corners of a box past what `Box.radius` says of them. Each list goes
 /// top-left, top-right, bottom-right, bottom-left.
 pub const Contour = struct {
-    /// The radii of each corner across and down, a percent of each being of
-    /// the border box's width and height, or null for a corner that
-    /// `Box.radius` gives its radius.
-    radii: [4]?Radius = @splat(null),
+    radii: [4]AnyRadius = @splat(.box),
     /// The superellipse parameter of each corner, css-borders-4
     /// §corner-shape-value: `round`, `square`, `bevel`, `scoop`, `notch`,
     /// `squircle` or a number between.
@@ -788,7 +801,30 @@ pub const Contour = struct {
     /// corners.
     border_shape: ?*const BorderShape = null,
 
+    /// The radii of a corner across and down, a percent of each being of the
+    /// border box's width and height.
     pub const Radius = struct { x: Distance = .{}, y: Distance = .{} };
+
+    /// `Radius` where a math function gives a side.
+    pub const CalculatedRadius = struct {
+        x: AnyDistance = .{},
+        y: AnyDistance = .{},
+
+        /// What the radii come to in a border box of `size`. Out of line, as
+        /// few corners have a function.
+        pub noinline fn in(radius: *const CalculatedRadius, size: [2]f32) Radius {
+            return .{ .x = .pixels(radius.x.resolve(size[0])), .y = .pixels(radius.y.resolve(size[1])) };
+        }
+    };
+
+    /// What gives a corner its radii.
+    pub const AnyRadius = union(enum) {
+        /// `Box.radius`.
+        box,
+        radius: Radius,
+        /// Aligned so that it takes no more room than `radius`.
+        calculated: *const CalculatedRadius align(4),
+    };
 
     pub const round: f32 = 1;
     pub const squircle: f32 = 2;

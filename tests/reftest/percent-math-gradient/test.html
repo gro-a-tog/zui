@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="200x420 520x420">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Gradients whose stops, radii and centers a function of a length and a
+   percentage gives (css-values-4 §10.9), as an image of a background, as one
+   that tiles and as one that lies from the far edge. The narrow page takes
+   one argument, and the wide page the other. */
+.page { display: block; width: 100%; padding: 10px; }
+.shown { height: 60px; margin-bottom: 8px; }
+.stripe { background-image: linear-gradient(90deg, #2563eb min(50%, 140px), #f59e0b 0); }
+.fade { background-image: linear-gradient(to right, #2563eb, #059669 clamp(30px, 25%, 80px), #f59e0b); }
+.tiled { background-image: linear-gradient(#2563eb min(50%, 20px), #f59e0b 0); background-size: 7px 100%; }
+.disc { background-image: radial-gradient(circle at min(30%, 90px) 50%, #2563eb max(10%, 20px), #e2e8f0 calc(2% + 40px)); }
+.oval { background-image: radial-gradient(min(40%, 110px) 24px at right min(40%, 120px) top 50%, #2563eb 80%, #e2e8f0 100%); }
+.pie { background-image: conic-gradient(from 90deg at min(50%, 120px) 50%, #2563eb 25%, #f59e0b 0 50%, #059669 0 75%, #e2e8f0 0); }
+</style>
+<div class="page">
+  <div class="shown stripe"></div>
+  <div class="shown fade"></div>
+  <div class="shown tiled"></div>
+  <div class="shown disc"></div>
+  <div class="shown oval"></div>
+  <div class="shown pie"></div>
+</div>
