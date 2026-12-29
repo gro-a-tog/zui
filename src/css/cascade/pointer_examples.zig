@@ -113,6 +113,10 @@ test "the markers inside a box take the list style of a rule that the pointer ov
     }
 }
 
+test "a box that fades inside a transformed one shows the color of a rule for the pointer" {
+    try expectPointed("transform: rotate(0.1deg); opacity: 0.5", "background-color: teal");
+}
+
 test "a box keeps its bullet through a rule for the pointer on a sheet that has a picture for another marker and inherits a border's color" {
     try expectHeld(
         \\.box { width: 100px; height: 100px }
@@ -397,25 +401,30 @@ const LetGo = struct {
 };
 
 test "a rule for the pointer that positions an element of a view with no other finds no note of an older layout" {
-    var window: TestWindow = try .init(testing.allocator, testing.io, LetGo, .{}, .{ .sheet = ".held { position: relative } .list:hover { position: relative }" });
-    defer window.deinit();
-    try window.frame();
-    // The second click lays out the tape that the first frame did.
-    for ([_]bool{ true, false, true, false }) |is_pressed| {
-        try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 25 }, .button = .left, .pressed = is_pressed } });
+    // Each lays the view out by other passes.
+    inline for (.{ "", ".list { display: grid }", ".list { column-count: 2 }", ".free { display: inline }", ".list { writing-mode: vertical-rl }" }) |own| {
+        errdefer std.debug.print("{s}\n", .{own});
+        var window: TestWindow = try .init(testing.allocator, testing.io, LetGo, .{}, .{ .sheet = ".held { position: relative } .list:hover { position: relative } " ++ own });
+        defer window.deinit();
         try window.frame();
-    }
-    try testing.expectEqual(0, window.core.tapeOf(0).declaredPositions().len);
-    for (0..2) |_| {
-        // The rule is in force and no layout has followed it yet.
-        try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 80 } });
-        const tape = window.core.tapeOf(0);
-        try testing.expectEqual(1, tape.declaredPositions().len);
-        for (0..tape.nodes.len) |n| try testing.expectEqual(.static, tape.positionScratch().?.positionOf(@intCast(n)));
-        try window.frame();
-        try testing.expectEqual(.relative, tape.positionScratch().?.positionOf(2));
-        try window.dispatch(.pointer_leave);
-        try window.frame();
+        // The second click lays out the tape that the first frame did.
+        for ([_]bool{ true, false, true, false }) |is_pressed| {
+            try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 25 }, .button = .left, .pressed = is_pressed } });
+            try window.frame();
+        }
+        try testing.expectEqual(0, window.core.tapeOf(0).declaredPositions().len);
+        for (0..2) |_| {
+            // The rule is in force and no layout has followed it yet.
+            try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 80 } });
+            const tape = window.core.tapeOf(0);
+            try testing.expectEqual(1, tape.declaredPositions().len);
+            for (0..tape.nodes.len) |n| try testing.expectEqual(.static, tape.positionScratch().?.positionOf(@intCast(n)));
+            try window.frame();
+            try testing.expectEqual(.relative, tape.positionScratch().?.positionOf(2));
+            try window.dispatch(.pointer_leave);
+            try window.frame();
+            try testing.expect(!window.core.tapeOf(0).hasPositions());
+        }
     }
 }
 
@@ -445,7 +454,7 @@ test "a view has the room to let go of each element that a sheet positions, howe
     }
     const scratch = window.core.tapeOf(0).positionScratch().?;
     try testing.expectEqual(100, scratch.records.items.len);
-    try testing.expect(scratch.removed.capacity >= scratch.records.items.len);
+    try testing.expect(scratch.noted.removed.capacity >= scratch.records.items.len);
     for ([_]input.Event{ .pointer_leave, .{ .pointer_move = at } }) |event| {
         try window.dispatch(event);
         try window.frame();

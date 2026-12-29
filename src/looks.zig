@@ -289,7 +289,11 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
             .box => {},
-            .slot => changed = tintSlot(core, index, @intCast(n), node, state) or changed,
+            .slot => if (tintSlot(core, index, @intCast(n), node, state)) {
+                changed = true;
+                // `Window.damageTints` looks into no view.
+                core.relit.refs_len = null;
+            },
             .text => {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
@@ -306,8 +310,10 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
     }
     if (tape.decorations != null) changed = tintLines(core, tape, segment, node, node, state) or changed;
     if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, node, node, state, null, .tint) or changed;
-    if (changed) segment.generation +%= 1;
-    return changed;
+    if (!changed) return false;
+    segment.generation +%= 1;
+    core.relit.has_tints = true;
+    return true;
 }
 
 /// Rewrites the records of the lines in `currentcolor` that element `node`
@@ -1230,6 +1236,47 @@ test "a look in a 3D context gives that context alone a new stamp and damages wh
     const size = drawn.pixelSize();
     try testing.expect(drawn.damage.holds(.of(.{ .x = 40, .y = 11, .w = 10, .h = 8 }, drawn.scale, size)));
     for (drawn.damage.rects()) |rect| try testing.expect(!rect.overlaps(.of(.{ .x = 10, .y = 10, .w = 10, .h = 10 }, drawn.scale, size)));
+}
+
+/// A box turned a little that fades with a tile inside it as one picture,
+/// where a view holds the tile or none does. A hover makes the tile green.
+const FadedTile = struct {
+    pub const Props = struct { is_view: bool };
+
+    pub fn render(_: *FadedTile, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 30 }, .background = .rgb(0x0000ff), .transform = .rotationX(0.2), .opacity = 0.5 });
+        defer ui.close(box);
+        if (props.is_view) _ = ui.mount(Tile, .{}, .{ .id = .named("tile") }) else declareTile(ui);
+    }
+
+    const Tile = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Tile, ui: *Ui, _: Tile.Props) !void {
+            declareTile(ui);
+        }
+    };
+
+    fn declareTile(ui: *Ui) void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(0xff0000), .hover = .{ .background = .rgb(0x00ff00) } }));
+    }
+};
+
+test "a look in a group that a plane holds gives what a renderer draws the group from a new stamp" {
+    for ([_]bool{ false, true }) |is_view| {
+        errdefer std.debug.print("{}\n", .{is_view});
+        var window: TestWindow = try .init(testing.allocator, testing.io, FadedTile, .{ .is_view = is_view }, .{ .has_damage = true, .size = .{ .w = 100, .h = 60 } });
+        defer window.deinit();
+        try window.frame();
+        const drawn = &window.core.scene;
+        const copies = &drawn.spatial.items[drawn.inserted.plane_groups.segment].contexts;
+        try testing.expectEqual(1, copies.items.len);
+        const before = copies.items[0].stamp;
+        try window.dispatch(.{ .pointer_move = .{ .x = 10, .y = 10 } });
+        try window.frame();
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+        try testing.expect(copies.items[0].stamp != before);
+    }
 }
 
 /// Words that a look colors, or colors the box of, some of them past the
