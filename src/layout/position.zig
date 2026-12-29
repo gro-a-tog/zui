@@ -47,6 +47,16 @@ const Exact = struct {
     height: f32 = 0,
 };
 
+/// What layout and restyles note of the elements that have a record.
+const Noted = struct {
+    /// Written by layout: where each stood before its edges moved to device
+    /// pixels, by its index in `Scratch.records`.
+    exact: std.ArrayList(Exact) = .empty,
+    /// The elements that the last layout found a record for and a restyle took
+    /// it from since, in declaration order. It may have put it in again.
+    removed: std.ArrayList(u32) = .empty,
+};
+
 /// What a tape's elements declare of positioning and stacking, and what
 /// layout and paint keep for them. Every list keeps its capacity, so that a
 /// steady frame allocates nothing.
@@ -63,12 +73,7 @@ pub const Scratch = struct {
     /// Written by layout: each element's index in `records`, or `none`. A
     /// restyle keeps it in step with `records`.
     index: std.ArrayList(u32) = .empty,
-    /// Written by layout: where each element that has a record stood before
-    /// its edges moved to device pixels, by its index in `records`.
-    exact: std.ArrayList(Exact) = .empty,
-    /// The elements that the last layout found a record for and a restyle took
-    /// it from since, in declaration order. It may have put it in again.
-    removed: std.ArrayList(u32) = .empty,
+    noted: Noted = .{},
     /// Written by layout and by `plan`: whether an element of the tape may be
     /// a containing block by its transform or its filter, for which
     /// `containerAround` looks only then.
@@ -211,8 +216,8 @@ pub const Scratch = struct {
             gpa.destroy(anchors);
         }
         scratch.index.deinit(gpa);
-        scratch.exact.deinit(gpa);
-        scratch.removed.deinit(gpa);
+        scratch.noted.exact.deinit(gpa);
+        scratch.noted.removed.deinit(gpa);
         scratch.hidden.deinit(gpa);
         scratch.outs.deinit(gpa);
         scratch.stickies.deinit(gpa);
@@ -311,32 +316,25 @@ pub const Scratch = struct {
         const records = scratch.records.items;
         const first = std.sort.lowerBound(Tape.Position, records, node, orderRecord);
         const is_put_in = first < records.len and records[first].node == node;
-        if (is_put_in) try scratch.removed.ensureTotalCapacity(gpa, records.len);
-        // The last layout, if there was one, found nothing positioned.
-        if (scratch.index.items.len == 0 and is_put_in and records.len == 1) try forgetRecords(scratch, tape.nodes.len);
+        if (is_put_in) try scratch.noted.removed.ensureTotalCapacity(gpa, records.len);
+        // The last layout found nothing positioned, and wrote nothing then.
+        if (is_put_in and records.len == 1 and scratch.noted.exact.items.len == 0) try forgetRecords(scratch, tape.nodes.len);
         const index = scratch.index.items;
-        if (records.len == 0) tape.layout_scratch.?.detours.has_old_positions = true;
         // The view declared other elements since, which a layout follows.
         if (index.len != tape.nodes.len) return;
-        const at = std.sort.lowerBound(u32, scratch.removed.items, node, orderNode);
-        const was_removed = at < scratch.removed.items.len and scratch.removed.items[at] == node;
+        const at = std.sort.lowerBound(u32, scratch.noted.removed.items, node, orderNode);
+        const was_removed = at < scratch.noted.removed.items.len and scratch.noted.removed.items[at] == node;
         if (is_put_in) {
             if (was_removed) index[node] = @intCast(first);
         } else if (index[node] != none) {
             index[node] = none;
-            if (!was_removed) try scratch.removed.insert(gpa, at, node);
+            if (!was_removed) try scratch.noted.removed.insert(gpa, at, node);
         }
         // A view that declares again what it declared before is not laid out,
         // so each element that had a record then has it by its new index.
         for (records[first..], first..) |*record, i| {
             if (index[record.node] != none) index[record.node] = @intCast(i);
         }
-    }
-
-    /// Whether the last layout found a record, or was of another number of
-    /// elements than `len`.
-    pub fn hasNotes(scratch: *const Scratch, len: usize) bool {
-        return scratch.exact.items.len != 0 or scratch.index.items.len != len;
     }
 
     /// How element `n` is placed, by the last layout.
@@ -872,7 +870,7 @@ const Home = struct {
         scratch.space = space;
         if (home.viewport) |viewport| scratch.viewport = mode.sizeOf(home.frame.sizeOf(viewport));
         scratch.around = none;
-        @memset(scratch.exact.items, .{});
+        @memset(scratch.noted.exact.items, .{});
         return space;
     }
 
@@ -939,7 +937,7 @@ fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Sl
     var rect = nodes.items(.rect)[n];
     const at = scratch.index.items[n];
     if (at == none) return rect;
-    const exact = &scratch.exact.items[at];
+    const exact = &scratch.noted.exact.items[at];
     rect.x += exact.off.x;
     rect.y += exact.off.y;
     if (exact.width != 0) rect.w = exact.width;
@@ -1236,8 +1234,8 @@ pub fn isInContained(tape: *const Tape, n: u32, around: u32) bool {
     return false;
 }
 
-/// Lays out `tape`, whose elements declare at least one `Tape.Position`, as
-/// `layout.run` does, and returns the root's size with its margins.
+/// Lays out `tape`, of which `Tape.hasPositions` holds, as `layout.run` does,
+/// and returns the root's size with its margins.
 pub fn run(
     comptime Error: type,
     tape: *Tape,
@@ -1261,9 +1259,9 @@ pub fn run(
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
-    try scratch.exact.resize(gpa, scratch.records.items.len);
-    @memset(scratch.exact.items, .{});
-    scratch.removed.clearRetainingCapacity();
+    try scratch.noted.exact.resize(gpa, scratch.records.items.len);
+    @memset(scratch.noted.exact.items, .{});
+    scratch.noted.removed.clearRetainingCapacity();
     scratch.around = none;
     scratch.outs.clearRetainingCapacity();
     scratch.met = .none;
@@ -1665,7 +1663,7 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
         /// boxes out of flow whose containing block it makes.
         pub fn keepRect(part: @This(), node: Tape.Node, rect: Rect, scale: f32) void {
             const at = part.scratch.index.items[part.nodes[@backingInt(node)]];
-            if (at != none) part.scratch.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
+            if (at != none) part.scratch.noted.exact.items[at] = .{ .off = .{ .x = offPixel(rect.x, scale) }, .width = rect.w };
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
@@ -1723,7 +1721,7 @@ fn layOutPart(
     // What another try of the root noted is not this one's.
     tape.layout_scratch.?.root_height = std.math.nan(f32);
     const noted = scratch.index.items[scratch.part_nodes.items[0]];
-    if (noted != none) scratch.exact.items[noted] = .{};
+    if (noted != none) scratch.noted.exact.items[noted] = .{};
     const size = try layout.runInFlow(Error, part, space, leaf, @TypeOf(leaf).size);
     copyBack(scratch, tape, by);
     return size;
@@ -1734,7 +1732,7 @@ fn layOutPart(
 fn exactSize(scratch: *const Scratch, tape: *const Tape, n: u32) geometry.Size {
     const snapped = scratch.part.nodes.items(.rect)[0];
     const height = tape.layout_scratch.?.root_height;
-    const width = scratch.exact.items[scratch.index.items[n]].width;
+    const width = scratch.noted.exact.items[scratch.index.items[n]].width;
     return .{
         .w = if (width == 0) snapped.w else width,
         .h = if (std.math.isNan(height)) snapped.h else height,
@@ -2286,7 +2284,7 @@ fn placeOut(
         _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
         placed = scratch.part.nodes.items(.rect)[0];
     }
-    scratch.exact.items[scratch.index.items[n]] = .{ .off = offPixels(.{ .x = x, .y = y }, space.scale), .width = exact.w, .height = exact.h };
+    scratch.noted.exact.items[scratch.index.items[n]] = .{ .off = offPixels(.{ .x = x, .y = y }, space.scale), .width = exact.w, .height = exact.h };
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     if (against == .boxes or against == .grids or (is_top and !scratch.is_cut)) try moveRelative(comptime leaf_callback.isNested(@TypeOf(context)), scratch, tape, n, nodes.items(.end)[n], space);
 }
@@ -2515,8 +2513,8 @@ pub fn cornerOffOf(tape: *const Tape, n: u32) Point {
     if (n >= scratch.index.items.len) return .{};
     const at = scratch.index.items[n];
     // What is noted of a vertical tape is in its flow.
-    if (at == none or at >= scratch.exact.items.len or tape.layout_scratch.?.apart.has_modes) return .{};
-    const exact = &scratch.exact.items[at];
+    if (at == none or at >= scratch.noted.exact.items.len or tape.layout_scratch.?.apart.has_modes) return .{};
+    const exact = &scratch.noted.exact.items[at];
     const position = scratch.records.items[at].position;
     const nodes = tape.nodes.slice();
     if (exact.height != 0 or !position.isOutOfFlow() or position == .anchored or !isPlainLeaf(tape, nodes, n)) return exact.off;
@@ -3444,8 +3442,8 @@ fn contextOutsidePlanes(scratch: *const Scratch, tape: *const Tape, slot: u32, c
 /// Leaves in the scratch no record for any of the `len` elements of a tape that
 /// positions nothing, where an earlier layout may have left some.
 pub noinline fn forgetRecords(scratch: *Scratch, len: usize) Allocator.Error!void {
-    scratch.exact.clearRetainingCapacity();
-    scratch.removed.clearRetainingCapacity();
+    scratch.noted.exact.clearRetainingCapacity();
+    scratch.noted.removed.clearRetainingCapacity();
     try scratch.index.resize(scratch.gpa, len);
     @memset(scratch.index.items, none);
 }

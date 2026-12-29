@@ -1066,7 +1066,7 @@ fn clear(tape: *Tape) void {
 fn ownLengths(tape: *const Tape, record: *Tape.RareLayout, is_inside: bool, is_outside: bool) Allocator.Error!?*style.Lengths {
     if (record.lengths == Tape.RareLayout.none) return null;
     const scratch = tape.layout_scratch.?;
-    if (scratch.detours.columns == .running) try scratch.columns.?.copyRole(record, is_inside, is_outside);
+    if (scratch.columns_use == .running) try scratch.columns.?.copyRole(record, is_inside, is_outside);
     try scratch.lengths.append(scratch.gpa, scratch.lengths.items[record.lengths]);
     const copy: u32 = @intCast(scratch.lengths.items.len - 1);
     if (scratch.gaps) |gaps| try gaps.shareNotes(scratch.gpa, record.lengths, copy);
@@ -1077,7 +1077,7 @@ fn ownLengths(tape: *const Tape, record: *Tape.RareLayout, is_inside: bool, is_o
 /// Drops the lengths that `ownLengths` made since there were `count`.
 fn dropLengths(scratch: *Tape.LayoutScratch, count: usize) void {
     scratch.lengths.shrinkRetainingCapacity(count);
-    if (scratch.detours.columns == .running) scratch.columns.?.roles.shrinkRetainingCapacity(count);
+    if (scratch.columns_use == .running) scratch.columns.?.roles.shrinkRetainingCapacity(count);
     if (scratch.gaps) |gaps| gaps.dropShares(count);
 }
 
