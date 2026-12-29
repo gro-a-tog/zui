@@ -269,3 +269,37 @@ test "the height of a paragraph as a grid item is of its lines in the width its 
         .narrow = .{ 0, 142, 200, 40 },
     });
 }
+
+test "a box out of flow whose lines run across those of its container falls back from a baseline to the container's sides, and left is where its lines start (css-align-3 §4)" {
+    const root = box("root", &.{
+        box("level", &.{ box("first", &.{}), box("last", &.{}), box("left", &.{}), box("right", &.{}) }),
+        box("down", &.{ box("down-first", &.{}), box("down-last", &.{}), box("down-left", &.{}), box("down-right", &.{}) }),
+        box("up", &.{ box("up-left", &.{}), box("up-right", &.{}) }),
+    });
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.root > * { display: block; position: relative; width: 40px; height: 40px }
+        \\.root > * > * { display: block; position: absolute; inset: 0; width: 10px; height: 10px }
+        \\.level > * { writing-mode: vertical-lr; direction: rtl }
+        \\.first, .down-first { align-self: baseline }
+        \\.last, .down-last { align-self: last baseline }
+        \\.left, .down-left, .up-left { justify-self: left }
+        \\.right, .down-right, .up-right { justify-self: right }
+        \\.down { writing-mode: vertical-rl; direction: rtl }
+        \\.up { writing-mode: sideways-lr }
+        \\.down > *, .up > * { writing-mode: horizontal-tb; direction: ltr }
+    );
+    defer window.deinit();
+    try expectRects(&window, .{
+        .first = .{ 0, 0, 10, 10 },
+        .last = .{ 0, 30, 10, 10 },
+        .left = .{ 0, 0, 10, 10 },
+        .right = .{ 30, 0, 10, 10 },
+        .@"down-first" = .{ 30, 70, 10, 10 },
+        .@"down-last" = .{ 0, 70, 10, 10 },
+        .@"down-left" = .{ 30, 40, 10, 10 },
+        .@"down-right" = .{ 30, 70, 10, 10 },
+        .@"up-left" = .{ 0, 110, 10, 10 },
+        .@"up-right" = .{ 0, 80, 10, 10 },
+    });
+}

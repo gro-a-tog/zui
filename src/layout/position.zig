@@ -1955,7 +1955,7 @@ fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leadi
 /// aligned.
 noinline fn alignedBetween(tape: *const Tape, between: alignment.Between, extent: f32, margins: [2]?f32, self: grid.SelfAlignment, around: u32, is_across: bool, n: u32) f32 {
     const way = if (is_across) wayIn(tape, around, n) else wayDown(tape, around, n);
-    return between.place(extent, margins, alignment.ofItem(self, way), way.is_reversed);
+    return between.place(extent, margins, alignment.ofItem(alignment.alone(self), way), way.is_reversed);
 }
 
 /// Whether `justify-self` of element `n`, which is out of flow by `position`,
@@ -1972,15 +1972,25 @@ noinline fn areSwapped(scratch: *const Scratch, tape: *const Tape, n: u32, paren
 /// The way across element `container`, from its left, for element `n`, which is
 /// aligned in it.
 pub fn wayIn(tape: *const Tape, container: u32, n: u32) alignment.Way {
-    if (turnedFlows(tape) != null) return .{ .is_reversed = startsReversed(tape, container)[0], .is_leftward = false, .is_self_reversed = startsReversed(tape, n)[0] };
+    if (turnedFlows(tape)) |turned| return turnedWay(turned, tape, container, n, 0);
     const is_reversed = tape.isRightToLeft(container);
     return .{ .is_reversed = is_reversed, .is_leftward = false, .is_self_reversed = rareLayoutOf(tape, n).is_rtl };
 }
 
 /// The way down element `container` for element `n`, which is aligned in it.
 pub fn wayDown(tape: *const Tape, container: u32, n: u32) alignment.Way {
-    if (turnedFlows(tape) == null) return .{};
-    return .{ .is_reversed = startsReversed(tape, container)[1], .is_self_reversed = startsReversed(tape, n)[1] };
+    return turnedWay(turnedFlows(tape) orelse return .{}, tape, container, n, 1);
+}
+
+/// The way of `wayIn`, or of `wayDown` where `axis` is one, on a tape with
+/// more than one writing mode. `left` is where the lines of the container
+/// start that read left to right, also where they run down (css-align-3 §4.1).
+fn turnedWay(turned: *const flows.Scratch, tape: *const Tape, container: u32, n: u32, axis: u1) alignment.Way {
+    return .{
+        .is_reversed = startsReversed(tape, container)[axis],
+        .is_leftward = flows.isReversed(turned.modes.items[container], false, turned.frame)[axis],
+        .is_self_reversed = startsReversed(tape, n)[axis],
+    };
 }
 
 /// Whether the containing block of element `n`, which is out of flow by
@@ -2252,7 +2262,7 @@ fn placeOut(
         grid_area.justifySelf(tape, n);
     // Where lines run down the containing block, the two change places.
     const is_swapped: [2]bool = if (turned != null) areSwapped(scratch, tape, n, parent, record.position, .{ left == null and right == null, top == null and bottom == null }) else .{ false, false };
-    const self_across: grid.SelfAlignment = if (is_swapped[0]) alignment.inGrid(flexbox.align_self) else justify;
+    const self_across: grid.SelfAlignment = if (is_swapped[0]) alignment.alone(alignment.inGrid(flexbox.align_self)) else justify;
     const held = if (against == .grids or against == .columns) heldOf(scratch) else null;
     var fills: [2]bool = .{ against != .grids or alignment.isFilling(self_across), is_top or flexbox.align_self == .auto or alignment.isFilling(alignment.inGrid(flexbox.align_self)) };
     if (turned != null) fills = .{ is_top or alignment.isFilling(self_across), is_top or alignment.isFilling(if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self)) };
@@ -2956,7 +2966,7 @@ fn alignedIn(tape: *const Tape, n: u32, container: u32, room: Rect, outer: geome
         (if (tape.isRightToLeft(container)) room.w - outer.w else 0)
     else
         alignment.ofItem(justify, wayIn(tape, container, n)).offset(room.w - outer.w);
-    return .{ .x = x, .y = room.y + if (down == .auto) 0 else alignment.ofItem(alignment.inGrid(down), wayDown(tape, container, n)).offset(room.h - outer.h) };
+    return .{ .x = x, .y = room.y + if (down == .auto) 0 else alignment.ofItem(alignment.alone(alignment.inGrid(down)), wayDown(tape, container, n)).offset(room.h - outer.h) };
 }
 
 /// The top of the content of block container `parent`, which its
