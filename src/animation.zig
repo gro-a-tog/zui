@@ -3453,7 +3453,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         const entry = &values[at];
         switch (entry.value) {
             .transform => |*transform| {
-                const running = transform.running orelse continue;
+                const running = if (transform.running) |*running| running else continue;
                 const is_done = running.isDone(now);
                 const value = if (is_done) transform.target else running.at(now);
                 if (is_done) {
