@@ -1188,10 +1188,11 @@ const Columns = struct {
             // The height that a basis other than `auto` hides is not the
             // one the item takes, which is definite where the basis is and
             // the item does not flex (css-flexbox-1 §9.8), and in browsers
-            // where the hidden one is a length.
+            // where both are lengths.
             const is_hidden = flexbox.flex.basis != .auto and columns.isFlexColumn(parent);
-            if (is_hidden and flexbox.flex.basis == .fixed and flexbox.flex.grow == 0 and flexbox.flex.shrink == 0) return true;
-            if (height == .fixed or (!is_hidden and height == .fit and flexbox.aspect_ratio > 0)) return true;
+            if (is_hidden) {
+                if (flexbox.flex.basis == .fixed and (height == .fixed or (flexbox.flex.grow == 0 and flexbox.flex.shrink == 0))) return true;
+            } else if (height == .fixed or (height == .fit and flexbox.aspect_ratio > 0)) return true;
             // The height of a cell is where it, its row or its table has one.
             if (flexbox.display.isTablePart() and flexbox.display != .table_caption) {
                 n = parent;
@@ -1285,7 +1286,7 @@ const Columns = struct {
         const flexbox = columns.rareLayoutOf(n);
         const padding = layout.padding.top + layout.padding.bottom;
         switch (layout.height) {
-            .fixed, .percent => {},
+            .fixed, .percent => if (n > 0 and flexbox.flex.basis != .auto and columns.isFlexColumn(scratch.parents[n])) return columns.basisHeight(scratch, n),
             .fit, .grow => if (n > 0) return columns.stretchedHeight(scratch, n, null) orelse columns.ratioOfFixed(n),
             .min_content, .max_content, .fit_content => return null,
         }
@@ -1297,6 +1298,18 @@ const Columns = struct {
             else => if (isRootDefinite(columns, scratch.room_height)) scratch.room_height else return null,
         };
         return columns.clampLimits(.vertical, flexbox, padding, basis, height);
+    }
+
+    /// The height of item `n` of a column, whose basis hides the height that it
+    /// declares: that of a basis that is a length, where the item does not flex
+    /// or the column has no height to flex it to (css-flexbox-1 §9.8), or null.
+    noinline fn basisHeight(columns: Columns, scratch: *const Tape.LayoutScratch, n: usize) ?f32 {
+        const flexbox = columns.rareLayoutOf(n);
+        if (flexbox.flex.basis != .fixed) return null;
+        const flexes = flexbox.flex.grow != 0 or flexbox.flex.shrink != 0;
+        if (flexes and columns.isDefinite(scratch, scratch.parents[n])) return null;
+        const padding = columns.layout[n].padding.top + columns.layout[n].padding.bottom;
+        return columns.clampLimits(.vertical, flexbox, padding, columns.definiteHeightAround(scratch, n), flexbox.flex.basis.fixed + boxExtra(flexbox, padding));
     }
 
     /// The height that the ratio of element `n`, which leaves its height to

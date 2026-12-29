@@ -633,6 +633,35 @@ test "a basis takes the place of the height of an item in a column, which its co
     }
 }
 
+test "a share of the height of an item in a column is of the length that the item flexes to, where the column or the basis is a length, and `auto` elsewhere (css-flexbox-1 §9.8)" {
+    const box: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{.{
+        .box = .{ .classes = classes(&.{"around"}) },
+        .children = &.{.{ .box = .{ .id = .named("shown"), .classes = classes(&.{"shown"}) } }},
+    }} };
+    // A picture falls back on its own 20px, and a box on the width of the
+    // item. The width of a box is not asked for where it waits for the column.
+    inline for (.{
+        .{ "auto", "1 1 100px", 100, 100 },
+        .{ "auto", "1 1 content", 20, 80 },
+        .{ "auto", "1 1 0%", 20, 80 },
+        .{ "150px", "1 1 100px", 150, null },
+        .{ "150px", "1 1 0%", 150, null },
+        .{ "150px", "0 0 100px", 100, 100 },
+    }) |case| {
+        errdefer std.log.err("{s} in {s}", .{ case[1], case[0] });
+        const sheet = ".page { display: flex; flex-direction: column; height: " ++ case[0] ++ " } .around, .shown { display: block } .around { width: 80px; height: 200px; min-height: 0; flex: " ++ case[1] ++ " } .shown { height: 100%; aspect-ratio: 1 }";
+        var pictured = try openPicture(sheet, false);
+        defer pictured.deinit();
+        const picture = examples.rect(&pictured, .named("shown"));
+        try testing.expectEqual(.{ case[2], case[2] }, .{ picture.w, picture.h });
+        const side: f32 = @as(?f32, case[3]) orelse continue;
+        var window = try examples.open(&box, sheet);
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("shown"));
+        try testing.expectEqual(.{ side, side }, .{ rect.w, rect.h });
+    }
+}
+
 test "an item whose lines run across those of its container takes a basis that is a size of its content (css-flexbox-1 §7.2)" {
     const root: Element = .{ .box = .{ .id = .named("around"), .classes = classes(&.{"around"}) }, .children = &.{.{
         .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) },

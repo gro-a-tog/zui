@@ -601,6 +601,10 @@ test "the lines of a centered box that run down are no longer than its insets le
         defer window.deinit();
         try expectRect(&window, "over", .{ 0, case[1], 20, case[2] });
     }
+    // A limit that is a share is of all of the containing block.
+    var window = try examples.open(&root, page ++ ".part { display: inline-block; height: 100px; width: 5px } .over { display: block; position: absolute; position-anchor: --a; align-self: anchor-center; writing-mode: vertical-rl; width: 20px; top: 100px; max-height: 50% }");
+    defer window.deinit();
+    try testing.expectEqual(150, examples.rect(&window, .named("over")).h);
 }
 
 fn heightOf(window: anytype, comptime name: []const u8) f32 {

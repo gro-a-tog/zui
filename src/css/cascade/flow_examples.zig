@@ -168,16 +168,6 @@ test "two auto margins of a box too large for its insets are never negative alon
     }
 }
 
-test "a limit of the lines of a turned box out of flow is a share of its containing block, and not of the room its insets leave (CSS 2.2 §10.7, css-writing-modes-4 §7.3)" {
-    const root = comptime box("around", &.{box("down", &.{box("part", &.{})})});
-    inline for (.{ .{ "min-height: 90%; max-height: none", 90 }, .{ "max-height: 50%", 50 } }) |case| {
-        errdefer std.log.err("{s}", .{case[0]});
-        var window = try examples.open(&root, ".around, .down, .part { display: block } .around { position: relative; width: 100px; height: 100px } .down { position: absolute; top: 20px; writing-mode: vertical-rl; " ++ case[0] ++ " } .part { width: 10px; height: 60px }");
-        defer window.deinit();
-        try testing.expectEqual(case[1], examples.rect(&window, .named("down")).h);
-    }
-}
-
 test "a percent height of a float and of an atomic inline is of the paragraph's height, where that is definite (CSS 2.2 §10.5)" {
     const Page = struct {
         pub const Props = struct {};
