@@ -3102,7 +3102,11 @@ fn paintStacked(
                 // No window sets aside a lift's records, and `compose` keeps
                 // where its runs are, which the window makes room for in a
                 // view's segment.
-                if (out_index < scene.drawn.items.len) try scene.drawn.items[out_index].origins.ensureTotalCapacity(gpa, reserve.runs);
+                if (out_index < scene.drawn.items.len) {
+                    const drawn = &scene.drawn.items[out_index];
+                    try drawn.origins.ensureTotalCapacity(gpa, reserve.runs);
+                    drawn.paints += 1;
+                }
                 out.clearRetainingCapacity();
                 if (out_index < scene.effects.items.len) scene.effects.items[out_index].groups.clearRetainingCapacity();
                 if (curves and out_index < scene.contours.items.len) scene.contours.items[out_index].clearRetainingCapacity();
