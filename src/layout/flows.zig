@@ -216,7 +216,7 @@ pub fn leave(tape: *Tape, box: geometry.Size, scale: f32) Allocator.Error!void {
     const flows = tape.layout_scratch.?.flows.?;
     const frame = flows.frame;
     flows.screen = frame.sizeOf(box);
-    if (tape.clips.items.len != 0) try scroll_origin.measure(tape, scale);
+    if (tape.clips.items.len != 0 or flows.scrolls.origins.items.len != 0) try scroll_origin.measure(tape, scale);
     if (frame.isVertical()) for (tape.nodes.items(.rect)) |*rect| {
         rect.* = frame.rectOf(rect.*, box);
     };

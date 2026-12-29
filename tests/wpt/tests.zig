@@ -13,17 +13,23 @@ const Page = @import("Page.zig");
 
 test {
     _ = @import("Document.zig");
+    _ = @import("Dom.zig");
+    _ = @import("live.zig");
+    _ = @import("Script.zig");
+    _ = @import("Syntax.zig");
     _ = @import("calls.zig");
+    _ = @import("cuts.zig");
     _ = @import("encoding.zig");
     _ = @import("entities.zig");
     _ = @import("fonts.zig");
     _ = @import("fuzzy.zig");
     _ = @import("hints.zig");
     _ = @import("html.zig");
+    _ = @import("inline_style.zig");
+    _ = @import("script_examples.zig");
     _ = @import("manifest.zig");
     _ = @import("query.zig");
     _ = @import("rewrite.zig");
-    _ = @import("scrolls.zig");
     _ = @import("shadow.zig");
     _ = @import("waiting.zig");
 }
@@ -57,6 +63,11 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "fuzzy.html", .bytes = box("<link rel=match href=match-ref.html><meta name=fuzzy content='0-255;0-100'>", "101", "green") },
     .{ .name = "fuzzy-strict.html", .bytes = box("<link rel=match href=match-ref.html><meta name=fuzzy content='0-255;0-99'>", "101", "green") },
     .{ .name = "script.html", .bytes = box("<link rel=match href=match-ref.html><script>document.body.remove()</script>", "100", "green") },
+    .{ .name = "changed.html", .bytes = "<!DOCTYPE html><html class=reftest-wait><link rel=match href=broken-ref.html><style>div { width: 50px; height: 50px; background: red } .on div { background: green }</style><body><section><div></div></section><script>const section = document.querySelector('section'); requestAnimationFrame(() => { section.className = 'on'; setTimeout(() => { section.append(document.createElement('div')); document.documentElement.classList.remove('reftest-wait') }, 50) })</script>" },
+    .{ .name = "delayed.html", .bytes = "<!DOCTYPE html><html class=reftest-wait><link rel=match href=stacked-ref.html><style>div { width: 50px; height: 50px; background: green; transition: background-color 1s 1s } .on { background: red }</style><body><div></div><script>requestAnimationFrame(() => requestAnimationFrame(() => { document.querySelector('div').className = 'on'; document.documentElement.classList.remove('reftest-wait') }))</script>" },
+    .{ .name = "unfonted.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><style id=face>@font-face { font-family: a; src: url(face.ttf) }</style><body><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => face.remove())))</script>" },
+    .{ .name = "scrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { writing-mode: vertical-rl; width: 50px; height: 50px; overflow: scroll } p { width: 100px; height: 50px; margin: 0; background: red } p + p { width: 50px; background: green } p + p + p { width: 100px; background: red }</style><body><section id=list><p></p><p></p><p></p></section><script>list.scrollLeft = -90; list.scrollBy(-10, 0)</script>" },
+    .{ .name = "unscrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>div { height: 50px; overflow: hidden } p { height: 100px }</style><body><div id=box><p></p></div><script>box.scrollTop = 10</script>" },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
     .{ .name = "white.html", .bytes = "<!DOCTYPE html><link rel=match href=white-ref.html><style>p { width: 20px; height: 20px; margin: 0; background: green } .a:empty, .b { background: red } .b:empty { background: green }</style><body><p class=a> </p><p class=b></p>" },
@@ -96,6 +107,7 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "auto-ref.html", .bytes = "<!DOCTYPE html>" ++ hebrew ++ "<body><div style='direction: rtl'>\u{5d0}<b></b></div>" },
     .{ .name = "picture.html", .bytes = "<!DOCTYPE html><link rel=match href=picture-ref.html><style>body { font: 50px/50px serif } img { vertical-align: top } b { display: flex }</style><body><img src=green.png width=50><img src=green.png style='display: block; height: 50px'><b><img src='" ++ green_url ++ "' height=50></b>" },
     .{ .name = "embedded.html", .bytes = "<!DOCTYPE html><link rel=match href=picture-ref.html><style>body { font: 50px/0 serif } * { vertical-align: top } object, embed, video, canvas { background: green }</style><body><object data=green.png width=50 height=25><p style='width: 500px; height: 500px; background: red'>no</p></object><audio></audio><video poster=green.png style='display: block' width=50 height=25></video><embed src=green.png width=50 height=50><canvas width=20 height=10 style='display: block; width: 50px'></canvas><object><div style='width: 50px; height: 25px; background: green'></div></object><img style='background: red'>" },
+    .{ .name = "annotated.html", .bytes = "<!DOCTYPE html><style>body { border-collapse: collapse; margin: 0 } .cell { display: table-cell; border: 3px solid blue } rt { font-size: 8px; ruby-align: start }</style><div><ruby>xx<rt>a<div class=cell>b1</div></rt></ruby></div>" },
     .{ .name = "glass.html", .bytes = "<!DOCTYPE html><link rel=match href=glass-ref.html><style>html { opacity: 0.5 } body { background: rgb(119 119 119 / 50%) }</style><body>" ++ square },
     .{ .name = "glass-ref.html", .bytes = "<!DOCTYPE html><style>html { background: rgb(221 221 221) }</style><body><div style='opacity: 0.5'>" ++ square ++ "</div>" },
     .{ .name = "quirk-height.html", .bytes = "<link rel=match href=broken-ref.html><body><div style='display: flex; height: 200px; width: 50px'><div style='height: 50%; width: 50px'><section><div style='height: 100%; background: green'></div></section></div></div>" },
@@ -128,15 +140,96 @@ const two_squares = square ++ square;
 const square = "<div style='width: 50px; height: 50px; background: green'></div>";
 
 fn runPage(name: []const u8) !run.Outcome {
+    return runShown(name, null);
+}
+
+/// Runs the page `name`, whose window shows `shown` in place of what it would,
+/// where a new window shows what it should.
+fn runShown(name: []const u8, shown: ?[4]u8) !run.Outcome {
+    const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     for (pages) |page| try tmp.dir.writeFile(testing.io, .{ .sub_path = page.name, .data = page.bytes });
     const green = try zui.image.encodePng(testing.allocator, 1, 1, &.{ 0, 128, 0, 255 });
     defer testing.allocator.free(green);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "green.png", .data = green });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "face.ttf", .data = "no face" });
     var renderer: run.Renderer(Backend) = try .init(testing.allocator, testing.io, tmp.dir, load, .{});
     defer renderer.deinit();
+    if (shown) |color| {
+        const drawn = try renderer.draw(name, null);
+        const kept = &renderer.pictures.items[0].drawn.shot;
+        kept.renewed = drawn.shot.picture;
+        const pixels = try gpa.alloc([4]u8, drawn.shot.picture.pixels.len / 4);
+        @memset(pixels, color);
+        kept.picture.pixels = std.mem.sliceAsBytes(pixels);
+    }
     return renderer.runTest(name, null);
+}
+
+test "what the scripts of a page change reaches the window that shows it" {
+    const outcome = try runPage("changed.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a page whose window differs from a new one is stale, whatever its references say" {
+    const cases = [_]struct { name: []const u8, is_match: bool, is_new_match: bool }{
+        .{ .name = "match.html", .is_match = false, .is_new_match = true },
+        .{ .name = "mismatch.html", .is_match = true, .is_new_match = true },
+        .{ .name = "fail.html", .is_match = false, .is_new_match = false },
+    };
+    for (cases) |case| {
+        const outcome = try runShown(case.name, .{ 0, 0, 255, 255 });
+        defer outcome.deinit(testing.allocator);
+        try testing.expectEqual(.stale, std.meta.activeTag(outcome));
+        try testing.expectEqualStrings(case.name, outcome.stale.path);
+        try testing.expectEqual(case.is_match, outcome.stale.is_match);
+        try testing.expectEqual(case.is_new_match, outcome.stale.is_new_match);
+    }
+}
+
+test "a window whose motion a new one would not show is not compared with it" {
+    const outcome = try runPage("delayed.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a script scrolls from where the content of a container starts (cssom-view-1 §dom-element-scrollleft)" {
+    const outcome = try runPage("scrolled.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a page whose script scrolls what no person can is not run" {
+    const outcome = try runPage("unscrolled.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
+    try testing.expectEqualStrings("scrolls a box of overflow: hidden", outcome.not_run.detail);
+}
+
+test "a page whose script takes a font away is not run" {
+    const outcome = try runPage("unfonted.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
+    try testing.expectEqualStrings("takes a font away", outcome.not_run.detail);
+}
+
+test "changes of the runner's own leave a page as a new window shows it, whole and cut into views" {
+    const gpa = testing.allocator;
+    var state: std.heap.ArenaAllocator = .init(gpa);
+    defer state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for (pages) |page| try tmp.dir.writeFile(testing.io, .{ .sub_path = page.name, .data = page.bytes });
+    var renderer: run.Renderer(Backend) = try .init(gpa, testing.io, tmp.dir, load, .{});
+    defer renderer.deinit();
+    for ([_][]const u8{ "broken.html", "white.html", "viewport-both.html", "glass.html", "annotated.html" }) |name| {
+        const faults = try renderer.findLive(state.allocator(), name, 6, false);
+        for (faults.?) |fault| std.debug.print("{s}: {f}\n", .{ name, fault });
+        try testing.expectEqual(0, faults.?.len);
+    }
+    try testing.expectEqual(null, try renderer.findLive(state.allocator(), "changed.html", 6, false));
 }
 
 test "a match whose pictures are equal passes" {

@@ -181,7 +181,9 @@ pub const Level = struct {
             while (parent != 0 and displayOf(tape, parent) == .contents) parent = parents[parent];
             if (modes[n] == modes[parent] or !isGrid(tape, parent)) continue;
             if (recordOf(tape, n)) |held| if (held.contain.isIndependent()) continue;
-            try level.subgrids.append(gpa, .{ .node = n, .mode = modes[n] });
+            // The layout of a paragraph joins one on its lines, with the sides
+            // that it has here.
+            if (!isClosed(tape, n)) try level.subgrids.append(gpa, .{ .node = n, .mode = modes[n] });
             modes[n] = modes[parent];
             var child = n + 1;
             while (child < ends[n]) {
@@ -1119,6 +1121,18 @@ fn isParagraph(tape: *const Tape, n: u32) bool {
     const paragraphs: *const inline_layout.Scratch = tape.paragraphScratch() orelse return false;
     const found = paragraphs.paragraphOfAnchor(nodes.items(.payload)[n + 1]) orelse return false;
     return paragraphs.declared.items[found].key == nodes.items(.key)[n];
+}
+
+/// Whether element `n` of `tape` is inside a paragraph, which lays out what is
+/// on its lines itself, or in a subtree that lays nothing out.
+fn isClosed(tape: *const Tape, n: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (at != 0) {
+        at = parents[at];
+        if (displayOf(tape, at) == .none or isParagraph(tape, at)) return true;
+    }
+    return false;
 }
 
 fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {

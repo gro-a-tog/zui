@@ -19,9 +19,6 @@ css/css-text/white-space/text-wrap-balance-line-clamp-011.html
 # Contradicts css-backgrounds-3 on the canvas's background (its §2.11, as lane backgrounds-wpt read it): the test expects a root of `display: none` to color the canvas green, where the canvas is transparent for an element that generates no box, which `css/css-backgrounds/background-color-root-propagation-001.html` tests. Chrome, Firefox and WebKitGTK all fail it.
 css/CSS2/box-display/root-box-003.xht
 
-# Needs script: the body sets the shadow in an `onload` attribute. It passed while the loader dropped the `<html style>` in which its reference sets the same shadow, so that neither page drew one.
-css/css-text-decor/text-shadow/dynamic-blur.html
-
 # The owner parked the one below on 2026-12-11, when a text began to keep the fraction of a pixel its corner stands at, as WebKitGTK does.
 
 # Waits for nothing zui lacks: its box has `overflow: hidden` and its left edge at 17.6 pixels, so the clip goes to pixel 18, and the `A` that starts a line stands at 17.6 and draws a little ink in column 17, which the clip cuts. The reference does not clip, and the two differ by 2 pixels. WebKitGTK cuts the same ink: its pictures of one text in a box at 17.6 pixels with `overflow: hidden` and without, differ by 3 pixels in column 17. Passing it would mean drawing a text in a clipping box from a whole device pixel, which WebKitGTK does not do.

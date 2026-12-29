@@ -150,6 +150,37 @@ const nested: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children
     } },
 } };
 
+test "a share that fits is one of the height that the container has from what is around it, css-grid-3 §fit-tolerance" {
+    const Case = struct {
+        rules: []const u8,
+        /// Where the last item starts.
+        x: f32,
+        y: f32,
+    };
+    const cases = [_]Case{
+        // A tenth of 300 pixels takes in the 26 between the lanes.
+        .{ .rules = ".page { display: grid; grid-template-rows: 300px }", .x = 36, .y = 0 },
+        .{ .rules = ".page { display: flex; flex-flow: row; align-items: stretch; height: 300px }", .x = 36, .y = 0 },
+        .{ .rules = ".page { display: block } .lanes { height: 300px }", .x = 36, .y = 0 },
+        // And a tenth of 200 does not.
+        .{ .rules = ".page { display: block }", .x = 10, .y = 100 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.rules});
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.lanes {{ display: grid-lanes; fit-tolerance: 10%; grid-template-rows: repeat(2, 100px) }}
+            \\.a {{ width: 36px }} .b, .c {{ width: 10px }}
+            \\{s}
+        , .{case.rules});
+        var window = try examples.open(&three, sheet);
+        defer window.deinit();
+        const around = examples.rect(&window, .named("page"));
+        const own = examples.rect(&window, .named("c"));
+        try testing.expectEqual([2]f32{ case.x, case.y }, .{ own.x - around.x, own.y - around.y });
+    }
+}
+
 test "a subgrid that runs the other way than its parent has the names of its lines before its items take them, css-grid-2 §subgrid-line-name-inheritance" {
     for ([_][]const u8{ "grid", "grid-lanes" }) |display| for ([_][]const u8{ "1 / b", "b / -1" }, [_][2]f32{ .{ 20, 100 }, .{ 120, 80 } }) |column, expected| {
         errdefer std.debug.print("{s}: {s}\n", .{ display, column });
@@ -230,4 +261,44 @@ test "an empty subgrid that finds its tracks has each of them hold the sides of 
         defer window.deinit();
         try testing.expectEqual(case.width, examples.rect(&window, .named("lanes")).w);
     }
+}
+
+test "an item that stacking gives another lane stands as far from its pixel as the lane does" {
+    const word: Element = .{ .box = .{ .classes = classes(&.{"item"}) }, .text = "a" };
+    const items: Element = .{ .box = .{ .classes = classes(&.{"lanes"}) }, .children = &.{ word, word, word, word } };
+    var window = try examples.open(&items,
+        \\.lanes { display: grid-lanes; grid-template-columns: repeat(2, 100px); margin-left: 0.25px }
+        \\.item { height: 60px }
+        \\.item:nth-child(1) { height: 200px }
+    );
+    defer window.deinit();
+    const tape = &window.core.views.items(.tape)[0];
+    var count: u32 = 0;
+    for (tape.nodes.items(.kind), 0..) |kind, n| if (kind == .text) {
+        try testing.expectEqual(0.25, tape.cornerOf(n).x);
+        count += 1;
+    };
+    try testing.expectEqual(items.children.len, count);
+}
+
+const moved: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+    .{ .box = .{ .classes = classes(&.{"lanes"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"above"}) } },
+        .{ .box = .{ .id = .named("subgrid"), .classes = classes(&.{"subgrid"}) }, .children = &.{
+            .{ .box = .{ .classes = classes(&.{"item"}) } },
+        } },
+    } },
+} };
+
+test "a subgrid that stacking gives another lane has its edges on whole pixels" {
+    var window = try examples.open(&moved,
+        \\.page { display: block; width: 300px }
+        \\.lanes { display: grid-lanes; grid-template-columns: min-content max-content; width: max-content }
+        \\.above { grid-column: 1; width: 8px; height: 20px }
+        \\.subgrid { display: grid-lanes; grid-template-columns: subgrid; border: 2px solid green }
+        \\.item { width: 40.25px; height: 20px }
+    );
+    defer window.deinit();
+    const subgrid = examples.rect(&window, .named("subgrid"));
+    try testing.expectEqual([2]f32{ 44, 45 }, .{ subgrid.x, subgrid.w });
 }

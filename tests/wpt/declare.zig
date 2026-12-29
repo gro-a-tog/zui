@@ -118,6 +118,8 @@ const tag_displays = std.StaticStringMap(ComputedDisplay).initComptime(.{
 /// each to display as.
 pub const Plan = struct {
     page: *const Page,
+    /// The page's, with those that `update` turned as the file has them.
+    pictures: @FieldType(Page, "pictures"),
     /// Each node's box, with what selectors read; a text's is unused.
     boxes: []style.Box,
     displays: []Display,
@@ -194,6 +196,9 @@ pub const Plan = struct {
     /// Whether a sheet of the page names `:has()`, which matches elements
     /// that make no box as well.
     asks_has: bool,
+    /// The revision of the view of its own that each node starts, or 0 where it
+    /// starts none, as `cuts.zig` cuts the page, and empty for a whole page.
+    revisions: []const u64 = &.{},
     /// What the lists of a declaration live in.
     arena: Allocator,
 
@@ -277,7 +282,7 @@ pub const Plan = struct {
             box.* = .{};
             display.* = .{ .outer = .inline_box };
             if (document.kind(node) != .element) continue;
-            box.* = try boxOf(arena, document, node);
+            box.* = try boxOf(arena, page, node);
             if (page.has_namespaces) try namespaces.declare(arena, document, node, box);
             display.* = guess(document, node);
         }
@@ -292,7 +297,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .moves_line = moves_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .pictures = try page.pictures.clone(arena), .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .moves_line = moves_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -402,7 +407,7 @@ pub const Plan = struct {
                 if (computed.display != .list_item) plan.line_heights[i] = computed.line_height;
                 is_changed = true;
             }
-            if (plan.page.pictures.getPtr(node)) |bytes| if (isStored(&core.views.items(.tape)[0], tape_node)) {
+            if (plan.pictures.getPtr(node)) |bytes| if (isStored(&core.views.items(.tape)[0], tape_node)) {
                 bytes.* = try storedPicture(plan.arena, bytes.*);
                 is_changed = true;
             };
@@ -874,19 +879,20 @@ fn holdsSpace(document: *const Document, node: Document.Index) bool {
 
 /// The box of element `node`, with the tag, id, classes, attributes and
 /// states that selectors read.
-fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allocator.Error!style.Box {
+fn boxOf(arena: Allocator, page: *const Page, node: Document.Index) Allocator.Error!style.Box {
+    const document = &page.document;
     var box: style.Box = .{ .tag = .fromName(document.name(node)) };
     const attributes = document.attributesOf(node);
-    const has_style = document.attribute(node, "style") != null;
+    const style_number = page.styles.get(node);
     const auto_direction = autoDirection(document, node);
-    const extra = @as(usize, @intFromBool(has_style)) + @intFromBool(auto_direction != null);
+    const extra = @as(usize, @intFromBool(style_number != null)) + @intFromBool(auto_direction != null);
     const declared = try arena.alloc(style.Attribute, attributes.len + extra);
     for (declared[0..attributes.len], attributes) |*out, attribute| {
         out.* = .{ .name = .fromName(attribute.name.of(document.bytes)), .value = attribute.value.of(document.bytes) };
     }
-    if (has_style) declared[attributes.len] = .{
+    if (style_number) |number| declared[attributes.len] = .{
         .name = .fromName(Page.style_attribute),
-        .value = try arena.print("{d}", .{node}),
+        .value = try arena.print("{d}", .{number}),
     };
     if (auto_direction) |direction| declared[declared.len - 1] = .{
         .name = .fromName(direction_attribute),
@@ -896,6 +902,8 @@ fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allo
         },
     };
     box.attributes = declared;
+    // An element that a script moves or puts others beside stays itself.
+    if (document.origin(node)) |from| box.id = .index(from);
     if (document.attribute(node, "id")) |id| if (id.len != 0) {
         box.id = zui.css.match.Index.idFromName(id);
     };
@@ -1150,6 +1158,17 @@ pub const Root = struct {
     }
 };
 
+/// The view of one element of a page that is cut into views, and of all inside
+/// it that no other view declares.
+const Cut = struct {
+    pub const Props = struct { plan: *Plan, node: Document.Index, revision: u64 };
+
+    pub fn render(_: *Cut, ui: *zui.Ui, props: Props) !void {
+        var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document, .top = props.node };
+        walk.block(props.node);
+    }
+};
+
 const Class = enum { space, inline_level, block_level, neutral };
 
 /// One child of a block container, or one of the ends of an inline box that
@@ -1203,6 +1222,9 @@ const Walk = struct {
     ui: *zui.Ui,
     plan: *Plan,
     document: *const Document,
+    /// The element that the view being declared starts with, or null in the
+    /// window's root view.
+    top: ?Document.Index = null,
 
     fn open(walk: *Walk, node: Document.Index) Tape.Node {
         const opened = walk.ui.open(walk.plan.boxes[node]);
@@ -1233,7 +1255,7 @@ const Walk = struct {
             .border = .{ .widths = .{} },
             .background = .transparent,
         });
-        const opened = walk.ui.open(if (part) |which| walk.partOf(box, which) else box);
+        const opened = walk.ui.open(if (part) |which| walk.partOf(node, box, which) else box);
         walk.plan.tape_nodes[node] = @backingInt(opened);
         return opened;
     }
@@ -1282,9 +1304,14 @@ const Walk = struct {
     /// Declares element `node` as a block-level box, or as an item of a
     /// flex, grid or table container.
     fn block(walk: *Walk, node: Document.Index) void {
+        if (walk.plan.revisions.len != 0 and walk.plan.revisions[node] != 0 and walk.top != node) {
+            const props: Cut.Props = .{ .plan = walk.plan, .node = node, .revision = walk.plan.revisions[node] };
+            _ = walk.ui.mount(Cut, props, anonymous.with(.{ .id = .index(node) }));
+            return;
+        }
         const display = walk.plan.displays[node];
         if (display.outer == .none or walk.isHidden(node)) return walk.unboxed(node);
-        if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
+        if (walk.plan.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         switch (display.inner) {
             .flow => walk.flow(node),
             .direct, .table => {
@@ -1540,7 +1567,7 @@ const Walk = struct {
     /// Opens the part of inline box `node` that stands before, between or
     /// after its blocks.
     fn openPart(walk: *Walk, node: Document.Index, part: Part) Tape.Node {
-        const box = walk.partOf(walk.plan.boxes[node], part);
+        const box = walk.partOf(node, walk.plan.boxes[node], part);
         const opened = walk.ui.open(if (walk.plan.is_cloned[node]) walk.marked(box, cloned_attribute, "") else box);
         // An empty text carries the font of a part that holds none of its own.
         walk.ui.write("", .{});
@@ -1550,8 +1577,12 @@ const Walk = struct {
     /// `box` with the attribute by which the user agent sheet takes from a
     /// part of a broken inline box the edges and the generated content that
     /// another part has.
-    fn partOf(walk: *Walk, box: style.Box, part: Part) style.Box {
-        return walk.marked(box, part_attribute, @tagName(part));
+    fn partOf(walk: *Walk, node: Document.Index, box: style.Box, part: Part) style.Box {
+        var own = walk.marked(box, part_attribute, @tagName(part));
+        // The parts stand beside each other, and only one can have the key that
+        // the element's place in the `Dom` gives.
+        if (walk.document.attribute(node, "id") == null) own.id = .none;
+        return own;
     }
 
     /// `box` with one attribute more, `name` of `value`.
@@ -1670,7 +1701,7 @@ const Walk = struct {
             walk.block(node);
             return;
         }
-        if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
+        if (walk.plan.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         // An inline box, or an element with no box of its own.
         const opened = walk.open(node);
         defer walk.ui.close(opened);

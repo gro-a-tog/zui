@@ -63,8 +63,10 @@ scopes: std.ArrayList(Scope) = .empty,
 /// The starts that the last walk worked out for its reversed counters with
 /// no integer, which the walk after it gives them.
 starts: std.ArrayList(Start) = .empty,
-/// Whether this walk met a reversed counter whose start it works out.
-has_counted: bool = false,
+/// How many of those counters the walk met, and whether it worked out another
+/// start for one than it gave it.
+counted: u32 = 0,
+has_new_start: bool = false,
 /// How deep the quotes the walk has passed nest.
 quote_depth: u32 = 0,
 /// One past the last element inside the element that makes no box that
@@ -163,8 +165,8 @@ pub const Use = union(enum) {
     marker: lists.Marker,
 };
 
-/// An element of a view that changes a counter or shows one, as its last
-/// restyle found it.
+/// An element of a view that changes a counter or shows one, or that sets what
+/// quotes read, as its last restyle found it.
 pub const Step = struct {
     /// The element, as an index into its tape's `nodes`.
     node: u32,
@@ -189,9 +191,12 @@ pub const Step = struct {
     /// The flow of the element that shows `use`, where what it writes follows
     /// the flow.
     flow: logical.Flow = .initial,
+    /// What it sets that the quotes inside it read, as `quotingHash` has it,
+    /// or 0.
+    quoting: u64 = 0,
 
     fn isEmpty(step: Step) bool {
-        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none;
+        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none and step.quoting == 0;
     }
 };
 
@@ -212,6 +217,11 @@ pub const View = struct {
     /// gave no box, in order, which it takes back when it makes a box
     /// again, until the view restyles.
     hidden: std.ArrayList(Step) = .empty,
+    /// The list style its slot hands it, once a marker inside has read it
+    /// since the view last restyled.
+    handed: ?MarkerStyle = null,
+    /// Where its slot stood at the last walk, or null where none passed it.
+    slot: ?u32 = null,
 
     fn deinit(view: *View, gpa: Allocator) void {
         view.items.deinit(gpa);
@@ -229,6 +239,8 @@ pub const View = struct {
         view.shown.clearRetainingCapacity();
         view.bytes.clearRetainingCapacity();
         view.hidden.clearRetainingCapacity();
+        view.handed = null;
+        view.slot = null;
     }
 
     /// The steps of `steps` of the elements inside element `node`, whose
@@ -626,6 +638,7 @@ pub fn beginView(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!
     view.steps.clearRetainingCapacity();
     view.items.clearRetainingCapacity();
     view.hidden.clearRetainingCapacity();
+    view.handed = null;
 }
 
 /// What a restyle found of an element that the counters read.
@@ -663,13 +676,31 @@ pub fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u3
     if (!step.isEmpty()) try view.steps.append(gpa, step);
 }
 
+/// Writes down the languages that the elements of view `row`, whose tape is
+/// `tape`, declare for the quotes inside them, where no step says them.
+fn noteLanguages(counters: *Counters, gpa: Allocator, row: u32, tape: *const Tape) Allocator.Error!void {
+    const steps = &counters.views.items[row].steps;
+    for (0..tape.nodes.len) |n| {
+        const node: u32 = @intCast(n);
+        const quoting = quotingHash(null, tape.declaredBy(node).attribute(lang));
+        if (quoting == 0) continue;
+        const at = std.sort.lowerBound(Step, steps.items, node, orderStep);
+        if (at < steps.items.len and steps.items[at].node == node) continue;
+        try steps.insert(gpa, at, .{ .node = node, .quoting = quoting });
+    }
+}
+
 fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!Step {
     if (!noted.has_box) return .{ .node = noted.node };
-    const flow = flowOf(&styles.generated, &subject.core.views.items(.tape)[subject.element.view], noted.node, noted.use);
-    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow };
+    const tape = &subject.core.views.items(.tape)[subject.element.view];
+    const flow = flowOf(&styles.generated, tape, noted.node, noted.use);
+    const has_quotes = styles.generated.has_quotes;
+    if (noted.is_contents and !has_quotes) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow };
     const rules = &styles.rules;
     var found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
-    if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, .initMany(&.{ .reset, .increment, .set }), &found);
+    if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, if (has_quotes) .initMany(&.{ .reset, .increment, .set, .quotes }) else .initMany(&.{ .reset, .increment, .set }), &found);
+    const quoting = if (has_quotes) quotingHash(found.quotes, tape.declaredBy(noted.node).attribute(lang)) else 0;
+    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow, .quoting = quoting };
     return .{
         .node = noted.node,
         .reset = found.reset orelse .empty,
@@ -680,7 +711,18 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
         .is_scope = noted.is_scope,
         .use = noted.use,
         .flow = flow,
+        .quoting = quoting,
     };
+}
+
+/// A hash of the `quotes` and the language that an element sets, or 0 where it
+/// sets neither.
+fn quotingHash(quotes: ?lists.Quotes, language: ?[]const u8) u64 {
+    if (quotes == null and language == null) return 0;
+    var hasher: std.hash.Wyhash = .init(1);
+    std.hash.autoHash(&hasher, quotes);
+    if (language) |name| hasher.update(name);
+    return hasher.final();
 }
 
 /// The flow of the element that the generated box `node` of `tape` belongs
@@ -699,18 +741,40 @@ fn flowOf(generated: *const Generated, tape: *const Tape, node: u32, use: Use) l
     return .{ .mode = tape.modeOf(element), .is_rtl = tape.isRightToLeft(element) };
 }
 
-/// Ends the restyle of view `row`, whose tape is `tape` and whose texts'
-/// rooms are `rooms`. Its counters need a walk when its steps changed. When
-/// a body that ran declared the same steps, each text takes back what the
-/// last walk wrote, unless it shows an attribute the body may have changed.
-pub fn endView(counters: *Counters, gpa: Allocator, generated: *const Generated, tape: *Tape, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
+/// Ends the restyle of view `row` of `core`, whose texts' rooms are `rooms`.
+/// Its counters need a walk when its steps changed or a view it mounts stands
+/// elsewhere. When a body that ran declared the same steps, each text takes
+/// back what the last walk wrote, unless it shows an attribute the body may
+/// have changed. A view inside it whose markers read another list style from
+/// it before restyles too. Out of line, since a sheet of custom properties
+/// alone runs the same restyle.
+pub noinline fn endView(counters: *Counters, styles: *Styles, core: *Core, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
+    const generated = &styles.generated;
+    if (generated.has_quotes and core.views.items(.tape)[row].hasLanguage()) try counters.noteLanguages(core.gpa, row, &core.views.items(.tape)[row]);
+    const slots = core.views.items(.slot);
+    for (core.views.items(.children)[row].items) |child| {
+        if (!try counters.handsNew(styles, core, child, .{ .view = row, .node = slots[child] })) continue;
+        if (!styles.hasRun(core, child)) try styles.queueHanded(core, child);
+    }
     const view = &counters.views.items[row];
-    if (!haveSameSteps(view.steps.items, view.last.items)) {
+    if (!haveSameSteps(view.steps.items, view.last.items) or (has_run and counters.haveSlotsMoved(core, row))) {
         counters.is_stale = true;
         return;
     }
     if (!has_run or !view.hasUses()) return;
-    if (!try restore(gpa, view, generated, tape, rooms)) counters.is_stale = true;
+    if (!try restore(core.gpa, view, generated, &core.views.items(.tape)[row], rooms)) counters.is_stale = true;
+}
+
+/// Whether a view that view `row` mounts stands elsewhere than the last walk
+/// passed it.
+fn haveSlotsMoved(counters: *const Counters, core: *const Core, row: u32) bool {
+    const slots = core.views.items(.slot);
+    for (core.views.items(.children)[row].items) |child| {
+        if (child >= counters.views.items.len) continue;
+        const passed = counters.views.items[child].slot orelse continue;
+        if (passed != slots[child]) return true;
+    }
+    return false;
 }
 
 fn haveSameSteps(steps: []const Step, last: []const Step) bool {
@@ -811,29 +875,46 @@ pub const MarkerStyle = struct {
 };
 
 /// The `list-style-type`, `list-style-position` and `list-style-image` of
-/// the list item `item`: those of its rules, or of the rules of the nearest
-/// element around it that sets them, since each inherits.
-pub fn markerOf(counters: *Counters, styles: *Styles, core: *const Core, item: tree.Element) Allocator.Error!MarkerStyle {
-    var style: MarkerStyle = .{};
+/// `element`: those of its rules, or of the rules of the nearest element
+/// around it that sets them, since each inherits.
+pub fn markerOf(counters: *Counters, styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!MarkerStyle {
     const rules = &styles.rules;
     var marker: ?lists.Marker = null;
     var position: ?lists.Position = null;
     var image: ?lists.Image = null;
-    var at: ?tree.Element = item;
-    while (at) |element| : (at = tree.parent(core, element)) {
+    var next: ?tree.Element = element;
+    while (next) |at| : (next = tree.parent(core, at)) {
         if (marker != null and position != null and image != null) break;
-        const entries = styles.matched.rulesOf(element);
+        if (at.view != element.view) {
+            const handed = try counters.handedTo(styles, core, element.view, at);
+            return .{ .marker = marker orelse handed.marker, .position = position orelse handed.position, .image = image orelse handed.image };
+        }
+        const entries = styles.matched.rulesOf(at);
         if (entries.len == 0) continue;
-        var found = counters.winnersIn(rules, entries, styles.matched.input.of(element), &.{ .core = core, .element = element });
-        if (found.waiting.count() != 0) try counters.settle(styles, core, element, styles.customsOf(element), .initMany(&.{ .marker, .position }), &found);
+        var found = counters.winnersIn(rules, entries, styles.matched.input.of(at), &.{ .core = core, .element = at });
+        if (found.waiting.count() != 0) try counters.settle(styles, core, at, styles.customsOf(at), .initMany(&.{ .marker, .position }), &found);
         if (marker == null) marker = found.marker;
         if (position == null) position = found.position;
         if (image == null) image = found.image;
     }
-    if (marker) |value| style.marker = value;
-    if (position) |value| style.position = value;
-    if (image) |value| style.image = value;
-    return style;
+    const initial: MarkerStyle = .{};
+    return .{ .marker = marker orelse initial.marker, .position = position orelse initial.position, .image = image orelse initial.image };
+}
+
+/// The list style that `slot` hands view `row`, which it mounts.
+fn handedTo(counters: *Counters, styles: *Styles, core: *const Core, row: u32, slot: tree.Element) Allocator.Error!MarkerStyle {
+    if (row < counters.views.items.len) if (counters.views.items[row].handed) |handed| return handed;
+    const handed = try counters.markerOf(styles, core, slot);
+    (try counters.viewOf(core.gpa, row)).handed = handed;
+    return handed;
+}
+
+/// Whether `slot` hands view `row` another list style than the markers
+/// inside it last read there.
+fn handsNew(counters: *Counters, styles: *Styles, core: *const Core, row: u32, slot: tree.Element) Allocator.Error!bool {
+    if (row >= counters.views.items.len) return false;
+    const handed = counters.views.items[row].handed orelse return false;
+    return !std.meta.eql(handed, try counters.markerOf(styles, core, slot));
 }
 
 /// What the quotes of a box take: its `quotes`, and the language that
@@ -887,20 +968,19 @@ pub fn walk(counters: *Counters, styles: *Styles, core: *Core) Allocator.Error!v
     // A walk that ran out of memory left some texts unwritten.
     errdefer counters.is_stale = true;
     counters.walks += 1;
-    counters.has_counted = false;
+    counters.has_new_start = false;
     try counters.walkTree(styles, core);
-    if (!counters.has_counted) {
-        counters.starts.clearRetainingCapacity();
-        return;
-    }
     // The starts the first walk worked out are now known.
-    try counters.walkTree(styles, core);
+    if (counters.has_new_start) try counters.walkTree(styles, core);
+    // The starts of counters that are gone give way once they are the most.
+    if (counters.starts.items.len > 2 * counters.counted) counters.starts.clearRetainingCapacity();
 }
 
 fn walkTree(counters: *Counters, styles: *Styles, core: *Core) Allocator.Error!void {
     counters.stack.clearRetainingCapacity();
     counters.scopes.clearRetainingCapacity();
     counters.quote_depth = 0;
+    counters.counted = 0;
     try counters.walkView(styles, core, Core.root);
     while (counters.stack.pop()) |instance| try counters.finish(core.gpa, instance);
 }
@@ -919,6 +999,8 @@ fn walkView(counters: *Counters, styles: *Styles, core: *Core, row: u32) Allocat
     if (views.items(.tape)[row].bullets) |bullets| bullets.clearRetainingCapacity();
     const children = views.items(.children)[row].items;
     const slots = views.items(.slot);
+    // The views a body mounted are in no order.
+    std.mem.sortUnstable(u32, children, @as([]const u32, slots), isBefore);
     var s: usize = 0;
     var c: usize = 0;
     var written = false;
@@ -931,12 +1013,18 @@ fn walkView(counters: *Counters, styles: *Styles, core: *Core, row: u32) Allocat
             s += 1;
         } else {
             try counters.leaveInside(core.gpa, row, slot);
+            if (children[c] < counters.views.items.len) counters.views.items[children[c]].slot = slot;
             try counters.walkView(styles, core, children[c]);
             try counters.leaveView(core.gpa, children[c]);
             c += 1;
         }
     }
     if (written) try inherit.mark(core, row, .layout);
+}
+
+/// Whether the slot of view `a` stands before that of view `b`.
+fn isBefore(slots: []const u32, a: u32, b: u32) bool {
+    return slots[a] < slots[b];
 }
 
 /// Ends the scope of each counter of view `row` that reaches no element at
@@ -974,13 +1062,16 @@ fn leaveScope(counters: *Counters) void {
 /// elements that counted it (css-lists-3 §4.4.2), for the walk after.
 fn finish(counters: *Counters, gpa: Allocator, instance: Instance) Allocator.Error!void {
     if (!instance.is_counted) return;
+    counters.counted += 1;
+    const value = instance.num +% instance.last;
     for (counters.starts.items) |*start| {
         if (start.view == instance.view and start.origin == instance.origin and start.name == instance.name) {
-            start.value = instance.num +% instance.last;
-            return;
+            if (start.value == value) return;
+            start.value = value;
+            break;
         }
-    }
-    try counters.starts.append(gpa, .{ .view = instance.view, .origin = instance.origin, .name = instance.name, .value = instance.num +% instance.last });
+    } else try counters.starts.append(gpa, .{ .view = instance.view, .origin = instance.origin, .name = instance.name, .value = value });
+    counters.has_new_start = true;
 }
 
 fn startOf(counters: *const Counters, row: u32, origin: u32, name: lists.Name) ?i32 {
@@ -1081,7 +1172,7 @@ fn reset(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, 
         .is_counted = op.is_counted,
     };
     if (op.is_counted) {
-        if (counters.startOf(row, node, op.name)) |start| instance.value = start else counters.has_counted = true;
+        if (counters.startOf(row, node, op.name)) |start| instance.value = start;
     }
     // A sibling's counter of the same name gives way (css-lists-3 §4.4).
     if (counters.changeable(op.name)) |at| {

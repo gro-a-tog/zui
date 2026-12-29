@@ -46,6 +46,8 @@ fn measureView(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!bool {
             try scenes.sortContexts(scene, index);
             if (scene.has_damage) scenes.damageContexts(scene, index);
             spatial.is_sorted = false;
+            // The bounds of the view changed after the groups held them.
+            if (scene.has_view_groups) scene.extras.view_groups = true;
         }
     }
     return spatial.is_changed;
@@ -82,7 +84,7 @@ fn hasScrolled(segment: *const scenes.Segment, drawn: *const scenes.Drawn) bool 
 /// in it draw past its outline. Returns whether one changed.
 fn reachOut(scene: *const Scene, spatial: *scenes.Spatial, index: u32) bool {
     var is_changed = false;
-    spatial.reaches_out = false;
+    spatial.reaches_out = spatial.has_flattened;
     for (spatial.planes.items) |*plane| {
         const run = spatial.runs.items[plane.run];
         if (run.first_child == run.end_child) continue;
@@ -109,8 +111,7 @@ fn reachOf(scene: *const Scene, spatial: *const scenes.Spatial, index: u32, at: 
     while (true) {
         const is_last = next == run.end_run;
         for (children[child_at..if (is_last) run.end_child else runs[next].first_child]) |child| {
-            const bounds = segments[child.segment].bounds;
-            reach = add(reach, .{ .x = child.origin.x + bounds.x, .y = child.origin.y + bounds.y, .w = bounds.w, .h = bounds.h });
+            reach = add(reach, moved(reachOfView(scene, child.segment), child.origin));
         }
         if (is_last) return reach;
         const inner = runs[next];
@@ -118,15 +119,55 @@ fn reachOf(scene: *const Scene, spatial: *const scenes.Spatial, index: u32, at: 
             .plane => {},
             .clip, .sticky => {
                 const origin = segments[index].clips.items[inner.index].origin;
-                const held = reachOf(scene, spatial, index, next);
-                const moved: Rect = .{ .x = held.x + origin.x, .y = held.y + origin.y, .w = held.w, .h = held.h };
-                reach = add(reach, if (inner.kind == .clip) scenes.intersect(moved, inner.rect) else moved);
+                const held = moved(reachOf(scene, spatial, index, next), origin);
+                reach = add(reach, if (inner.kind == .clip) scenes.intersect(held, inner.rect) else held);
             },
             .curve => reach = add(reach, scenes.intersect(reachOf(scene, spatial, index, next), inner.rect)),
         }
         child_at = inner.end_child;
         next = inner.end_run;
     }
+}
+
+/// A rectangle that holds what the view whose segment is `index` draws, and
+/// what the views inside it do, which its bounds leave out.
+fn reachOfView(scene: *const Scene, index: u32) Rect {
+    const segment = &scene.segments.items[index];
+    if (segment.children.items.len == 0) return segment.bounds;
+    return add(segment.bounds, reachOfChildren(scene, segment, .{
+        .children = .{ 0, @intCast(segment.children.items.len) },
+        .clips = .{ 0, @intCast(segment.clips.items.len) },
+    }));
+}
+
+/// Children and clips of a segment, each from the first up to the second.
+const Span = struct {
+    children: [2]u32,
+    clips: [2]u32,
+};
+
+/// `reachOfView` for the views in `span` of `segment`, where its clips cut
+/// and move them.
+fn reachOfChildren(scene: *const Scene, segment: *const scenes.Segment, span: Span) Rect {
+    var reach: Rect = .{};
+    var child_at, const end_child = span.children;
+    var next, const end_clip = span.clips;
+    while (true) {
+        const is_last = next == end_clip;
+        for (segment.children.items[child_at..if (is_last) end_child else segment.clips.items[next].first_child]) |child| {
+            reach = add(reach, moved(reachOfView(scene, child.segment), child.origin));
+        }
+        if (is_last) return reach;
+        const clip = &segment.clips.items[next];
+        const held = reachOfChildren(scene, segment, .{ .children = .{ clip.first_child, clip.end_child }, .clips = .{ next + 1, clip.end_clip } });
+        reach = add(reach, scenes.intersect(moved(held, clip.origin), clip.rect));
+        child_at = clip.end_child;
+        next = clip.end_clip;
+    }
+}
+
+fn moved(rect: Rect, by: geometry.Point) Rect {
+    return .{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h };
 }
 
 /// A rectangle that holds `a` and `b`, either of which may be empty.

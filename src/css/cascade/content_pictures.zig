@@ -169,7 +169,7 @@ fn setParagraph(gpa: Allocator, tape: *Tape, node: u32, is_paragraph: bool) Allo
         _ = tape.paragraphScratch().?.declared.orderedRemove(at);
         return;
     }
-    try tape.appendParagraph(gpa, .{ .node = node, .key = nodes.items(.key)[node], .anchor = anchor, .text_align = .start, .is_anonymous = true });
+    try tape.appendParagraph(gpa, nodes.items(.parent), .{ .node = node, .key = nodes.items(.key)[node], .anchor = anchor, .text_align = .start, .is_anonymous = true });
     const paragraphs = tape.paragraphScratch().?;
     paragraphs.has_early_anchors = true;
     const declared = paragraphs.declared.items;
