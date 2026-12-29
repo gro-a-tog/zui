@@ -10,6 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const desktop = @import("desktop.zig");
 const event_pass = @import("event_pass.zig");
+const field = @import("field.zig");
 const focus = @import("focus.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
@@ -409,21 +410,27 @@ fn systemKind(offer: input.Event.Offer) Payload.Kind {
 }
 
 /// The element a drop would land on: the innermost droppable element the
-/// pointer is over, while a drag carries a payload.
-fn dropTarget(pointer: *const Pointer) ?Over {
-    if (pointer.payload.kind == .none) return null;
+/// pointer is over, while a drag carries a payload. A text field is one for
+/// text.
+fn dropTarget(core: *const Core) ?Over {
+    const pointer = &core.pointer;
+    const kind = pointer.payload.kind;
+    if (kind == .none) return null;
     for (pointer.hovered.items) |over| {
-        if (over.flags.droppable) return over;
+        if (over.flags.droppable or (kind == .text and core.text_fields.states.contains(over.ref.element))) return over;
     }
     return null;
 }
 
 /// Finds the element a drop would land on again, and runs the bodies that
 /// asked about it when it changed: the one it leaves and the one it
-/// reaches, as a look runs the body of an element the pointer leaves.
+/// reaches, as a look runs the body of an element the pointer leaves. A
+/// text field shows where in it the text would drop.
 fn findDropTarget(core: *Core) void {
     const pointer = &core.pointer;
-    const next: ?Ref = if (pointer.dropTarget()) |over| over.ref else null;
+    const next: ?Ref = if (dropTarget(core)) |over| over.ref else null;
+    const over_text: ?Tape.Key = if (next != null and pointer.payload.kind == .text) next.?.element else null;
+    field.showDrop(core, over_text, pointer.position orelse .{});
     if (std.meta.eql(next, pointer.drop_target)) return;
     if (pointer.drop_target) |left| core.wakeWatching(left.view, .{ .hover = true });
     if (next) |reached| core.wakeWatching(reached.view, .{ .hover = true });
@@ -434,7 +441,7 @@ fn findDropTarget(core: *Core) void {
 /// if there is one.
 fn deliverDrop(core: *Core, at: Point) Allocator.Error!void {
     const pointer = &core.pointer;
-    const over = pointer.dropTarget() orelse return;
+    const over = dropTarget(core) orelse return;
     const target = locate(core, over.ref) orelse return;
     try event_pass.run(core, target.view, .{ .pointer = .{
         .target = over.ref.element,
