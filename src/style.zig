@@ -1312,6 +1312,16 @@ pub const Animatable = enum(u6) {
     /// planes that turn or are seen about them.
     transform_origin,
     perspective_origin,
+    /// Where the images of `Box.backgrounds` lie along each axis and their
+    /// sizes, layer by layer, which paint the element's view again. A size moves
+    /// where each side is `auto` at both ends or a length at both, and else jumps
+    /// with the sizes of every layer.
+    background_position_x,
+    background_position_y,
+    background_size,
+    /// Where a picture lies in its box (css-images-3 §the-object-position), which
+    /// paints the element's view again. It moves by no math function.
+    object_position,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -1796,6 +1806,11 @@ pub const Keyframe = struct {
     pointer_events: ?PointerEvents = null,
     transform_origin: ?Pivot = null,
     perspective_origin: ?Pivot = null,
+    /// One for each layer, over again for more of them.
+    background_position_x: ?[]const paint.AnyDistance = null,
+    background_position_y: ?[]const paint.AnyDistance = null,
+    background_size: ?[]const paint.LayerSize = null,
+    object_position: ?paint.Position = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,
     /// The sides and the corners that it leaves to the element, of the

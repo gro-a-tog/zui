@@ -1197,7 +1197,9 @@ fn isFlowRelative(declaration: Sheet.Declaration) bool {
 
 /// Whether an animation or a transition moves what `property` sets.
 pub fn isMoved(property: Style.Property) bool {
-    return animatableOf(property) != null or sidesOf(property).count() != 0;
+    // It gives the place along each axis that `background-position-x` or its like
+    // does not.
+    return property == .background_position or animatableOf(property) != null or sidesOf(property).count() != 0;
 }
 
 /// The property of `style.Animatable` that a property of the cascade sets,
@@ -1242,6 +1244,10 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .pointer_events => .pointer_events,
         .transform_origin => .transform_origin,
         .perspective_origin => .perspective_origin,
+        .background_position_x => .background_position_x,
+        .background_position_y => .background_position_y,
+        .background_size => .background_size,
+        .object_position => .object_position,
         else => null,
     };
 }
@@ -1725,8 +1731,12 @@ fn timedFrames(comptime Frame: type, arena: Allocator, frames: []const Frame, du
 /// `transition-property` moves, by its CSS name.
 fn animatedBy(name: []const u8) style.Animatable.Set {
     const table = [_]struct { []const u8, []const style.Animatable }{
-        .{ "background", &.{.background} },
+        .{ "background", &.{ .background, .background_position_x, .background_position_y, .background_size } },
         .{ "background-color", &.{.background} },
+        .{ "background-position", &.{ .background_position_x, .background_position_y } },
+        .{ "background-position-x", &.{.background_position_x} },
+        .{ "background-position-y", &.{.background_position_y} },
+        .{ "background-size", &.{.background_size} },
         .{ "border", &.{ .border_color, .border_widths } },
         .{ "border-color", &.{.border_color} },
         .{ "box-shadow", &.{.shadow} },
@@ -1734,6 +1744,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "column-gap", &.{.column_gap} },
         .{ "gap", &.{ .row_gap, .column_gap } },
         .{ "height", &.{.height} },
+        .{ "object-position", &.{.object_position} },
         .{ "opacity", &.{.opacity} },
         .{ "rotate", &.{.rotate} },
         .{ "row-gap", &.{.row_gap} },
@@ -2412,7 +2423,12 @@ const Builder = struct {
             else
                 .{ .box = compiled_class.class.box, .color = compiled_class.class.text.color, .longhands = compiled_class.longhands };
             const box = given.box;
-            const longhands = given.longhands;
+            var longhands = given.longhands;
+            if (box.background != null) {
+                // The shorthand resets the layers though it names none.
+                longhands.background_position = longhands.background_position orelse &.{};
+                longhands.background_size = longhands.background_size orelse &.{};
+            }
             const into = &frames[target.frame];
             var lengths: style.Keyframe.Lengths = .{};
             var piece: style.Keyframe = .{ .offset = into.offset, .unset = target.sides.complement() };
@@ -2532,10 +2548,28 @@ const Builder = struct {
                     const pivot: style.Pivot = @field(given, name) orelse .init(@field(box, name) orelse continue, @field(classes.lengthsOf(box), name));
                     @field(frame, name) = try deep.dupe(arena, pivot);
                 },
+                inline .background_position_x, .background_position_y => |axis| @field(frame, @tagName(axis)) = try placesOf(arena, &longhands, axis),
+                .background_size => if (longhands.background_size) |sizes| {
+                    frame.background_size = if (sizes.len == 0) &.{.auto} else try deep.dupe(arena, sizes);
+                },
+                .object_position => if (longhands.object_position) |at| {
+                    if (!at.isCalculated()) frame.object_position = at.distances();
+                },
             };
             piece.lengths = &lengths;
             try merge(arena, into, &piece);
         }
+    }
+
+    /// The place of each background layer along `axis` that `longhands` give,
+    /// copied into `arena`, or null where they give none.
+    fn placesOf(arena: Allocator, longhands: *const classes.Longhands, comptime axis: style.Animatable) Allocator.Error!?[]const style.paint.AnyDistance {
+        if (@field(longhands, @tagName(axis))) |own| if (own.len != 0) return try deep.dupe(arena, own);
+        const both = longhands.background_position orelse return null;
+        if (both.len == 0) return &.{.{}};
+        const places = try arena.alloc(style.paint.AnyDistance, both.len);
+        for (places, both) |*place, at| place.* = try deep.dupe(arena, if (axis == .background_position_x) at.x else at.y);
+        return places;
     }
 
     /// Whether the property of class `class` of `sheet` takes the value there.

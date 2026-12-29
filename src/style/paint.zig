@@ -755,6 +755,26 @@ pub const Background = struct {
     blend: Blend = .normal,
     mode: MaskMode = .match_source,
     composite: Composite = .add,
+
+    /// Where the image lies in its area.
+    pub fn place(layer: *const Background) AnyPosition {
+        return if (layer.isPlaced()) layer.image.composed.placed.position else .of(layer.position);
+    }
+
+    /// Puts the image at `position`, in `placed` where a math function gives it.
+    pub fn placeAt(layer: *Background, placed: *ComposedImage, position: AnyPosition) void {
+        if (layer.isPlaced()) layer.image = layer.image.composed.placed.image;
+        if (!position.isCalculated() or layer.image == .none) {
+            layer.position = position.distances();
+            return;
+        }
+        placed.* = .{ .placed = .{ .image = layer.image, .position = position } };
+        layer.image = .{ .composed = placed };
+    }
+
+    fn isPlaced(layer: *const Background) bool {
+        return layer.image == .composed and layer.image.composed.* == .placed;
+    }
 };
 
 /// How a border image fills a side between its corners, as

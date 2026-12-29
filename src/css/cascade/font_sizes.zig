@@ -75,7 +75,7 @@ fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *S
     while (at) |item| : (at = item.next) moved.setUnion(item.properties);
     if (moved.count() == 0) return;
     for (std.enums.values(Style.Property)) |property| {
-        const animatable = Motions.animatableOf(property) orelse continue;
+        const animatable = Motions.animatableOf(property) orelse if (property == .background_position) .background_position_x else continue;
         if (moved.contains(animatable)) try keep(&styled.computed, up.arena, &settled, property);
     }
 }

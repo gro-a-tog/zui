@@ -1142,24 +1142,13 @@ pub fn layersOf(out: []style.Background, placed: []style.paint.ComposedImage, li
     return withoutBlankLayers(made);
 }
 
-/// Gives `layer`, the one of index `i` that `lists` make, its place, as `placeAt`
-/// does.
+/// Gives `layer`, the one of index `i` that `lists` make, its place, as
+/// `Background.placeAt` does.
 fn placeLayer(layer: *style.Background, placed: *style.paint.ComposedImage, lists: LayerLists, i: usize) void {
     var position: style.paint.AnyPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
     if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
     if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
-    placeAt(layer, placed, position);
-}
-
-/// Gives `layer` the place `position`, in `placed` where a math function gives
-/// it.
-pub fn placeAt(layer: *style.Background, placed: *style.paint.ComposedImage, position: style.paint.AnyPosition) void {
-    if (!position.isCalculated() or layer.image == .none) {
-        layer.position = position.distances();
-        return;
-    }
-    placed.* = .{ .placed = .{ .image = layer.image, .position = position } };
-    layer.image = .{ .composed = placed };
+    layer.placeAt(placed, position);
 }
 
 /// The lists of a background whose images are `images` from the class's

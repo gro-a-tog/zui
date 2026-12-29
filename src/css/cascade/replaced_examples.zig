@@ -24,6 +24,7 @@ const moving =
     \\  border-shape: polygon(0 0, 90% 0, 0 9px) circle(3px); offset-rotate: 10deg; border-radius: 1px; box-shadow: 0 3px red, 0 4px blue; text-shadow: 0 3px red, 0 4px blue; outline: 4px solid red; width: max(12px, 10%);
     \\  margin: calc(1px + 1%); opacity: 0.5; background-color: red; color: red; --r: 3;
     \\  gap: max(2px, 3%) 5px; transform-origin: max(2px, 3%) 5px; perspective-origin: 3px min(9px, 4%);
+    \\  background-position: max(2px, 3%) 5px, 4px 1%; background-size: min(9px, 3%) 4px;
     \\  shape-outside: polygon(9px 0, 90% 0, 0 9px); shape-margin: 4px; shape-image-threshold: 0.5 } }
     \\@keyframes slide { from { translate: 0 40px } }
     \\@keyframes light { from { --r: 1 } to { --r: 9 } }
@@ -31,14 +32,14 @@ const moving =
     \\  exit 100% { transform: translateX(90%) rotate(9deg); filter: blur(9px) contrast(1); width: calc(9px + 10%); box-shadow: 0 3px red, 0 4px red } }
     \\.page { width: 400px; height: 300px; background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue); pointer-timeline: --page x; timeline-scope: --runs }
     \\.button { width: 20px; height: 20px; filter: blur(1px) contrast(0.5); animation: light linear both, all linear(0, 0.3, 1) both; animation-timeline: --page, pointer(y); background-image: linear-gradient(red calc(var(--r) * 1%), blue 20%, red) }
-    \\.card, .runs { width: max(20px, 10%); translate: min(10%, 9px); height: 40px; display: grid; grid-template-columns: 1fr 2fr; margin: 1px; gap: 1px min(9px, 10%); transform-origin: 1px min(9px, 10%);
+    \\.card, .runs { width: max(20px, 10%); translate: min(10%, 9px); height: 40px; display: grid; grid-template-columns: 1fr 2fr; margin: 1px; gap: 1px min(9px, 10%); transform-origin: 1px min(9px, 10%); background-position: 1px min(9px, 10%), 3px 4px; background-size: 5px 6px, min(9px, 10%);
     \\  transform: translateX(10%); clip-path: circle(10px); filter: blur(2px) contrast(0.5); backdrop-filter: blur(1px);
     \\  mask-image: linear-gradient(red, blue 20%, red); background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue 30%, red);
     \\  offset-path: path("M 0 0 L 100 0 L 100 100"); offset-rotate: 0deg; border-radius: 20%; outline: 1px solid red;
     \\  box-shadow: 0 1px red, 0 2px red, 0 3px red; text-shadow: 0 1px red, 0 2px blue; font-family: "One", "Two"; --r: 2 }
     \\.card, .runs { border-shape: polygon(0 0, 100% 0, 0 100%) circle(5px); shape-outside: polygon(0 0, 100% 0, 0 100%); shape-margin: calc(var(--r) * 1px) }
     \\.card { transition: all 1s linear(0, 0.2, 1); view-transition-name: card; clip-path: polygon(0 0, 100% 0, 0 100%) }
-    \\.card.on { shape-margin: calc(var(--r) * 3px); width: min(40px, 5%); translate: max(20%, 3px) 1px; grid-template-columns: 2fr 1fr; margin: 5%; gap: max(4px, 5%) 7px; transform-origin: max(4px, 5%) 7px;
+    \\.card.on { shape-margin: calc(var(--r) * 3px); width: min(40px, 5%); translate: max(20%, 3px) 1px; grid-template-columns: 2fr 1fr; margin: 5%; gap: max(4px, 5%) 7px; transform-origin: max(4px, 5%) 7px; background-position: max(4px, 5%) 7px, 1px 2px; background-size: 9px max(4px, 5%), 3px;
     \\  border-shape: polygon(9px 0, 100% 0, 0 100%) circle(9px); shape-outside: linear-gradient(red, blue 20%, red);
     \\  transform: translateX(80%); clip-path: polygon(0 9px, 100% 0, 0 100%); filter: blur(6px) contrast(1); backdrop-filter: blur(4px);
     \\  mask-image: linear-gradient(blue, red 20%, blue); background-image: linear-gradient(blue, red 20%, blue), linear-gradient(red, blue 40%, red);
@@ -55,7 +56,7 @@ const moving =
 /// A sheet that gives the same elements other values, the inner boxes none,
 /// and the page and its button the same lists again.
 const other =
-    \\@keyframes all { to { filter: blur(9px); transform: translateX(50%); clip-path: circle(5px); border-radius: 9px; offset-rotate: 7deg; text-shadow: 0 1px blue } }
+    \\@keyframes all { to { filter: blur(9px); transform: translateX(50%); clip-path: circle(5px); border-radius: 9px; offset-rotate: 7deg; text-shadow: 0 1px blue; background-position: 9px 1% } }
     \\@keyframes place { cover 10% { filter: blur(3px) contrast(0.9); transform: translateX(20%) } }
     \\.page { width: 400px; height: 300px; background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue); pointer-timeline: --page y }
     \\.button { width: 20px; height: 20px; filter: blur(1px) contrast(0.5); animation: all linear both; animation-timeline: --page }
@@ -174,7 +175,7 @@ fn readWindow(window: *const TestWindow) void {
         .keyframes => |keyframed| {
             readAll(keyframed.keyframes);
             readAll(keyframed.easing);
-            for ([_]animation.Property{ .clip_path, .border_shape, .shadow, .text_shadow, .width, .translate, .row_gap, .transform_origin }) |property| {
+            for ([_]animation.Property{ .clip_path, .border_shape, .shadow, .text_shadow, .width, .translate, .row_gap, .transform_origin, .background_position_x, .background_size }) |property| {
                 if (keyframed.keyframes.sets(property)) readHeld(keyframed.base[@backingInt(property)]);
             }
         },

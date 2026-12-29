@@ -63,6 +63,7 @@ pub const Given = struct {
     /// names none, and `rules` are those that number its radii.
     fn of(arena: Allocator, rules: ?*const Rules, s: *const Style, ink: Color) Allocator.Error!Given {
         const layers = s.rare(.layers);
+        const more_layers = s.rare(.more_layers);
         const transforms = s.rare(.transforms);
         const placement = s.rare(.placement);
         const inset = try arena.create(style.Inset);
@@ -102,7 +103,12 @@ pub const Given = struct {
                 .corner_radii = radii,
                 .row_gap = s.gapOf(.row_gap),
                 .column_gap = s.gapOf(.column_gap),
-                .border_shape = s.rare(.more_layers).border_shape,
+                .border_shape = more_layers.border_shape,
+                .background_position = layers.background_position,
+                .background_position_x = more_layers.background_position_x,
+                .background_position_y = more_layers.background_position_y,
+                .background_size = layers.background_size,
+                .object_position = more_layers.object_position orelse .center,
                 .text_decoration_color = layers.text_decoration_color orelse ink,
                 .text_shadow = layers.text_shadow,
                 .translate = transforms.translate,

@@ -240,7 +240,9 @@ pub const Shown = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_calc_size: bool = false,
     /// Of a filter list, which functions its numbers are of: the tag of each
-    /// plus one in four bits, the first function in the lowest.
+    /// plus one in four bits, the first function in the lowest. Of the sizes of
+    /// background layers, which kind each side is, so that sizes of other kinds
+    /// jump as lists of other functions do.
     filters: u32 = 0,
     /// Of a clip path or a border shape that an element, a keyframe or a
     /// `Stored` holds, that one. Of shadows, the list in place of the one that
@@ -357,7 +359,7 @@ pub const Shown = struct {
     }
 
     fn ofLengths(list: *const length_lists.List) Shown {
-        return .{ .class = .lengths, .autos = list.autos, .held = .{ .lengths = list } };
+        return .{ .class = .lengths, .autos = list.autos, .filters = list.kinds, .held = .{ .lengths = list } };
     }
 
     /// The lengths that it holds of a property whose numbers are pixels and
@@ -365,14 +367,23 @@ pub const Shown = struct {
     fn lengthList(shown: Shown) length_lists.List {
         if (shown.class == .lengths) return shown.held.lengths.*;
         const values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
-        var list: length_lists.List = .{ .autos = shown.autos };
+        var list: length_lists.List = .{ .autos = shown.autos, .kinds = shown.filters };
         for (list.items[0 .. values.len / 2], 0..) |*of, i| of.distance = .{ .px = values[2 * i], .percent = values[(2 * i) + 1] };
+        return list;
+    }
+
+    /// `lengthList` for a value of `layer_properties`, whose numbers stand for
+    /// twice as many lengths.
+    fn layerList(shown: Shown) length_lists.List {
+        var list = shown.lengthList();
+        if (shown.class != .lengths) list.items[4..8].* = list.items[0..4].*;
         return list;
     }
 
     /// `lengthList` of a value of `property`, whose numbers are otherwise where
     /// it is a radius, as `radiiShown` has them, or widths of a border.
     fn lengthsAs(shown: Shown, property: Property) length_lists.List {
+        if (layer_properties.contains(property)) return shown.layerList();
         if ((property != .radius and property != .border_widths) or shown.class == .lengths) return shown.lengthList();
         const values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
         var list: length_lists.List = .{};
@@ -872,13 +883,15 @@ pub const Table = struct {
         eased.easing = .{ .linear_points = .{ .points = points } };
     }
 
-    /// Names, for a sweep of `rules` under way, the images, the motion paths and
-    /// the grid templates that an element takes back once what moves it ends.
+    /// Names, for a sweep of `rules` under way, the images, the motion paths, the
+    /// grid templates and the background layers that an element takes back once
+    /// what moves it ends.
     pub fn nameHeld(table: *const Table, rules: *Rules) void {
         for (table.stored.values()) |stored| switch (stored.own) {
             .offset => |own| if (own) |offset| rules.offsets.name(offset),
             .images => |own| if (own) |images| rules.moving.name(rules, &.{ .images = images }),
             .template => |own| if (own) |template| rules.templates.name(template),
+            .layers => |own| rules.moving.name(rules, &.{ .backgrounds = own.list }),
             .filters, .clip => {},
         };
     }
@@ -996,6 +1009,10 @@ pub const Stored = struct {
     /// A grid's template as it declares it, with the gaps of now. A motion of
     /// either gap allocates it, in what is stored of `row_gap`.
     template: ?*grid.Template = null,
+    /// The element's background layers as it declares them, with the places and
+    /// the sizes of now. A motion of either makes it, in what is stored of
+    /// `background_position_x`.
+    layers: ?*Layers = null,
     /// The element's motion path as it declares it, with the turn that
     /// `offset-rotate` moves.
     offset: style.Offset = .{ .path = .{ .line = .edge } },
@@ -1028,6 +1045,16 @@ pub const Stored = struct {
     const Corners = struct {
         images: style.Images = .{},
         radii: [4]style.paint.Contour.CalculatedRadius = @splat(.{}),
+    };
+
+    /// It stays where it is while a kept tape may point at it.
+    const Layers = struct {
+        list: [length_lists.List.max]style.Background = undefined,
+        /// The images of `list` that a math function places.
+        placed: [length_lists.List.max]style.paint.ComposedImage = undefined,
+        /// The colors of a gradient that the decor draws as its only layer.
+        stops: [2]style.paint.Stop = undefined,
+        len: usize = 0,
     };
 
     const Ends = union(enum) {
@@ -1071,6 +1098,7 @@ pub const Stored = struct {
         images: ?*const style.Images,
         offset: ?*const style.Offset,
         template: ?*const grid.Template,
+        layers: struct { gradient: ?style.Gradient = null, list: []const style.Background = &.{} },
     };
 
     /// Keeps what element `node` of `tape` declares of `property`, which reads
@@ -1099,6 +1127,7 @@ pub const Stored = struct {
         if (stored.images) |images| gpa.destroy(images);
         if (stored.corners) |corners| gpa.destroy(corners);
         if (stored.template) |template| gpa.destroy(template);
+        if (stored.layers) |layers| gpa.destroy(layers);
         stored.* = undefined;
     }
 
@@ -1551,6 +1580,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     };
     table.properties.setUnion(wanted);
     var fresh: [property_count]Shown = undefined;
+    if (wanted.intersectWith(picture_properties).count() != 0) wanted = try keepPictures(table, tape, gpa, key, node, wanted, &fresh);
     var wanted_each = wanted.iterator();
     while (wanted_each.next()) |property| {
         var list: length_lists.List = undefined;
@@ -1724,6 +1754,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.node = node;
         keyframed.renders = renders;
         keyframed.runThrough(item.keyframes);
+        keyframed.sets = keyframed.sets.intersectWith(wanted.unionWith(.initOne(.transform)));
         keyframed.easing = item.easing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
@@ -1859,7 +1890,13 @@ noinline fn pruneStored(table: *Table, gpa: Allocator) void {
     while (at != 0) {
         at -= 1;
         const key = table.stored.keys()[at];
-        if (isAnimated(table, key.element, key.property) or (key.property == .row_gap and isAnimated(table, key.element, .column_gap))) continue;
+        if (isAnimated(table, key.element, key.property)) continue;
+        // What is stored of one property holds what others move too.
+        switch (key.property) {
+            .row_gap => if (isAnimated(table, key.element, .column_gap)) continue,
+            .background_position_x => if (isAnimated(table, key.element, .background_position_y) or isAnimated(table, key.element, .background_size)) continue,
+            else => {},
+        }
         const stored = table.stored.values()[at];
         stored.deinit(gpa);
         gpa.destroy(stored);
@@ -1896,11 +1933,20 @@ const gap_properties: Property.Set = .initMany(&.{ .row_gap, .column_gap });
 /// The gaps and the padding, which hold a share beside their pixels.
 const share_properties: Property.Set = gap_properties.unionWith(.initOne(.padding));
 
+/// The properties of background layers, whose values hold one for each of eight
+/// layers, or a width and a height for each of four, over again where the element
+/// has fewer.
+const layer_properties: Property.Set = .initMany(&.{ .background_position_x, .background_position_y, .background_size });
+
+/// The properties that move nothing of an element with no background layer or no
+/// picture.
+const picture_properties: Property.Set = layer_properties.unionWith(.initOne(.object_position));
+
 /// The properties that a calculation may stand in for.
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
 
 /// The properties whose lengths a math function may give.
-const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin }));
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin })).unionWith(layer_properties);
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -2019,7 +2065,7 @@ fn bareOf(core: *const Core, row: u32, motions: Motions, moved: Property.Set) Ba
 /// The first of the properties `moved`, past an outline's, that always has an
 /// entry, or null when none does.
 fn notedOf(moved: Property.Set) ?Property {
-    var noted = moved.differenceWith(comptime outline_properties.unionWith(.initMany(&.{ .transform, .filter, .backdrop_filter, .clip_path, .border_shape }))).iterator();
+    var noted = moved.differenceWith(comptime outline_properties.unionWith(picture_properties).unionWith(.initMany(&.{ .transform, .filter, .backdrop_filter, .clip_path, .border_shape }))).iterator();
     return noted.next();
 }
 
@@ -2481,6 +2527,7 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
             if (entry.value.property.is_bare) moved = moved.differenceWith(outline_properties);
         }
     };
+    if (moved.intersectWith(picture_properties).count() != 0) moved = moved.differenceWith(missingOf(tape, node, moved));
     var each = moved.iterator();
     while (each.next()) |property| {
         if (table.entries.contains(.{ .element = key, .property = property })) continue;
@@ -3174,7 +3221,7 @@ fn compose(property: Property, under: Shown, value: Shown, composition: style.An
     }
     if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none or value.isShape() or under.isShape()) return value;
     const class = if (under.class == .percent) under.class else value.class;
-    return .{ .vector = under.vector + value.vector, .class = class, .autos = value.autos };
+    return .{ .vector = under.vector + value.vector, .class = class, .autos = value.autos, .filters = value.filters };
 }
 
 /// The turn of `first` and then `second`, each an axis and an angle in
@@ -5203,6 +5250,8 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .outline_color, .outline_width, .outline_offset, .outline_style => outlineShown(outlineOf(decor), property),
         .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto),
         inline .transform_origin, .perspective_origin => |origin| originShown(tape, node, origin, list),
+        inline .background_position_x, .background_position_y, .background_size => |layered| layersShown(if (decor) |found| found.effect.backgrounds else &.{}, layered, list),
+        .object_position => pictureShown(tape, node),
     };
 }
 
@@ -5661,6 +5710,178 @@ fn writeTemplate(table: *const Table, record: *Tape.Grid, key: Tape.Key, propert
     record.template = if (std.meta.eql(copy.row_gap, own.row_gap) and std.meta.eql(copy.column_gap, own.column_gap)) own else copy;
 }
 
+/// The properties of `wanted` that move nothing of element `node` of `tape`. Out
+/// of line, as few motions name one.
+noinline fn missingOf(tape: *const Tape, node: u32, wanted: Property.Set) Property.Set {
+    var missing: Property.Set = picture_properties;
+    if (tape.decorOf(node)) |index| {
+        const decor = &tape.decors.items[index];
+        const layers = if (decor.gradient != null) 1 else decor.effect.backgrounds.len;
+        if (layers != 0 and layers <= length_lists.List.max) missing = missing.differenceWith(layer_properties);
+        if (decor.image != null) missing.remove(.object_position);
+    }
+    return missing.intersectWith(wanted);
+}
+
+/// Readies the layers of element `node` of `tape` to move, and returns those of
+/// `wanted` that move something of it. The others get values in `fresh` that
+/// nothing reads. Out of line, as few motions move one.
+noinline fn keepPictures(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32, wanted: Property.Set, fresh: *[property_count]Shown) Allocator.Error!Property.Set {
+    const missing = missingOf(tape, node, wanted);
+    var each = missing.iterator();
+    while (each.next()) |property| fresh[@backingInt(property)] = .{};
+    const found = wanted.differenceWith(missing);
+    if (found.intersectWith(layer_properties).count() != 0) {
+        try keepLayers(table, tape, gpa, key, node);
+    } else if (table.stored.get(.{ .element = key, .property = .background_position_x })) |stored| {
+        // The layers that it had may go.
+        stored.own = .{ .layers = .{} };
+    }
+    return found;
+}
+
+/// Keeps the background layers that element `node` of `tape` declares, beside
+/// a copy that its decor points at while a motion moves them.
+fn keepLayers(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32) Allocator.Error!void {
+    const decor = &tape.decors.items[tape.decorOf(node).?];
+    try ensureStored(table, gpa, key, .background_position_x);
+    const stored = table.stored.get(.{ .element = key, .property = .background_position_x }).?;
+    if (stored.layers == null) stored.layers = try gpa.create(Stored.Layers);
+    const copy = stored.layers.?;
+    const declared = decor.effect.backgrounds;
+    if (declared.len != 0 and declared.ptr == &copy.list) return;
+    copy.len = @max(declared.len, 1);
+    if (decor.gradient) |gradient| {
+        copy.stops = .{ .{ .color = gradient.from }, .{ .color = gradient.to } };
+        copy.list[0] = .{ .image = .{ .linear = .{ .angle = gradient.angle, .stops = &copy.stops } } };
+    } else @memcpy(copy.list[0..copy.len], declared);
+    stored.own = .{ .layers = .{ .gradient = decor.gradient, .list = declared } };
+}
+
+/// What `layers` give `property`, one of `layer_properties`, which moves nothing
+/// where a value cannot hold them. A gradient alone has the initial value. Out of
+/// line, as few motions move one.
+noinline fn layersShown(layers: []const style.Background, property: Property, list: *length_lists.List) Shown {
+    if (property == .background_size) {
+        var sizes: [length_lists.List.max / 2]style.paint.LayerSize = @splat(.auto);
+        if (layers.len != 0) for (&sizes, 0..) |*size, i| {
+            size.* = layers[i % layers.len].size;
+        };
+        for (layers, 0..) |*layer, i| if (!deep.eql(layer.size, sizes[i % sizes.len])) return calculated;
+        return sizesShown(&sizes, list);
+    }
+    var places: [length_lists.List.max]style.paint.AnyDistance = @splat(.{});
+    if (layers.len != 0) for (&places, 0..) |*place, i| {
+        const at = layers[i % layers.len].place();
+        place.* = if (property == .background_position_x) at.x else at.y;
+    };
+    return placesShown(&places, list);
+}
+
+/// The places of layers along one axis, over again where there are fewer than a
+/// value holds: as numbers where half of them stand for all, or in `list`.
+fn placesShown(places: []const style.paint.AnyDistance, list: *length_lists.List) Shown {
+    var items: [length_lists.List.max]style.paint.AnyDistance = undefined;
+    for (&items, 0..) |*item, i| item.* = places[i % places.len];
+    const half = items[0 .. items.len / 2];
+    var vector: [@typeInfo(Vector).vector.len]f32 = undefined;
+    for (half, items[half.len..], 0..) |item, other, i| {
+        if (item.calculation != null or !std.meta.eql(item, other)) return listShown(&items, list);
+        vector[2 * i ..][0..2].* = .{ item.distance.px, item.distance.percent };
+    }
+    return .{ .vector = vector };
+}
+
+/// The sizes of layers, a width and a height each, as `placesShown` has places,
+/// with the kind of each side in `Shown.filters`.
+fn sizesShown(sizes: []const style.paint.LayerSize, list: *length_lists.List) Shown {
+    var sides: [length_lists.List.max]style.paint.AnyDistance = @splat(.{});
+    var kinds: u32 = 0;
+    for (&sides, 0..) |*side, i| {
+        const kind: SizeKind = switch (sizes[(i / 2) % sizes.len]) {
+            .contain => .contain,
+            .cover => .cover,
+            .size => |size| switch (if (i % 2 == 0) size.width else size.height) {
+                .auto => .auto,
+                .length => |length| length: {
+                    side.* = .{ .distance = length };
+                    break :length .length;
+                },
+                .calculation => |calculation| length: {
+                    side.* = .{ .calculation = calculation };
+                    break :length .length;
+                },
+            },
+        };
+        kinds |= @as(u32, @backingInt(kind)) << @intCast(4 * i);
+    }
+    var shown = placesShown(&sides, list);
+    shown.filters = kinds;
+    if (shown.class == .lengths) list.kinds = kinds;
+    return shown;
+}
+
+/// What a side of a layer's size is, in four bits of `Shown.filters`, none of
+/// them zero, which would stand for a list that ends.
+const SizeKind = enum(u4) { length = 1, auto, contain, cover };
+
+/// `write` for background layers: the decor points at the copy of them that
+/// `keepLayers` made wherever one is not as declared. Returns whether the view
+/// paints again.
+noinline fn writeLayers(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) bool {
+    const index = tape.decorOf(node) orelse return false;
+    const stored = table.stored.get(.{ .element = tape.nodes.items(.key)[node], .property = .background_position_x }) orelse return false;
+    const copy = stored.layers orelse return false;
+    if (shown.class == .discrete) return false;
+    const own = stored.own.layers;
+    const list = shown.layerList();
+    var is_own = true;
+    for (copy.list[0..copy.len], copy.placed[0..copy.len], 0..) |*layer, *placed, i| {
+        if (property == .background_size) layer.size = sizeOf(shown.filters, &list, i % (list.items.len / 2)) else {
+            var place = layer.place();
+            (if (property == .background_position_x) &place.x else &place.y).* = list.items[i % list.items.len];
+            layer.placeAt(placed, place);
+        }
+        const declared: style.Background = if (own.list.len == 0) .{ .image = .none } else own.list[i];
+        is_own = is_own and deep.eql(layer.place(), declared.place()) and deep.eql(layer.size, declared.size);
+    }
+    const decor = &tape.decors.items[index];
+    decor.gradient = if (is_own) own.gradient else null;
+    decor.effect.backgrounds = if (is_own) own.list else copy.list[0..copy.len];
+    return true;
+}
+
+/// The size of layer `i` of `list`, whose sides are of the kinds `kinds`.
+fn sizeOf(kinds: u32, list: *const length_lists.List, i: usize) style.paint.LayerSize {
+    var sides: [2]style.paint.LayerLength = undefined;
+    for (&sides, list.items[2 * i ..][0..2], 2 * i..) |*side, item, at| switch (@as(SizeKind, @fromBackingInt(@as(u4, @truncate(kinds >> @intCast(4 * at)))))) {
+        .auto => side.* = .auto,
+        .contain => return .contain,
+        .cover => return .cover,
+        // A step past an end may take a length below zero.
+        .length => side.* = if (item.calculation) |calculation| .{ .calculation = calculation } else .{ .length = if (item.distance.percent == 0) .{ .px = @max(item.distance.px, 0) } else item.distance },
+    };
+    return .{ .size = .{ .width = sides[0], .height = sides[1] } };
+}
+
+/// Where the picture of element `node` of `tape` lies in its box, which moves
+/// nowhere where a math function says. Out of line, as `layersShown` is.
+noinline fn pictureShown(tape: *const Tape, node: u32) Shown {
+    const decor = &tape.decors.items[tape.decorOf(node) orelse return .{}];
+    if (decor.effect.images) |images| if (images.object_position != null) return calculated;
+    const at = (decor.image orelse return .{}).position;
+    return numbers(4, .{ at.x.fixed, at.x.percent, at.y.fixed, at.y.percent });
+}
+
+/// `write` for where a picture lies in its box.
+noinline fn writePicture(tape: *Tape, node: u32, shown: Shown) bool {
+    if (shown.class != .number) return false;
+    const decor = &tape.decors.items[tape.decorOf(node) orelse return false];
+    const v = shown.vector;
+    if (decor.image) |*picture| picture.position = .{ .x = .{ .fixed = v[0], .percent = v[1] }, .y = .{ .fixed = v[2], .percent = v[3] } };
+    return true;
+}
+
 const no_lengths: style.Lengths = .{};
 
 /// What the rare layout record of element `node` of `tape` holds past its
@@ -6059,6 +6280,7 @@ noinline fn writeRadii(table: *const Table, tape: *Tape, node: u32, shown: Shown
 fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) bool {
     if (shown.class == .lengths) {
         if (property == .radius) return writeRadii(table, tape, node, shown) orelse false;
+        if (layer_properties.contains(property)) return writeLayers(table, tape, node, property, shown);
         writeLengths(table, tape, node, property, shown.held.lengths);
         return false;
     }
@@ -6248,6 +6470,8 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             return was != next;
         },
         inline .transform_origin, .perspective_origin => |origin| return writeOrigin(tape, node, origin, v),
+        inline .background_position_x, .background_position_y, .background_size => |layered| return writeLayers(table, tape, node, layered, shown),
+        .object_position => return writePicture(tape, node, shown),
     }
     return false;
 }
@@ -6506,6 +6730,9 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .outline_style => outlineStyleShown(keyframe.outline_style.?),
         .pointer_events => pointerEventsShown(keyframe.pointer_events.?),
         inline .transform_origin, .perspective_origin => |origin| pivotShown(@field(keyframe, @tagName(origin)).?, list),
+        inline .background_position_x, .background_position_y => |axis| placesShown(@field(keyframe, @tagName(axis)).?, list),
+        .background_size => sizesShown(keyframe.background_size.?, list),
+        .object_position => numbers(4, .{ keyframe.object_position.?.x.px, keyframe.object_position.?.x.percent, keyframe.object_position.?.y.px, keyframe.object_position.?.y.percent }),
     };
 }
 
