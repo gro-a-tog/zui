@@ -666,10 +666,9 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // The events since the last update may have rewritten records with
     // looks.
     const has_damage = core.scene.has_damage;
-    var patched: u32 = 0;
     if (has_damage) {
-        patched = core.pending.records_patched;
-        if (patched != 0) core.damageLooks(patched);
+        core.relit.damaged = 0;
+        if (core.pending.records_patched != 0) core.damageLooks();
     }
     if (!core.hasWork() and !core.scene.extras.composesLooks()) {
         // Looks alone changed some records. Every placement stands, no
@@ -683,7 +682,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         try core.render();
         markStage(stages, .declare);
         if (core.has_kept) {
-            if (core.keepScene(patched)) |is_changed| return is_changed;
+            if (core.keepScene()) |is_changed| return is_changed;
         }
     }
     core.is_stale = true;
@@ -713,8 +712,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     focus.afterPaint(core);
     // And so may the frame, which moved elements under the pointer.
     if (has_damage) {
-        const refreshed = core.pending.records_patched - patched;
-        if (refreshed != 0) core.damageLooks(refreshed);
+        if (core.pending.records_patched != core.relit.damaged) core.damageLooks();
         try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], true);
     } else {
         try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], false);
@@ -846,7 +844,10 @@ fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).E
 /// what this changed. A second caller of `update` would keep LLVM from
 /// inlining it into the frame, so this calls the parts that have several.
 noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    if (core.scene.has_damage and core.pending.records_patched != 0) core.damageLooks(core.pending.records_patched);
+    if (core.scene.has_damage) {
+        core.relit.damaged = 0;
+        if (core.pending.records_patched != 0) core.damageLooks();
+    }
     core.is_stale = true;
     if (core.views.items(.dirty)[root].render) try core.render();
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
@@ -920,10 +921,10 @@ pub fn needsFrame(core: *const Self) bool {
 /// Ends an `update` whose bodies all declared what they declared before and
 /// in which nothing else changed, and returns whether looks rewrote records,
 /// or null when the frame has more to do. Out of line, as few frames keep.
-noinline fn keepScene(core: *Self, patched: u32) ?bool {
+noinline fn keepScene(core: *Self) ?bool {
     core.has_kept = false;
     // `is_stale` is still as the events and the last frame left it.
-    if (patched != 0 or core.hasWork() or core.after_paint.has_focus_request) return null;
+    if ((core.scene.has_damage and core.relit.damaged != 0) or core.hasWork() or core.after_paint.has_focus_request) return null;
     if (core.scene.extras.composesLooks() and core.pending.records_patched != 0) return null;
     core.takePending();
     return core.stats.records_patched != 0;
@@ -945,6 +946,9 @@ const Relit = struct {
     /// Null when there were more than `capacity`, and when a look colored a
     /// view inside its element.
     elements_len: ?u8 = 0,
+    /// How many of the records that looks rewrote since the last frame are in
+    /// the damage. A window that keeps none leaves it as it is.
+    damaged: u32 = 0,
 
     const capacity = 16;
 
@@ -969,11 +973,13 @@ const Relit = struct {
     }
 };
 
-/// Adds to the damage the records that looks rewrote, `patched` of them, which
-/// is at least one, and which are of the elements in `relit`. When those
-/// elements' segments moved on `patched` generations past their paints, only
+/// Adds to the damage the records that looks rewrote and that it does not have,
+/// which is at least one, and which are of the elements in `relit`. When those
+/// elements' segments moved on as many generations past their paints, only
 /// their records changed, and otherwise the segments are damaged whole.
-fn damageLooks(core: *Self, patched: u32) void {
+fn damageLooks(core: *Self) void {
+    const patched = core.pending.records_patched - core.relit.damaged;
+    core.relit.damaged = core.pending.records_patched;
     defer core.relit.elements_len = 0;
     const elements = core.relit.elements() orelse return core.damageChanged();
     const segments = core.scene.segments.items;
