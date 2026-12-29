@@ -3896,7 +3896,7 @@ const Builder = struct {
         }
         // A grid container's gaps are its template's gutters alone.
         const is_grid = if (l.display) |display| display.isGrid() else false;
-        if (!is_grid) b.composeGaps(entry);
+        if (!is_grid and (l.row_gap != null or l.column_gap != null)) b.composeGaps(entry);
         if (!std.meta.eql(entry.lengths, style.Lengths{})) {
             box.lengths = b.keepOne(style.Lengths, entry.lengths) orelse return;
         } else if (setsLengths(box.*)) {
@@ -9094,9 +9094,13 @@ const Values = struct {
     fn gapLength(v: *Values) ?style.paint.AnyDistance {
         if (v.isKeyword("normal")) return .{};
         if (v.lineKeyword()) |width| return .pixels(width);
-        if (v.calculation()) |found| return .{ .distance = found.standIn(), .calculation = found };
-        const gap = v.signedDistance(.non_negative) orelse return null;
-        return .{ .distance = if (gap.px == 0 and gap.percent == 0) .{ .px = -0.0 } else gap };
+        const start = v.index;
+        const gap = v.signedDistance(.non_negative) orelse {
+            v.index = start;
+            const found = v.calculation() orelse return null;
+            return .{ .distance = found.standIn(), .calculation = found };
+        };
+        return .{ .distance = if (gap.isNothing()) .{ .px = -0.0 } else gap };
     }
 
     /// One value of CSS Box Alignment: a keyword, `first baseline`, `last

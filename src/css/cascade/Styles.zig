@@ -5583,7 +5583,12 @@ fn keepGaps(winners: *const Winners, declared: *const Style, own: *const Own, ar
         const keeps, const property, const from = kept;
         if (!keeps) continue;
         if (winners.has(property) and !winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) continue;
-        try computed.set(arena, property, declared.get(from));
+        if (declared.lengths != null or computed.lengths != null) {
+            try computed.set(arena, property, declared.get(from));
+        } else {
+            const value = if (from == .row_gap) declared.row_gap else declared.column_gap;
+            if (property == .row_gap) computed.row_gap = value else computed.column_gap = value;
+        }
     }
 }
 

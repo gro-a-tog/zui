@@ -5100,11 +5100,16 @@ fn Pass(
         /// where its height is not definite.
         fn mainGap(pass: Self, n: usize, inner: f32) f32 {
             const columns = pass.columns;
-            const percent = columns.rareLayoutOf(n).gap_percent;
-            if (percent == 0) return columns.layout[n].gap;
-            const is_definite = columns.layout[n].direction == .row or columns.isContainerDefinite(pass.scratch, n + 1);
-            if (percent == style.Calculation.placeholder) if (columns.gapCalculation(n, true)) |calculation| return @max(calculation.resolve(if (is_definite) inner else 0, 0), 0);
-            return @max(columns.layout[n].gap + if (is_definite) percent * inner else 0, 0);
+            return if (columns.rareLayoutOf(n).gap_percent == 0) columns.layout[n].gap else pass.whole.sharedGap(n, inner);
+        }
+
+        /// `mainGap` where a share of `inner` or a calculation gives it. Out of
+        /// line, as few gaps have one.
+        noinline fn sharedGap(pass: *const Self, n: usize, inner: f32) f32 {
+            const columns = pass.columns;
+            const basis = if (columns.layout[n].direction == .row or columns.isContainerDefinite(pass.scratch, n + 1)) inner else 0;
+            if (columns.gapCalculation(n, true)) |calculation| return @max(calculation.resolve(basis, 0), 0);
+            return @max(columns.layout[n].gap + columns.rareLayoutOf(n).gap_percent * basis, 0);
         }
 
         /// Leaves the flex base size of child `c` in its position and its
