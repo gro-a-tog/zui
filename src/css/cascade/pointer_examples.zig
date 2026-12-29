@@ -177,6 +177,25 @@ test "a box out of flow stays with the box around it while a filter goes from it
     }
 }
 
+test "a box that a rule for the pointer moves over the next one is over it, and under the pointer there (CSS 2.2 Appendix E)" {
+    const plain = ".box, .inner { width: 100px; height: 100px } .box { background-color: teal } .inner { background-color: red }";
+    for ([_][]const u8{ "transform: translateY(20px)", "scale: 1.4", "transform: perspective(200px) rotateX(40deg) translateY(20px)", "transform: translateY(20px); transition: transform 1s linear" }) |hovered| {
+        errdefer std.debug.print("{s}\n", .{hovered});
+        var buffer: [512]u8 = undefined;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Beside, .{}, .{ .sheet = try std.mem.print(&buffer, "{s} .box:hover {{ {s} }}", .{ plain, hovered }) });
+        defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 90 } });
+        try window.frame();
+        const scratch = window.core.tapeOf(0).positionScratch() orelse return error.TestExpectedOrder;
+        try testing.expect(scratch.rank.items[1] > scratch.rank.items[2]);
+        try stepTo(&window, 1000);
+        try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 105 } });
+        try window.frame();
+        try testing.expect(window.core.tapeOf(0).transformOf(1) != null);
+    }
+}
+
 /// A box of the class `box` before one of the class `inner` around a text.
 const Beside = struct {
     pub const Props = struct {};

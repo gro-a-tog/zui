@@ -8323,8 +8323,10 @@ noinline fn paintSpatial(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
+    placePlanes(&scene.animations, tape);
+    const is_covering = tape.declaredPositions().len == 0 and coversLater(tape);
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
-    if (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape))) {
+    if (!is_stacked and (is_covering or isOutOfTreeOrder(tape) or mayRootBackdrops(tape))) {
         try tape.markStepped(gpa);
         is_stacked = true;
     }
@@ -8336,7 +8338,6 @@ noinline fn paintSpatial(
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
-    placePlanes(&scene.animations, tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {
         try scene.segments.ensureUnusedCapacity(gpa, 1);
@@ -8369,7 +8370,7 @@ noinline fn paintSpatial(
         const positions = tape.positionScratch().?;
         try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
         // As `paintRounded` says.
-        if (positions.cuts_pointer) positions.is_planned = true;
+        if (positions.cuts_pointer or is_covering) positions.is_planned = true;
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
     } else {
@@ -8454,6 +8455,52 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
         if (declared.role != .none) innermost = @intCast(i);
         if (declared.role == .participant) joined = @intCast(i);
     }
+}
+
+/// Whether an element of `tape` that a transform moves may reach over one after
+/// it, which it then paints over, as the stacking context it is does (CSS 2.2
+/// Appendix E). `placePlanes` has placed the planes.
+noinline fn coversLater(tape: *const Tape) bool {
+    const nodes = tape.nodes.slice();
+    const parents = nodes.items(.parent);
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    for (tape.declaredTransforms(), 0..) |*declared, i| {
+        if (declared.role != .root and declared.role != .flattened) continue;
+        if (ends[declared.node] == nodes.len) continue;
+        // Keyframes may take it anywhere.
+        if (declared.animation) |list| if (list.setsPlane()) return true;
+        const pivot = declared.origin.in(animation.referenceBox(tape, declared));
+        const matrix = perspectiveOf(tape, @intCast(i)).times(animation.restOf(tape, declared).about(pivot));
+        const reach = reachOf(matrix, rects[declared.node]) orelse return true;
+        var at = declared.node;
+        while (parents[at] != at) : (at = parents[at]) {
+            var next = ends[at];
+            while (next < ends[parents[at]]) : (next = ends[next]) if (isOver(reach, rects[next])) return true;
+        }
+    }
+    return false;
+}
+
+/// A rectangle that holds `rect` and where `matrix` puts it, or null when a
+/// part of it lands behind the eye.
+fn reachOf(matrix: space.Mat4, rect: Rect) ?Rect {
+    var low: @Vector(2, f32) = .{ rect.x, rect.y };
+    var high: @Vector(2, f32) = .{ rect.x + rect.w, rect.y + rect.h };
+    for ([_]f32{ low[0], high[0], low[0], high[0] }, [_]f32{ low[1], low[1], high[1], high[1] }) |x, y| {
+        const corner = matrix.timesVec4(.{ .x = x, .y = y, .z = 0, .w = 1 });
+        if (corner.w <= 0) return null;
+        const place: @Vector(2, f32) = .{ corner.x / corner.w, corner.y / corner.w };
+        low = @min(low, place);
+        high = @max(high, place);
+    }
+    return .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+}
+
+/// Whether `a` and `b` share more than a rounding of their edges.
+fn isOver(a: Rect, b: Rect) bool {
+    const slack = 0.01;
+    return a.x + a.w > b.x + slack and b.x + b.w > a.x + slack and a.y + a.h > b.y + slack and b.y + b.h > a.y + slack;
 }
 
 /// The parent of element `node` in the box tree, which has no box of an element
