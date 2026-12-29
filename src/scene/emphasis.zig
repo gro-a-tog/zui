@@ -124,9 +124,15 @@ const Painter = struct {
         const levels = kept.shaped.levels.items;
         const units = kept.shaped.units.items;
         const rows = &system.mark_rows;
+        const counts = &kept.typographic.emphasis_records;
+        if (scratch.firsts.items.len != 0) try counts.resize(scratch.gpa, units.len);
         var u = std.sort.lowerBound(inline_layout.Unit, units, element, orderUnit);
         while (u < units.len and units[u].element == element) : (u += 1) {
             const unit = units[u];
+            const before = painter.records.items.len;
+            defer if (scratch.firsts.items.len != 0) {
+                counts.items[u] = @intCast(painter.records.items.len - before);
+            };
             if (unit.is_atomic) continue;
             const shown = if (unit.pseudo != .none) typographic.runOf(tape, declared, scratch.firstsOf(declared.node).?, unit) else run.*;
             const marks = emphasis.of(tape, shown) orelse continue;

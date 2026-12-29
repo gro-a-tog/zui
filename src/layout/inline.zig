@@ -367,6 +367,12 @@ pub const Firsts = struct {
     node: u32,
     line: ?FirstLine = null,
     letter: ?FirstLetter = null,
+
+    /// Whether paint draws a box behind the line or the letter.
+    pub fn hasBox(firsts: Firsts) bool {
+        if (firsts.line) |line| if (line.background.a != 0) return true;
+        return if (firsts.letter) |letter| letter.hasBox() else false;
+    }
 };
 
 /// A run of text or an atomic inline, in the order the paragraph declares
@@ -4426,6 +4432,11 @@ pub const Typographic = struct {
     letter_extent: geometry.Size = .{},
     letter_rect: geometry.Rect = .{},
     letter_records: [2]u32 = .{ 0, 0 },
+    /// How many records of the marks that end lines are in the color of the
+    /// first line. They come before the others.
+    mark_records: u32 = 0,
+    /// By unit, how many records its marks of emphasis have.
+    emphasis_records: std.ArrayList(u32) = .empty,
     /// The metrics of the floating letter's font, rounded, and what its one
     /// line has above them.
     letter_ascent: f32 = 0,
@@ -4458,6 +4469,7 @@ pub const Typographic = struct {
 
     pub fn deinit(typographic: *Typographic, gpa: Allocator) void {
         typographic.letter_glyphs.deinit(gpa);
+        typographic.emphasis_records.deinit(gpa);
         typographic.letter_pens.deinit(gpa);
         typographic.letter_firsts.deinit(gpa);
         typographic.letter_moved.deinit(gpa);

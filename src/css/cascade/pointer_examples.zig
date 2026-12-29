@@ -231,6 +231,56 @@ test "a box that moves back over a transition stays over the next one until it i
     }
 }
 
+test "a first line and a first letter keep the colors of their own while the pointer comes and goes over text whose color a transition follows (css-pseudo-4 §2)" {
+    const gpa = testing.allocator;
+    for ([_][]const u8{
+        ".inner::first-letter { color: teal }",
+        ".inner::first-letter { color: teal; float: left }",
+        ".inner::first-letter { opacity: 0.5 }",
+        ".inner::first-letter { color: teal; background-color: yellow }",
+        ".inner::first-line { color: teal }",
+        ".inner::first-line { color: teal } .inner::first-letter { color: blue; opacity: 0.5 }",
+        ".inner::first-line { background-color: yellow }",
+        ".inner { text-emphasis: dot } .inner::first-letter { color: teal }",
+        ".inner { white-space: nowrap; overflow: hidden; text-overflow: ellipsis } .inner::first-line { color: teal }",
+    }) |firsts| for ([_][]const u8{ "color: red", "opacity: 0.5", "text-align: right", "color: red; opacity: 0.5" }) |moved| {
+        errdefer std.debug.print("{s} over {s}\n", .{ moved, firsts });
+        const sheet = try gpa.print(".box, .inner {{ width: 60px; height: 100px }} .inner {{ transition: all 1s linear }} .box:hover + .inner {{ {s} }} .inner:hover > .box {{ color: red }} {s}", .{ moved, firsts });
+        defer gpa.free(sheet);
+        var window: TestWindow = try .init(gpa, testing.io, Prose, .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        var renewed: TestWindow = try .init(gpa, testing.io, Prose, .{}, .{ .sheet = sheet });
+        defer renewed.deinit();
+        try renewed.frame();
+        var now: i96 = 0;
+        for ([_]?geometry.Point{ .{ .x = 30, .y = 50 }, .{ .x = 30, .y = 150 }, null }, 0..) |point, i| {
+            errdefer std.debug.print("after move {d}\n", .{i});
+            try window.dispatch(if (point) |at| .{ .pointer_move = at } else .pointer_leave);
+            try window.frame();
+            for (0..3) |_| {
+                now += 500;
+                try stepTo(&window, now);
+            }
+            if (i != 0) try change_examples.expectSameRecords(&renewed, &window);
+        }
+    };
+}
+
+/// A box of the class `box` before a paragraph of the class `inner`.
+const Prose = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Prose, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .classes = classesOf(&.{"box"}) }));
+        const inner = ui.openParagraph(.{ .classes = classesOf(&.{"inner"}) }, .{});
+        defer ui.closeParagraph(inner);
+        ui.write("some words", .{});
+    }
+};
+
 /// A box of the class `box` before one of the class `inner` around a text.
 const Beside = struct {
     pub const Props = struct {};
