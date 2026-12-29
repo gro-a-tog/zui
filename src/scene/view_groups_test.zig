@@ -179,3 +179,42 @@ test "an effect shows what each of two views inside it draws while the pointer g
         }
     }
 }
+
+/// `Pair` in an element that a transform puts into a plane.
+const Turned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Turned, ui: *Ui, _: Props) !void {
+        const turned = ui.open(.{ .classes = classesOf(&.{"turned"}) });
+        defer ui.close(turned);
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Hovered("upper"), .{}, .{});
+        _ = ui.mount(Hovered("lower"), .{}, .{});
+    }
+};
+
+test "an effect in a plane shows what a view inside it draws while the pointer goes over that" {
+    const sheet =
+        \\.around { position: absolute; left: 30px; top: 10px; width: 20px; height: 40px; display: block; opacity: 0.5 }
+        \\.box { display: block; width: 20px; height: 20px }
+        \\.inside { display: block; background: green; width: 10px; height: 10px }
+        \\
+    ;
+    const changed = " .inside { width: 30px; height: 20px }";
+    inline for (.{ "will-change: transform", "transform: rotateY(20deg)", "transform: translateZ(0)" }) |declared| {
+        errdefer std.debug.print("{s}\n", .{declared});
+        const turned = sheet ++ ".turned { display: block; width: 100px; height: 60px; " ++ declared ++ " } ";
+        var window: Window = try .init(testing.allocator, testing.io, Turned, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = turned ++ ".box:hover" ++ changed });
+        defer window.deinit();
+        try window.frame();
+        for ([_]f32{ 12, 32, 2 }, [_][]const u8{ turned ++ ".upper" ++ changed, turned ++ ".lower" ++ changed, turned }) |y, expected| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 35, .y = y } });
+            try window.frame();
+            var renewed: Window = try .init(testing.allocator, testing.io, Turned, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = expected });
+            defer renewed.deinit();
+            try renewed.frame();
+            try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+        }
+    }
+}
