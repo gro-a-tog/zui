@@ -5222,11 +5222,13 @@ fn Pass(
         fn resolvedGap(pass: *const Self, n: usize, inner: f32) f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(n);
-            const percent = flexbox.gap_percent;
-            if (percent == 0) return columns.layout[n].gap;
-            if (columns.gapCalculation(n, true) != null) return columns.lengthsOf(flexbox).gap;
-            const is_definite = columns.layout[n].direction == .row or columns.isContainerDefinite(pass.scratch, n + 1);
-            return @max(columns.layout[n].gap + if (is_definite) percent * inner else 0, 0);
+            if (flexbox.gap_percent != 0) {
+                @branchHint(.cold);
+                if (columns.gapCalculation(n, true) != null) return columns.lengthsOf(flexbox).gap;
+                const is_definite = columns.layout[n].direction == .row or columns.isContainerDefinite(pass.scratch, n + 1);
+                return @max(columns.layout[n].gap + if (is_definite) flexbox.gap_percent * inner else 0, 0);
+            }
+            return columns.layout[n].gap;
         }
 
         /// Leaves the flex base size of child `c` in its position and its
