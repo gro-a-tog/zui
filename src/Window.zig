@@ -4676,22 +4676,22 @@ test "the look of a box handed on inside another is painted over its own record"
     }
 }
 
-/// A scroll container around a tall box and one after it, in a view of its own
-/// or in the window's.
+/// A scroll container around a box and one after it, in a view of its own or in
+/// the window's.
 const AfterTall = struct {
-    const Shown = struct { is_view: bool, position: style.Position, is_shown: *const bool };
+    const Shown = struct { is_view: bool, position: style.Position, before: f32, is_shown: *const bool };
 
     pub const Props = Shown;
 
     pub fn render(_: *AfterTall, ui: *Ui, props: Shown) !void {
         const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
         defer ui.close(around);
-        const given: Boxes.Given = .{ .position = props.position, .is_shown = props.is_shown.* };
+        const given: Boxes.Given = .{ .position = props.position, .before = props.before, .is_shown = props.is_shown.* };
         if (props.is_view) _ = ui.mount(Boxes, given, .{}) else Boxes.declareIn(ui, given);
     }
 
     const Boxes = struct {
-        const Given = struct { position: style.Position, is_shown: bool };
+        const Given = struct { position: style.Position, before: f32, is_shown: bool };
 
         pub const Props = Given;
 
@@ -4702,20 +4702,21 @@ const AfterTall = struct {
         fn declareIn(ui: *Ui, props: Given) void {
             const scroller = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .display = .block, .scroll = .vertical });
             defer ui.close(scroller);
-            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 200 } }));
-            ui.close(ui.open(.{ .display = if (props.is_shown) .block else .none, .position = props.position, .inset = &.{ .bottom = .{ .fixed = 0 } }, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080) }));
+            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = props.before } }));
+            const inset: *const style.Inset = if (props.before == 0) &.{ .top = .{ .fixed = 30 } } else &.{ .bottom = .{ .fixed = 0 } };
+            ui.close(ui.open(.{ .display = if (props.is_shown) .block else .none, .position = props.position, .inset = inset, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080) }));
         }
     };
 };
 
 test "a positioned box that goes damages where it stuck or a scroll put it, in a view of its own too" {
-    for ([_]bool{ false, true }) |is_view| for ([_]style.Position{ .sticky, .relative }) |position| {
-        errdefer std.debug.print("{t}{s}\n", .{ position, if (is_view) " in a view" else "" });
+    for ([_]bool{ false, true }) |is_view| for ([_]style.Position{ .sticky, .relative }) |position| for ([_]f32{ 200, 0 }) |before| {
+        errdefer std.debug.print("{t} after {d}{s}\n", .{ position, before, if (is_view) " in a view" else "" });
         var is_shown = true;
-        var window: TestWindow = try .init(testing.allocator, testing.io, AfterTall, .{ .is_view = is_view, .position = position, .is_shown = &is_shown }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+        var window: TestWindow = try .init(testing.allocator, testing.io, AfterTall, .{ .is_view = is_view, .position = position, .before = before, .is_shown = &is_shown }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
         defer window.deinit();
         try window.frame();
-        if (position == .relative) {
+        if (position == .relative and before != 0) {
             try window.dispatch(.{ .scroll = .{ .position = .{ .x = 50, .y = 25 }, .delta = .{ .y = 170 } } });
             try window.frame();
         }
@@ -4805,6 +4806,51 @@ test "views that change places damage what they show, and those that keep their 
         try window.frame();
         try testing.expectEqual(is_changed, window.core.scene.damage.holds(.{ .x = 0, .y = 0, .w = 20, .h = 20 }));
     }
+}
+
+test "a box handed on through a round cut that nothing scrolls damages no more than itself" {
+    const Sheeted = struct {
+        const Turns = struct { turn: *const u32 };
+
+        pub const Props = Turns;
+
+        pub fn render(_: *@This(), ui: *Ui, props: Turns) !void {
+            _ = ui.mount(Pane, .{ .turn = props.turn.* }, .{ .width = .fill, .height = .fill });
+        }
+
+        const Turn = struct { turn: u32 };
+
+        const Pane = struct {
+            pub const Props = Turn;
+
+            pub fn render(_: *Pane, ui: *Ui, props: Turn) !void {
+                const cut = ui.open(.{ .width = .fill, .height = .fill, .clip = true, .radius = .all(4) });
+                defer ui.close(cut);
+                _ = ui.mount(Frame, props, .{ .width = .fill, .height = .fill });
+            }
+        };
+
+        const Frame = struct {
+            pub const Props = Turn;
+
+            pub fn render(_: *Frame, ui: *Ui, _: Turn) !void {
+                const frame = ui.open(.{ .position = .relative, .width = .fill, .height = .fill });
+                defer ui.close(frame);
+                ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = 10 }, .top = .{ .fixed = 5 } }, .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080), .opacity = 0.5 }));
+            }
+        };
+    };
+    var turn: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Sheeted, .{ .turn = &turn }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    try testing.expect(window.core.scene.damage.holds(.{ .x = 10, .y = 5, .w = 30, .h = 20 }));
+    window.core.scene.damage.clear();
+    turn += 1;
+    window.invalidate();
+    try window.frame();
+    const box: @import("scene.zig").PixelRect = .{ .x = 10, .y = 5, .w = 30, .h = 20 };
+    for (window.core.scene.damage.rects()) |rect| try testing.expect(box.contains(rect));
 }
 
 test "a view that goes damages what it showed" {
