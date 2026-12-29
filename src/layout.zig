@@ -5221,43 +5221,69 @@ fn Pass(
                 @branchHint(.unlikely);
                 is_held = !try pass.whole.loosenLines(items, gap, inner, basis) or pass.scratch.has_held_slot;
             }
-            // Past this, a child asks whether its line holds it nonetheless.
-            var room = inner + 1e-3;
             if (is_multi and flexbox.wrap.isBalanced()) {
                 @branchHint(.unlikely);
-                try pass.whole.balanceLines(axis, n, items, gap, inner, basis);
-                room = -std.math.inf(f32);
+                try pass.whole.placeBalanced(axis, n, items, gap, start, inner, basis, is_held);
+            } else {
+                var line = items;
+                var index: f32 = 0;
+                while (true) : (index += 1) {
+                    // Written with the first child of the line.
+                    var after: Items = undefined;
+                    var probe = line;
+                    var count: u32 = 0;
+                    var used: f32 = 0;
+                    while (probe.next()) |c| {
+                        const outer = pass.hypothetical(axis, c, inner) + pass.margins(axis, c, basis);
+                        const added = if (count == 0) outer else used + gap + outer;
+                        // Section 9.3: a child that does not fit starts the next
+                        // line, unless it is the first of its own. The tolerance
+                        // keeps a sum of fractions from pushing out a child that
+                        // fits exactly.
+                        if (is_multi and count > 0 and added > inner + 1e-3 and !pass.whole.isEndless(axis, n)) break;
+                        used = added;
+                        count += 1;
+                        if (is_multi) {
+                            after = probe;
+                            (comptime axis.other()).position(&columns.rect[c]).* = index;
+                        }
+                    }
+                    if (count == 0) break;
+                    const taken = if (is_rare) try pass.whole.resolveRare(axis, line, count, used, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, used, gap, inner, basis, false);
+                    pass.place(axis, n, line, count, taken, gap, start, inner, basis);
+                    if (!is_multi) break;
+                    line = after;
+                }
             }
+            if (is_multi and axis == .vertical) try pass.alignColumns(n);
+        }
+
+        /// Sizes and places the children of `n`, whose lines balance, along its
+        /// direction, as `flexMain` does those of any other container. Out of
+        /// line, so that the loop there holds nothing for it, and with a copy of
+        /// `place`, whose one caller is that loop, so that LLVM inlines it there.
+        noinline fn placeBalanced(pass: *const Self, comptime axis: Axis, n: usize, items: Items, gap: f32, start: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
+            try pass.balanceLines(axis, n, items, gap, inner, basis);
+            const columns = pass.columns;
             var line = items;
             var index: f32 = 0;
             while (true) : (index += 1) {
-                // Written with the first child of the line.
-                var after: Items = undefined;
+                var after = line;
                 var probe = line;
                 var count: u32 = 0;
                 var used: f32 = 0;
                 while (probe.next()) |c| {
-                    const outer = pass.hypothetical(axis, c, inner) + pass.margins(axis, c, basis);
-                    const added = if (count == 0) outer else used + gap + outer;
-                    // Section 9.3: a child that does not fit starts the next
-                    // line, unless it is the first of its own. The tolerance
-                    // keeps a sum of fractions from pushing out a child that
-                    // fits exactly.
-                    if (is_multi and count > 0 and added > room and !pass.whole.isHeldOnLine(axis, n, c, index)) break;
-                    used = added;
+                    if ((comptime axis.other()).position(&columns.rect[c]).* != index) break;
+                    used += pass.hypothetical(axis, c, inner) + pass.margins(axis, c, basis);
+                    if (count > 0) used += gap;
                     count += 1;
-                    if (is_multi) {
-                        after = probe;
-                        (comptime axis.other()).position(&columns.rect[c]).* = index;
-                    }
+                    after = probe;
                 }
                 if (count == 0) break;
-                const taken = if (is_rare) try pass.whole.resolveRare(axis, line, count, used, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, used, gap, inner, basis, false);
-                pass.place(axis, n, line, count, taken, gap, start, inner, basis);
-                if (!is_multi) break;
+                const taken = try pass.resolveRare(axis, line, count, used, gap, inner, basis, is_held);
+                @call(.always_inline, place, .{ pass.*, axis, n, line, count, taken, gap, start, inner, basis });
                 line = after;
             }
-            if (is_multi and axis == .vertical) try pass.alignColumns(n);
         }
 
         /// Leaves the line of each of `items`, those of `n`, in its position
@@ -5326,15 +5352,6 @@ fn Pass(
             if (axis == .horizontal or columns.definiteHeight(pass.scratch, n) != null) return whole;
             const room = columns.lineRoom(pass.scratch, n) orelse return whole;
             return if (whole <= room) whole else line_balance.longestOf(try pass.divideLines(n, sizes, gap, room), sizes, gap);
-        }
-
-        /// Whether child `c` of `n` is on line `index` though it is past the
-        /// room there: where the lines of `n` balance, which `balanceLines`
-        /// divided, and where they have no end.
-        fn isHeldOnLine(pass: *const Self, comptime axis: Axis, n: usize, c: usize, index: f32) bool {
-            const columns = pass.columns;
-            if (columns.rareLayoutOf(n).wrap.isBalanced()) return (comptime axis.other()).position(&columns.rect[c]).* == index;
-            return pass.isEndless(axis, n);
         }
 
         /// Whether the lines of flex container `n` have no end, as those of a
