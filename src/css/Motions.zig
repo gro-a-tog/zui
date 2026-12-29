@@ -54,6 +54,8 @@ starting_runs: []const Sheet.Range,
 /// What the winners of an element's longhands and of its starting style
 /// built, by the winners.
 built: BuiltMap = .empty,
+/// Each `Rare` that an element had, in whose place its keys name it.
+rares: std.array_hash_map.Auto(Rare, void) = .empty,
 /// Where a `@keyframes` rule stands inside `@media`, for each of
 /// `keyframes` its rule, the gate around it and its layer's place, and
 /// whether it applies now. Empty in any other sheet.
@@ -227,9 +229,29 @@ pub const Fixed = struct {
 /// What one element's motions are built from.
 pub const Key = struct {
     winners: Winners,
-    /// Read, as `fixed` is, only where `has_more` says, as few elements have
-    /// a starting style or an important declaration beside an animation.
-    starting: StartingWinners,
+    /// The place in `rares` of what few elements have beside their winners, or
+    /// `none`.
+    rare: u32 = none,
+
+    pub const Context = struct {
+        pub fn hash(_: Context, key: Key) u64 {
+            return std.hash.Wyhash.hash(key.rare, std.mem.asBytes(&key.winners));
+        }
+
+        /// Compares the winners as one vector of their known length, with no
+        /// length check and no loop.
+        pub fn eql(_: Context, a: Key, b: Key) bool {
+            const Lanes = @Vector(longhand_count, u32);
+            return a.rare == b.rare and @reduce(.And, @as(Lanes, a.winners) == @as(Lanes, b.winners));
+        }
+    };
+};
+
+/// What an element has beside its winners where it has a starting style, an
+/// important declaration beside an animation, a timeline, or a transition of the
+/// color that it draws in.
+pub const Rare = struct {
+    starting: StartingWinners = @splat(none),
     fixed: Fixed = .{},
     /// The properties that the element draws in its `color`, and that a
     /// transition of the color moves.
@@ -239,25 +261,6 @@ pub const Key = struct {
     timeline: u32 = none,
     /// The flow that the flow-relative declarations of `starting` follow.
     flow: logical.Flow = .initial,
-    has_more: bool = false,
-
-    /// Hashes and compares the winners, and the rest of a key that has more,
-    /// each in one call of `std.hash.Wyhash.hash`.
-    pub const Context = struct {
-        pub fn hash(_: Context, key: Key) u64 {
-            const winners = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.winners));
-            if (!key.has_more) return winners;
-            return std.hash.Wyhash.hash(winners ^ key.fixed.properties.bits.mask ^ @bitReverse(@as(u64, key.inked.bits.mask)) ^ std.hash.int(@as(u64, key.timeline)) ^ std.hash.int((@as(u64, key.fixed.sides.bits.mask) << 8) | @as(u8, @bitCast(key.flow))), std.mem.asBytes(&key.starting));
-        }
-
-        /// Compares the winners as one vector of their known length, with no
-        /// length check and no loop.
-        pub fn eql(_: Context, a: Key, b: Key) bool {
-            const Lanes = @Vector(longhand_count, u32);
-            if (a.has_more != b.has_more or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
-            return !a.has_more or (std.mem.eql(u32, &a.starting, &b.starting) and std.meta.eql(a.fixed, b.fixed) and a.inked.eql(b.inked) and a.timeline == b.timeline and a.flow == b.flow);
-        }
-    };
 };
 
 /// One declaration inside `@starting-style`: what it gives the style an
@@ -604,6 +607,7 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     var before = motions.built_before.valueIterator();
     while (before.next()) |built| built.deinit(gpa);
     motions.built_before.deinit(gpa);
+    motions.rares.deinit(gpa);
     gpa.free(motions.gated);
     motions.own_arena.promote(gpa).deinit();
     motions.forgotten.promote(gpa).deinit();
@@ -621,7 +625,7 @@ pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, en
 }
 
 noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!Built {
-    var key: Key = .{ .winners = @splat(none), .starting = undefined };
+    var key: Key = .{ .winners = @splat(none) };
     const winners = &key.winners;
     var ranks: [longhand_count]Rules.Rank = undefined;
     for (entries) |entry| {
@@ -644,21 +648,14 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     // Only a transition moves the functions of a transform or starts from
     // a starting style, so an element with none builds what its other
     // winners make.
-    if (!hasTransition(winners.*)) {
-        winners[@backingInt(Longhand.transform)] = none;
-    } else if (motions.startings.len != 0) {
-        key.starting = @splat(none);
-        if (subject) |element| key.flow = element.flow;
-        key.has_more = motions.startingWinners(rules, entries, subject, &key.starting);
-    }
-    if (motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none) try motions.weighAnimation(gpa, rules, entries, subject, &key);
-    if (motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none) {
-        key.inked = inkedBy(rules, entries, subject);
-        if (key.inked.count() != 0) {
-            if (!key.has_more) key.starting = @splat(none);
-            key.has_more = true;
-        }
-    }
+    const has_transition = hasTransition(winners.*);
+    if (!has_transition) winners[@backingInt(Longhand.transform)] = none;
+    const parts: Parts = .{
+        .starting = has_transition and motions.startings.len != 0,
+        .animation = motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none,
+        .inked = motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none,
+    };
+    if (parts != Parts{}) key.rare = try motions.rareOf(gpa, rules, entries, subject, parts);
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
         errdefer _ = motions.built.remove(key);
@@ -667,14 +664,29 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     return found.value_ptr.*;
 }
 
-/// Adds to `key`, that of the element `subject` which has an animation, the
-/// properties that hold against it and what it follows.
-noinline fn weighAnimation(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, key: *Key) Allocator.Error!void {
-    key.fixed = fixedBy(rules, entries, if (subject) |element| element.flow else .initial);
-    key.timeline = try motions.timelines.followedOf(gpa, rules, entries, subject);
-    if (key.fixed.isEmpty() and key.timeline == none) return;
-    if (!key.has_more) key.starting = @splat(none);
-    key.has_more = true;
+/// Which parts of `Rare` an element may have.
+const Parts = bitpack struct(u3) { starting: bool = false, animation: bool = false, inked: bool = false };
+
+/// The place in `rares` of what `entries` give the element `subject` of `parts`,
+/// or `none` where they give nothing.
+noinline fn rareOf(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, parts: Parts) Allocator.Error!u32 {
+    const flow: logical.Flow = if (subject) |element| element.flow else .initial;
+    var rare: Rare = .{};
+    var has_any = false;
+    if (parts.starting and motions.startingWinners(rules, entries, subject, &rare.starting)) {
+        rare.flow = flow;
+        has_any = true;
+    }
+    if (parts.animation) {
+        rare.fixed = fixedBy(rules, entries, flow);
+        rare.timeline = try motions.timelines.followedOf(gpa, rules, entries, subject);
+        if (!rare.fixed.isEmpty() or rare.timeline != none) has_any = true;
+    }
+    if (parts.inked) {
+        rare.inked = inkedBy(rules, entries, subject);
+        if (rare.inked.count() != 0) has_any = true;
+    }
+    return if (has_any) @intCast((try motions.rares.getOrPut(gpa, rare)).index) else none;
 }
 
 /// Puts in the place of each of `winners` that waits for the element
@@ -1242,8 +1254,9 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
     defer motions.own_arena = own_arena.state;
     const arena = if (motions.isOwn(&key.winners)) own_arena.allocator() else motions.arena.allocator();
     const winners = key.winners;
+    const rare: *const Rare = if (key.rare == none) &.{} else &motions.rares.keys()[key.rare];
     var built: Built = .{};
-    const starting: ?*animation.Starting = if (key.has_more and std.mem.findNone(u32, &key.starting, &.{none}) != null) try motions.startingOf(arena, &key) else null;
+    const starting: ?*animation.Starting = if (std.mem.findNone(u32, &rare.starting, &.{none}) != null) try motions.startingOf(arena, rare) else null;
     built.starting = starting;
     if (winners[@backingInt(Longhand.interpolate_size)] != none) built.sizes = motions.listOf(winners, .interpolate_size, &.{.{ .sizes = .numeric_only }})[0].sizes;
     if (hasTransition(winners)) {
@@ -1271,11 +1284,11 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             if (item.allows_discrete or !item.properties.contains(.pointer_events)) continue;
             for (list[0 .. i + 1]) |*named| named.properties.remove(.pointer_events);
         }
-        const moves_color = key.inked.count() != 0 and for (list) |item| {
+        const moves_color = rare.inked.count() != 0 and for (list) |item| {
             if (item.properties.contains(.color)) break true;
         } else false;
         if (moves_color) {
-            var inked = key.inked;
+            var inked = rare.inked;
             // Shadows are more than their color, so an item that names them
             // moves them.
             for (list) |item| if (item.properties.contains(.shadow)) inked.remove(.shadow);
@@ -1312,7 +1325,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             const index = motions.appliedKeyframes(name.keyframes orelse continue) orelse continue;
             const item = try arena.create(style.Animation);
             const duration = durationOf(durations[i % durations.len]);
-            const timeline = if (key.timeline == none) null else try motions.attach(arena, key.timeline, i, durations[i % durations.len]);
+            const timeline = if (rare.timeline == none) null else try motions.attach(arena, rare.timeline, i, durations[i % durations.len]);
             const run = motions.custom_runs[index];
             const step_run = motions.step_runs[index];
             count +%= 1;
@@ -1334,7 +1347,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 .index = count,
             });
             item.* = .{
-                .keyframes = try heldKeyframes(arena, try timedKeyframes(arena, try attachedKeyframes(arena, &motions.keyframes[index], timeline != null), duration), key.fixed),
+                .keyframes = try heldKeyframes(arena, try timedKeyframes(arena, try attachedKeyframes(arena, &motions.keyframes[index], timeline != null), duration), rare.fixed),
                 .duration = duration,
                 .easing = timed(easings[i % easings.len].easing, duration),
                 .delay = delays[i % delays.len].time,
@@ -1345,7 +1358,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 .composition = compositions[i % compositions.len].composition,
                 .timeline = timeline,
             };
-            if (motions.waiting_rules.len != 0 and motions.waiting_rules[index] != none) try motions.waiting.put(gpa, item, .{ .rule = motions.waiting_rules[index], .fixed = key.fixed });
+            if (motions.waiting_rules.len != 0 and motions.waiting_rules[index] != none) try motions.waiting.put(gpa, item, .{ .rule = motions.waiting_rules[index], .fixed = rare.fixed });
             if (last) |previous| previous.next = item else first = item;
             last = item;
         }
@@ -1355,13 +1368,13 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
     return built;
 }
 
-/// What the winners of `key` among the declarations of `@starting-style` give, in
+/// What the winners of `rare` among the declarations of `@starting-style` give, in
 /// `arena`.
-noinline fn startingOf(motions: *const Motions, arena: Allocator, key: *const Key) Allocator.Error!*animation.Starting {
+noinline fn startingOf(motions: *const Motions, arena: Allocator, rare: *const Rare) Allocator.Error!*animation.Starting {
     const starting = try arena.create(animation.Starting);
     starting.* = .{};
     var merging: Merging = .init(&starting.values);
-    for (key.starting, 0..) |winner, slot| {
+    for (rare.starting, 0..) |winner, slot| {
         if (winner == none) continue;
         const read = &motions.startings[winner];
         switch (placeAt(slot)) {
@@ -1371,7 +1384,7 @@ noinline fn startingOf(motions: *const Motions, arena: Allocator, key: *const Ke
             },
             .side => |side| {
                 const source = if (!read.is_flowed) side else for (Side.of(side.whole()).?) |own| {
-                    if (flowedSide(own, key.flow) == side) break own;
+                    if (flowedSide(own, rare.flow) == side) break own;
                 } else unreachable;
                 merging.addSide(&read.values, source, side);
             },
