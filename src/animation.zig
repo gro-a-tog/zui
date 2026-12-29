@@ -181,11 +181,9 @@ pub const Running = struct {
             return kept;
         }
 
-        /// The same with its shares resolved for a reference box of `size`.
-        fn resolvedIn(kept: Functions, size: geometry.Size) Functions {
-            var resolved = kept;
-            for (resolved.buffer[0..kept.len]) |*function| function.* = function.resolvedIn(size);
-            return resolved;
+        /// Resolves its shares for a reference box of `size`.
+        fn resolve(kept: *Functions, size: geometry.Size) void {
+            for (kept.buffer[0..kept.len]) |*function| function.resolve(size);
         }
 
         pub fn slice(kept: *const Functions) []const style.TransformFunction {
@@ -2348,12 +2346,12 @@ fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
 /// The transform the element at `node` of `tape` declares, or identity.
 fn ownTransform(tape: *const Tape, node: u32) Mat4 {
     const found = tape.transformOf(node) orelse return .identity;
-    return declaredMatrix(tape, tape.declaredTransforms()[found]);
+    return declaredMatrix(tape, &tape.declaredTransforms()[found]);
 }
 
 /// The matrix of the `transform` that `declared`, a 3D record of `tape`,
 /// declares, or identity, with its shares of the element's reference box.
-fn declaredMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
+fn declaredMatrix(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
     const own = declared.matrix orelse return .identity;
     const sized = declared.sized orelse return own;
     const box = referenceBox(tape, declared);
@@ -3049,7 +3047,7 @@ fn animatedTransform(table: *const Table, key: Tape.Key, own: Mat4, size: geomet
 /// The transform the element whose 3D record is `declared` shows: where its
 /// animation or transition has it at the table's clock, where it rests, or
 /// what its body declared. Paint draws its plane there.
-pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform) Mat4 {
+pub fn shownOf(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) Mat4 {
     const transform = transformShown(table, tape, declared);
     if (!declared.individual.isSet()) return transform;
     return individualMatrix(tape, declared).times(transform);
@@ -3057,7 +3055,7 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform)
 
 /// The transform that the element whose 3D record of `tape` is `declared`
 /// declares, where it rests once no animation and no transition moves it.
-pub fn restOf(tape: *const Tape, declared: Tape.Transform) Mat4 {
+pub fn restOf(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
     const transform = declaredMatrix(tape, declared);
     if (!declared.individual.isSet()) return transform;
     return individualMatrix(tape, declared).times(transform);
@@ -3065,7 +3063,7 @@ pub fn restOf(tape: *const Tape, declared: Tape.Transform) Mat4 {
 
 /// The matrix of the individual transforms of the element whose 3D record
 /// of `tape` is `declared`, with their shares of its reference box.
-fn individualMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
+fn individualMatrix(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
     const box = referenceBox(tape, declared);
     const matrix = declared.individual.matrix(.{ .w = box.w, .h = box.h });
     const offset = declared.individual.offset orelse return matrix;
@@ -3075,7 +3073,7 @@ fn individualMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
 /// The transform that puts the element whose 3D record is `declared` on its
 /// motion path `offset`, turned as `offset-rotate` says (motion-1
 /// §calculating-the-offset-transform).
-noinline fn offsetMatrix(tape: *const Tape, declared: Tape.Transform, offset: *const style.Offset) Mat4 {
+noinline fn offsetMatrix(tape: *const Tape, declared: *const Tape.Transform, offset: *const style.Offset) Mat4 {
     const rect = tape.nodes.items(.rect)[declared.node];
     const pivot = declared.origin.in(referenceBox(tape, declared));
     // Measured from the transform origin, so that a place near it is exact.
@@ -3098,7 +3096,7 @@ noinline fn offsetMatrix(tape: *const Tape, declared: Tape.Transform, offset: *c
 /// The box that the transform origin and the translation shares of the
 /// element whose 3D record is `declared` are of, in the view's coordinates
 /// (css-transforms-1 §transform-box).
-pub fn referenceBox(tape: *const Tape, declared: Tape.Transform) geometry.Rect {
+pub fn referenceBox(tape: *const Tape, declared: *const Tape.Transform) geometry.Rect {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[declared.node];
     if (!declared.individual.box.isContent()) return rect;
@@ -3113,7 +3111,7 @@ pub fn referenceBox(tape: *const Tape, declared: Tape.Transform) geometry.Rect {
 
 /// The matrix of the `transform` alone that the element whose 3D record of
 /// `tape` is `declared` shows, as `shownOf` says.
-fn transformShown(table: *const Table, tape: *const Tape, declared: Tape.Transform) Mat4 {
+fn transformShown(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) Mat4 {
     const own = declaredMatrix(tape, declared);
     if (declared.transition == null and table.entries.count() == 0) return own;
     const key = tape.nodes.items(.key)[declared.node];
@@ -3137,7 +3135,7 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
     const stamp = drawn.segments.items[index].generation;
     const keys = tape.nodes.items(.key);
     var found_count: u32 = 0;
-    for (tape.declaredTransforms()) |declared| {
+    for (tape.declaredTransforms()) |*declared| {
         if (table.entries.count() != 0) givePlane(table, keys[declared.node], declared.plane);
         const list = declared.transition orelse continue;
         const declared_transition = list.of(.transform) orelse continue;
@@ -3275,7 +3273,9 @@ fn wayBetween(was: ?Running.Functions, next: ?Running.Functions, from: Mat4, tar
 /// The functions of `list` for a reference box of `size`, or null where they
 /// are not known.
 fn functionsIn(list: ?*const style.TransformList, size: geometry.Size) ?Running.Functions {
-    return (Running.Functions.of(list) orelse return null).resolvedIn(size);
+    var kept = Running.Functions.of(list) orelse return null;
+    kept.resolve(size);
+    return kept;
 }
 
 /// Sends `transform` toward `target`, as css-transitions-1 §3 starts a
@@ -3729,7 +3729,7 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
     const views = core.views.slice();
     const tape = &views.items(.tape)[element.view];
     const found = tape.transformOf(element.node) orelse return null;
-    const declared = tape.declaredTransforms()[found];
+    const declared = &tape.declaredTransforms()[found];
     const segment = views.items(.segment)[element.view];
     const table = &core.scene.animations;
     // A step that moves the transform alone draws the plane with these.
@@ -5271,9 +5271,9 @@ fn ensureOffsets(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
 
 /// The individual transforms of element `node` of `tape`, or none for an
 /// element with no 3D record.
-fn individualOf(tape: *const Tape, node: u32) style.Individual {
-    const found = tape.transformOf(node) orelse return .none;
-    return tape.declaredTransforms()[found].individual;
+fn individualOf(tape: *const Tape, node: u32) *const style.Individual {
+    const found = tape.transformOf(node) orelse return &.none;
+    return &tape.declaredTransforms()[found].individual;
 }
 
 /// A translation as css-transforms-2 §interpolation-of-individual-transforms

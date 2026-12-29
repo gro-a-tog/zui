@@ -474,7 +474,7 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
         };
         while (transforms.len != 0 and transforms[0].node < at) transforms = transforms[1..];
         const is_declared = transforms.len != 0 and transforms[0].node == at;
-        if (moves and (at >= map_end or (is_declared and isMoving(tape, transforms[0])))) {
+        if (moves and (at >= map_end or (is_declared and isMoving(tape, &transforms[0])))) {
             const moved: Moved = .of(tape, around, at);
             map = moved.map;
             map_end = moved.end;
@@ -576,9 +576,9 @@ const Moved = struct {
         var end: u32 = std.math.maxInt(u32);
         var at = n;
         while (at != around) : (at = parents[at]) {
-            if (tape.transformOf(at)) |found| if (isMoving(tape, declared[found])) {
-                const pivot = declared[found].origin.in(animation.referenceBox(tape, declared[found]));
-                const own = animation.restOf(tape, declared[found]).about(pivot);
+            if (tape.transformOf(at)) |found| if (isMoving(tape, &declared[found])) {
+                const pivot = declared[found].origin.in(animation.referenceBox(tape, &declared[found]));
+                const own = animation.restOf(tape, &declared[found]).about(pivot);
                 if (matrix == null) end = nodes.items(.end)[at];
                 matrix = if (matrix) |inside| own.times(inside) else own;
             };
@@ -602,7 +602,7 @@ fn hasMoved(tape: *const Tape, n: u32) bool {
     const transforms = tape.declaredTransforms();
     if (transforms.len == 0 or css_flows.frameOf(tape).isVertical()) return false;
     const end = tape.nodes.items(.end)[n];
-    for (transforms[std.sort.lowerBound(Tape.Transform, transforms, n + 1, orderTransform)..]) |declared| {
+    for (transforms[std.sort.lowerBound(Tape.Transform, transforms, n + 1, orderTransform)..]) |*declared| {
         if (declared.node >= end) return false;
         if (isMoving(tape, declared)) return true;
     }
@@ -612,7 +612,7 @@ fn hasMoved(tape: *const Tape, n: u32) bool {
 /// Whether the element whose 3D record is `declared` declares a transform
 /// that applies to it. Where a transition or an animation of one has it for a
 /// while adds nothing.
-fn isMoving(tape: *const Tape, declared: Tape.Transform) bool {
+fn isMoving(tape: *const Tape, declared: *const Tape.Transform) bool {
     return (declared.matrix != null or declared.individual.isSet()) and !scene.isUntransformable(tape, declared.node);
 }
 

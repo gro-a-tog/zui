@@ -60,12 +60,11 @@ pub const TransformFunction = union(enum) {
         };
     }
 
-    /// The function with its shares at what they come to in a reference box
-    /// of `size`.
-    pub fn resolvedIn(function: TransformFunction, size: geometry.Size) TransformFunction {
-        if (function != .translate) return function;
+    /// Sets its shares to what they come to in a reference box of `size`.
+    pub fn resolve(function: *TransformFunction, size: geometry.Size) void {
+        if (function.* != .translate) return;
         const vector = function.translate.vector(size);
-        return .{ .translate = .{ .x = .pixels(vector.x), .y = .pixels(vector.y), .z = vector.z } };
+        function.translate = .{ .x = .pixels(vector.x), .y = .pixels(vector.y), .z = vector.z };
     }
 
     /// The function `t` of the way from `a` to `b`, which are of one kind, for
@@ -75,7 +74,10 @@ pub const TransformFunction = union(enum) {
         switch (a) {
             .translate => |from| {
                 const to = b.translate;
-                if (from.calculated != null or to.calculated != null) return a.resolvedIn(size).mix(b.resolvedIn(size), t, size);
+                if (from.calculated != null or to.calculated != null) {
+                    @branchHint(.cold);
+                    return .{ .translate = calculatedBetween(from, to, t, size) };
+                }
                 return .{ .translate = .{
                     .x = lerp(style.Distance, from.x, to.x, t),
                     .y = lerp(style.Distance, from.y, to.y, t),
@@ -94,6 +96,14 @@ pub const TransformFunction = union(enum) {
             .matrix => |from| return .{ .matrix = betweenMatrices(from, b.matrix, t) },
             inline else => |from, tag| return @unionInit(TransformFunction, @tagName(tag), lerp(@TypeOf(from), from, @field(b, @tagName(tag)), t)),
         }
+    }
+
+    /// The translation `t` of the way between two of which a function gives one,
+    /// in a reference box of `size`.
+    noinline fn calculatedBetween(from: style.Translate, to: style.Translate, t: f32, size: geometry.Size) style.Translate {
+        const a = from.vector(size);
+        const b = to.vector(size);
+        return .{ .x = .pixels(lerp(f32, a.x, b.x, t)), .y = .pixels(lerp(f32, a.y, b.y, t)), .z = lerp(f32, a.z, b.z, t) };
     }
 
     fn quaternionOf(rotate: style.Rotate) motion.matrix.Quaternion {

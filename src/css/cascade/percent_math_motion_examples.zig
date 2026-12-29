@@ -81,7 +81,7 @@ fn shownIn(window: *const TestWindow) [10]f32 {
     const tape = &window.core.views.items(.tape)[0];
     const node = examples.find(window, .named("inner"));
     const rect = tape.nodes.items(.rect)[node];
-    const m: space.Mat4 = if (tape.transformOf(node)) |at| animation.shownOf(&window.core.scene.animations, tape, tape.declaredTransforms()[at]) else .identity;
+    const m: space.Mat4 = if (tape.transformOf(node)) |at| animation.shownOf(&window.core.scene.animations, tape, &tape.declaredTransforms()[at]) else .identity;
     return .{ rect.w, rect.h, m.r0.x, m.r0.y, m.r0.z, m.r0.w, m.r1.x, m.r1.y, m.r1.z, m.r1.w };
 }
 
