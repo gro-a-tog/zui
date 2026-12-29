@@ -549,3 +549,104 @@ test "a hover that alone gives a size or a padding a function lays it out, and t
         try testing.expect(!std.meta.eql(rects[0][0], rects[0][1]));
     }
 }
+
+test "every property that holds a length and a percentage takes a function of the two, and one that also holds an em" {
+    const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("tested"), .classes = classes(&.{"tested"}) } }} };
+    const start = ".tested { font: 10px/20px serif; position: relative }";
+    const outline = "clamp(9px, *, 100% - 9px)";
+    for ([_][2][]const u8{
+        .{ "width", "*" },
+        .{ "width", "fit-content(*)" },
+        .{ "min-width", "*" },
+        .{ "max-width", "*" },
+        .{ "height", "*" },
+        .{ "min-height", "*" },
+        .{ "max-height", "*" },
+        .{ "flex", "1 1 *" },
+        .{ "margin-left", "*" },
+        .{ "padding-left", "*" },
+        .{ "left", "*" },
+        .{ "row-gap", "*" },
+        .{ "column-gap", "*" },
+        .{ "grid-template-columns", "* 1fr" },
+        .{ "grid-template-columns", "minmax(*, 1fr)" },
+        .{ "grid-template-columns", "repeat(auto-fill, minmax(*, 1fr))" },
+        .{ "grid-template-rows", "fit-content(*)" },
+        .{ "grid-auto-rows", "*" },
+        .{ "grid-auto-columns", "*" },
+        .{ "background-image", "linear-gradient(red *, blue)" },
+        .{ "background-image", "radial-gradient(circle at * 0, red, blue)" },
+        .{ "background-image", "radial-gradient(* 20px, red, blue)" },
+        .{ "background-image", "conic-gradient(from 0deg at * 0, red, blue)" },
+        .{ "background-position", "* 0" },
+        .{ "background-size", "* auto" },
+        .{ "mask-image", "linear-gradient(red *, transparent)" },
+        .{ "mask-position", "* 0" },
+        .{ "mask-size", "* auto" },
+        .{ "border-radius", "*" },
+        .{ "border-top-left-radius", "* 5px" },
+        .{ "border-image-width", "*" },
+        .{ "mask-border-width", "*" },
+        .{ "border-shape", "polygon(0 0, " ++ outline ++ " 0, 0 100%) border-box" },
+        .{ "border-shape", "shape(from 0 0, hline to " ++ outline ++ ", vline to 100%, close) border-box" },
+        .{ "clip-path", "inset(*)" },
+        .{ "clip-path", "inset(0 round *)" },
+        .{ "clip-path", "circle(*)" },
+        .{ "clip-path", "ellipse(* 30% at * 0)" },
+        .{ "clip-path", "polygon(0 0, " ++ outline ++ " 0, 0 100%)" },
+        .{ "clip-path", "shape(from 0 0, hline by *, vline to 100%, close)" },
+        .{ "clip-path", "rect(* auto auto 0)" },
+        .{ "clip-path", "xywh(* 0 50% 50%)" },
+        .{ "shape-outside", "circle(*)" },
+        .{ "shape-margin", "*" },
+        .{ "object-position", "* 0" },
+        .{ "object-view-box", "inset(*)" },
+        .{ "translate", "* 0" },
+        .{ "transform", "translateX(*)" },
+        .{ "transform-origin", "* 0" },
+        .{ "perspective-origin", "* 0" },
+        .{ "offset-path", "circle(*)" },
+        .{ "offset-distance", "*" },
+        .{ "offset-position", "* 0" },
+        .{ "offset-anchor", "* 0" },
+        .{ "font-size", "*" },
+        .{ "line-height", "*" },
+        .{ "letter-spacing", "*" },
+        .{ "word-spacing", "*" },
+        .{ "text-indent", "*" },
+        .{ "text-decoration-thickness", "*" },
+        .{ "text-decoration-inset", "*" },
+        .{ "text-underline-offset", "*" },
+        .{ "vertical-align", "*" },
+        .{ "rule-inset", "*" },
+        .{ "scroll-padding", "*" },
+        .{ "margin", "* 5px" },
+        .{ "padding", "0 *" },
+        .{ "inset", "auto *" },
+        .{ "gap", "* 5px" },
+        .{ "grid-template", "* / minmax(*, 1fr)" },
+        .{ "background", "linear-gradient(red *, blue) * 0 / * 5px no-repeat" },
+        .{ "mask", "linear-gradient(red *, transparent) * 0 / * 5px no-repeat" },
+        .{ "border-image", "linear-gradient(red *, blue) 10 / *" },
+        .{ "offset", "* 0 circle(*) * 0deg / * 0" },
+        .{ "font", "*/* serif" },
+        .{ "text-decoration", "underline *" },
+    }) |case| for ([_][]const u8{ "min(50%, 27px)", "max(50%, 2em)", "clamp(1px, 50%, 2em)", "round(50%, 0.3em)" }) |function| {
+        const name, const value = case;
+        errdefer std.debug.print("{s}: {s} with {s}\n", .{ name, value, function });
+        var buffer: [512]u8 = undefined;
+        var written: std.Io.Writer = .fixed(&buffer);
+        try written.print("{s} .tested {{ {s}: ", .{ start, name });
+        var parts = std.mem.splitScalar(u8, value, '*');
+        try written.writeAll(parts.first());
+        while (parts.next()) |part| try written.print("{s}{s}", .{ function, part });
+        try written.writeAll(" }");
+        var window = try examples.open(&root, written.buffered());
+        defer window.deinit();
+        try testing.expectEqual(0, window.core.styles.?.rules.skipped.len);
+        const memo = &window.core.styles.?.resolver.memo;
+        if (std.mem.find(u8, function, "em") != null) try testing.expect(memo.count() != 0);
+        var outcomes = memo.valueIterator();
+        while (outcomes.next()) |outcome| try testing.expect(outcome.* == .value);
+    };
+}

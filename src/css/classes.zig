@@ -5737,26 +5737,26 @@ const Values = struct {
 
     /// A `vertical-align` (CSS 2.2 §10.8.1): one of its keywords, a length
     /// of either sign in pixels, a percentage of the element's line height,
-    /// which layout resolves, or a sum of the two.
+    /// which layout resolves, or a math function of the two.
     fn verticalAlign(v: *Values) ?inline_layout.VerticalAlign {
         const token = v.peek() orelse return null;
         if (token.tag == .ident) return v.keyword(inline_layout.VerticalAlign, &.{
             .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },           .{ "bottom", .bottom },
             .{ "sub", .sub },           .{ "super", .super },   .{ "text-top", .text_top }, .{ "text-bottom", .text_bottom },
         });
-        _ = v.next() orelse return null;
+        const is_function = (v.next() orelse return null).tag == .function;
+        // `VerticalAlign` has room for one of the two, so the class or
+        // the cascade gives the line height that the percentage is of.
+        const line_height = if (v.font) |font| font.line_height else null;
         if (v.calcSum()) |sum| {
             if (sum.length == 0) return .percent(@floatCast(sum.fraction * 100));
             if (sum.fraction == 0) return .length(@floatCast(sum.length));
-            // `VerticalAlign` has room for one of the two, so the class or
-            // the cascade gives the line height that the percentage is of.
-            const line_height = if (v.font) |font| font.line_height else null;
             return .length(@floatCast(sum.length + sum.fraction * (line_height orelse {
                 v.context = true;
                 return null;
             })));
         }
-        const numeric = v.numericOf(.length_percentage, null) orelse return null;
+        const numeric = v.numericOf(.length_percentage, if (is_function) line_height else null) orelse return null;
         return switch (numeric.unit) {
             .percent => .percent(@floatCast(numeric.value)),
             else => .length(@floatCast(numeric.value)),
@@ -11142,7 +11142,7 @@ test "vertical-align takes every keyword, a length of either sign and a percenta
         \\.a { vertical-align: sub } .b { vertical-align: super } .c { vertical-align: text-top }
         \\.d { vertical-align: -2.5px } .e { vertical-align: 40% } .f { vertical-align: -0.5em; font-size: 20px }
         \\.g { vertical-align: calc(25px + 50%); font-size: 20px; line-height: 100px } .h { vertical-align: calc(40px + 10% - 20% / 2) }
-        \\.i { vertical-align: calc(0px + 30%) } .j { vertical-align: calc(25px + 50%) }
+        \\.i { vertical-align: calc(0px + 30%) } .j { vertical-align: calc(25px + 50%) } .k { vertical-align: min(25px, 50%); font: 20px/40px serif }
     );
     try std.testing.expectEqual(inline_layout.VerticalAlign.sub, app.class("a").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.super, app.class("b").line.vertical_align.?);
@@ -11153,6 +11153,7 @@ test "vertical-align takes every keyword, a length of either sign and a percenta
     try std.testing.expectEqual(inline_layout.VerticalAlign.length(75), app.class("g").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.length(40), app.class("h").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.percent(30), app.class("i").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.length(20), app.class("k").line.vertical_align.?);
     // A class that does not say its line height cannot sum the two.
     try std.testing.expectEqual(null, app.class("j").line.vertical_align);
     // A cell puts its content at its top only for `top`.
