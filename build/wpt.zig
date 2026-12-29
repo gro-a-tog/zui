@@ -47,13 +47,16 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const changes = b.option(u32, "wpt-changes", "How many changes zig build wpt-live makes to each page, by default 6") orelse 6;
     const live_step = b.step("wpt-live", "Change the pages of the recorded tests while a window shows them, and list each change after which the window differs from a new one");
 
-    // The build fetches the XML reader only when one of the three steps runs.
+    const values_step = b.step("wpt-values", "Run the checks of values of web-platform-tests, and fail on one that tests/wpt/value-passes.txt records and that no longer passes");
+
+    // The build fetches the XML reader only when one of the four steps runs.
     // It comes from a namespace of its own, as build/icons.zig takes
     // svg2tvg, whose XML reader is the same package: otherwise a program
     // that builds zui for two targets meets the package with two sets of
     // options, which std refuses.
     b.declareDependencyStep(draw_step, "xml");
     b.declareDependencyStep(live_step, "xml");
+    b.declareDependencyStep(values_step, "xml");
     const xml = b.createNamespace().dependencyStep(step, "xml", .{ .target = target, .optimize = .safe }) orelse return;
 
     // A frame of 800 by 600 pixels on the software renderer is slow in a
@@ -114,6 +117,36 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     fonts.addFileArg(b.path("tests/wpt/upstream/fonts/mplus-1p-regular.woff"));
     const fonts_dir = fonts.addOutputDirectoryArg("fonts");
     fonts.step.dependOn(&fetch.step);
+
+    // The checks of values, beside the tests that draw.
+    const values_exe = b.addExecutable(.{
+        .name = "wpt-values",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/wpt/values.zig"),
+            .target = target,
+            .optimize = .safe,
+            .imports = imports,
+        }),
+        .use_llvm = false,
+    });
+    const values = b.addRunArtifact(values_exe);
+    values.addArg("run");
+    values.addDirectoryArg(b.path("tests/wpt/upstream"));
+    values.addDirectoryArg(b.graph.path(.install_prefix, "wpt"));
+    values.addFileArg(b.path("tests/wpt/value-passes.txt"));
+    if (quick) values.addArg("--quick");
+    if (jobs) |n| values.addArgs(&.{ "--jobs", b.fmt("{d}", .{n}) });
+    values.stdio = .inherit;
+    values.has_side_effects = true;
+    values.step.dependOn(&fetch.step);
+    if (gains) {
+        values.addArg("--gains");
+        const record = values.addOutputFileArg("value-passes.txt");
+        const write = b.addUpdateSourceFiles();
+        write.addCopyFileToSource(record, "tests/wpt/value-passes.txt");
+        values_step.dependOn(&write.step);
+    } else values_step.dependOn(&values.step);
+    step.dependOn(values_step);
 
     const run = b.addRunArtifact(exe);
     run.addArg("--fonts");

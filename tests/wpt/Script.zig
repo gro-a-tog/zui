@@ -12,6 +12,7 @@ const Document = @import("Document.zig");
 const Dom = @import("Dom.zig");
 const Syntax = @import("Syntax.zig");
 const members = @import("members.zig");
+const Checks = @import("values/Checks.zig");
 const Script = @This();
 
 /// Holds the page and every value of the scripts.
@@ -61,6 +62,9 @@ now: u32 = 0,
 frames: u32 = 0,
 /// How many frames were drawn since the test stopped waiting.
 still_frames: u32 = 0,
+/// What takes the checks of a page that asks what values mean, or null for a
+/// page that draws.
+checks: ?*Checks = null,
 
 pub const Error = Allocator.Error || Io.Cancelable || error{ Unread, Finished };
 
@@ -132,6 +136,8 @@ pub const Value = union(enum) {
     /// The globals `Promise` and `Array`.
     promises,
     arrays,
+    /// A function that records what a page checks.
+    check: Checks.Function,
 };
 
 pub const Closure = struct {
@@ -250,6 +256,21 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, root: Io.Dir, path: []const
     return null;
 }
 
+/// Runs the scripts of `document` for what they check, which `checks` takes, and
+/// returns what in them is not known, or null. All of it lives in `arena`.
+pub fn runChecks(gpa: Allocator, arena: Allocator, io: Io, root: Io.Dir, path: []const u8, document: *const Document, checks: *Checks) (Allocator.Error || Io.Cancelable)!?[]const u8 {
+    const fonts_ready = try arena.create(Promise);
+    fonts_ready.* = .{};
+    var script: Script = .{ .arena = arena, .gpa = gpa, .io = io, .root = root, .path = path, .dom = try .init(arena, document), .fonts_ready = fonts_ready, .checks = checks };
+    defer script.freeStages();
+    script.runAll(document) catch |err| return switch (err) {
+        error.Unread => script.why,
+        error.Finished => null,
+        else => |e| e,
+    };
+    return "no script";
+}
+
 fn freeStages(script: *Script) void {
     for (script.stages.items) |*stage| stage.document.deinit(script.gpa);
 }
@@ -258,7 +279,8 @@ fn freeStages(script: *Script) void {
 fn runAll(script: *Script, document: *const Document) Error!void {
     try script.gather(document);
     if (script.sources.items.len == 0) return;
-    try script.check(document);
+    // What a page of checks never comes to takes none of them away.
+    if (script.checks == null) try script.check(document);
     script.dom.parsed_len = 0;
     while (true) try script.turn();
 }
@@ -300,6 +322,7 @@ fn gather(script: *Script, document: *const Document) Error!void {
                 for (functions) |function| try script.declare(&script.globals, function[0], .{ .native = function[1] });
                 continue;
             }
+            if (script.checks != null and Checks.provides(file)) continue;
             return script.fail("{s}", .{file});
         }
         var children = document.children(node);
@@ -858,6 +881,7 @@ fn lookup(script: *Script, scope: *Scope, name: []const u8) Error!Value {
     if (globalOf(name)) |value| return value;
     if (window_names.has(name)) return script.fail("{s}", .{name});
     if (members.elementById(script, name)) |node| return .{ .node = node };
+    if (script.checks != null) if (Checks.functions.get(name)) |function| return .{ .check = function };
     return script.fail("{s}", .{name});
 }
 
@@ -978,6 +1002,7 @@ pub fn callValue(script: *Script, callee: Value, arguments: []const Value) Error
             return .undefined;
         },
         .native => |native| return script.callNative(native, arguments),
+        .check => |function| return script.checks.?.call(script, function, arguments),
         else => return script.fail("a call of {t}", .{callee}),
     }
 }

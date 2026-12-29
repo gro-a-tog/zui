@@ -974,8 +974,8 @@ pub const Longhands = struct {
             .auto_rows = l.grid_auto_rows orelse &.{grid.TrackSize.auto},
             .flow = flow.flow,
             .is_dense = flow.is_dense,
-            .column_gap = gridGap(l.column_gap orelse .{}),
-            .row_gap = gridGap(l.row_gap orelse .{}),
+            .column_gap = .ofGap(l.column_gap orelse .{}),
+            .row_gap = .ofGap(l.row_gap orelse .{}),
             .justify_items = l.justify_items orelse .normal,
             .align_items = l.grid_align_items orelse .normal,
             .justify_content = l.grid_justify_content orelse .normal,
@@ -996,7 +996,7 @@ pub const Longhands = struct {
             .tolerance = switch (l.fit_tolerance orelse FitTolerance.normal) {
                 .normal => .{ .fixed = l.lanes_em orelse 16 },
                 .infinite => .auto,
-                .distance => |distance| gridLength(distance),
+                .distance => |distance| .of(distance),
             },
         };
     }
@@ -1283,25 +1283,6 @@ pub fn sideColors(color: Color, sides: [4]?Color) ?style.BorderColors {
     const each: style.BorderColors = .{ .top = sides[0] orelse color, .right = sides[1] orelse color, .bottom = sides[2] orelse color, .left = sides[3] orelse color };
     if (each.isUniform() and std.meta.eql(each.top, color)) return null;
     return each;
-}
-
-/// Whether `gap` is `normal`, which `Values.gapLength` tells from a length of
-/// zero by its sign.
-fn isNormalGap(gap: style.Distance) bool {
-    return gap.percent == 0 and @as(u32, @bitCast(gap.px)) == 0;
-}
-
-/// A grid's gutter from a gap: its length, its share of the content box, or
-/// both, and `auto` for `normal`.
-fn gridGap(gap: style.paint.AnyDistance) grid.Length {
-    if (gap.calculation) |calculation| return .{ .mixed = .{ .percent = 0, .px = 0, .calculation = calculation } };
-    return if (isNormalGap(gap.distance)) .auto else gridLength(gap.distance);
-}
-
-/// A length, a share, or both, as a grid holds one.
-fn gridLength(distance: style.Distance) grid.Length {
-    if (distance.percent == 0) return .{ .fixed = distance.px };
-    return if (distance.px == 0) .{ .percent = distance.percent } else .{ .mixed = .{ .percent = distance.percent, .px = distance.px } };
 }
 
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
@@ -6653,15 +6634,12 @@ const Values = struct {
         return borderStyleOf(v.textOf(token));
     }
 
-    /// A number or a percentage of one, as a filter function's amount.
+    /// A number or a percentage of one, as a filter function's amount, which
+    /// is never below zero.
     fn amount(v: *Values) ?f32 {
-        const token = v.next() orelse return null;
-        const value: f32 = @floatCast(tokenizer.numberValue(v.textOf(token)));
-        return switch (token.tag) {
-            .number => value,
-            .percentage => value / 100,
-            else => null,
-        };
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(css_values.Accepts.number_percentage.nonNegative(), null) orelse return null;
+        return @floatCast(if (numeric.unit == .percent) numeric.value / 100 else numeric.value);
     }
 
     /// The id of the filter element that `url(#id)` names, as a slice of
@@ -11827,6 +11805,9 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqualStrings("neck", compiled.class("quoted").box.filter.?[0].url);
     // A URL of another document names no element of the window.
     try std.testing.expectEqual(1, (comptime sheet(".far { filter: url(filters.svg#neck) }")).unmapped.len);
+    const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .below { filter: grayscale(-1) }");
+    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .invert = 0.3 }, .{ .contrast = 3 }, .{ .sepia = 0.25 }, .{ .saturate = 0 } }, amounts.class("whole").box.filter.?);
+    try expectReasons(amounts, &.{.value});
 }
 
 /// Checks a class of `.a` with `.b` over it, as the test below compiles

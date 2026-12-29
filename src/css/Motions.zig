@@ -1213,7 +1213,8 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .width => .width,
         .height => .height,
         .padding => .padding,
-        .row_gap, .column_gap => .gap,
+        .row_gap => .row_gap,
+        .column_gap => .column_gap,
         .border_widths => .border_widths,
         .color => .color,
         .translate => .translate,
@@ -1239,6 +1240,8 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .outline_offset => .outline_offset,
         .outline_style => .outline_style,
         .pointer_events => .pointer_events,
+        .transform_origin => .transform_origin,
+        .perspective_origin => .perspective_origin,
         else => null,
     };
 }
@@ -1728,12 +1731,12 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "border-color", &.{.border_color} },
         .{ "box-shadow", &.{.shadow} },
         .{ "color", &.{.color} },
-        .{ "column-gap", &.{.gap} },
-        .{ "gap", &.{.gap} },
+        .{ "column-gap", &.{.column_gap} },
+        .{ "gap", &.{ .row_gap, .column_gap } },
         .{ "height", &.{.height} },
         .{ "opacity", &.{.opacity} },
         .{ "rotate", &.{.rotate} },
-        .{ "row-gap", &.{.gap} },
+        .{ "row-gap", &.{.row_gap} },
         .{ "scale", &.{.scale} },
         .{ "text-decoration", &.{.text_decoration_color} },
         .{ "text-decoration-color", &.{.text_decoration_color} },
@@ -1759,6 +1762,8 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "outline-offset", &.{.outline_offset} },
         .{ "outline-style", &.{.outline_style} },
         .{ "pointer-events", &.{.pointer_events} },
+        .{ "transform-origin", &.{.transform_origin} },
+        .{ "perspective-origin", &.{.perspective_origin} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -2445,10 +2450,9 @@ const Builder = struct {
                     lengths.padding_share = held.padding;
                     lengths.calculations.padding = try deep.dupe(arena, held.calculations.padding);
                 },
-                .gap => {
-                    frame.gap = box.gap orelse continue;
-                    lengths.gap_share = box.gap_percent orelse 0;
-                    lengths.calculations.column_gap = try deep.dupe(arena, classes.lengthsOf(box).calculations.column_gap);
+                inline .row_gap, .column_gap => |property| {
+                    const gap = @field(longhands, @tagName(property)) orelse continue;
+                    @field(frame, @tagName(property)) = if (style.columns.isNormal(gap.distance)) @as(?style.paint.AnyDistance, null) else try deep.dupe(arena, gap);
                 },
                 .color => frame.color = given.color,
                 // A decoration's `currentcolor` names no color a keyframe
@@ -2523,6 +2527,11 @@ const Builder = struct {
                 },
                 .outline_style => frame.outline_style = longhands.outline_style,
                 .pointer_events => frame.pointer_events = longhands.pointer_events,
+                inline .transform_origin, .perspective_origin => |origin| {
+                    const name = @tagName(origin);
+                    const pivot: style.Pivot = @field(given, name) orelse .init(@field(box, name) orelse continue, @field(classes.lengthsOf(box), name));
+                    @field(frame, name) = try deep.dupe(arena, pivot);
+                },
             };
             piece.lengths = &lengths;
             try merge(arena, into, &piece);
@@ -3043,11 +3052,6 @@ const Merging = struct {
                 @field(merging.into, name) = @field(from, name);
                 @field(merging.lengths, name) = @field(lengths, name);
                 @field(merging.lengths.calculations, name) = @field(lengths.calculations, name);
-            },
-            .gap => {
-                merging.into.gap = from.gap;
-                merging.lengths.gap_share = lengths.gap_share;
-                merging.lengths.calculations.column_gap = lengths.calculations.column_gap;
             },
             inline else => |other| @field(merging.into, @tagName(other)) = @field(from, @tagName(other)),
         }
