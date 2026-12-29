@@ -5682,7 +5682,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     }
     if (mask) |images| {
         var reached = maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds);
-        if (inline_fragments.iterate(tape, n, scene.scale)) |pieces| {
+        if (inline_fragments.iterateMask(tape, n, scene.scale)) |pieces| {
             var it = pieces;
             while (it.next()) |piece| reached = hull(reached, maskReach(images, piece.rect, nodes.items(.paint)[n].border_widths, bounds));
         }
@@ -5776,7 +5776,7 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     for (images.mask) |layer| is_folded = is_folded or layer.mode == .luminance;
     if (images.mask_border) |border| is_folded = is_folded or border.mode == .luminance;
     const room = 1 + nodes.len - n + tape.decors.items.len;
-    const pieces = inline_fragments.iterate(tape, n, scene.scale);
+    const pieces = inline_fragments.iterateMask(tape, n, scene.scale);
     var painter: MaskPainter = .{ .gpa = gpa, .tape = tape, .records = records, .n = n, .pictures = .{ .target = scene, .atlas = &system.atlas, .decor = decor, .tape = tape }, .bounds = bounds, .image = undefined };
     var i = images.mask.len;
     while (i > 0) {

@@ -855,9 +855,11 @@ fn isDecorating(tape: *const Tape, node: u32) bool {
 }
 
 /// Whether an element of `computed` has a filter, which makes it the containing
-/// block of what is out of flow in it (filter-effects-1 §5).
+/// block of what is out of flow in it (filter-effects-1 §5), or a mask, which
+/// covers all of it at once.
 fn isFiltered(computed: anytype) bool {
     const layers = computed.layers orelse return false;
+    if (layers.images) |images| if (images.hasMask()) return true;
     return layers.filter.len != 0 or layers.backdrop_filter.len != 0;
 }
 

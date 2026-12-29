@@ -34,6 +34,8 @@ pub const Item = struct {
     place: Place = .{},
     /// How many of the paragraph's floats stood before its line was cut.
     float_count: u32 = 0,
+    /// How many fragments of inline boxes stand on the lines before it.
+    fragment_count: u32 = 0,
 
     fn of(unit: u32, kept: *const Kept, offset: u32, scale: f32) Item {
         if (offset - 1 >= kept.block_places.items.len) return .{ .unit = unit };
@@ -438,6 +440,7 @@ pub noinline fn stack(lines: *Lines, content: Content, line: *Line, above: []con
     const item = &items[index];
     const unit = content.units[item.unit];
     item.float_count = @intCast(if (lines.float_sizes.items.len != 0) lines.areas.items.len else lines.around.items.len);
+    item.fragment_count = @intCast(lines.fragments.items.len);
     if (flow.count != above.len) flow.passLines(line.top);
     const place = item.place;
     // How far floats of the part put the box below its margin.
