@@ -9189,7 +9189,9 @@ const Values = struct {
 
     /// A value of the `flex` shorthand, with what it leaves out as
     /// css-flexbox-1 §flex-common gives it: a factor left out is 1 and a
-    /// basis left out is 0. A bare zero after the factors is the basis.
+    /// basis left out is 0. That is 0%, as every browser has it, which in a
+    /// column of no definite height is the content. A bare zero after the
+    /// factors is the basis.
     fn flex(v: *Values) ?struct { grow: f32, shrink: f32, basis: style.Mixed(style.Basis) } {
         if (v.isKeyword("none")) return if (v.isEnd()) .{ .grow = 0, .shrink = 0, .basis = .{ .length = .auto } } else null;
         var grow: ?f32 = null;
@@ -9213,7 +9215,7 @@ const Values = struct {
             after_grow = false;
         }
         if (grow == null and found_basis == null) return null;
-        return .{ .grow = grow orelse 1, .shrink = shrink orelse 1, .basis = found_basis orelse .{ .length = .{ .fixed = 0 } } };
+        return .{ .grow = grow orelse 1, .shrink = shrink orelse 1, .basis = found_basis orelse .{ .length = .{ .percent = 0 } } };
     }
 
     /// A gap: `normal`, which is none, a keyword of `<line-width>` (css-gaps-1
@@ -10218,16 +10220,16 @@ test "flex and its longhands set how an item grows and shrinks" {
     // shrink nothing.
     try expectSome(style.Flex, .{ .grow = 2 }, app.class("grow").box.flex);
     try expectSome(style.Flex, .{ .grow = 1, .shrink = 3, .basis = .{ .fixed = 40 } }, app.class("parts").box.flex);
-    // The shorthand gives what it leaves out 1 and a basis of 0.
-    try expectSome(style.Flex, .weight(1), app.class("one").box.flex);
-    try expectSome(style.Flex, .{ .grow = 2, .basis = .{ .fixed = 0 } }, app.class("two").box.flex);
+    // The shorthand gives what it leaves out 1 and a basis of 0%.
+    try expectSome(style.Flex, .{ .grow = 1, .shrink = 1, .basis = .{ .percent = 0 } }, app.class("one").box.flex);
+    try expectSome(style.Flex, .{ .grow = 2, .basis = .{ .percent = 0 } }, app.class("two").box.flex);
     try expectSome(style.Flex, .{ .grow = 3, .shrink = 2, .basis = .{ .percent = 0.25 } }, app.class("sized").box.flex);
     try expectSome(style.Flex, .{ .grow = 1, .shrink = 1, .basis = .{ .fixed = 10 } }, app.class("basis").box.flex);
     try expectSome(style.Flex, .weight(1), app.class("zero").box.flex);
     try expectSome(style.Flex, .auto, app.class("auto").box.flex);
     try expectSome(style.Flex, .{}, app.class("none").box.flex);
     try expectSome(style.Flex, .{ .basis = .content }, app.class("content").box.flex);
-    try expectSome(style.Flex, .{ .grow = 4, .shrink = 1, .basis = .{ .fixed = 0 } }, app.class("late").box.flex);
+    try expectSome(style.Flex, .{ .grow = 4, .shrink = 1, .basis = .{ .percent = 0 } }, app.class("late").box.flex);
     // A size stays the item's own.
     try std.testing.expectEqual(null, app.class("one").box.width);
     try expectReasons(app, &.{.value});

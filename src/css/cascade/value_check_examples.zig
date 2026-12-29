@@ -255,3 +255,23 @@ test "a size of an anchor, a clamp and a picture of content as CSS writes them" 
     try expectTaken(&.{ "width: anchor-size(width, 10px)", "width: anchor-size()", "content: -webkit-image-set(\"a.png\" 1x)", "max-lines: 2 auto" });
     try expectRefused(&.{ "width: anchor-size(, 10px)", "max-lines: auto auto" });
 }
+
+test "a basis that flex leaves out is the content where the height is not definite (css-flexbox-1 §7.2)" {
+    const root: Element = .{ .box = .{ .id = .named("column"), .classes = classes(&.{"column"}) }, .children = &.{
+        .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"inner"}) } }} },
+    } };
+    for ([_]struct { []const u8, f32 }{
+        .{ ".item { flex: 1; min-height: 0 }", 40 },
+        .{ ".item { flex: 1; overflow: hidden }", 40 },
+        .{ ".item { flex: 1 1 0px; min-height: 0 }", 0 },
+        .{ ".item { flex: 1; min-height: 0 } .column { height: 100px }", 100 },
+        .{ ".item { flex: 0; min-height: 0 } .column { height: 100px }", 0 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const source = try testing.allocator.print(".column {{ display: flex; flex-direction: column; align-self: flex-start }} .inner {{ height: 40px }} {s}", .{case[0]});
+        defer testing.allocator.free(source);
+        var window = try open(&root, source);
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("item")).h);
+    }
+}
