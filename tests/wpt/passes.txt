@@ -6951,7 +6951,6 @@ css/css-backgrounds/local-attachment-rtl-and-flex-row-reverse-scroll.html
 css/css-backgrounds/order-of-images.htm
 css/css-backgrounds/subpixel-repeat-no-repeat-mix.html
 css/css-backgrounds/table-cell-background-local-003.html
-css/css-backgrounds/table-cell-background-local.html
 css/css-borders/border-bottom-left-radius-001.xht
 css/css-borders/border-bottom-left-radius-004.xht
 css/css-borders/border-bottom-left-radius-005.xht
@@ -15184,7 +15183,6 @@ css/css-overflow/scroll-markers/scroll-markers-added-after-content-visibility-au
 css/css-overflow/scroll-markers/scroll-markers-added-before-content-visibility-auto.html
 css/css-overflow/scroll-markers/scroll-markers-under-content-visibility-auto.html
 css/css-overflow/scroll-markers/scroll-target-group-008.html
-css/css-overflow/scrollable-overflow-empty-newline-span.html
 css/css-overflow/scrollable-overflow-float.html # positions
 css/css-overflow/scrollable-overflow-padding-inline.html # positions
 css/css-overflow/scrollable-overflow-self-collapsing.html # positions
@@ -15239,7 +15237,6 @@ css/css-overflow/text-overflow-ellipsis-001.html
 css/css-overflow/text-overflow-ellipsis-002.html
 css/css-overflow/text-overflow-ellipsis-003.html
 css/css-overflow/text-overflow-ellipsis-bidi-grapheme-001.html
-css/css-overflow/text-overflow-ellipsis-changing-scroll.html
 css/css-overflow/text-overflow-ellipsis-first-line.html
 css/css-overflow/text-overflow-ellipsis-indent-001.html
 css/css-overflow/text-overflow-ellipsis-multiline-001.html
@@ -15329,7 +15326,6 @@ css/css-position/position-absolute-replaced-with-display-table.html
 css/css-position/position-absolute-root-element-dynamic-height.html
 css/css-position/position-absolute-root-element-flex.html
 css/css-position/position-absolute-root-element-grid.html
-css/css-position/position-absolute-scrollable-overflow-zero.html
 css/css-position/position-change.html
 css/css-position/position-fixed-dynamic-transformed-sibling.html
 css/css-position/position-fixed-root-element-flex.html
