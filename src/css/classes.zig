@@ -2320,6 +2320,7 @@ const Builder = struct {
         if (b.applyImages(entry, property, values)) |done| return done;
         if (eql(u8, property, "padding")) {
             const sides = values.paddings() orelse return false;
+            if (!values.isEnd()) return false;
             box.padding = sides.px;
             entry.lengths.padding = sides.share;
             entry.lengths.calculations.padding = sides.calculations;
@@ -2391,13 +2392,16 @@ const Builder = struct {
             const named = parts.styleOr();
             inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
         } else if (eql(u8, property, "border-width")) {
-            box.border.widths = values.lineWidths() orelse return false;
+            const widths = values.lineWidths() orelse return false;
+            if (!values.isEnd()) return false;
+            box.border.widths = widths;
         } else if (eql(u8, property, "border-radius")) {
             const radii = values.cornerRadii() orelse return false;
+            if (!values.isEnd()) return false;
             for (std.enums.values(Corner), radii) |corner, radius| setRadius(entry, corner, values.keepRadius(radius) orelse return false);
         } else if (std.mem.startsWith(u8, property, "padding-")) {
             var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding, .calculations = entry.lengths.calculations.padding };
-            if (!values.paddingSides(&sides, property["padding-".len..])) return false;
+            if (!values.paddingSides(&sides, property["padding-".len..]) or !values.isEnd()) return false;
             box.padding = sides.px;
             entry.lengths.padding = sides.share;
             entry.lengths.calculations.padding = sides.calculations;
@@ -2405,6 +2409,7 @@ const Builder = struct {
             const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
             var widths = box.border.widths orelse geometry.Edges{};
             side.set(&widths, values.lineWidth() orelse return false);
+            if (!values.isEnd()) return false;
             box.border.widths = widths;
         } else if (std.mem.startsWith(u8, property, "border-") and sideOf(property["border-".len..]) != null) {
             // A side's shorthand gives what it leaves out what `border`
@@ -2457,7 +2462,10 @@ const Builder = struct {
             // `bolder` and `lighter` step from the inherited weight, which
             // the cascade resolves for each element.
             var r = values.fontReader();
-            defer values.index = r.index;
+            defer {
+                values.index = r.index;
+                values.context = values.context or r.waits;
+            }
             inherited.weight = switch (fonts.readWeight(&r) orelse return false) {
                 .weight => |weight| weight,
                 .bolder, .lighter => {
@@ -2677,6 +2685,7 @@ const Builder = struct {
         const set = corners.of(property) orelse return null;
         if (!set.has_shapes) {
             const radii = values.radiiOf(set.corners.len) orelse return false;
+            if (!values.isEnd()) return false;
             for (set.corners, radii[0..set.corners.len]) |corner, radius| setRadius(entry, corner, values.keepRadius(radius) orelse return false);
             return true;
         }
@@ -2688,10 +2697,11 @@ const Builder = struct {
         if (is_shape_first and !applyCornerShapes(entry, names, values)) return false;
         const has_radii = !values.isEnd();
         const radii = if (has_radii) values.radiiOf(set.corners.len) orelse return false else @as([4]style.paint.Contour.CalculatedRadius, @splat(.{}));
+        const has_shapes = is_shape_first or !values.isEnd();
+        if (!is_shape_first and has_shapes and !applyCornerShapes(entry, names, values)) return false;
+        if (!values.isEnd()) return false;
         for (set.corners, radii[0..set.corners.len]) |corner, radius| setRadius(entry, corner, values.keepRadius(radius) orelse return false);
-        if (is_shape_first) return true;
-        if (!values.isEnd()) return applyCornerShapes(entry, names, values);
-        for (names) |name| setCornerShape(entry, name, style.paint.Contour.round, at);
+        if (!has_shapes) for (names) |name| setCornerShape(entry, name, style.paint.Contour.round, at);
         return true;
     }
 
@@ -2779,13 +2789,14 @@ const Builder = struct {
             }
         }
         inline for (.{ "background", "mask" }) |owner| {
+            const is_background = comptime std.mem.eql(u8, owner, "background");
             if (eql(u8, property, owner ++ "-size")) {
                 setLonghand(entry, @field(Longhands.Name, owner ++ "_size"), values.list(style.paint.LayerSize, Values.layerSize) orelse return false, at);
                 return true;
             }
             if (eql(u8, property, owner ++ "-position")) {
-                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.AnyPosition, Values.anyPosition) orelse return false, at);
-                if (comptime std.mem.eql(u8, owner, "background")) resetPositionAxes(entry, at);
+                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.AnyPosition, if (is_background) Values.layerPosition else Values.anyPosition) orelse return false, at);
+                if (is_background) resetPositionAxes(entry, at);
                 return true;
             }
             if (eql(u8, property, owner ++ "-repeat")) {
@@ -2813,7 +2824,7 @@ const Builder = struct {
             // A shorthand gives what it leaves out its initial value: a
             // medium width, no style, and the color of the text. zui draws
             // one that names a width alone solid, as `border` does.
-            const parts = values.border() orelse return false;
+            const parts = values.lineParts(.outline) orelse return false;
             if (!values.isEnd()) return false;
             const named = if (parts.width != null and parts.width.? == 0) parts.border_style orelse .none else parts.styleOr();
             setLonghand(entry, .outline_width, parts.widthOr(), at);
@@ -2826,7 +2837,7 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "outline-style")) {
-            setLonghand(entry, .outline_style, values.borderStyle() orelse return false, at);
+            setLonghand(entry, .outline_style, values.lineStyle(.outline) orelse return false, at);
             return values.isEnd();
         }
         if (eql(u8, property, "outline-color")) {
@@ -3406,8 +3417,10 @@ const Builder = struct {
         var r = values.fontReader();
         defer values.index = r.index;
         if (eql(u8, property, "font-style")) {
+            defer values.context = values.context or r.waits;
             setLonghand(entry, .font_style, fonts.readStyle(&r) orelse return false, at);
         } else if (eql(u8, property, "font-stretch") or eql(u8, property, "font-width")) {
+            defer values.context = values.context or r.waits;
             setLonghand(entry, .font_stretch, fonts.readStretch(&r) orelse return false, at);
         } else if (eql(u8, property, "font-feature-settings")) {
             setLonghand(entry, .font_feature_settings, fonts.readSettings(&r) orelse return false, at);
@@ -4990,6 +5003,7 @@ fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
     if (std.mem.endsWith(u8, pair.start, "-width")) {
         const first = values.lineWidth() orelse return false;
         const second = if (values.isEnd()) first else values.lineWidth() orelse return false;
+        if (!values.isEnd()) return false;
         var widths = entry.class.box.border.widths orelse geometry.Edges{};
         start.set(&widths, first);
         end.set(&widths, second);
@@ -5312,12 +5326,18 @@ fn sideOf(name: []const u8) ?Side {
     return null;
 }
 
-fn borderStyleOf(raw: []const u8) ?style.BorderStyle {
+/// Which line a style is of. An outline takes `auto`, which draws as `solid`,
+/// and no `hidden` (css-ui-4 §outline-style).
+const Stroke = enum { border, outline };
+
+fn borderStyleOf(raw: []const u8, stroke: Stroke) ?style.BorderStyle {
     const names = [_]struct { []const u8, style.BorderStyle }{
         .{ "none", .none },     .{ "hidden", .hidden }, .{ "solid", .solid },   .{ "dashed", .dashed },
         .{ "dotted", .dotted }, .{ "double", .double }, .{ "groove", .groove }, .{ "ridge", .ridge },
         .{ "inset", .inset },   .{ "outset", .outset }, .{ "auto", .solid },
     };
+    const own: Stroke = if (tokenizer.eqlKeyword(raw, "auto")) .outline else if (tokenizer.eqlKeyword(raw, "hidden")) .border else stroke;
+    if (own != stroke) return null;
     for (names) |entry| {
         if (tokenizer.eqlKeyword(raw, entry[0])) return entry[1];
     }
@@ -5550,6 +5570,34 @@ const Values = struct {
         const url = if (std.mem.endsWith(u8, inner, ")")) std.mem.trimEnd(u8, inner[0 .. inner.len - 1], " \t\n\r\x0c") else inner;
         if (std.mem.findScalar(u8, url, '\\') != null) return null;
         return url;
+    }
+
+    /// Whether the next token starts an `image-set()` of urls alone, which it
+    /// then reads past.
+    fn isUrlSet(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .function) return false;
+        for ([_][]const u8{ "image-set(", "-webkit-image-set(" }) |name| {
+            if (!tokenizer.eqlKeyword(v.textOf(token), name)) continue;
+            const read = v.image() orelse return false;
+            return for (read.set) |option| {
+                if (option.image != .url) break false;
+            } else true;
+        }
+        return false;
+    }
+
+    /// Whether the next token starts a `url()`, which it then reads past.
+    fn isUrl(v: *Values) bool {
+        const start = v.index;
+        const token = v.next() orelse return false;
+        if (token.tag == .url) return true;
+        if (token.tag == .function and tokenizer.eqlKeyword(v.textOf(token), "url(")) {
+            const string = v.next() orelse return false;
+            if (string.tag == .string and v.isClose()) return true;
+        }
+        v.index = start;
+        return false;
     }
 
     fn isKeyword(v: *Values, word: []const u8) bool {
@@ -6464,7 +6512,16 @@ const Values = struct {
         return if (has_box or has_length) read else null;
     }
 
+    /// The shape that a value of `cursor` ends with, to which each image
+    /// before it falls, since no platform of zui's shows one (css-ui-4 §cursor).
     fn cursor(v: *Values) ?style.Cursor {
+        while (v.isUrl() or v.isUrlSet()) {
+            if (!v.isAt(.comma)) for (0..2) |_| {
+                _ = v.next() orelse return null;
+                _ = v.numericOf(.number, null) orelse return null;
+            };
+            if (!v.isComma()) return null;
+        }
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;
         const raw = v.textOf(token);
@@ -6529,12 +6586,12 @@ const Values = struct {
     }
 
     /// A `text-decoration-thickness`: `auto`, `from-font`, or a length or
-    /// a percentage of the font size, which is not negative.
+    /// a percentage of the font size.
     fn decorationThickness(v: *Values) ?style.text_decoration.Thickness {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("from-font")) return .from_font;
         if (v.calculation()) |found| return .{ .calculation = found };
-        return decorationLength(style.text_decoration.Thickness, v.signedDistance(.non_negative) orelse return null);
+        return decorationLength(style.text_decoration.Thickness, v.lengthPercentage() orelse return null);
     }
 
     /// A `text-underline-offset`: `auto`, or a length or a percentage of the
@@ -6600,9 +6657,14 @@ const Values = struct {
     /// The parts of `border` in any order: a width, a style, and a color,
     /// each at most once.
     fn border(v: *Values) ?Border {
+        return v.lineParts(.border);
+    }
+
+    /// What `border` reads, for a border or for an outline.
+    fn lineParts(v: *Values, stroke: Stroke) ?Border {
         var parts: Border = .{};
         while (v.peek()) |token| {
-            if (token.tag == .ident and parts.border_style == null) if (borderStyleOf(v.textOf(token))) |named| {
+            if (token.tag == .ident and parts.border_style == null) if (borderStyleOf(v.textOf(token), stroke)) |named| {
                 v.index += 1;
                 parts.border_style = named;
                 continue;
@@ -6644,13 +6706,17 @@ const Values = struct {
         return .{ .top = found[0], .right = right, .bottom = if (len > 2) found[2] else found[0], .left = if (len > 3) found[3] else right };
     }
 
-    /// A style of a border's side or of an outline, as css-backgrounds-3
-    /// §border-style names them. CSS's `auto` of `outline-style` draws as
-    /// `solid`.
+    /// A style of a border's side, as css-backgrounds-3 §border-style names
+    /// them.
     fn borderStyle(v: *Values) ?style.BorderStyle {
+        return v.lineStyle(.border);
+    }
+
+    /// What `borderStyle` reads, for a border or for an outline.
+    fn lineStyle(v: *Values, stroke: Stroke) ?style.BorderStyle {
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;
-        return borderStyleOf(v.textOf(token));
+        return borderStyleOf(v.textOf(token), stroke);
     }
 
     /// A number or a percentage of one, as a filter function's amount, which
@@ -6663,16 +6729,14 @@ const Values = struct {
 
     /// The id of the filter element that `url(#id)` names, as a slice of
     /// the sheet, from an unquoted `url` token or a quoted `url(` function.
-    /// Null for a URL that names a document, which no element of zui's
-    /// window is in.
+    /// Empty, which no element has, for a URL that names a document.
     fn filterUrl(v: *Values, token: Token) ?[]const u8 {
         const url = if (token.tag == .url) v.urlOf(token) orelse return null else quoted: {
             const string = v.next() orelse return null;
             if (string.tag != .string or !v.isClose()) return null;
             break :quoted unquoted(v.textOf(string)) orelse return null;
         };
-        if (url.len < 2 or url[0] != '#') return null;
-        return url[1..];
+        return if (url.len > 1 and url[0] == '#') url[1..] else "";
     }
 
     /// The functions of a `filter`, a `backdrop-filter` or the `filter()` of
@@ -6901,14 +6965,13 @@ const Values = struct {
         return read;
     }
 
-    /// A value of `-webkit-line-clamp` or `max-lines`: `none`, or a number of
-    /// lines of at least one.
     /// A `max-lines`: a number of lines and `auto`, each at most once and in
     /// either order (css-overflow-4 §5.2), or `none`, as it was first written.
     fn maxLines(v: *Values) ?text_wrap.Clamp {
         if (v.isKeyword("none")) return .none;
         const is_first = v.isKeyword("auto");
-        const count = v.integer() orelse return if (is_first) .{ .is_set = true, .is_auto = true } else null;
+        if (is_first and v.isEnd()) return .{ .is_set = true, .is_auto = true };
+        const count = v.integer() orelse return null;
         if (count < 1) return null;
         var read: text_wrap.Clamp = .of(@intCast(count), false);
         read.is_auto = is_first or v.isKeyword("auto");
@@ -7015,7 +7078,8 @@ const Values = struct {
     fn isAtDistance(v: *Values) bool {
         const token = v.peek() orelse return false;
         return switch (token.tag) {
-            .dimension, .percentage => true,
+            .percentage => true,
+            .dimension => if (css_values.Unit.parse(tokenizer.unit(v.textOf(token)))) |unit| unit.baseType() == .length else false,
             .function => css_values.isMathFunction(&v.readerAt(v.index), token),
             .number => tokenizer.numberValue(v.textOf(token)) == 0,
             else => false,
@@ -7097,27 +7161,41 @@ const Values = struct {
                 var calculated: style.paint.CalculatedGradient = .{ .image = undefined };
                 var said = false;
                 var sized = false;
+                var is_circle: ?bool = null;
+                // How many radii it gives: one for a circle, which is no
+                // share of the box, and two for an ellipse (css-images-3
+                // §radial-size).
+                var radii: usize = 0;
                 var method: ?style.paint.Interpolation = null;
                 while (true) {
                     if (method == null and v.isKeyword("in")) {
                         method = v.interpolationMethod() orelse return null;
-                    } else if (v.isKeyword("circle")) {
-                        radial.circle = true;
-                    } else if (v.isKeyword("ellipse")) {
-                        radial.circle = false;
+                    } else if (is_circle == null and v.isKeyword("circle")) {
+                        is_circle = true;
+                    } else if (is_circle == null and v.isKeyword("ellipse")) {
+                        is_circle = false;
+                    } else if (sized) {
+                        break;
                     } else if (v.maybeKeyword(style.paint.Extent, &.{
                         .{ "closest-side", .closest_side },     .{ "farthest-side", .farthest_side },
                         .{ "closest-corner", .closest_corner }, .{ "farthest-corner", .farthest_corner },
                     })) |extent| {
                         radial.extent = extent;
-                    } else if (!sized and v.isAtDistance()) {
-                        const x = v.anyDistance() orelse return null;
-                        const y = if (v.isAtDistance()) v.anyDistance() orelse return null else x;
+                        sized = true;
+                    } else if (v.isAtDistance()) {
+                        const x = v.cornerLength() orelse return null;
+                        radii = if (v.isAtDistance()) 2 else 1;
+                        if (radii == 1 and (x.calculation != null or x.distance.percent != 0)) return null;
+                        const y = if (radii == 2) v.cornerLength() orelse return null else x;
                         radial.extent = .{ .radii = .{ .x = x.distance, .y = y.distance } };
                         calculated.radii = .{ x.calculation, y.calculation };
                         sized = true;
                     } else break;
                     said = true;
+                }
+                if (is_circle) |circle| {
+                    if (radii == @as(usize, if (circle) 2 else 1)) return null;
+                    radial.circle = circle;
                 }
                 if (v.isKeyword("at")) {
                     const center = v.anyPosition() orelse return null;
@@ -7299,7 +7377,7 @@ const Values = struct {
                     const string = v.next() orelse return null;
                     if (has_type or string.tag != .string or !v.isClose()) return null;
                     has_type = true;
-                    is_decoded = pictures.isDecoded(unquoted(v.textOf(string)) orelse return null);
+                    is_decoded = pictures.isDecoded(unquoted(v.textOf(string)) orelse "");
                 } else {
                     if (has_resolution) return null;
                     has_resolution = true;
@@ -7515,27 +7593,34 @@ const Values = struct {
         return token.tag == .comma or (token.tag == .delim and v.textOf(token)[0] == ',');
     }
 
-    /// A place of a box, as `background-position` and the `at` of a
-    /// gradient or a shape give one: one keyword or distance, or two, the
-    /// first across unless it says otherwise, or three or four, each edge
-    /// with a distance from it after it, as css-values-4 §position reads
-    /// them.
+    /// A place of a box, as the `at` of a gradient or a shape gives one:
+    /// one keyword or distance, or two, the first across unless it says
+    /// otherwise, or two edges with a distance from each after it, as
+    /// css-values-4 §position reads them.
     fn position(v: *Values) ?style.paint.Position {
-        return (v.placeIn(false) orelse return null).distances();
+        return (v.placeIn(false, false) orelse return null).distances();
     }
 
     /// What `position` reads, or one that math functions give.
     fn anyPosition(v: *Values) ?style.paint.AnyPosition {
-        return v.placeIn(true);
+        return v.placeIn(true, false);
+    }
+
+    /// A place of `background-position`, which is what `anyPosition` reads or
+    /// two edges with a distance after one of them (css-backgrounds-3
+    /// §background-position).
+    fn layerPosition(v: *Values) ?style.paint.AnyPosition {
+        return v.placeIn(true, true);
     }
 
     /// What `position` reads, with the calculations that only the layer
-    /// resolves where it `is_layer`.
-    fn placeIn(v: *Values, comptime is_layer: bool) ?style.paint.AnyPosition {
+    /// resolves where it `is_layer`, and what `layerPosition` reads beside it
+    /// where it `takes_three`.
+    fn placeIn(v: *Values, comptime is_layer: bool, takes_three: bool) ?style.paint.AnyPosition {
         var parts: [4]PositionPart = undefined;
         var len: usize = 0;
         while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart(is_layer) orelse return null;
-        if (len > 2) return v.edgePosition(parts[0..len]);
+        if (len > 2) return if (len == 4 or takes_three) v.edgePosition(parts[0..len]) else null;
         return placeOf(parts[0], if (len > 1) parts[1] else null);
     }
 
@@ -7768,25 +7853,33 @@ const Values = struct {
     }
 
     /// A `border-image-slice`: one to four numbers of the image's pixels
-    /// or percentages of its size, as `margin` takes its sides, and `fill`
-    /// before or after them.
+    /// or percentages of its size, none of them negative, as `margin` takes
+    /// its sides, and `fill` before or after them.
     fn slice(v: *Values) ?Slice {
         var result: Slice = .{};
         if (v.isKeyword("fill")) result.fill = true;
         var read: [4]style.Distance = undefined;
         var len: usize = 0;
         while (len < 4) : (len += 1) {
-            const token = v.peek() orelse break;
-            read[len] = switch (token.tag) {
-                .number => .pixels(v.number() orelse return null),
-                .percentage => v.lengthPercentage() orelse return null,
-                else => break,
-            };
+            if (!v.isAtShareOrNumber()) break;
+            v.index += 1;
+            const numeric = v.numericOf(css_values.Accepts.number_percentage.nonNegative(), null) orelse return null;
+            read[len] = if (numeric.unit == .percent) .{ .percent = @floatCast(numeric.value / 100) } else .pixels(@floatCast(numeric.value));
         }
         if (len == 0) return null;
         if (!result.fill and v.isKeyword("fill")) result.fill = true;
         result.sides = fourSides(style.Distance, read[0..len]);
         return result;
+    }
+
+    /// Whether a number, a percentage or a math function comes next.
+    fn isAtShareOrNumber(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        return switch (token.tag) {
+            .number, .percentage => true,
+            .function => css_values.isMathFunction(&v.readerAt(v.index), token),
+            else => false,
+        };
     }
 
     /// A `border-image-width`, or an outset where `allows_auto` is false:
@@ -7806,9 +7899,16 @@ const Values = struct {
                 continue;
             }
             const token = v.peek() orelse break;
+            if (token.tag == .number or token.tag == .function) {
+                const start = v.index;
+                if (v.number()) |times| {
+                    read[len] = .{ .times = times };
+                    continue;
+                }
+                v.index = start;
+            }
             read[len] = switch (token.tag) {
-                .number => .{ .times = v.number() orelse return null },
-                .dimension, .percentage, .function => .{ .length = v.lengthPercentage() orelse return null },
+                .dimension, .percentage, .function => .{ .length = v.signedDistance(.non_negative) orelse return null },
                 else => break,
             };
             if (!allows_auto and read[len] == .length and read[len].length.percent != 0) return null;
@@ -7859,7 +7959,7 @@ const Values = struct {
             if (!has_source and (v.isAtKeyword("none") or (token.tag == .function and isImageFunction(v.textOf(token))) or token.tag == .url)) {
                 parts.source = v.borderSource() orelse return null;
                 has_source = true;
-            } else if (!has_slice and (token.tag == .number or token.tag == .percentage or v.isAtKeyword("fill"))) {
+            } else if (!has_slice and (v.isAtShareOrNumber() or v.isAtKeyword("fill"))) {
                 parts.slice = v.slice() orelse return null;
                 has_slice = true;
                 if (v.isDelim('/')) {
@@ -7924,43 +8024,48 @@ const Values = struct {
             if (len == most) return null;
             var layer_image: ?style.paint.Image = null;
             var size: style.paint.LayerSize = .auto;
-            var place: style.paint.AnyPosition = .top_left;
-            var tiling: Repeats = .{};
+            var place: ?style.paint.AnyPosition = null;
+            var tiling: ?Repeats = null;
             var boxes: [2]style.paint.BoxEdge = undefined;
             var box_count: usize = 0;
             var is_unclipped = false;
-            var mode: style.paint.MaskMode = .match_source;
-            var operator: style.paint.Composite = .add;
+            var mode: ?style.paint.MaskMode = null;
+            var operator: ?style.paint.Composite = null;
             while (!v.isEnd() and !v.isAtComma()) {
                 const token = v.peek().?;
                 if (v.isAtKeyword("none") or (token.tag == .function and isImageFunction(v.textOf(token))) or token.tag == .url) {
                     if (layer_image != null) return null;
                     layer_image = v.borderSource() orelse return null;
                 } else if (v.isAtPositionPart()) {
+                    if (place != null) return null;
                     place = v.anyPosition() orelse return null;
                     if (v.isDelim('/')) size = v.layerSize() orelse return null;
                 } else if (v.isAtRepeat()) {
+                    if (tiling != null) return null;
                     tiling = v.repeats() orelse return null;
                 } else if (v.isKeyword("no-clip")) {
+                    if (is_unclipped or box_count == boxes.len) return null;
                     is_unclipped = true;
                 } else if (v.maskOrigin()) |edge| {
-                    if (box_count == boxes.len) return null;
+                    if (box_count == @as(usize, if (is_unclipped) 1 else boxes.len)) return null;
                     boxes[box_count] = edge;
                     box_count += 1;
                 } else if (v.maskMode()) |named| {
+                    if (mode != null) return null;
                     mode = named;
                 } else if (v.composite()) |named| {
+                    if (operator != null) return null;
                     operator = named;
                 } else return null;
             }
             images_read[len] = layer_image orelse .none;
             sizes[len] = size;
-            positions[len] = place;
-            repeat_list[len] = tiling;
+            positions[len] = place orelse .top_left;
+            repeat_list[len] = tiling orelse .{};
             origins[len] = if (box_count > 0) boxes[0] else .border_box;
             clips[len] = if (is_unclipped) .no_clip else if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
-            modes[len] = mode;
-            composites[len] = operator;
+            modes[len] = mode orelse .match_source;
+            composites[len] = operator orelse .add;
             len += 1;
             if (v.isEnd()) break;
             if (!v.isDelim(',')) return null;
@@ -8005,10 +8110,10 @@ const Values = struct {
     }
 
     /// A value of `clip-path`, kept: `none`, or one basic shape, one box or
-    /// both in either order (css-masking-1 §the-clip-path). A `url()` reads
-    /// as null.
+    /// both in either order (css-masking-1 §the-clip-path). A `url()` clips
+    /// nothing, since no window holds the element it names.
     fn clipPath(v: *Values) ??*const style.ClipPath {
-        if (v.isKeyword("none")) return @as(?*const style.ClipPath, null);
+        if (v.isKeyword("none") or v.isUrl()) return @as(?*const style.ClipPath, null);
         const before = v.shapeBox();
         const shape: ?style.Shape = if (v.isEnd()) null else v.basicShape(.all) orelse return null;
         const after: ?style.shape.Box = if (before == null) v.shapeBox() else null;
@@ -8534,7 +8639,8 @@ const Values = struct {
         var is_contained = false;
         var at: ?style.paint.AnyPosition = null;
         while (!v.isClose()) {
-            if (angle_read == null) if (v.angle()) |found| {
+            // A bare 0 is no angle here.
+            if (angle_read == null and !v.isAt(.number)) if (v.angle()) |found| {
                 angle_read = found;
                 continue;
             };
@@ -8617,30 +8723,37 @@ const Values = struct {
         while (true) {
             var layer_image: ?style.paint.Image = null;
             var size: style.paint.LayerSize = .auto;
-            var place: style.paint.AnyPosition = .top_left;
-            var tiling: Repeats = .{};
+            var place: ?style.paint.AnyPosition = null;
+            var tiling: ?Repeats = null;
             var boxes: [2]style.paint.BoxEdge = undefined;
             var box_count: usize = 0;
-            var attached: style.paint.Attachment = .scroll;
+            var attached: ?style.paint.Attachment = null;
             var is_text_clip = false;
             var is_area_clip = false;
             var has_part = false;
             while (!v.isEnd() and !v.isAtComma()) {
-                if (v.isKeyword("none")) continue;
+                if (v.isAtKeyword("none")) {
+                    if (layer_image != null) return null;
+                    layer_image = v.borderSource();
+                    continue;
+                }
                 const token = v.peek().?;
                 if ((token.tag == .function and isImageFunction(v.textOf(token))) or token.tag == .url) {
                     if (layer_image != null) return null;
                     layer_image = v.image() orelse return null;
                 } else if (v.isAtPositionPart()) {
-                    place = v.anyPosition() orelse return null;
+                    if (place != null) return null;
+                    place = v.layerPosition() orelse return null;
                     if (v.isDelim('/')) size = v.layerSize() orelse return null;
                 } else if (v.isAtRepeat()) {
+                    if (tiling != null) return null;
                     tiling = v.repeats() orelse return null;
                 } else if (v.boxEdge()) |edge| {
                     if (box_count == boxes.len) return null;
                     boxes[box_count] = edge;
                     box_count += 1;
                 } else if (v.maybeKeyword(style.paint.Attachment, &attachment_keywords)) |named| {
+                    if (attached != null) return null;
                     attached = named;
                 } else if (v.isKeyword("text")) {
                     // css-backgrounds-4 §background: `text` is a clip alone.
@@ -8664,11 +8777,11 @@ const Values = struct {
             has_layers = has_layers or has_part;
             images_read[len] = layer_image orelse .none;
             sizes[len] = size;
-            positions[len] = place;
-            repeat_list[len] = tiling;
-            origins[len] = if (box_count > 0) boxes[0] else .padding_box;
+            positions[len] = place orelse .top_left;
+            repeat_list[len] = tiling orelse .{};
+            origins[len] = if (box_count > 0) boxes[0] else if (is_area_clip) .border_box else .padding_box;
             clips[len] = if (is_area_clip) (if (is_text_clip) .border_area_text else .border_area) else if (is_text_clip) .text else if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
-            attachments[len] = attached;
+            attachments[len] = attached orelse .scroll;
             len += 1;
             if (v.isEnd()) break;
             if (final != null or !v.isDelim(',')) return null;
@@ -8820,7 +8933,9 @@ const Values = struct {
             v.index += 1;
             if (v.signedLengthOf(token)) |measure| {
                 if (count == measures.len or is_closed) return null;
-                measures[count] = measure;
+                // A blur below 0 that a function gives is 0 (css-values-4
+                // §calc-range).
+                measures[count] = if (count == 2 and token.tag == .function) @max(measure, 0) else measure;
                 count += 1;
             } else if (token.tag == .ident and tokenizer.eqlKeyword(v.textOf(token), "inset")) {
                 if (inset) return null;
@@ -8871,7 +8986,8 @@ const Values = struct {
                 is_closed = count != 0;
             } else if (v.signedLengthOf(token)) |measure| {
                 if (count == measures.len or is_closed) return null;
-                measures[count] = measure;
+                // As the blur of a `box-shadow`.
+                measures[count] = if (count == 2 and token.tag == .function) @max(measure, 0) else measure;
                 count += 1;
             } else {
                 if (has_color) return null;
@@ -8936,7 +9052,7 @@ const Values = struct {
         const inside = if (first == .block) second else if (second == .block) first else return null;
         return switch (inside) {
             .flex => .flex,
-            .flow, .block, .math => .block,
+            .flow, .math => .block,
             .flow_root => .flow_root,
             .grid => .grid,
             .grid_lanes => .grid_lanes,
@@ -9059,6 +9175,8 @@ const Values = struct {
         if (v.isKeyword("min-content")) return .{ .length = .min_content };
         if (v.isKeyword("max-content")) return .{ .length = .max_content };
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
+        const token = v.peek() orelse return null;
+        if (token.tag == .function and css_anchor.holdsFunction(v.all()[v.index..v.end], v.sheet.source)) return null;
         return v.resolvedSize(style.Basis);
     }
 
@@ -9074,7 +9192,6 @@ const Values = struct {
     /// basis left out is 0. A bare zero after the factors is the basis.
     fn flex(v: *Values) ?struct { grow: f32, shrink: f32, basis: style.Mixed(style.Basis) } {
         if (v.isKeyword("none")) return if (v.isEnd()) .{ .grow = 0, .shrink = 0, .basis = .{ .length = .auto } } else null;
-        if (v.isKeyword("auto")) return if (v.isEnd()) .{ .grow = 1, .shrink = 1, .basis = .{ .length = .auto } } else null;
         var grow: ?f32 = null;
         var shrink: ?f32 = null;
         var found_basis: ?style.Mixed(style.Basis) = null;
@@ -9258,19 +9375,18 @@ const Values = struct {
         return token.tag == tag;
     }
 
-    /// A `<custom-ident>` as a grid line names one: an identifier that is
-    /// not `span` nor `auto`, nor a CSS-wide keyword. One written with an
-    /// escape reads as null.
+    /// A `<custom-ident>` as a grid line names one, decoded: an identifier
+    /// that is not `span` nor `auto`, nor a CSS-wide keyword.
     fn customIdent(v: *Values) ?[]const u8 {
         const token = v.peek() orelse return null;
         if (token.tag != .ident) return null;
         const raw = v.textOf(token);
-        if (std.mem.findScalar(u8, raw, '\\') != null) return null;
-        for ([_][]const u8{ "span", "auto", "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |reserved| {
-            if (tokenizer.eqlKeyword(raw, reserved)) return null;
-        }
+        if (tokenizer.isReserved(raw) or tokenizer.eqlKeyword(raw, "span") or tokenizer.eqlKeyword(raw, "auto")) return null;
         v.index += 1;
-        return raw;
+        if (std.mem.findScalar(u8, raw, '\\') == null) return raw;
+        var buffer: [256]u8 = undefined;
+        if (raw.len > buffer.len / 4) return null;
+        return v.builder.keep(u8, buffer[0..decode(raw, &buffer)]);
     }
 
     /// The names of one line, `[a b]`, kept.
@@ -9400,14 +9516,17 @@ const Values = struct {
         return token.tag == .delim and v.textOf(token)[0] == '/';
     }
 
-    /// One row of `grid-template-areas`: a string written with no escape.
+    /// One row of `grid-template-areas`: a string of at least one cell
+    /// (css-grid-2 §grid-template-areas-property), written with no escape.
     fn areaRow(v: *Values) ?[]const u8 {
         const token = v.peek() orelse return null;
         if (token.tag != .string) return null;
         const raw = v.textOf(token);
         if (raw.len < 2 or raw[raw.len - 1] != raw[0] or std.mem.findScalar(u8, raw, '\\') != null) return null;
+        const cells = raw[1 .. raw.len - 1];
+        if (std.mem.trim(u8, cells, " \t\n\r\x0c").len == 0) return null;
         v.index += 1;
-        return raw[1 .. raw.len - 1];
+        return cells;
     }
 
     /// A value of `grid-template-areas`: `none`, or one string for each row.
@@ -9427,8 +9546,11 @@ const Values = struct {
     /// `none`, rows and columns split by `/`, or rows of areas, each with
     /// its size and the names of its lines, and the columns after a `/`.
     fn gridTemplate(v: *Values) ?Template {
-        if (v.isKeyword("none")) return .{};
         const start = v.index;
+        if (v.isKeyword("none")) {
+            if (v.isEnd()) return .{};
+            v.index = start;
+        }
         if (!v.isAt(.string) and !v.isAtAreaNames()) {
             const rows = v.tracks(.{ .subgrid = true }) orelse return null;
             if (!v.isDelim('/')) return null;
@@ -9447,6 +9569,7 @@ const Values = struct {
             if (v.isAt(.l_bracket)) {
                 const names = v.lineNames() orelse return null;
                 if (len > 0 and parts[len - 1] == .names) {
+                    if (!v.isAt(.string)) return null;
                     const before = parts[len - 1].names;
                     var joined: [max_parts][]const u8 = undefined;
                     if (before.len + names.len > max_parts) return null;
@@ -9468,6 +9591,7 @@ const Values = struct {
         if (rows_len == 0) return null;
         var columns: Tracks = .{};
         if (v.isDelim('/')) {
+            if (v.isAtKeyword("none")) return null;
             columns = v.tracks(.{ .subgrid = false }) orelse return null;
             for (columns.parts) |part| if (part == .repeat and part.repeat.count != .times) return null;
         }
@@ -9657,26 +9781,31 @@ const Values = struct {
     /// A `<grid-line>` (css-grid-2 §line-placement), up to a `/` or the end.
     fn line(v: *Values) ?grid.Line {
         if (v.isKeyword("auto")) return .auto;
-        var is_span = false;
+        var span: ?u2 = null;
         var count: ?i32 = null;
+        var is_function = false;
         var name: ?[]const u8 = null;
         var parts: u2 = 0;
         while (!v.isEnd() and !v.isAtSlash()) : (parts += 1) {
             if (parts == 3) return null;
-            if (!is_span and v.isKeyword("span")) {
-                is_span = true;
+            if (span == null and v.isKeyword("span")) {
+                span = parts;
                 continue;
             }
             const token = v.peek().?;
             if (count == null and token.tag != .ident) {
                 count = v.integer() orelse return null;
+                is_function = token.tag == .function;
                 continue;
             }
             if (name != null) return null;
             name = v.customIdent() orelse return null;
         }
-        if (is_span) {
-            const n = count orelse 1;
+        if (span) |at| {
+            // `span` stands before or after both of the others, and a
+            // function gives at least 1 (css-values-4 §calc-range).
+            if (at != 0 and at + 1 != parts) return null;
+            const n = if (is_function) @max(count.?, 1) else count orelse 1;
             if (n < 1 or (count == null and name == null)) return null;
             return .{ .span = .{ .count = @intCast(n), .name = name } };
         }
@@ -9751,7 +9880,8 @@ const Values = struct {
             const token = v.next() orelse return null;
             if (token.tag != .ident) return null;
             const raw = v.textOf(token);
-            for ([_][]const u8{ "auto", "none", "all", "will-change", "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |reserved| {
+            if (tokenizer.isReserved(raw)) return null;
+            for ([_][]const u8{ "auto", "none", "all", "will-change" }) |reserved| {
                 if (tokenizer.eqlKeyword(raw, reserved)) return null;
             }
             result = result.with(.of(raw));
@@ -9767,7 +9897,7 @@ const Values = struct {
     fn transitionName(v: *Values) ?style.WillChange {
         if (v.isKeyword("none")) return .none;
         const token = v.next() orelse return null;
-        return if (token.tag == .ident and v.isEnd()) .of("view-transition-name") else null;
+        return if (token.tag == .ident and !tokenizer.isReserved(v.textOf(token)) and v.isEnd()) .of("view-transition-name") else null;
     }
 
     /// A value of `zoom`: `normal`, a number or a percentage, none negative,
@@ -11823,7 +11953,9 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqual(style.Filter{ .blur = 2 }, neck[1]);
     try std.testing.expectEqualStrings("neck", compiled.class("quoted").box.filter.?[0].url);
     // A URL of another document names no element of the window.
-    try std.testing.expectEqual(1, (comptime sheet(".far { filter: url(filters.svg#neck) }")).unmapped.len);
+    const far = comptime sheet(".far { filter: url(filters.svg#neck) }");
+    try std.testing.expectEqual(0, far.unmapped.len);
+    try std.testing.expectEqualStrings("", far.class("far").box.filter.?[0].url);
     const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .below { filter: grayscale(-1) }");
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .invert = 0.3 }, .{ .contrast = 3 }, .{ .sepia = 0.25 }, .{ .saturate = 0 } }, amounts.class("whole").box.filter.?);
     try expectReasons(amounts, &.{.value});

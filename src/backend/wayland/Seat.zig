@@ -338,7 +338,7 @@ pub fn showCursor(seat: *Seat, window: *const Window) void {
     if (seat.pointer_focus != window) return;
     const pointer = seat.pointer orelse return;
     const device = seat.cursorShape();
-    if (window.is_cursor_hidden) {
+    if (window.is_cursor_hidden or window.cursor == .none) {
         if (device == null) seat.is_cursor_themed = true;
         pointer.setCursor(seat.pointer_serial, null, 0, 0);
     } else if (device) |shapes| {
@@ -399,7 +399,7 @@ fn cursorShape(seat: *Seat) ?*wp.CursorShapeDeviceV1 {
 /// does, so a shape it lacks fails to compile here.
 fn shapeOf(cursor: zui.backend.Cursor) wp.CursorShapeDeviceV1.Shape {
     return switch (cursor) {
-        .auto => .default,
+        .auto, .none => .default,
         inline else => |each| @field(wp.CursorShapeDeviceV1.Shape, @tagName(each)),
     };
 }

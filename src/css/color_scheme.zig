@@ -15,6 +15,7 @@ pub fn isValid(tokens: []const Token, source: []const u8) bool {
     var idents: usize = 0;
     var has_normal = false;
     var has_only = false;
+    var is_only_first = false;
     for (tokens) |token| switch (token.tag) {
         .whitespace => {},
         .ident => {
@@ -23,9 +24,11 @@ pub fn isValid(tokens: []const Token, source: []const u8) bool {
             if (tokenizer.eqlKeyword(raw, "normal")) {
                 has_normal = true;
             } else if (tokenizer.eqlKeyword(raw, "only")) {
+                // It stands first or last.
                 if (has_only) return false;
                 has_only = true;
-            }
+                is_only_first = idents == 1;
+            } else if (tokenizer.isReserved(raw) or (has_only and !is_only_first)) return false;
         },
         else => return false,
     };
@@ -82,7 +85,7 @@ test isValid {
     for ([_][:0]const u8{ "normal", "light", "light dark", "only light", "dark only", "brand" }) |source| {
         try std.testing.expect(isValid(tokensOf(source, &buffer), source));
     }
-    for ([_][:0]const u8{ "normal light", "only", "only only light", "5px", "light, dark", "" }) |source| {
+    for ([_][:0]const u8{ "normal light", "only", "only only light", "light only dark", "light inherit", "default", "5px", "light, dark", "" }) |source| {
         try std.testing.expect(!isValid(tokensOf(source, &buffer), source));
     }
 }

@@ -100,6 +100,13 @@ test "a color may be as far off as the page allows" {
     });
 }
 
+test "what the page writes after a check holds over what the check left" {
+    try expectEach(target, &.{
+        .{ "test_computed_value('color', 'red'); document.getElementById('target').style.color = 'blue'; test_computed_value('background-color', 'currentcolor', 'blue')", &.{ .pass, .pass } },
+        .{ "test_computed_value('color', 'red'); test_computed_value('background-color', 'currentcolor', 'red')", &.{ .pass, .pass } },
+    });
+}
+
 test "a shorthand sets each longhand, over a value that it had, and nothing else" {
     try expectEach("", &.{
         .{ "test_shorthand_value('padding-inline', '1px 2px', { 'padding-left': '1px', 'padding-right': '2px' })", &.{ .pass, .pass, .pass } },

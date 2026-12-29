@@ -778,6 +778,7 @@ fn evaluate(nodes: []const Node, at: u8, basis: f64, size: f64) ?f64 {
         .sum => 0,
         .product => 1,
         .negate => return -(evaluate(nodes, @backingInt(node.first), basis, size) orelse return null),
+        .invert => return 1 / (evaluate(nodes, @backingInt(node.first), basis, size) orelse return null),
         .min, .max, .clamp => evaluate(nodes, @backingInt(node.first), basis, size) orelse return null,
         else => return null,
     };
@@ -1366,6 +1367,8 @@ const Parser = struct {
         const r = p.reader;
         const functions = r.anchors orelse return null;
         if (p.depth == max_depth) return null;
+        // Nothing stands before a comma but its size or its side.
+        if (r.peek()) |next| if (next.tag == .comma) return null;
         p.depth += 1;
         defer p.depth -= 1;
         const index = functions.read(r, r.functionName(token)) orelse return null;
@@ -2078,13 +2081,13 @@ pub const Substitution = struct {
             },
             else => {},
         };
-        const first = arguments[0 .. comma orelse arguments.len];
+        const first = freeForm(arguments[0 .. comma orelse arguments.len]) orelse return error.Invalid;
         const name_range = try s.expand(first);
         // Anything but a name, `--` among it, refers to the
         // guaranteed-invalid value, which the fallback stands in for.
         const value: Error!Range = if (customName(s.buffer[name_range.start..][0..name_range.len], s.source)) |name| s.property(name) else error.Invalid;
         return value catch |err| switch (err) {
-            error.Invalid => if (comma) |c| s.expand(trimmed(arguments[c + 1 ..])) else err,
+            error.Invalid => if (comma) |c| s.expand(freeForm(arguments[c + 1 ..]) orelse &.{}) else err,
             error.Context => err,
         };
     }
@@ -2393,6 +2396,26 @@ pub fn trimmed(tokens: []const Token) []const Token {
     while (start < end and tokens[start].tag == .whitespace) start += 1;
     while (end > start and tokens[end - 1].tag == .whitespace) end -= 1;
     return tokens[start..end];
+}
+
+/// What an argument that takes any value holds: the contents of the `{}`
+/// block that is all of it, or all of it. Null where it holds nothing, or a
+/// block beside something else (css-values-5 §component-function-commas).
+pub fn freeForm(argument: []const Token) ?[]const Token {
+    const all = trimmed(argument);
+    if (all.len == 0) return null;
+    if (all[0].tag == .l_brace) {
+        if (closing(all, 0) != all.len - 1) return null;
+        const inside = trimmed(all[1 .. all.len - 1]);
+        return if (inside.len == 0) null else inside;
+    }
+    var i: usize = 0;
+    while (i < all.len) : (i += 1) switch (all[i].tag) {
+        .l_brace => return null,
+        .function, .l_paren, .l_bracket => i = closing(all, i),
+        else => {},
+    };
+    return all;
 }
 
 /// The name a substituted first argument of `var()` gives: one ident that
@@ -2776,6 +2799,16 @@ test "a calculation that needs context keeps its tree, simplified" {
     const negative = testParse("calc(-1em)", Accepts.length.nonNegative(), &more_table).?;
     try std.testing.expectEqual(null, negative.resolve(more_table.nodes[0..more_table.len], .{}, Accepts.length.nonNegative()));
     try expectResolved(12, .px, "calc(0.5em + 0.25em)", Accepts.length.nonNegative(), context);
+}
+
+test "a calculation of areas over lengths is a length in layout (§calc-type-checking)" {
+    var nodes: [32]Node = undefined;
+    var table: Table = .{ .nodes = &nodes };
+    const value = testParse("calc((1px * 1px - 2px * 3px) / 1px + 50%)", .length_percentage, &table) orelse return error.TestUnexpectedResult;
+    var before: [32]Node = undefined;
+    var before_table: Table = .{ .nodes = &before };
+    const kept = beforeLayout(value, nodes[0..table.len], .{}, &before_table) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(95, inLayout(kept.nodes(&before), 200, 0));
 }
 
 test "a calculation parses alike at run time and in the compiler" {

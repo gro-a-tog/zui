@@ -771,8 +771,10 @@ fn rgbChannel(c: Component) f64 {
 /// `from`: the origin color converted to the function's space, whose
 /// channels and alpha the components name by keyword, alone or in a math
 /// function, and with the origin's alpha where the function gives none. A
-/// channel the origin is missing reads as zero. An origin that needs
-/// context makes the color need it too, once its components have parsed.
+/// channel that the origin is missing is missing where its keyword stands
+/// alone, and zero in a math function. A channel of `rgb()` keeps what lies
+/// outside its range. An origin that needs context makes the color need it
+/// too, once its components have parsed.
 fn relative(r: *Reader, function: ColorFunction, context: Context) ?Parsed {
     const origin = parse(r, context) orelse return null;
     const space = function.space() orelse predefinedSpace(r) orelse return null;
@@ -781,7 +783,7 @@ fn relative(r: *Reader, function: ColorFunction, context: Context) ?Parsed {
         .absolute => |absolute| absolute,
         .current, .context => null,
     };
-    const from = (known orelse Absolute.init(.srgb, 0, 0, 0, 0)).convert(space);
+    const from = withCarried(known orelse .init(.srgb, 0, 0, 0, 0), space);
     const channels = from.present();
     const scale: f64 = if (space == .srgb and !in_color) 255 else 1;
     var keywords: [4]Reader.Keyword = undefined;
@@ -791,11 +793,17 @@ fn relative(r: *Reader, function: ColorFunction, context: Context) ?Parsed {
     r.keywords = &keywords;
     defer r.keywords = outer;
     var c: [3]Component = undefined;
-    for (&c, 0..) |*slot, i| slot.* = relativeComponent(r, if (space.hueIndex() == i) .hue else .number_percentage) orelse return null;
-    const alpha: Component = if (r.isDelim('/')) relativeComponent(r, .number_percentage) orelse return null else .{ .number = keywords[3].value };
+    for (&c, 0..) |*slot, i| slot.* = relativeComponent(r, if (space.hueIndex() == i) .hue else .number_percentage, from.missing) orelse return null;
+    const alpha: Component = if (r.isDelim('/'))
+        relativeComponent(r, .number_percentage, from.missing) orelse return null
+    else if (from.missing[3]) .none else .{ .number = from.alpha };
     if (!r.isClose()) return null;
     if (known == null) return .context;
-    return .{ .absolute = build(space, in_color, c, alpha) };
+    if (space == .srgb and !in_color) for (&c) |*slot| {
+        const channel = slot.scaled(255) / 255;
+        if (slot.* != .none) slot.* = .{ .number = channel };
+    };
+    return .{ .absolute = build(space, in_color or space == .srgb, c, alpha) };
 }
 
 /// The channel keywords of `space`, in the order of its components
@@ -812,11 +820,13 @@ fn channelNames(space: Space) [3][]const u8 {
 }
 
 /// One component of a relative color: a channel keyword alone, or what
-/// `component` reads, in which a math function reads the keywords.
-fn relativeComponent(r: *Reader, accepts: values.Accepts) ?Component {
-    if (r.peek()) |token| if (token.tag == .ident) if (r.keyword(r.text(token))) |value| {
+/// `component` reads, in which a math function reads the keywords. `missing`
+/// says which channels of the origin are.
+fn relativeComponent(r: *Reader, accepts: values.Accepts, missing: [4]bool) ?Component {
+    if (r.peek()) |token| if (token.tag == .ident) for (r.keywords, missing) |keyword, is_missing| {
+        if (!tokenizer.eqlKeyword(r.text(token), keyword.name)) continue;
         r.index += 1;
-        return .{ .number = value };
+        return if (is_missing) .none else .{ .number = keyword.value };
     };
     return component(r, accepts, true);
 }
@@ -1429,20 +1439,11 @@ fn hslToRgb(c: [3]f64) [3]f64 {
 fn rgbToHsl(c: [3]f64) [3]f64 {
     const largest = @max(c[0], c[1], c[2]);
     const smallest = @min(c[0], c[1], c[2]);
-    var h = std.math.nan(f64);
+    var h = rgbToHue(c);
     var s: f64 = 0;
     const l = (smallest + largest) / 2;
-    const d = largest - smallest;
     const epsilon = 1.0 / 100000.0;
-    if (d != 0) {
-        s = if (@abs(l) <= epsilon or @abs(1 - l) < epsilon) 0 else (largest - l) / @min(l, 1 - l);
-        h = 60 * if (largest == c[0])
-            (c[1] - c[2]) / d + @as(f64, if (c[1] < c[2]) 6 else 0)
-        else if (largest == c[1])
-            (c[2] - c[0]) / d + 2
-        else
-            (c[0] - c[1]) / d + 4;
-    }
+    if (largest != smallest) s = if (@abs(l) <= epsilon or @abs(1 - l) < epsilon) 0 else (largest - l) / @min(l, 1 - l);
     if (s < 0) {
         h += 180;
         s = @abs(s);
@@ -1450,6 +1451,19 @@ fn rgbToHsl(c: [3]f64) [3]f64 {
     if (h >= 360) h -= 360;
     if (s <= epsilon) h = std.math.nan(f64);
     return .{ h, s * 100, l * 100 };
+}
+
+/// The hue of §rgb-to-hwb, NaN for a gray.
+fn rgbToHue(c: [3]f64) f64 {
+    const largest = @max(c[0], c[1], c[2]);
+    const d = largest - @min(c[0], c[1], c[2]);
+    if (d == 0) return std.math.nan(f64);
+    return @mod(60 * if (largest == c[0])
+        (c[1] - c[2]) / d
+    else if (largest == c[1])
+        (c[2] - c[0]) / d + 2
+    else
+        (c[0] - c[1]) / d + 4, 360);
 }
 
 /// §hwb-to-rgb, with whiteness and blackness from 0 to 100.
@@ -1468,7 +1482,7 @@ fn hwbToRgb(c: [3]f64) [3]f64 {
 /// §rgb-to-hwb. The hue is NaN for a gray.
 fn rgbToHwb(c: [3]f64) [3]f64 {
     const epsilon = 1.0 / 100000.0;
-    var h = rgbToHsl(c)[0];
+    var h = rgbToHue(c);
     const white = @min(c[0], c[1], c[2]);
     const black = 1 - @max(c[0], c[1], c[2]);
     if (white + black >= 1 - epsilon) h = std.math.nan(f64);
@@ -1716,6 +1730,12 @@ test "missing components carry forward and take the other color's value" {
     try std.testing.expectApproxEqAbs(0.5, alpha.alpha, 1e-9);
 }
 
+test "the hue of hwb() turns for no color outside sRGB, as that of hsl() does (css-color-4 §rgb-to-hwb)" {
+    const outside: [3]f64 = .{ -0.2, -0.1, -0.4 };
+    try std.testing.expectApproxEqAbs(80, rgbToHwb(outside)[0], 1e-9);
+    try std.testing.expectApproxEqAbs(260, rgbToHsl(outside)[0], 1e-9);
+}
+
 test "hues take the arc the method names" {
     var a: f64 = 30;
     var b: f64 = 300;
@@ -1762,8 +1782,14 @@ test "relative colors take the origin's channels by keyword (css-color-5 §relat
     // Example 21 of css-color-5: a color's complement by its hue in lch.
     const complement = testParse("lch(from lch(52.2345% 72.2 56.2) l c calc(h + 180))", .{}).?.absolute;
     try std.testing.expectApproxEqAbs(236.2, complement.components[2], 1e-9);
-    // A channel the origin is missing reads as zero.
+    try std.testing.expectEqual(Color.rgb(0x333399), try testColor("rgb(from rebeccapurple 20% g b)"));
+    // A channel the origin is missing is missing, and zero in a sum.
     try std.testing.expectEqual(Color.rgb(0x000000), try testColor("rgb(from rgb(none 0 0) r g b)"));
+    try std.testing.expectEqual([4]bool{ false, false, true, false }, testParse("oklch(from hsl(none 3% 50%) calc(l * 0.8) c h)", .{}).?.absolute.missing);
+    try std.testing.expectEqual([4]bool{ false, false, false, true }, testParse("oklch(from rgb(1 2 3 / none) l c calc(h))", .{}).?.absolute.missing);
+    // A channel outside sRGB stays there for the color made of it.
+    const green = testParse("color(from rgb(from color(display-p3 0 1 0) r g b) display-p3 r g b)", .{}).?.absolute;
+    for ([3]f64{ 0, 1, 0 }, green.components) |expected, actual| try std.testing.expectApproxEqAbs(expected, actual, 1e-6);
     try std.testing.expectEqual(Parsed.context, testParse("rgb(from currentcolor r g b)", .{}).?);
     const red: Absolute = .fromColor(.rgb(0xff0000));
     try std.testing.expectEqual(Color.rgb(0x00ffff), testParse("rgb(from currentcolor calc(255 - r) calc(255 - g) calc(255 - b))", .{ .current = red }).?.absolute.toColor());

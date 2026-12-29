@@ -1,0 +1,257 @@
+//! Which values a property takes and what they compute to, where the checks
+//! of values of web-platform-tests found zui apart from the browsers. Each
+//! example is a window styled by a sheet.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../../geometry.zig");
+const examples = @import("examples.zig");
+const Color = geometry.Color;
+const Element = examples.Element;
+const classes = examples.classes;
+const computed = examples.computed;
+const open = examples.open;
+const textColor = examples.textColor;
+const Rules = @import("Rules.zig");
+const Sheet = @import("../Sheet.zig");
+const Style = @import("Style.zig");
+
+/// Whether `@supports` takes `declaration`.
+fn isSupported(declaration: []const u8) !bool {
+    const gpa = testing.allocator;
+    const source = try std.mem.concatWithSentinel(gpa, u8, &.{ "@supports (", declaration, ") { a { top: 0 } }" }, 0);
+    defer gpa.free(source);
+    var sheet: Sheet = try .parseRecovering(gpa, source);
+    defer sheet.deinit(gpa);
+    return Rules.isSupported(gpa, &sheet, 1);
+}
+
+fn expectTaken(declarations: []const []const u8) !void {
+    for (declarations) |declaration| {
+        errdefer std.debug.print("refused: {s}\n", .{declaration});
+        try testing.expect(try isSupported(declaration));
+    }
+}
+
+fn expectRefused(declarations: []const []const u8) !void {
+    for (declarations) |declaration| {
+        errdefer std.debug.print("taken: {s}\n", .{declaration});
+        try testing.expect(!try isSupported(declaration));
+    }
+}
+
+/// Expects the two declarations of each pair to compute to the same.
+fn expectSame(pairs: []const [2][]const u8) !void {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) } },
+    } };
+    for (pairs) |pair| {
+        errdefer std.debug.print("apart: {s} and {s}\n", .{ pair[0], pair[1] });
+        const source = try testing.allocator.print(".a {{ {s} }} .b {{ {s} }}", .{ pair[0], pair[1] });
+        defer testing.allocator.free(source);
+        var window = try open(&root, source);
+        defer window.deinit();
+        const a = computed(&window, .named("a"));
+        const b = computed(&window, .named("b"));
+        for (std.enums.values(Style.Property)) |property| {
+            errdefer std.debug.print("in {t}\n", .{property});
+            try testing.expect(Style.eqlProperty(&a, &b, property));
+        }
+    }
+}
+
+test "@supports takes a declaration that another part of zui than the cascade reads (css-conditional-3 §support-definition)" {
+    const holds = [_][]const u8{
+        "(transition: opacity 1s ease-in)",   "(transition-property: --a)",   "(animation: var(--a))",     "(animation-duration: 2s)",
+        "(interpolate-size: allow-keywords)", "(content: \"a\" / \"b\")",     "(quotes: none)",            "(counter-reset: a 1)",
+        "(list-style-type: square)",          "(color-scheme: only dark)",    "(caret-color: red)",        "(accent-color: auto)",
+        "(user-select: none)",                "(hyphenate-character: \"-\")", "(view-transition-name: a)", "(quotes: inherit)",
+    };
+    const fails = [_][]const u8{
+        "(transition: opacity 1s 1s 1s)", "(transition-property: 1px)", "(animation-duration: -1s)", "(interpolate-size: all)",
+        "(content: 1px)",                 "(quotes: \"a\")",            "(counter-reset: 1)",        "(list-style-type: 1px)",
+        "(color-scheme: 1)",              "(caret-color: 1px)",         "(user-select: 1px)",        "(hyphenate-character: 1px)",
+        "(fill: red)",                    "(fill: inherit)",
+    };
+    @setEvalBranchQuota(10_000);
+    inline for (holds ++ fails, 0..) |condition, i| {
+        const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) }, .text = "a" }} };
+        var window = try open(&root, "@supports " ++ condition ++ " { .a { color: #008000 } }");
+        defer window.deinit();
+        errdefer std.debug.print("wrong truth: {s}\n", .{condition});
+        try testing.expectEqual(i < holds.len, std.meta.eql(Color.rgb(0x008000), textColor(&window, .named("a"))));
+    }
+}
+
+test "a value that waits for the element is none where no element could compute it" {
+    try expectTaken(&.{ "border-radius: 1em / 2em", "width: calc(sibling-index() * 1px)", "font: larger serif", "font-family: Menu", "font-weight: bolder", "outline: 1px solid", "filter: drop-shadow(1px 1px)", "color: light-dark(red, blue)" });
+    try expectRefused(&.{ "border-radius: 1em /", "width: 1em 2em", "padding: 1em 1em 1em 1em 1em", "color: currentcolor currentcolor", "margin: 1em 1", "width: calc(sibling-index())" });
+}
+
+test "a var() and an attr() have an argument, which one block may hold (css-values-5 §component-function-commas)" {
+    try expectTaken(&.{ "width: var(--a)", "width: var( --a , )", "width: var(--a ())", "width: var({--a, --b})", "width: attr(a px, 1px)", "content: attr(a)", "content: attr(a type(<length>)) \"b\"" });
+    try expectRefused(&.{ "width: var()", "width: var({})", "width: var(, 1px)", "width: var(--a {--b})", "width: var({--a} --b)", "width: var(--a, {1px}, 2px)", "width: calc(1px + var())", "content: attr()", "content: \"a\" attr(, \"b\")" });
+    try expectSame(&.{
+        .{ "width: var({--none}, 7px)", "width: 7px" },
+        .{ "width: var(--none ( ), { 7px } )", "width: 7px" },
+        .{ "width: attr(none px, {7px})", "width: 7px" },
+        .{ "font-family: var(--none, {a, serif})", "font-family: a, serif" },
+    });
+}
+
+test "the alternative text of content holds text (css-content-3 §alt)" {
+    try expectTaken(&.{ "content: open-quote / \"a\"", "content: url(a.png) / \"a\" attr(b) counter(c)" });
+    try expectRefused(&.{ "content: \"a\" /", "content: \"a\" / open-quote", "content: \"a\" / \"b\" no-close-quote", "content: \"a\" / url(a.png)", "content: / \"a\"" });
+}
+
+test "a list of transitions or of animations holds no word that CSS keeps, and none alone (css-transitions-1 §transition-property-property)" {
+    try expectTaken(&.{ "transition-property: none", "transition-property: --a, opacity", "transition: none 1s", "transition-duration: inherit", "animation-name: none, a" });
+    try expectRefused(&.{
+        "transition-property: none, opacity", "transition-property: opacity, none", "transition-property: initial, opacity",    "transition-property: opacity, default",
+        "transition: initial 1s",             "transition: none, opacity 1s",       "transition: opacity 1s, none",             "transition-duration: initial, 1s",
+        "animation-name: revert, a",          "animation-delay: inherit, 1s",       "animation-timing-function: initial, ease",
+    });
+}
+
+test "keyframes take no name that CSS keeps (css-animations-1 §keyframes)" {
+    inline for (.{ .{ "a", true }, .{ "\"none\"", true }, .{ "none", false }, .{ "default", false }, .{ "initial", false }, .{ "revert-rule", false }, .{ "\"\"", false } }) |case| {
+        var sheet: Sheet = try .parseRecovering(testing.allocator, "@keyframes " ++ case[0] ++ " { to { opacity: 0 } }");
+        defer sheet.deinit(testing.allocator);
+        try testing.expectEqual(case[1], sheet.errors.len == 0);
+    }
+}
+
+test "a cursor is one shape of css-ui-4, to which its images fall (§cursor)" {
+    try expectTaken(&.{ "cursor: none", "cursor: cell", "cursor: vertical-text", "cursor: no-drop", "cursor: all-scroll", "cursor: zoom-in", "cursor: zoom-out" });
+    try expectSame(&.{
+        .{ "cursor: url(a.png), alias", "cursor: alias" },
+        .{ "cursor: url(\"a.png\") 1 calc(2 + 0), url(b.png) 3 -4, move", "cursor: move" },
+        .{ "cursor: image-set(\"a.png\" 1x) 1 2, grab", "cursor: grab" },
+    });
+    try expectRefused(&.{ "cursor: url(a.png)", "cursor: url(a.png) 1, move", "cursor: url(a.png) 1px 2px, move", "cursor: url(a.png) move", "cursor: move, url(a.png)", "cursor: hand" });
+}
+
+test "the names of counters, the points of linear() and the limits of hyphens" {
+    try expectTaken(&.{ "counter-reset: reversed(a)", "animation-timing-function: linear(0, 1)", "hyphenate-limit-chars: 5 2 calc(3.1)", "hyphenate-limit-chars: calc(-1)", "background-image: image-set(\"a\" 1x type(\"a\\\"\"))" });
+    try expectRefused(&.{ "counter-reset: reversed(none)", "counter-reset: reversed(default)", "animation-timing-function: linear(0)", "transition-timing-function: linear(0 0% 100%)", "hyphenate-limit-chars: -1", "hyphenate-limit-chars: 1.5", "hyphenate-limit-chars: 1 2 3 4" });
+}
+
+test "a shadow's blur below 0 that a function gives is 0 (css-values-4 §calc-range)" {
+    try expectSame(&.{
+        .{ "box-shadow: 1px 1px calc(-1px) red", "box-shadow: 1px 1px 0 red" },
+        .{ "text-shadow: 1px 1px calc(1px - 1em) red", "text-shadow: 1px 1px 0 red" },
+    });
+    try expectRefused(&.{ "box-shadow: 1px 1px -1px red", "text-shadow: 1px 1px -1px red", "box-shadow: 1px 1px 1px 1px 1px" });
+}
+
+test "a value with something after it sets nothing" {
+    try expectSame(&.{
+        .{ "padding: 1px 2px; padding: 3px 3px 3px 3px 3px; padding-left: 4px 4px", "padding: 1px 2px" },
+        .{ "border: 1px solid; border-width: 2px 2px 2px 2px 2px; border-top-width: 3px 3px", "border: 1px solid" },
+        .{ "border-radius: 1px; border-radius: 2px / 2px / 2px; border-top-left-radius: 3px 3px 3px", "border-radius: 1px" },
+    });
+}
+
+test "the words CSS keeps name nothing of an author's (css-values-4 §custom-idents)" {
+    try expectRefused(&.{
+        "color-scheme: default",         "color-scheme: revert-rule light", "color-scheme: light only dark", "list-style-type: default",
+        "view-transition-name: default", "will-change: default",            "grid-area: revert-rule / a",    "font-family: default",
+        "font-family: a, revert-rule",   "font-family: serif, initial",
+    });
+    try expectTaken(&.{ "color-scheme: only light", "color-scheme: light dark only", "font-family: initial serif", "font-family: \"default\"" });
+}
+
+test "a font's values take math functions, held in their ranges (css-values-4 §calc-range)" {
+    try expectSame(&.{
+        .{ "font-weight: calc(100 + 250)", "font-weight: 350" },
+        .{ "font-weight: calc(2000)", "font-weight: 1000" },
+        .{ "font-style: oblique calc(20deg + 5deg)", "font-style: oblique 25deg" },
+        .{ "font-style: oblique calc(100deg)", "font-style: oblique 90deg" },
+        .{ "font-stretch: calc(50% + 25%)", "font-stretch: 75%" },
+        .{ "font-stretch: calc(-50%)", "font-stretch: 0%" },
+        .{ "font-size: 20px; font-weight: calc(300 + sign(1em - 10px))", "font-size: 20px; font-weight: 301" },
+        .{ "font-feature-settings: \"smcp\" calc(1 + 1)", "font-feature-settings: \"smcp\" 2" },
+        .{ "font-variation-settings: \"wght\" calc(100 * 3)", "font-variation-settings: \"wght\" 300" },
+    });
+    try expectRefused(&.{ "font-weight: 1001", "font-weight: 0", "font-style: oblique 91deg", "font-stretch: -1%", "font-feature-settings: \"smcp\" -1", "font-feature-settings: \"smcp\" 1.5" });
+}
+
+test "a group of font-variant and a generic family come once (css-fonts-4 §font-variant-prop)" {
+    try expectTaken(&.{ "font-variant: small-caps ordinal slashed-zero ruby", "font-variant: no-contextual historical-ligatures", "font-family: cursive, serif" });
+    try expectRefused(&.{ "font-family: cursive serif", "font-family: a, serif b", "font-variant: ordinal ordinal", "font-variant: lining-nums oldstyle-nums", "font-variant: ruby jis78 ruby", "font-variant: contextual no-contextual", "font-variant: none ordinal" });
+}
+
+test "flex reads auto as the basis beside its factors (css-flexbox-1 §flex-property)" {
+    try expectSame(&.{ .{ "flex: auto 5.25", "flex: 5.25 1 auto" }, .{ "flex: auto 1 2", "flex: 1 2 auto" }, .{ "flex: auto", "flex: 1 1 auto" } });
+    try expectRefused(&.{ "flex: auto auto", "flex: 1 anchor-size(width)", "display: block block" });
+}
+
+test "three values place a background and nothing else (css-backgrounds-3 §background-position)" {
+    try expectTaken(&.{ "background-position: left 10px top", "background: url(a.png) right 10px bottom", "object-position: left 10px top 5px" });
+    try expectRefused(&.{ "object-position: left 10px top", "background-image: radial-gradient(at left 10px top, red, blue)", "clip-path: circle(at left 10px top)" });
+}
+
+test "a radial gradient names its shape and its size once (css-images-3 §radial-gradients)" {
+    try expectTaken(&.{ "background-image: radial-gradient(10px circle, red, blue)", "background-image: radial-gradient(ellipse 10% 20px, red, blue)" });
+    try expectRefused(&.{
+        "background-image: radial-gradient(circle circle, red, blue)", "background-image: radial-gradient(circle ellipse, red, blue)",
+        "background-image: radial-gradient(10%, red, blue)",           "background-image: radial-gradient(circle 10px 20px, red, blue)",
+        "background-image: radial-gradient(ellipse 10px, red, blue)",  "background-image: radial-gradient(closest-side 10px, red, blue)",
+        "background-image: radial-gradient(-10px, red, blue)",
+    });
+}
+
+test "a layer's shorthand takes each part once (css-backgrounds-3 §background, css-masking-1 §the-mask)" {
+    try expectRefused(&.{
+        "background: none none",        "background: repeat-x repeat-y",                 "background: fixed scroll", "background: none url(a.png)",
+        "background: left red left",    "mask: url(a.png) none",                         "mask: alpha luminance",    "mask: add subtract",
+        "mask: repeat-x none repeat-y", "mask: content-box fill-box no-clip border-box",
+    });
+    try expectSame(&.{.{ "background: border-area red", "background: border-box border-area red" }});
+}
+
+test "an outline has a style of its own, and a border may be hidden (css-ui-4 §outline-style)" {
+    try expectTaken(&.{ "outline: auto red", "outline-style: auto", "border-style: hidden" });
+    try expectRefused(&.{ "outline: hidden", "outline-style: hidden", "border-style: auto", "border-top: auto" });
+}
+
+test "a filter in another document filters, and a clip path in one clips nothing" {
+    try expectTaken(&.{ "filter: url(a.svg#b)", "filter: url(\"a.svg\")", "clip-path: url(#a)", "clip-path: url(\"a.svg#b\")" });
+    try expectSame(&.{.{ "color: red; filter: drop-shadow(1px 2px)", "color: red; filter: drop-shadow(red 1px 2px)" }});
+}
+
+test "the slices and the widths of a border's image are none of them negative (css-backgrounds-3 §border-images)" {
+    try expectSame(&.{
+        .{ "border-image-slice: calc(1 + 1) calc(10% + 5%)", "border-image-slice: 2 15%" },
+        .{ "border-image-slice: calc(-1)", "border-image-slice: 0" },
+        .{ "border-image-width: calc(1 + 2)", "border-image-width: 3" },
+        .{ "border-image-width: calc(-1px)", "border-image-width: 0px" },
+    });
+    try expectSame(&.{
+        .{ "border-image: linear-gradient(red, blue) 3 / 2 / 1 round; border: 1px solid red", "border: 1px solid red; border-image: none" },
+        .{ "border-image: linear-gradient(red, blue) 3; border: 1em solid red", "border: 1em solid red; border-image-source: none" },
+        .{ "border-image: linear-gradient(red, blue) 3; border: unset", "border: unset; border-image: unset" },
+    });
+    try expectRefused(&.{ "border-image-slice: -1", "border-image-slice: -10%", "border-image-width: -1", "border-image-width: -1px" });
+}
+
+test "the lines of a grid and the rows of its areas (css-grid-2 §line-placement, §grid-template-areas-property)" {
+    try expectSame(&.{
+        .{ "grid-row-start: span calc(-1)", "grid-row-start: span 1" },
+        .{ "grid-row-start: a 2 span", "grid-row-start: span 2 a" },
+        .{ "grid-row-start: \\61", "grid-row-start: a" },
+        .{ "grid-template: none / 10px", "grid-template-columns: 10px" },
+    });
+    try expectRefused(&.{ "grid-row-start: 2 span a", "grid-row-start: a span 2", "grid-template-areas: \"\"", "grid-template-areas: \"a\" \" \"", "grid-template: [a] [a] 10px / 10px", "grid-template: 10px / none none", "grid-template: \"a\" / none" });
+}
+
+test "a decoration may be thinner than none, and a ray has an angle with a unit" {
+    try expectTaken(&.{ "text-decoration-thickness: -1px", "text-decoration-thickness: calc(1em - 50%)", "offset-path: ray(0deg)" });
+    try expectRefused(&.{"offset-path: ray(0)"});
+}
+
+test "a size of an anchor, a clamp and a picture of content as CSS writes them" {
+    try expectTaken(&.{ "width: anchor-size(width, 10px)", "width: anchor-size()", "content: -webkit-image-set(\"a.png\" 1x)", "max-lines: 2 auto" });
+    try expectRefused(&.{ "width: anchor-size(, 10px)", "max-lines: auto auto" });
+}

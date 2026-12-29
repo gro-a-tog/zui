@@ -65,6 +65,9 @@ pub const Copy = struct {
     node: Dom.Index,
     /// The declarations that follow the first ones, for a copy that moves.
     then: ?[]const u8 = null,
+    /// Whether its last declaration is `revert-layer`, which `Page` carries out
+    /// and then leaves out.
+    is_rolled_back: bool = false,
     /// The place of the element on the tape, or null where it shows nothing.
     tape: ?u32 = null,
     /// The rule that its declarations became, or null for none.
@@ -133,6 +136,8 @@ pub fn Stage(comptime Backend: type) type {
         window: Window = undefined,
         /// Why the cascade skips each declaration, or null where it does not.
         skips: []const ?css.cascade.Rules.Skipped.Reason = &.{},
+        /// Whether each declaration waits for an element to compute it.
+        waits: []const bool = &.{},
 
         pub fn init(arena: Allocator, source: Source, text_options: zui.text.System(Backend.Text).Options, state: *const Document) Allocator.Error!Self {
             var stage: Self = .{ .arena = arena, .source = source, .text_options = text_options, .dom = try .init(arena, state) };
@@ -208,7 +213,7 @@ pub fn Stage(comptime Backend: type) type {
             const before = try stage.last.getOrPut(arena, part);
             dom.insert(made, body, dom.next(if (before.found_existing) before.value_ptr.* else part)) catch return error.NoCopy;
             before.value_ptr.* = made;
-            try stage.copies.append(arena, .{ .node = node });
+            try stage.copies.append(arena, .{ .node = node, .is_rolled_back = std.ascii.endsWithIgnoreCase(style, ": revert-layer") });
             return @intCast(entry.index);
         }
 
@@ -374,6 +379,10 @@ pub fn Stage(comptime Backend: type) type {
             @memset(skips, null);
             for (styles.rules.skipped) |skipped| skips[skipped.declaration] = skipped.reason;
             stage.skips = skips;
+            const waits = try arena.alloc(bool, sheet.declarations.len);
+            @memset(waits, false);
+            for (styles.rules.contextual) |contextual| waits[contextual.declaration] = true;
+            stage.waits = waits;
             const rules = try stage.styleRules();
 
             const places = try arena.alloc(Document.Index, stage.dom.nodes.items.len);
@@ -496,8 +505,9 @@ pub fn Stage(comptime Backend: type) type {
         pub fn takes(stage: *Self, copy: *const Copy, property: []const u8) Allocator.Error!Taken {
             if (!try stage.isKnown(property)) return .unknown;
             if (copy.tape == null) return .absent;
-            const at = stage.declarationIn(copy, property) orelse return .refused;
-            return switch (stage.skips[at] orelse return .taken) {
+            const at = stage.declarationIn(copy, property) orelse return if (copy.is_rolled_back) .taken else .refused;
+            // One that waits is invalid too where no element could compute it.
+            return switch (stage.skips[at] orelse return if (!stage.waits[at] or try stage.supports(property, stage.textOf(at))) .taken else .refused) {
                 .custom, .context => .taken,
                 .value, .condition, .starting => .refused,
                 .property => if (elsewhere.isRead(stage.window.core.styles.?, at) or try stage.supports(property, stage.textOf(at))) .taken else .refused,

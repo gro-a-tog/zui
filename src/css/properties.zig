@@ -781,7 +781,8 @@ pub const TransitionName = union(enum) {
             if (token.tag == .whitespace) continue;
             if (token.tag != .ident or found != null) return null;
             const raw = token.loc.slice(source);
-            found = if (tokenizer.eqlKeyword(raw, "none") or isWide(raw))
+            if (tokenizer.eqlKeyword(raw, "default")) return null;
+            found = if (tokenizer.eqlKeyword(raw, "none") or tokenizer.isReserved(raw))
                 .none
             else if (tokenizer.eqlKeyword(raw, "match-element") or tokenizer.eqlKeyword(raw, "auto"))
                 .match_element
@@ -820,9 +821,9 @@ pub const TransitionClasses = struct {
                 return null;
             }
             const raw = token.loc.slice(it.source);
-            if (tokenizer.eqlKeyword(raw, "none") or isWide(raw)) {
+            if (tokenizer.eqlKeyword(raw, "none") or tokenizer.isReserved(raw)) {
                 // Either stands alone.
-                it.is_valid = it.value.len == 1;
+                it.is_valid = it.value.len == 1 and !tokenizer.eqlKeyword(raw, "default");
                 it.index = it.value.len;
                 return null;
             }
@@ -832,14 +833,6 @@ pub const TransitionClasses = struct {
         return null;
     }
 };
-
-/// Whether `raw` is a CSS-wide keyword (css-cascade-5 §defaulting-keywords).
-fn isWide(raw: []const u8) bool {
-    for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
-        if (tokenizer.eqlKeyword(raw, keyword)) return true;
-    }
-    return false;
-}
 
 /// The mapping of a property, or null when zui does not map it yet.
 pub fn mapping(name: Name) ?*const Mapping {

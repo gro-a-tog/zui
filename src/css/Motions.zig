@@ -1978,14 +1978,15 @@ fn easingOf(gpa: Allocator, points: *LinearPoints, cursor: Cursor, part: Cursor.
 }
 
 /// A `linear()` function, as css-easing-2 §2.1 writes it: items split by
-/// commas, each a number with up to two percentages before it or after it,
-/// with its points made canonical. Null for one that is not valid.
+/// commas, two or more, each a number with up to two percentages before it or
+/// after it, with its points made canonical. Null for one that is not valid.
 fn linearOf(gpa: Allocator, kept: *LinearPoints, reader: *values.Reader) Allocator.Error!?motion.Easing {
     const Point = motion.Easing.Points.Point;
     var points: std.ArrayList(Point) = .empty;
     defer points.deinit(gpa);
     var is_last = false;
-    while (!is_last) {
+    var items: usize = 0;
+    while (!is_last) : (items += 1) {
         var output: ?f32 = null;
         var inputs: [2]f32 = undefined;
         var before: u8 = 0;
@@ -2008,6 +2009,7 @@ fn linearOf(gpa: Allocator, kept: *LinearPoints, reader: *values.Reader) Allocat
         try points.append(gpa, .{ .input = if (count == 0) Point.missing else inputs[0], .output = value });
         if (count == 2) try points.append(gpa, .{ .input = inputs[1], .output = value });
     }
+    if (items < 2) return null;
     motion.Easing.Points.canonicalize(points.items);
     return .{ .linear_points = .{ .points = try kept.keep(gpa, points.items) } };
 }
@@ -2704,7 +2706,7 @@ const Builder = struct {
     fn readKeyword(b: *Builder, value: Sheet.Range, read: *Read, longhands: []const Longhand) Allocator.Error!bool {
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         const part = cursor.next() orelse return false;
-        if (cursor.next() != null) return false;
+        if (cursor.next() != null or cursor.nextItem()) return false;
         const is_wide = for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer", "revert-rule" }) |keyword| {
             if (cursor.isIdent(part, keyword)) break true;
         } else false;
@@ -2767,6 +2769,10 @@ const Builder = struct {
                 // `none` alone, or names, each moving what it names.
                 const part = cursor.next() orelse return false;
                 if (cursor.tag(part.start) != .ident or part.end != part.start + 1 or cursor.next() != null) return false;
+                if (isReserved(cursor.text(part.start))) {
+                    var rest = cursor;
+                    if (!cursor.isIdent(part, "none") or b.items.items.len != start or rest.nextItem()) return false;
+                }
                 const item = try b.namedItem(cursor.text(part.start));
                 if (item == .custom) b.moves_customs = true;
                 try b.items.append(b.gpa, item);
@@ -2879,6 +2885,12 @@ const Builder = struct {
                     behavior = allows;
                 } else if (cursor.tag(part.start) == .ident and part.end == part.start + 1) {
                     if (property != null) return false;
+                    if (isReserved(cursor.text(part.start))) {
+                        // `none` is the whole of the list.
+                        var rest = cursor;
+                        while (rest.next() != null) {}
+                        if (!cursor.isIdent(part, "none") or lists[0].items.len != 0 or rest.nextItem()) return false;
+                    }
                     property = try b.namedItem(cursor.text(part.start));
                 } else return false;
             }

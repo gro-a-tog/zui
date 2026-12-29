@@ -366,7 +366,7 @@ test "an element whose content is one image is a picture as large as it, with no
         \\.dot { content: 
     ++ dot ++
         \\ }
-        \\.wide { width: 20px; object-fit: none; object-position: right 3px top; background: linear-gradient(red, blue) }
+        \\.wide { width: 20px; object-fit: none; object-position: right 3px top 0; background: linear-gradient(red, blue) }
         \\.gradient { content: linear-gradient(red, blue) }
         \\.string { content: "text" }
         \\.missing { content: url(missing.png) }

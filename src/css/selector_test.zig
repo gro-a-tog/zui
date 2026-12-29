@@ -197,7 +197,7 @@ const pseudo_elements = .{
     .{ "::view-transition-group(*)", PseudoElement.view_transition_group },
     .{ "::view-transition-image-pair(root)", PseudoElement.view_transition_image_pair },
     .{ "::view-transition-old(root)", PseudoElement.view_transition_old },
-    .{ "::view-transition-new", PseudoElement.view_transition_new },
+    .{ "::view-transition-new(root)", PseudoElement.view_transition_new },
     .{ "::scroll-marker", PseudoElement.scroll_marker },
     .{ "::scroll-marker-group", PseudoElement.scroll_marker_group },
     .{ "::scroll-button(up)", PseudoElement.scroll_button },
@@ -326,10 +326,10 @@ test "every pseudo-class, in the form it takes (§5.4 and §7 to §13)" {
 }
 
 test "names are ASCII case-insensitive, and an escape cancels a meaning (§3.7)" {
-    const upper = try expectValid(":HOVER::BEFORE:Nth-Child(ODD)");
+    const upper = try expectValid(":HOVER:Nth-Child(ODD)::BEFORE");
     try testing.expectEqual(PseudoClass.hover, upper.parts[1].pseudo_class.kind);
-    try testing.expectEqual(PseudoElement.before, upper.parts[2].pseudo_element.kind);
-    try testing.expectEqual(selector.Nth{ .a = 2, .b = 1 }, upper.parts[3].pseudo_class.nth);
+    try testing.expectEqual(selector.Nth{ .a = 2, .b = 1 }, upper.parts[2].pseudo_class.nth);
+    try testing.expectEqual(PseudoElement.before, upper.parts[3].pseudo_element.kind);
     try testing.expectEqual(PseudoClass.hover, (try expectValid(":h\\6f ver")).parts[1].pseudo_class.kind);
     const escaped = "#foo\\>a";
     const id = try expectValid(escaped);
@@ -441,6 +441,54 @@ test "a pseudo-element ends its complex selector (§16)" {
     try expectFailure(.after_pseudo_element, 8, "p:after+a");
     _ = try expectValid("p::before, a");
     _ = try expectValid("a ::before");
+}
+
+/// Expects a selector list that is not valid, wherever it fails.
+fn expectInvalid(comptime source: [:0]const u8) !void {
+    errdefer std.debug.print("taken: {s}\n", .{source});
+    const parsed = try Parsed.both(source, 0, .complex);
+    try testing.expect(parsed.failure != null);
+}
+
+test "each pseudo-element names the pseudo-classes that may come after it (§3.6.3)" {
+    inline for (.{
+        "::before:hover",                            "::first-line:is(:hover, :focus)",      "::part(a):checked",                      "::part(a):not(:hover)",
+        "::file-selector-button:active",             "::details-content:open",               "::scroll-button(up):disabled",           "::view-transition-old(*):only-child",
+        "::-webkit-scrollbar-thumb:checked",         "::selection:-moz-window-inactive",     "::slotted(*):is(:hover, a)",             "::picker(select):popover-open",
+        ":is(a:first-child, b)::part(c):not(:open)", "::part(a):where(:first-child, :link)", ":not(:first-child)::part(a):is(:hover)",
+    }) |source| _ = try expectValid(source);
+    inline for (.{
+        "::before:checked",        "::part(a):first-child",        "::part(a):has(b)",               "::part(a):not(:first-child)", "::part(a):not(b)",
+        "::slotted(*):hover",      "::selection:hover",            "::highlight(a):hover",           "::column:hover",              "::file-selector-button:host",
+        "::view-transition:hover", "::view-transition:only-child", "::view-transition-new(a):hover", "::part(a):not(::before)",     "::part(a):not(:hover b)",
+    }) |source| try expectInvalid(source);
+    try expectFailure(.after_pseudo_element, 11, "p::before:checked");
+}
+
+test "each pseudo-element names the pseudo-elements that may come after it (§3.6.4)" {
+    inline for (.{
+        "::before::marker",         "::part(a)::before",       "::part(a)::selection", "::slotted(*)::after", "::slotted(*)::backdrop", "::details-content::before",
+        "::picker(select)::before", "::column::scroll-marker", "::before::-webkit-a",
+    }) |source| _ = try expectValid(source);
+    inline for (.{
+        "::before::before",   "::marker::after",          "::placeholder::before",          "::selection::after", "::before::selection", "::slotted(*)::slotted(*)",
+        "::part(a)::part(b)", "::slotted(*)::first-line", "::file-selector-button::before", "::checkmark::after", "::column::before",    "::before:after",
+    }) |source| try expectInvalid(source);
+    try expectFailure(.after_pseudo_element, 12, "p::before::after");
+}
+
+test "the arguments of pseudo-elements and of :state()" {
+    inline for (.{
+        "::view-transition-group( a )", "::view-transition-group(*.b.c)", "::view-transition-group(.b)", "::view-transition-group(\\*)", "::highlight(*)",
+        "::scroll-button( * )",         "::scroll-button(Block-End)",     "::picker(SELECT)",            "::part(a b)",                  ":state(--a)",
+    }) |source| _ = try expectValid(source);
+    inline for (.{
+        "::view-transition-group",      "::view-transition-group()",     "::view-transition-group(a, b)", "::view-transition-group(a b)",   "::view-transition-group(#a)",
+        "::view-transition-group(*.*)", "::view-transition-group(* .a)", "::view-transition-group(a. b)", "::view-transition-new(inherit)", "::view-transition-old(default)",
+        "::highlight(**)",              "::highlight(a b)",              "::scroll-button(north)",        "::scroll-button('up')",          "::scroll-button(up, down)",
+        "::picker(a)",                  "::picker(*)",                   "::part(a, b)",                  "::part(*)",                      ":state(a b)",
+        ":state(a(1))",                 ":state(:host)",                 ":state(url())",
+    }) |source| try expectInvalid(source);
 }
 
 test "attribute selectors with every matcher and value (§6.1, §6.2)" {
