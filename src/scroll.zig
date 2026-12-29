@@ -996,4 +996,5 @@ test {
     _ = Velocity;
     _ = @import("scroll/test.zig");
     _ = @import("scroll/hidden_test.zig");
+    _ = @import("scroll/sides_test.zig");
 }
