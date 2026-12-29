@@ -6368,6 +6368,40 @@ test "a sticky box stays inside a box that clips what overflows it and does not 
     try testing.expectEqual(Rect{ .x = 30, .w = 60, .h = 20 }, placed[0].shown());
 }
 
+test "a sticky box takes along what hangs out of it, past its parent's content box too" {
+    const Hung = struct {
+        pub const Props = struct { opacity: f32 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(root);
+            const parent = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 30 }, .display = .block, .opacity = props.opacity });
+            defer ui.close(parent);
+            const box = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .display = .block, .position = .sticky, .inset = &.{ .top = fixed(10) } });
+            defer ui.close(box);
+            declare(ui, sized(50, 60, red, .{}));
+        }
+    };
+    for ([_]f32{ 1, 0.5 }) |opacity| {
+        errdefer std.debug.print("{d}\n", .{opacity});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Hung, .{ .opacity = opacity }, .{ .size = .{ .w = 200, .h = 100 } });
+        defer window.deinit();
+        try window.frame();
+        const placed = try window.renderer.placed(testing.allocator);
+        defer testing.allocator.free(placed);
+        const index = window.core.views.items(.segment)[0];
+        const bounds = window.core.scene.segments.items[index].bounds;
+        try testing.expect(bounds.y + bounds.h >= 70);
+        for (placed) |record| {
+            // The group of an element that fades is as large as what it draws.
+            const rect = record.shown();
+            if (record.record.groupOf() == null) {
+                try testing.expectEqual(Rect{ .y = 10, .w = 50, .h = 60 }, rect);
+            } else if (record.record.groupOf().?.part == .open) try testing.expect(rect.y + rect.h >= 70);
+        }
+    }
+}
+
 test "a sticky header stays at the top of its scroll container, and a scroll moves it with no body, layout or paint (css-position-3 3.4)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

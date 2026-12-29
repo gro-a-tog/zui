@@ -3082,10 +3082,7 @@ fn paintStacked(
                 openRun(out, if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale), everywhere);
                 out.stacking.sources.appendAssumeCapacity(position.none);
                 out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
-                if (sticky.follow) |follow| break :drawn follow.reach(tape, nodes.items(.rect)[sticky.node]);
-                // With no scroll container around it, it moves inside its
-                // parent's content box.
-                break :drawn sticky.bounds;
+                break :drawn null;
             },
             .floor => drawn: {
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
@@ -3142,7 +3139,7 @@ fn paintStacked(
             },
             .lift_close => drawn: {
                 const is_empty = out.records.items.len == 0;
-                out.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+                out.bounds = if (is_empty) .{} else reachOfStuck(tape, out, 0, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
                 noteHand(scene, index, scratch, open_lift, .{ .segment = out_index, .z = 0, .origin = .{} });
                 out = view;
                 out_index = index;
@@ -3197,7 +3194,7 @@ fn paintStacked(
         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
     }
     const is_empty = view.records.items.len == 0 and tape.targets.items.len == 0;
-    view.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+    view.bounds = if (is_empty) .{} else reachOfStuck(tape, view, 0, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
     if (planes) {
         // An element inside a plane has no record in the view's segment for
         // a look to rewrite, and the plane segment's record goes to `looks`.
@@ -5694,7 +5691,34 @@ fn boundsOfGroup(tape: *const Tape, segment: *const Segment, open: u32, n: usize
         bounds = hull(bounds, drawnRect(record));
     }
     for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
-    return bounds;
+    return reachOfStuck(tape, segment, open, bounds);
+}
+
+/// Returns `rect`, which holds what the records of `segment` from `first` on
+/// draw where layout put them, grown to hold it where the runs of sticky
+/// elements among them move it too.
+inline fn reachOfStuck(tape: *const Tape, segment: *const Segment, first: u32, rect: Rect) Rect {
+    if (segment.stacking.stickyRuns().len == 0) return rect;
+    return grownByStuck(tape, segment, first, rect);
+}
+
+noinline fn grownByStuck(tape: *const Tape, segment: *const Segment, first: u32, rect: Rect) Rect {
+    var least: Point = .{};
+    var most: Point = .{};
+    for (segment.stacking.stickyRuns()) |*stuck| {
+        if (segment.clips.items[stuck.run].first < first) continue;
+        const sticky = &stuck.sticky;
+        const ends: [2]Point = if (sticky.follow) |follow|
+            follow.extremes(tape)
+        else if (stuck.clip == position.none)
+            @splat(sticky.offset(stuck.port, .{}, stuck.scale))
+        else
+            // The scroll container that it moves in cuts it.
+            continue;
+        least = .{ .x = least.x + @min(ends[0].x, 0), .y = least.y + @min(ends[0].y, 0) };
+        most = .{ .x = most.x + @max(ends[1].x, 0), .y = most.y + @max(ends[1].y, 0) };
+    }
+    return .{ .x = rect.x + least.x, .y = rect.y + least.y, .w = rect.w + most.x - least.x, .h = rect.h + most.y - least.y };
 }
 
 /// Appends the layers of the mask of an effect group, `group` of the element
