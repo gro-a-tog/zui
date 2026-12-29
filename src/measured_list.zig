@@ -471,6 +471,8 @@ pub const State = struct {
             // the anchor, as gpui's list walks up when its rows do not fill
             // it.
             if (filled < room) shown.first = rowsAbove(heights, anchor.row, room - filled);
+            // An anchor above its row's top shows the rows there.
+            if (anchor.within < 0) shown.first = @min(shown.first, rowsAbove(heights, anchor.row, -anchor.within));
         }
         const margin = overscan +| 1;
         return .{ .shown = shown, .declared = .{ .first = shown.first -| margin, .end = @min(shown.end +| margin, count) } };
@@ -762,6 +764,8 @@ fn settle(core: *Core, index: u32, at: u32) void {
         // the rows around it again, which the frame does before it ends.
         core.invalidate(index);
     };
+    // Nothing shows above the content's top, so no anchor stands there.
+    if (offset < 0 and !state.anchor.is_end) state.anchor.within -= offset;
     offset = std.math.clamp(offset, 0, limit);
     if (revealed != null) state.anchor = anchorAt(state, offset, limit);
     state.limit = limit;
@@ -1265,6 +1269,40 @@ test "a scroll that runs no body moves the anchor, which a layout after it keeps
     try log.act(&.{.{ .resize = .{ .size = .{ .w = 300, .h = 120 }, .scale = 1 } }});
     try testing.expectEqual(runs, state.runs);
     try testing.expectEqual(geometry.Rect{ .y = 20, .w = 300, .h = 20 }, try rowRect(log, 2));
+}
+
+test "a measured list scrolled at once to its top, from rows that lowered the mean of those before them, shows its first rows and rests" {
+    for ([_]bool{ false, true }) |is_paged| {
+        errdefer std.debug.print("a page came before the paint: {}\n", .{is_paged});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Log.Data = try .init(testing.allocator, 200);
+        defer state.deinit(testing.allocator);
+        try state.ids.ensureTotalCapacity(testing.allocator, 300);
+        @memset(state.heights.items[0..100], 20);
+        @memset(state.heights.items[100..], 15);
+        const log = try openLog(&harness, &state);
+        // Row 100 stands 2000 down by the mean of 20 before it was laid out,
+        // and less than that by the mean with it.
+        try log.scroll(log_target, .{ .y = 2000 });
+        try testing.expectEqual(20, (try rowRect(log, 100)).y);
+
+        if (!is_paged) {
+            try log.scroll(log_target, .{ .y = -1e9 });
+            try testing.expectEqual(20, (try rowRect(log, 0)).y);
+            try testing.expectEqual(100, (try rowRect(log, 4)).y);
+        } else {
+            // Rows come in front in the frame that the scroll waits for.
+            try log.window.dispatch(.{ .scroll = .{ .position = (try log.find(log_target)).center(), .delta = .{ .y = -1e9 } } });
+        }
+        for (0..40) |i| try state.newRow(testing.allocator, i);
+        try replaceRows(&log.window.core, state.list.?.key, 0, 0, 40);
+        try log.settle();
+        const clip = logClip(log);
+        try testing.expect(clip.list.?.covers(clip.offset.y, clip.rect.h));
+        const first = state.ids.items[clip.list.?.rows.first];
+        try testing.expect((try rowRect(log, first)).y <= 20);
+    }
 }
 
 test "rows replaced above the row at the top of a measured list leave it there, and a replaced row at the top gives its place to the first new one" {
