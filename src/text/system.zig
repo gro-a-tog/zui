@@ -889,7 +889,7 @@ pub fn System(comptime Stack: type) type {
         }
 
         fn optionsOf(device: *const spacing.Device) text.ShapeOptions {
-            return .{ .variant = &device.variant, .is_letter_spaced = device.letter != 0 };
+            return .{ .variant = &device.variant, .is_letter_spaced = device.letter != 0 or device.is_spread };
         }
 
         /// Shapes one run of a vertical text into `glyphs`, in visual order,

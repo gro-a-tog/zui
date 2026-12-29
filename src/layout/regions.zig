@@ -64,6 +64,9 @@ pub const Region = struct {
     /// The least length of its border box along its lines, where what lays it
     /// out as an item asks.
     least: ?f32 = null,
+    /// The largest of an item of a grid whose lines the grid cut shorter, which
+    /// its rows take for its content (css-grid-2 §algo-content).
+    most: ?f32 = null,
     /// Its border box in its flow before its edges moved to device pixels.
     exact: Size = .{},
     /// Where the baselines it holds lie below its top in its flow, where
@@ -635,7 +638,9 @@ fn layRegions(
         switch (displayOf(tape, region.node)) {
             .table, .inline_table => try keepLeast(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize),
             else => if (hasOwnLength(tape, &level.copy, region)) {
-                region.least = try leastOf(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
+                if (region.exact.w >= region.limit and isGrid(&level.copy, level.copy.nodes.items(.parent)[region.leaf]))
+                    region.most = try extremeOf(Error, .most, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
+                region.least = try extremeOf(Error, .least, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
                 // A text keeps the lines of its last layout, as the least has them.
                 try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
             },
@@ -656,9 +661,10 @@ fn hasOwnLength(tape: *const Tape, copy: *const Tape, region: *const Region) boo
     };
 }
 
-/// The least length of `region` along its lines.
-fn leastOf(
+/// The least or the largest length of `region` along its lines.
+fn extremeOf(
     comptime Error: type,
+    extreme: enum { least, most },
     level: *Level,
     tape: *Tape,
     frames: Frames,
@@ -674,7 +680,11 @@ fn leastOf(
     defer around.leave(level);
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
     const leaf = leaf_callback.given(&own);
-    return least(Error, &level.part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale }, leaf, @TypeOf(leaf).size);
+    const space: layout.Space = .{ .width = if (extreme == .most) std.math.inf(f32) else region.limit, .height = std.math.inf(f32), .scale = scale };
+    return switch (extreme) {
+        .least => least(Error, &level.part, .local, has_paragraphs, space, leaf, @TypeOf(leaf).size),
+        .most => (try run(Error, &level.part, .local, has_paragraphs, space, leaf, @TypeOf(leaf).size)).w,
+    };
 }
 
 /// Has the leaf of `region`, a table, no smaller than what the cells need,
@@ -692,7 +702,7 @@ fn keepLeast(
 ) Error!void {
     const lengths = tape.layout_scratch.?.lengths.items.len;
     defer dropLengths(tape.layout_scratch.?, lengths);
-    const length = try leastOf(Error, level, tape, frames, has_paragraphs, region, scale, context, leafSize);
+    const length = try extremeOf(Error, .least, level, tape, frames, has_paragraphs, region, scale, context, leafSize);
     const around = try level.enterPart(tape, frames, region);
     defer around.leave(level);
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };

@@ -96,6 +96,8 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "viewport-both.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { overflow: hidden } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "viewport-contain.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { contain: paint } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "direction-body.html", .bytes = "<!DOCTYPE html><link rel=match href=direction-body-ref.html><style>body { direction: rtl; height: 0; margin: 0 } html::before, html::after { content: ''; height: 50px; background: green } html::before { display: inline-block; width: 50px; vertical-align: top } html::after { display: block; margin-top: 50px; margin-inline-end: calc(100% - 50px) }</style><body>" },
+    .{ .name = "direction-body-ref.html", .bytes = "<!DOCTYPE html><style>body { margin: 0; height: 0 } div { position: absolute; width: 50px; height: 50px; background: green }</style><body><div style='right: 0'></div><div style='left: 0; top: 100px'></div>" },
     .{ .name = "placed.html", .bytes = "<!DOCTYPE html><link rel=match href=placed-ref.html><style>html { position: absolute; right: 0; bottom: 0; width: 25%; height: 50% }" ++ filled },
     .{ .name = "placed-ref.html", .bytes = "<!DOCTYPE html><body><div style='position: fixed; right: 0; bottom: 0; width: 25%; height: 50%; background: green'></div>" },
     .{ .name = "wide.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>:root { width: 50px; height: 2rem; font-size: 25px }" ++ filled },
@@ -368,6 +370,12 @@ test "the overflow of the root, or else of the body, is the viewport's (css-over
         defer outcome.deinit(testing.allocator);
         try testing.expectEqual(.pass, std.meta.activeTag(outcome));
     }
+}
+
+test "the root uses the direction of the body and hands down its own (css-writing-modes-4 §8)" {
+    const outcome = try runPage("direction-body.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
 test "a root that has a width or a place of its own stands in the initial containing block (CSS 2.2 §10.1)" {

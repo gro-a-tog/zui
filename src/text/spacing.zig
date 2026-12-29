@@ -20,6 +20,9 @@ const utf8 = @import("../edit/utf8.zig");
 pub const Device = struct {
     /// Added after each typographic character unit.
     letter: f32 = 0,
+    /// Whether justification opens room between its letters, which then form
+    /// no optional ligature (css-text-3 §8.2).
+    is_spread: bool = false,
     /// Added to each word separator.
     word: f32 = 0,
     /// How far apart the tab stops are: in device pixels, or, when
@@ -98,7 +101,7 @@ pub const Device = struct {
     /// A hash of it, which the line cache keys a spaced line by beside its
     /// bytes.
     pub fn hash(device: Device) u64 {
-        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u16, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 24) | (@as(u32, @intFromBool(device.hyphen)) << 26), device.own };
+        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.tab), @intFromBool(device.tab_spaces) | (@as(u32, @as(u16, @bitCast(device.breaks))) << 8) | (@as(u32, @backingInt(device.style)) << 24) | (@as(u32, @intFromBool(device.hyphen)) << 26) | (@as(u32, @intFromBool(device.is_spread)) << 27), device.own };
         var hasher: std.hash.Wyhash = .init(2);
         hasher.update(std.mem.sliceAsBytes(&bits));
         if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));

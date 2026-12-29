@@ -2165,7 +2165,8 @@ noinline fn shapeSpaced(
     levels: []const bidi.Level,
 ) @TypeOf(system.*).Error!text.LineRef {
     const value = if (unit.pseudo != .none) typographic.spacingOf(tape, declared, firsts.?, unit) else tape.spacings.?.get(run.spacing);
-    const device: spacing.Device = .of(value, run.size, scale);
+    var device: spacing.Device = .of(value, run.size, scale);
+    device.is_spread = value.wrapping.justify == .inter_character and (declared.text_align == .justify or value.wrapping.align_last == .justify);
     // A run whose wrapping keeps its tabs advances them to the stops of
     // its tab size, which only a spaced item does.
     if (device.isNone() and value.wrapping.isNone()) return system.item(gpa, bytes, run.font, run.size * scale, opportunities, unit.text_start, levels);
