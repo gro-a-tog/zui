@@ -699,3 +699,39 @@ test "a change of zoom reaches a view inside whose font size stays (css-viewport
         }
     }.declare);
 }
+
+/// A paragraph with a word, and after it a box of class "held" around a box of
+/// class "wide", or "narrow" once it is changed, which holds a word.
+fn heldInLine(ui: *Ui, is_changed: bool) void {
+    const around = ui.openParagraph(.{ .width = .fill }, .{});
+    defer ui.closeParagraph(around);
+    ui.write("a", .{});
+    const held = ui.open(.{ .classes = classesOf(&.{"held"}) });
+    defer ui.close(held);
+    const inside = ui.openParagraph(.{ .classes = if (is_changed) classesOf(&.{"narrow"}) else classesOf(&.{"wide"}) }, .{});
+    defer ui.closeParagraph(inside);
+    ui.write("b", .{});
+}
+
+test "what an inline block of one size holds goes where a change puts it, and the line keeps to its baseline (css-inline-3 §3.4)" {
+    inline for (.{
+        "width: 60px; height: 20px",
+        "width: 100px; height: 20px; margin-left: 20px",
+        "width: 100px; height: 20px; margin-top: 15px",
+        "width: 100px; height: 20px; text-align: right",
+    }) |narrow| try expectRenewed(
+        \\.held { display: inline-block; width: 200px; height: 50px; background: silver }
+        \\.wide, .narrow { display: block; background: green }
+        \\.wide { width: 100px; height: 20px }
+        \\.narrow {
+    ++ narrow ++ "}", heldInLine);
+}
+
+test "a block inside an inline box is as wide as a change makes it, and as far from its edges" {
+    inline for (.{ "width: 60px", "width: 100px; margin-left: 20px", "width: 100px; padding-left: 20px" }) |narrow| try expectRenewed(
+        \\.held { display: inline }
+        \\.wide, .narrow { display: block; height: 20px; background: green }
+        \\.wide { width: 100px }
+        \\.narrow {
+    ++ narrow ++ "}", heldInLine);
+}
