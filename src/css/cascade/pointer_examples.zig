@@ -71,6 +71,23 @@ fn expectHeld(sheet: []const u8) !void {
     }
 }
 
+test ":dir() in a rule for the pointer reads no direction that a sheet gives the element around (selectors-4 §7.1)" {
+    const sizes = ".box { width: 100px; height: 100px } .inner { width: 20px; height: 10px } .box:hover .inner:dir(rtl) { width: 60px }";
+    for ([_][]const u8{ ".box { direction: rtl }", ".box:hover { direction: rtl }" }) |rule| {
+        errdefer std.debug.print("{s}\n", .{rule});
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ sizes, rule });
+        defer testing.allocator.free(sheet);
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_held = false, .has_view = false }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for ([_]bool{ true, false, true }) |is_over| {
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = 50, .y = 50 } } else .pointer_leave);
+            try window.frame();
+            try testing.expectEqual(20, rect(&window, .named("inner")).w);
+        }
+    }
+}
+
 test "a box and the view inside it take the direction of a rule for the pointer" {
     try expectPointed("", "direction: rtl");
     try expectPointed("direction: rtl", "direction: ltr; margin-left: 20px");

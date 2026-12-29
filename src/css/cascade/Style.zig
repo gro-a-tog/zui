@@ -3856,10 +3856,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
         if (next.handed.direction != current.handed.direction) {
             // A record that only a sheet's direction made stays with none,
             // so that putting the declared records back allocates nothing.
-            const direction = next.handed.direction.unwrap();
-            if (find(Tape.Inherited, tape.inherited.items, node)) |i| {
-                tape.inherited.items[i].direction = direction;
-            } else try tape.declareDirection(gpa, node, direction.?);
+            try tape.giveDirection(gpa, node, next.handed.direction.unwrap());
         }
         // A visibility gives the tape the list that keeps it off the
         // inlined paths, which `declareVisibility` makes.
