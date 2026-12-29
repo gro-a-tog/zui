@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const Tape = @import("../../Tape.zig");
+const image = @import("../../image.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const compiled_classes = @import("../classes.zig");
@@ -523,5 +524,85 @@ test "a fit-content grid item contributes its min-content size, whatever its tra
         var window = try examples.open(&root, sheet ++ ".item { width: " ++ case[0] ++ " }");
         defer window.deinit();
         try testing.expectEqual(case[1], examples.rect(&window, .named("grid")).w);
+    }
+}
+
+/// A page of one element of the class `around` that holds a clear picture 20
+/// by 20 of the class `shown`, styled by `sheet`.
+fn openPicture(sheet: []const u8, comptime is_paragraph: bool) !TestWindow {
+    const texels: [20 * 20 * 4]u8 = @splat(0);
+    const bytes = try image.encodePng(testing.allocator, 20, 20, &texels);
+    defer testing.allocator.free(bytes);
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{.{
+        .box = .{ .id = .named("around"), .classes = classes(&.{"around"}) },
+        .is_paragraph = is_paragraph,
+        .children = &.{.{ .box = .{ .id = .named("shown"), .classes = classes(&.{"shown"}) }, .picture = bytes }},
+    }} };
+    return examples.open(&root, sheet);
+}
+
+test "a picture that a column flexes takes the width that goes with its new height, unless the column stretches it (css-flexbox-1 §9.4)" {
+    inline for (.{
+        .{ "align-self: flex-start", 0, 60 },
+        .{ "align-self: center", 20, 60 },
+        .{ "align-self: flex-end", 40, 60 },
+        .{ "margin: 0 auto", 20, 60 },
+        .{ "margin-left: auto", 40, 60 },
+        .{ "align-self: flex-start; max-width: 50%", 0, 50 },
+        .{ "align-self: stretch", 0, 100 },
+        .{ "align-self: flex-start; width: 30px", 0, 30 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try openPicture(".page { display: block } .around { display: flex; flex-direction: column; width: 100px; height: 60px } .shown { flex: 1; min-height: 0; " ++ case[0] ++ " }", false);
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("shown"));
+        try testing.expectEqual(60, rect.h);
+        try testing.expectEqual(case[1], rect.x);
+        try testing.expectEqual(case[2], rect.w);
+    }
+}
+
+test "a picture is as wide as the limits of its height make it, whatever room it has (CSS 2.2 §10.3.6, §10.4)" {
+    inline for (.{ "display: inline", "display: block", "float: left" }) |display| inline for (.{ true, false }) |is_paragraph| {
+        errdefer std.log.err("{s} in a paragraph {}", .{ display, is_paragraph });
+        var window = try openPicture(".page, .around { display: block } .around { width: 50px } .shown { min-height: 80px; max-width: max-content; " ++ display ++ " }", is_paragraph);
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("shown"));
+        try testing.expectEqual(80, rect.w);
+        try testing.expectEqual(80, rect.h);
+    };
+}
+
+test "the limits of a height hold the sizes of content of a box with a ratio, and are no less than its padding (css-sizing-4 §5.1)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"inner"}) } }} },
+    } };
+    inline for (.{
+        .{ "float: left; aspect-ratio: 1; min-height: 80px; max-width: min-content", 80, 80 },
+        .{ "float: left; aspect-ratio: 1; min-height: 80px; max-width: max-content", 80, 80 },
+        .{ "float: left; aspect-ratio: 1; min-height: 80px; max-width: 30px", 30, 80 },
+        .{ "box-sizing: border-box; padding: 20px; aspect-ratio: 2; max-height: 20px", 80, 40 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, ".page { display: block; width: 300px } .inner { width: 10px } .box, .inner { display: block } .box { " ++ case[0] ++ " }");
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("box"));
+        try testing.expectEqual(case[1], rect.w);
+        try testing.expectEqual(case[2], rect.h);
+    }
+}
+
+test "a share of the width of a box that shrinks to fit is of its widest line with no share in it (css-sizing-3 §5.2.1)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{.{
+        .box = .{ .id = .named("around"), .classes = classes(&.{"around"}) },
+        .is_paragraph = true,
+        .children = &.{.{ .box = .{ .id = .named("share"), .classes = classes(&.{"share"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"inner"}) } }} }},
+    }} };
+    inline for (.{ "float: left", "position: absolute" }) |shrinks| {
+        errdefer std.log.err("{s}", .{shrinks});
+        var window = try examples.open(&root, ".page, .around, .inner { display: block } .share { display: inline-block; width: 50% } .inner { width: 80px; height: 9px } .around { " ++ shrinks ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(80, examples.rect(&window, .named("around")).w);
+        try testing.expectEqual(40, examples.rect(&window, .named("share")).w);
     }
 }

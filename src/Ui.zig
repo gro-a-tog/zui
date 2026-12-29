@@ -1502,6 +1502,11 @@ pub noinline fn replacedBox(box: style.Box, w: f32, h: f32, lengths: *style.Leng
     lengths.is_ratio_auto = proportion == .natural;
     lengths.is_height_share = box.height == .percent or box.min_height == .percent or box.max_height == .percent;
     lengths.is_width_natural = is_width_left and lengths.is_height_share;
+    if (lengths.is_height_share) {
+        // Layout finds the width that goes with such a height.
+        sized.min_width = box.min_width;
+        sized.max_width = box.max_width;
+    }
     lengths.contained = .{ .w = w, .h = proportion.heightOf(w) };
     sized.lengths = lengths;
     return sized;
@@ -1523,7 +1528,13 @@ noinline fn withFixedLimits(box: style.Box, w: f32, h: f32) style.Box {
     const proportion: Proportion = .of(box, w, h);
     const across: ImageLimits = .of(box.width, box.min_width, box.max_width, extra_w);
     const down: ImageLimits = .of(box.height, box.min_height, box.max_height, extra_h);
-    const width = if (box.height == .fixed) proportion.widthOf(down.hold(@max(box.height.fixed - extra_h, 0))) else w;
+    // The limits of a height left to the picture go through its ratio too.
+    const width = if (box.height == .fixed)
+        proportion.widthOf(down.hold(@max(box.height.fixed - extra_h, 0)))
+    else if (down.least > 0 or std.math.isFinite(down.most))
+        proportion.widthOf(down.hold(proportion.heightOf(w)))
+    else
+        w;
     const height = proportion.heightOf(if (box.width == .fixed) across.hold(@max(box.width.fixed - extra_w, 0)) else w);
     var limited = box;
     for ([_]*style.Length{ &limited.min_width, &limited.max_width }) |limit| if (isContentLimit(limit.*)) {

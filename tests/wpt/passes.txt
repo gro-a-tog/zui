@@ -10545,12 +10545,16 @@ css/css-flexbox/grid-flex-item-007.html
 css/css-flexbox/height-percentage-with-dynamic-container-size.html # positions
 css/css-flexbox/image-as-flexitem-size-001.html # positions
 css/css-flexbox/image-as-flexitem-size-001v.html # positions
+css/css-flexbox/image-as-flexitem-size-002.html # positions
+css/css-flexbox/image-as-flexitem-size-002v.html # positions
 css/css-flexbox/image-as-flexitem-size-003.html # positions
 css/css-flexbox/image-as-flexitem-size-003v.html # positions
 css/css-flexbox/image-as-flexitem-size-004.html # positions
 css/css-flexbox/image-as-flexitem-size-004v.html # positions
 css/css-flexbox/image-as-flexitem-size-005.html # positions
 css/css-flexbox/image-as-flexitem-size-005v.html # positions
+css/css-flexbox/image-as-flexitem-size-006.html # positions
+css/css-flexbox/image-as-flexitem-size-006v.html # positions
 css/css-flexbox/image-as-flexitem-size-007.html # positions
 css/css-flexbox/image-as-flexitem-size-007v.html # positions
 css/css-flexbox/image-items-flake-001.html
@@ -16340,6 +16344,7 @@ css/css-sizing/aspect-ratio/block-aspect-ratio-with-margin-collapsing-002.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-with-margin-collapsing-003.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-with-margin-collapsing-004.html
 css/css-sizing/aspect-ratio/box-sizing-dimensions.html # positions
+css/css-sizing/aspect-ratio/box-sizing-squashed.html # positions
 css/css-sizing/aspect-ratio/flex-aspect-ratio-001.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-002.html
 css/css-sizing/aspect-ratio/flex-aspect-ratio-003.html
@@ -16438,6 +16443,7 @@ css/css-sizing/aspect-ratio/grid-aspect-ratio-041.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-042.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-043.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-align-items-center.html
+css/css-sizing/aspect-ratio/intrinsic-contribution-transferred-min-width-001.html # positions
 css/css-sizing/aspect-ratio/intrinsic-size-001.html
 css/css-sizing/aspect-ratio/intrinsic-size-002.html
 css/css-sizing/aspect-ratio/intrinsic-size-003.html
@@ -16493,6 +16499,7 @@ css/css-sizing/aspect-ratio/replaced-element-046.html
 css/css-sizing/aspect-ratio/replaced-element-047.tentative.html
 css/css-sizing/aspect-ratio/replaced-element-048.tentative.html
 css/css-sizing/aspect-ratio/replaced-element-dynamic-aspect-ratio.html
+css/css-sizing/aspect-ratio/replaced-element-intrinsic-contribution-transferred-min-width-001.html # positions
 css/css-sizing/aspect-ratio/table-element-001.html
 css/css-sizing/aspect-ratio/table-element-002.html # positions
 css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html # positions
@@ -16716,6 +16723,7 @@ css/css-sizing/replaced-aspect-ratio-intrinsic-size-001.html
 css/css-sizing/replaced-aspect-ratio-intrinsic-size-002.html
 css/css-sizing/replaced-fractional-height-from-aspect-ratio-2.html # positions
 css/css-sizing/replaced-fractional-height-from-aspect-ratio.html # positions
+css/css-sizing/replaced-keyword-max-width-contribution.html # positions
 css/css-sizing/replaced-max-height-min-content.html
 css/css-sizing/replaced-max-width-min-content.html
 css/css-sizing/replaced-max-width-with-height-fit-content.html
@@ -16778,6 +16786,7 @@ css/css-sizing/stretch/positioned-replaced-2.html
 css/css-sizing/stretch/positioned-replaced-3.html
 css/css-sizing/stretch/replaced-next-to-float-1.html
 css/css-sizing/stretch/replaced-next-to-float-2.html
+css/css-sizing/stretch/replaced-stretch-height-001.html # positions
 css/css-sizing/stretch/stretch-block-size-002.html # positions
 css/css-sizing/stretch/stretch-block-size-003.html # positions
 css/css-sizing/stretch/stretch-float-replaced-next-to-float.html
