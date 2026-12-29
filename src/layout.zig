@@ -2323,10 +2323,10 @@ fn Pass(
         /// What element `i`, which has an aspect ratio, adds to the
         /// min-content width of its container, from `own`, which its
         /// content and its width give: a width that the ratio makes of a
-        /// definite height is its min-content width too (css-sizing-4
-        /// §5.1), and no less than its content where `hasContentFloor`
-        /// says so. A `calc-size()` makes its own of what comes of that. Out
-        /// of line, as few boxes have either.
+        /// definite height, that of a row it is stretched to too, is its
+        /// min-content width (css-sizing-4 §5.1), and no less than its
+        /// content where `hasContentFloor` says so. A `calc-size()` makes its
+        /// own of what comes of that. Out of line, as few boxes have either.
         noinline fn derivedContribution(pass: *const Self, i: usize, own: f32) f32 {
             const flexbox = pass.columns.rareLayoutOf(i);
             const width = pass.columns.layout[i].width;
@@ -2344,7 +2344,7 @@ fn Pass(
             }
             const contribution = if (flexbox.aspect_ratio <= 0)
                 own
-            else if (pass.transferred(.horizontal, i)) |ratio|
+            else if (pass.transferred(.horizontal, i) orelse pass.stretchedInRow(i)) |ratio|
                 (if (hasContentFloor(.horizontal, flexbox, &pass.columns.layout[i])) @max(pass.calculated(.horizontal, .min_width, i, null, own), ratio) else ratio)
             else limited: {
                 if (gridded and pass.columns.layout[i].height == .percent) pass.scratch.waits_for_rows = true;
@@ -4003,7 +4003,7 @@ fn Pass(
                 // A basis of `content` is the size the ratio gives, where
                 // `heldExtent` left the size the item declares.
                 .content => pass.transferred(axis, c) orelse if (axis == .horizontal or columns.layout[c].height == .fit) own else try pass.contentOf(axis, c),
-                .percent => if (axis == .horizontal or columns.layout[c].height == .fit) return own else try pass.contentOf(axis, c),
+                .percent => if (axis == .horizontal) return own else pass.transferred(axis, c) orelse if (columns.layout[c].height == .fit) return own else try pass.contentOf(axis, c),
                 .min_content, .max_content, .fit_content => if (axis == .horizontal or columns.layout[c].height == .fit) own else try pass.contentOf(axis, c),
                 .auto => own,
             };
@@ -5288,11 +5288,11 @@ fn Pass(
 
         /// The flex base size of child `c`, whose basis is `content`: what
         /// its content needs. It notes an aspect ratio, which a size that
-        /// is not `auto` hides from the pass going up, so that the
-        /// container looks for what the ratio gives. Out of line, as few
-        /// items have a basis of `content`.
+        /// is not `auto` hides from the pass going up and a basis of a percent
+        /// from `noteRatio`, so that the container looks for what the ratio
+        /// gives. Out of line, as few items have a basis of `content`.
         noinline fn contentBase(pass: *const Self, comptime axis: Axis, c: usize) Error!f32 {
-            if (pass.columns.rareLayoutOf(c).aspect_ratio > 0) pass.noteRatio(axis, c);
+            if (pass.columns.rareLayoutOf(c).aspect_ratio > 0) pass.scratch.ratio_container.add(pass.scratch.parents[c]);
             return pass.contentOf(axis, c);
         }
 
@@ -5352,7 +5352,8 @@ fn Pass(
             const layout = &columns.layout[c];
             const lengths = columns.lengthsOf(flexbox);
             const sizing = axis.sizing(layout);
-            const is_automatic = hasAutomaticBase(axis, flexbox, layout);
+            const is_automatic = hasAutomaticBase(axis, flexbox, layout) or
+                (flexbox.flex.basis == .percent and !pass.isShareDefinite(axis, pass.scratch.parents[c]));
             // Without a floor, a size that the item declares stands.
             const has_floor = hasAutomaticMinimum(axis, flexbox, layout);
             if (!is_automatic and !has_floor) return;
@@ -5851,6 +5852,15 @@ fn Pass(
                 if (sizes.pass.transferred(.vertical, c)) |extent| return extent;
                 if (sizes.pass.columns.kind[c] == .text) try sizes.pass.cutAt(c, known);
                 return try sizes.pass.contentOf(.vertical, c);
+            }
+
+            /// The height that the aspect ratio of item `item` makes of a
+            /// border box `across` wide.
+            pub fn ratioHeight(sizes: GridSizes, item: usize, across: f32) error{}!f32 {
+                const columns = sizes.pass.columns;
+                const c = sizes.nodes[item];
+                const flexbox = columns.rareLayoutOf(c);
+                return css_ratio.heightOf(flexbox, columns.lengthsOf(flexbox), columns.layout[c].padding, across);
             }
 
             pub fn leastHeight(sizes: GridSizes, item: usize) ?f32 {
@@ -12084,6 +12094,22 @@ test "a basis of content adds the size an aspect ratio gives to its container's 
     }, tape);
 }
 
+test "a basis that is a share of no length is the size an aspect ratio gives (css-flexbox-1 §7.2.1, §9.2)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .display = .block, .width = .{ .fixed = 300 } });
+    const column = try append(&tape, .box, root, .{ .display = .flex, .direction = .column, .align_cross = .start });
+    _ = try append(&tape, .box, column, .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 500 }, .aspect_ratio = 0.4, .min_height = .zero, .flex = .{ .basis = .{ .percent = 0 } } });
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try expectRects(&.{
+        .{ .w = 300, .h = 100 },
+        .{ .w = 300, .h = 100 },
+        .{ .w = 40, .h = 100 },
+    }, tape);
+}
+
 test "an item of a basis below its automatic minimum adds the width its ratio makes to its row (css-flexbox-1 §4.5, §9.9.1)" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
@@ -12162,6 +12188,26 @@ test "a row's content counts the width an item's aspect ratio makes of the heigh
         .{ .x = 0, .y = 0, .w = 280, .h = 100 },
         .{ .x = 0, .y = 0, .w = 100, .h = 100 },
         .{ .x = 110, .y = 10, .w = 160, .h = 80 },
+    }, tape);
+}
+
+test "the min-content width of a row counts the width an item's aspect ratio makes of a height that is a share (css-sizing-4 §5.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .display = .block, .width = .{ .fixed = 300 } });
+    const outer = try append(&tape, .box, root, .{ .display = .block, .width = .min_content, .height = .{ .fixed = 100 } });
+    const row = try append(&tape, .box, outer, .{ .display = .flex, .direction = .row, .align_cross = .stretch, .height = .{ .percent = 1 } });
+    _ = try append(&tape, .box, row, .{ .width = .{ .fixed = 30 }, .flex = .initial });
+    _ = try append(&tape, .box, row, .{ .aspect_ratio = 2, .flex = .initial });
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try expectRects(&.{
+        .{ .w = 300, .h = 100 },
+        .{ .w = 230, .h = 100 },
+        .{ .w = 230, .h = 100 },
+        .{ .w = 30, .h = 100 },
+        .{ .x = 30, .w = 200, .h = 100 },
     }, tape);
 }
 
@@ -13080,6 +13126,19 @@ test "a grid item with an aspect ratio is as high as its width gives it" {
         .{ .x = 0, .y = 0, .w = 120, .h = 60 },
         .{ .x = 120, .y = 0, .w = 80, .h = 30 },
     }, tape);
+}
+
+test "a grid item whose height is a share of its own row is as high as its aspect ratio makes the width of its column (css-grid-2 §11.5)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{};
+    const root = try appendGridded(&tape, .box, null, .{ .width = .{ .fixed = 100 }, .grid = &template });
+    _ = try appendGridded(&tape, .box, root, .{ .height = .{ .percent = 1 }, .aspect_ratio = 2 });
+
+    for (0..2) |_| {
+        _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+        try expectRects(&.{ .{ .w = 100, .h = 50 }, .{ .w = 100, .h = 50 } }, tape);
+    }
 }
 
 test "a grid sizes its columns again once its rows give an item a height its width depends on (css-grid-2 §12.1)" {

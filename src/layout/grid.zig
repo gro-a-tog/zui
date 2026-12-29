@@ -2516,7 +2516,8 @@ pub const Layout = struct {
                     if (item.may_share_columns) try layout.noteSharer(gpa, .horizontal, layout.ownerTemplate(template, items, placed), item, placed, number, context);
                 },
                 .vertical => {
-                    const height = try context.height(number, placed.size[0]);
+                    const height = (if (items[number - layout.base].has_ratio) try layout.stretchedHeight(whole, template, items, number, context) else null) orelse
+                        try context.height(number, placed.size[0]);
                     placed.content[1] = .{ height, height };
                     if (comptime std.meta.hasMethod(@TypeOf(context), "leastHeight")) if (context.leastHeight(number)) |least| {
                         placed.content[1][0] = @min(least, height);
@@ -2527,6 +2528,22 @@ pub const Layout = struct {
                 },
             }
         }
+    }
+
+    /// The height that its aspect ratio gives item `number` where its own is a
+    /// share of rows not known yet: it counts as `auto`, with which `normal`
+    /// stretches the item across (§algo-content, css-sizing-3 §5.2.1). Null
+    /// for any other item, and for a context that makes no height of a width.
+    noinline fn stretchedHeight(layout: *const Layout, whole: *const Layout, template: *const Template, items: []const Item, number: usize, context: anytype) !?f32 {
+        if (comptime !std.meta.hasMethod(@TypeOf(context), "ratioHeight")) return null;
+        const index = number - layout.base;
+        var item = items[index];
+        var placed = layout.view[index];
+        if (!item.height.isShare() or item.is_replaced or (layout.fixedArea(&placed) orelse whole.fixedArea(&placed)) != null) return null;
+        item.height = .auto;
+        const width = placed.size[0];
+        layout.placeInTracks(.horizontal, layout.ownerTemplate(template, items, &placed), items, &item, &placed);
+        return if (placed.size[0] == width) null else try context.ratioHeight(number, placed.size[0]);
     }
 
     /// Notes that item `number`, in the grid of `template`, aligns by a
