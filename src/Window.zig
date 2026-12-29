@@ -66,7 +66,6 @@ const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
-const text_color = @import("animation/text_color.zig");
 const text_element = @import("text/element.zig");
 const vertical = @import("text/vertical.zig");
 const TextInput = @import("TextInput.zig");
@@ -939,8 +938,12 @@ fn takePending(core: *Self) void {
 /// std/Build/Cache.zig, so keeping it allocates nothing.
 const Relit = struct {
     refs_buffer: [capacity]Pointer.Ref = undefined,
-    /// Null when there were more than `capacity`.
+    /// Null when there were more than `capacity`, and when a look colored a
+    /// view inside its element.
     refs_len: ?u8 = 0,
+    /// Whether a look colored what is inside its element, which may show
+    /// outside it.
+    has_tints: bool = false,
 
     const capacity = 16;
 
@@ -967,6 +970,7 @@ const Relit = struct {
 /// changed, and otherwise the segments are damaged whole.
 fn damageLooks(core: *Self, patched: u32) void {
     if (patched == 0) return;
+    if (core.relit.has_tints) core.damageTints();
     defer core.relit.refs_len = 0;
     const segments = core.scene.segments.items;
     const drawn = core.scene.drawn.items;
@@ -975,18 +979,15 @@ fn damageLooks(core: *Self, patched: u32) void {
     var touched: [Relit.capacity]u32 = undefined;
     var touched_len: usize = 0;
     var changes: u32 = 0;
-    var has_tinted_views = false;
     for (refs orelse &.{}) |ref| {
         const at = Pointer.locate(core, ref) orelse continue;
-        const target = &views.items(.tape)[at.view].targets.items[at.target];
-        if (target.flags.tints and text_color.hasViews(core, at.view, target.node)) has_tinted_views = true;
         const index = views.items(.segment)[at.view];
         if (std.mem.findScalar(u32, touched[0..touched_len], index) != null) continue;
         touched[touched_len] = index;
         touched_len += 1;
         changes +%= segments[index].generation -% drawn[index].generation -% drawn[index].paints;
     }
-    if (refs == null or changes != patched or has_tinted_views) {
+    if (refs == null or changes != patched) {
         // A paint sets aside records that the looks have already rewritten,
         // so `compose` would find no difference in them. It damages a lift
         // painted since the last one whole, by its generation.
@@ -1003,8 +1004,6 @@ fn damageLooks(core: *Self, patched: u32) void {
         const index = views.items(.segment)[at.view];
         // `compose` compares a painted segment with what was drawn.
         if (drawn[index].state != .composed) continue;
-        // A text may stand outside the element that colors it.
-        if (target.flags.tints) animation.damageInside(core, at.view, target.node + 1, target.node, false);
         // A look rewrites the element's record, and the shadow under it
         // when it has one, which comes first.
         const records = segments[index].records.items.len;
@@ -1020,6 +1019,20 @@ fn damageLooks(core: *Self, patched: u32) void {
     // `compose` still compares it, and so does one that a plane draws.
     for (touched[0..touched_len]) |index| {
         if (drawn[index].state == .held) core.scene.damageMounted(index) else drawn[index].generation = segments[index].generation -% drawn[index].paints;
+    }
+}
+
+/// Adds to the damage where the texts and the icons show that looks colored
+/// inside the elements in `relit`. Out of line, as few looks color a text.
+noinline fn damageTints(core: *Self) void {
+    core.relit.has_tints = false;
+    const views = core.views.slice();
+    for (core.relit.refs() orelse return) |ref| {
+        const at = Pointer.locate(core, ref) orelse continue;
+        const target = &views.items(.tape)[at.view].targets.items[at.target];
+        // `compose` compares a painted segment with what was drawn.
+        if (!target.flags.tints or core.scene.drawn.items[views.items(.segment)[at.view]].state != .composed) continue;
+        animation.damageInside(core, at.view, target.node + 1, target.node, false);
     }
 }
 

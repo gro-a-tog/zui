@@ -289,7 +289,11 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
             .box => {},
-            .slot => changed = tintSlot(core, index, @intCast(n), node, state) or changed,
+            .slot => if (tintSlot(core, index, @intCast(n), node, state)) {
+                changed = true;
+                // `Window.damageTints` looks into no view.
+                core.relit.refs_len = null;
+            },
             .text => {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
@@ -306,8 +310,10 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
     }
     if (tape.decorations != null) changed = tintLines(core, tape, segment, node, node, state) or changed;
     if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, node, node, state, null, .tint) or changed;
-    if (changed) segment.generation +%= 1;
-    return changed;
+    if (!changed) return false;
+    segment.generation +%= 1;
+    core.relit.has_tints = true;
+    return true;
 }
 
 /// Rewrites the records of the lines in `currentcolor` that element `node`

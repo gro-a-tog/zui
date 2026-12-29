@@ -3816,7 +3816,13 @@ fn paintHeldStep(
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
         .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
-        .plane_close => if (broken) scene_fragments.closePlane(tape, held, spatial, step.index) else closePlane(tape, held, spatial, step.index),
+        .plane_close => {
+            if (broken) scene_fragments.closePlane(tape, held, spatial, step.index) else closePlane(tape, held, spatial, step.index);
+            // Here and not in `closePlane`, which a tape that sticks nothing
+            // calls too.
+            const plane = &spatial.planes.items[tape.declaredTransforms()[step.index].plane];
+            if (plane.outline.w > 0) plane.outline = reachOfStuck(tape, held, spatial.runs.items[plane.run].first, plane.outline);
+        },
         .group_open, .group_close => {},
         .top, .lift_open, .lift_close, .forward => unreachable,
     }
@@ -8744,7 +8750,13 @@ fn paintPlanes(
         if (segment < scene.effects.items.len) scene.effects.items[segment].groups.clearRetainingCapacity();
     }
     if (spatial.segment < scene.contours.items.len) scene.contours.items[spatial.segment].clearRetainingCapacity();
-    for ([2]*Segment{ view, held }) |segment| segment.clearRetainingCapacity();
+    for ([2]*Segment{ view, held }) |segment| {
+        segment.records.clearRetainingCapacity();
+        segment.children.clearRetainingCapacity();
+        segment.clips.clearRetainingCapacity();
+        segment.effect_looks.clearRetainingCapacity();
+        segment.generation +%= 1;
+    }
 
     var low: @Vector(2, f32) = @splat(std.math.inf(f32));
     var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
@@ -9118,7 +9130,7 @@ fn outlineOf(tape: *const Tape, held: *const Segment, spatial: *const Spatial, i
         n += 1;
     }
     if (!(high[0] > low[0] and high[1] > low[1])) return .{};
-    return reachOfStuck(tape, held, run.first, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
+    return .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
 }
 
 /// Sorts every 3D context of the view whose segment is `index`: the matrix
