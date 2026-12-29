@@ -15,6 +15,7 @@ const utf8 = @import("edit/utf8.zig");
 const word = @import("edit/word.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const inherit = @import("inherit.zig");
 const Keyboard = @import("Keyboard.zig");
 const css_flows = @import("layout/flows.zig");
 const input = @import("input.zig");
@@ -621,8 +622,17 @@ pub const Store = struct {
     /// When that caret started to blink, in nanoseconds of the window's
     /// clock. An `Io.Timestamp` would make the window 16-byte aligned.
     blink_start: i64 = 0,
+    /// Where the drag of text under way would drop it, which the caret of
+    /// that field shows.
+    drop: ?Drop = null,
 
     pub const empty: Store = .{};
+
+    pub const Drop = struct {
+        field: Tape.Key,
+        /// In the text the field shows.
+        place: Rows.Place,
+    };
 
     pub fn deinit(store: *Store, gpa: Allocator) void {
         for (store.states.values()) |*state| state.deinit(gpa);
@@ -1118,6 +1128,14 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options, is_area: bool) 
                 dragAt(core, key, state, model, bytes, drag);
                 if (drag.phase == .end or drag.phase == .cancel) copyPrimary(ui, model, options);
             }
+            if (ui.dropped(box, []const u8)) |arrived| {
+                const at = core.delivery.?.pointer.event.drop.position;
+                if (placeUnder(core, key, state, at)) |under| moveToPlace(state, model, bytes, under, .collapse);
+                settle(core, key);
+                restartBlink(core, key);
+                ui.focus(box);
+                return .{ .changed = insertPrintable(ui, model, options, arrived, lines) };
+            }
         },
         .action => |action| {
             // Text too long for a key's event comes as an action that no
@@ -1225,9 +1243,37 @@ fn nanosOf(timestamp: Io.Timestamp) i64 {
     return @intCast(timestamp.nanoseconds);
 }
 
+/// Puts the caret of the field `over`, which a drag of text is over, where a
+/// drop at `at` would insert the text, and that of the field the drag left
+/// back. `over` is null when no drag of text is over a field. No body runs.
+pub fn showDrop(core: *Core, over: ?Tape.Key, at: Point) void {
+    const store = &core.text_fields;
+    const next: ?Store.Drop = if (over) |key| next: {
+        const state = store.states.getPtr(key) orelse break :next null;
+        // A field that waits for a layout keeps the place it had.
+        break :next .{ .field = key, .place = placeUnder(core, key, state, at) orelse return };
+    } else null;
+    const last = store.drop;
+    if (std.meta.eql(last, next)) return;
+    store.drop = next;
+    for ([_]?Store.Drop{ last, next }) |drop| {
+        const state = store.states.getPtr((drop orelse continue).field) orelse continue;
+        if (!isDeclared(core, core.views.slice(), drop.?.field, state)) continue;
+        inherit.markPaint(core, state.view) catch core.invalidate(state.view);
+    }
+}
+
+/// Where the drag of text under way would drop it in the field with `key`,
+/// or null when it is not over that field.
+fn dropPlace(core: *const Core, key: Tape.Key) ?Rows.Place {
+    const drop = core.text_fields.drop orelse return null;
+    return if (drop.field == key) drop.place else null;
+}
+
 /// Rewrites the records of the caret and the selection of the field whose
 /// box has `key` to what they show now: the selection while the field has
-/// the focus, and the caret while it has the focus and its blink shows it.
+/// the focus, and the caret while it has the focus and its blink shows it,
+/// or while it shows where a drag would drop its text.
 /// A field that gains the focus starts its caret blinking and tells the
 /// input method where the caret is. Each record that changes counts as a
 /// patch, and no body runs. Nothing happens for an element that is no field,
@@ -1245,8 +1291,8 @@ pub fn showFocus(core: *Core, key: Tape.Key) void {
         reportCaret(core, key, state);
         placeCaret(core, state);
     }
-    const shows_caret = is_focused and !state.hides_caret and !state.hasSelection() and
-        state.blink.isShownAfter(nanosOf(core.now) - store.blink_start);
+    const shows_caret = dropPlace(core, key) != null or (is_focused and !state.hides_caret and !state.hasSelection() and
+        state.blink.isShownAfter(nanosOf(core.now) - store.blink_start));
     const colors = colorsOf(core, state);
     repaintMark(core, state, state.caret, if (shows_caret) colors.caret else .transparent);
     const selection_color: Color = if (is_focused and state.selected.len() != 0) colors.selection else .transparent;
@@ -1810,7 +1856,8 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     marks.h = font_height / scale;
     // A caret at the right end of the clip stands inside it, as WebKit
     // draws one there.
-    const caret_left = @max(@min(snap(origin + caret_x, scale), (area.x + area.w) - width), area.x);
+    const drawn_x = if (dropPlace(core, key)) |drop| caret.xOf(edges, drop.offset) else caret_x;
+    const caret_left = @max(@min(snap(origin + drawn_x, scale), (area.x + area.w) - width), area.x);
     rects[state.caret] = flow.shownRect(.{ .x = caret_left, .y = marks.y, .w = width, .h = marks.h });
     placeSelection(rects, state, flow, origin, marks, scale);
     var underline = rectOver(edges, state.composed, origin, line, scale);
@@ -1868,16 +1915,17 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     const at = area.placeOf(state.caret_offset);
     const row_index = rows.rowOf(at);
     const row = rows.rows.items[row_index];
-    const caret_x = rows.xOf(at);
-    state.caret_x = caret_x;
+    state.caret_x = rows.xOf(at);
     // A caret as tall as the font's ascent and descent, centred in its
     // row, as `placeOne` centres it in the one line.
     const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, shaped), shaped.size * scale);
     const font_height = @round(metrics.ascent) + @round(metrics.descent);
-    const half = ((row.height * scale) - font_height) / 2;
+    const drawn = dropPlace(core, key) orelse at;
+    const drawn_row = rows.rows.items[rows.rowOf(drawn)];
+    const half = ((drawn_row.height * scale) - font_height) / 2;
     const caret_width = state.caret_width;
-    const caret_left = @max(@min(snap(origin.x + caret_x, scale), (box.x + box.w) - caret_width), box.x);
-    rects[state.caret] = flow.shownRect(.{ .x = caret_left, .y = (origin.y + row.top) + (@round(half) / scale), .w = caret_width, .h = font_height / scale });
+    const caret_left = @max(@min(snap(origin.x + rows.xOf(drawn), scale), (box.x + box.w) - caret_width), box.x);
+    rects[state.caret] = flow.shownRect(.{ .x = caret_left, .y = (origin.y + drawn_row.top) + (@round(half) / scale), .w = caret_width, .h = font_height / scale });
 
     for (0..state.selection_slots) |k| {
         const node = state.selection + k;
@@ -2201,6 +2249,8 @@ const Log = struct {
     picture_format: ?desktop.Content = null,
     picture: std.ArrayList(u8) = .empty,
     files: std.ArrayList(u8) = .empty,
+    /// The text dropped on `Basket` and not on its field.
+    outside: std.ArrayList(u8) = .empty,
     /// Whether the field of `Form` hides its text, the classes a sheet
     /// styles it by, and its look.
     is_secret: bool = false,
@@ -2211,6 +2261,7 @@ const Log = struct {
         log.text.deinit(log.gpa);
         log.picture.deinit(log.gpa);
         log.files.deinit(log.gpa);
+        log.outside.deinit(log.gpa);
     }
 };
 
@@ -4627,4 +4678,147 @@ test "a warm frame of a window with an area whose lines run down the screen allo
         try testing.expect(window.lastFrame().stats.views_rendered != 0);
         if (index >= 6) try testing.expectEqual(0, window.lastFrame().allocated_bytes);
     }
+}
+
+/// A box that takes files and text dropped on it, around a word that can be
+/// dragged and `Inside`, which is `Form` or `Chat`.
+fn Basket(comptime Inside: type) type {
+    return struct {
+        pub const Props = struct { log: *Log };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const log = props.log;
+            const box = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(box);
+            ui.acceptDrops(box);
+            if (ui.dropped(box, Pointer.Files)) |files| try log.files.appendSlice(log.gpa, files.bytes);
+            if (ui.dropped(box, []const u8)) |arrived| try log.outside.appendSlice(log.gpa, arrived);
+            const carried = ui.open(.{ .id = .named("carried"), .width = .{ .fixed = 40 }, .height = .{ .fixed = basket_top }, .draggable = true });
+            ui.close(carried);
+            if (ui.dragged(carried)) |drag| {
+                if (drag.phase == .start) ui.carry(carried, "word");
+            }
+            _ = ui.mount(Inside, .{ .log = log }, .{ .id = .named("inside"), .width = .fill, .height = .fill });
+        }
+    };
+}
+
+/// How far below the top of the window `Basket` puts `Form`.
+const basket_top = 20;
+
+fn openBasket(comptime Inside: type, harness: *Harness, log: *Log) !*Harness.Driver {
+    return harness.openWindow(Basket(Inside), .{ .log = log }, .{ .size = .{ .w = 400, .h = 300 } });
+}
+
+/// The point of the window `x` along the text of the field of a `Basket`.
+fn inBasket(x: f32) Point {
+    return .{ .x = text_x + x, .y = basket_top + 23 };
+}
+
+fn dragOver(window: *Harness.Driver, at: Point, offer: input.Event.Offer) !void {
+    try window.act(&.{.{ .drag_over = .{ .position = at, .offer = offer } }});
+}
+
+test "a drag of text over a field shows its caret where a drop would insert the text, and runs no body" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openBasket(Form, &harness, &log);
+    const color = log.look.caret;
+    try window.click(name_field);
+    try window.typeText("one two");
+    try window.key("tab");
+    try testing.expectEqual(null, try quadOf(window, color));
+
+    const runs = log.form_runs;
+    try dragOver(window, inBasket((3 * 7) + 1), .text);
+    try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, color)).?.x);
+    try dragOver(window, inBasket((5 * 7) - 1), .text);
+    try testing.expectEqual(text_x + (5 * 7), (try quadOf(window, color)).?.x);
+    try dragOver(window, inBasket((3 * 7) + 1), .text);
+    try testing.expectEqual(0, window.lastFrame().allocated_bytes);
+    try dragOver(window, .{ .x = 300, .y = 200 }, .text);
+    try testing.expectEqual(null, try quadOf(window, color));
+    try dragOver(window, inBasket(7), .text);
+    try testing.expectEqual(text_x + 7, (try quadOf(window, color)).?.x);
+    try window.act(&.{.drag_leave});
+    try testing.expectEqual(null, try quadOf(window, color));
+    try testing.expectEqual(runs, log.form_runs);
+
+    // The focused field gets its own caret back.
+    try window.click(name_field);
+    try window.key("end");
+    try dragOver(window, inBasket(7), .text);
+    try testing.expectEqual(text_x + 7, (try quadOf(window, color)).?.x);
+    try window.act(&.{.drag_leave});
+    try testing.expectEqual(text_x + (7 * 7), (try quadOf(window, color)).?.x);
+    try testing.expectEqualStrings("one two", log.text.items);
+}
+
+test "text dropped on a field goes in at the pointer, and the field takes the focus" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openBasket(Form, &harness, &log);
+    try window.click(name_field);
+    try window.typeText("one two");
+    try window.key("shift+left");
+    try window.key("tab");
+
+    const changes = log.changes;
+    try window.act(&.{.{ .drop = .{ .position = inBasket((3 * 7) + 1), .offer = .text, .bytes = " and\n a half" } }});
+    try testing.expectEqualStrings("one and a half two", log.text.items);
+    try testing.expectEqual(changes + 1, log.changes);
+    try testing.expectEqual(Model.Range{ .start = 14, .end = 14 }, log.model.selection(log.text.items));
+    try testing.expect(try window.isFocused(name_field));
+    try testing.expectEqual(text_x + (14 * 7), (try quadOf(window, log.look.caret)).?.x);
+    try testing.expectEqualStrings("", log.outside.items);
+
+    try window.press(.{ .id = .named("carried") });
+    try window.moveTo(inBasket(8));
+    try testing.expectEqual(text_x + 7, (try quadOf(window, log.look.caret)).?.x);
+    try window.release();
+    try testing.expectEqualStrings("owordne and a half two", log.text.items);
+}
+
+test "a drop on a field that is no text goes to the element around it" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openBasket(Form, &harness, &log);
+    try window.click(name_field);
+    try window.typeText("one");
+    try window.key("tab");
+
+    try dragOver(window, inBasket(7), .files);
+    try testing.expectEqual(null, try quadOf(window, log.look.caret));
+    try window.act(&.{.{ .drop = .{ .position = inBasket(7), .offer = .files, .bytes = "/tmp/a\x00" } }});
+    try testing.expectEqualStrings("/tmp/a\x00", log.files.items);
+    try window.act(&.{.{ .drop = .{ .position = .{ .x = 300, .y = 200 }, .offer = .text, .bytes = "beside" } }});
+    try testing.expectEqualStrings("beside", log.outside.items);
+    try testing.expectEqualStrings("one", log.text.items);
+}
+
+test "text dropped on an area goes in on the row under the pointer, with its line breaks" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try openBasket(Chat, &harness, &log);
+    try window.click(message);
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "first\nsecond");
+
+    const box = (try window.find(message)).rect;
+    const at: Point = .{ .x = text_x + (3 * 7) + 1, .y = box.y + 7 + 10 };
+    try dragOver(window, at, .text);
+    try testing.expectEqual([2]f32{ 3, 0 }, try caretCell(window));
+    try dragOver(window, .{ .x = at.x, .y = at.y + row_height }, .text);
+    try testing.expectEqual([2]f32{ 3, 1 }, try caretCell(window));
+    try window.act(&.{.{ .drop = .{ .position = at, .offer = .text, .bytes = "a\nb" } }});
+    try testing.expectEqualStrings("fira\nbst\nsecond", log.text.items);
+    try testing.expectEqual([2]f32{ 1, 1 }, try caretCell(window));
 }

@@ -300,6 +300,8 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
 /// Returns what happened to the field in this event, and `node`, which `focus`
 /// takes. With `options.is_secret` the field hides what it holds, as a
 /// password field does. A field that moves among its siblings needs an `id`.
+/// It takes text dropped on it at the pointer, and a drop of anything else
+/// goes to the droppable element around it.
 pub fn textField(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.Options) field.Result {
     return field.declare(ui, id, model, options);
 }
@@ -1899,7 +1901,7 @@ pub fn popOut(ui: *Ui, node: Node) void {
 /// may have changed.
 pub fn isDragOver(ui: *Ui, node: Node, comptime T: type) bool {
     if (ui.err != null) return false;
-    ui.watch(.{ .hover = true });
+    ui.watch(.{ .drag = true });
     return ui.core.pointer.isDragOver(ui.keyOf(node), Pointer.kindOf(T));
 }
 
