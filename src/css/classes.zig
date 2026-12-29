@@ -2004,8 +2004,10 @@ const Builder = struct {
     }
 
     /// Keeps a math function of the declaration at `index` that waits for
-    /// context, whose tree is `nodes`, in the side table.
+    /// context, whose tree is `nodes`, in the side table. It keeps the first
+    /// alone, as a value may be read in more than one way.
     fn keepCalc(b: *Builder, index: u32, calc: css_values.Calc, nodes: []const css_values.Node) void {
+        if (b.calcs_len != 0 and b.calcs[b.calcs_len - 1].declaration == index) return;
         const start = b.calc_nodes_len;
         if (start + nodes.len <= b.calc_nodes.len) @memcpy(b.calc_nodes[start..][0..nodes.len], nodes);
         b.calc_nodes_len += nodes.len;
@@ -10253,6 +10255,14 @@ test "a side table that outgrows its first guess compiles again with the room it
     };
     // 20 + 10 + 10 + 5 + 5 + 10 + 5 + 5 + 8 + 10 + 12 + 24 + 10 + 10 + 16 + 20 + 1.
     try std.testing.expectEqual(css_values.Numeric.init(181, .px), padding.resolve(at_run_time.calc_nodes, at_restyle, accepts));
+}
+
+test "a value that is read in more than one way keeps one function of its declaration" {
+    var parsed = try Sheet.parse(std.testing.allocator, ".a { clip-path: ellipse(20px max(10%, 9px) at 0 max(2em, 5%)) }", null);
+    defer parsed.deinit(std.testing.allocator);
+    var compiled = try compile(std.testing.allocator, &parsed);
+    defer compiled.deinit(std.testing.allocator);
+    try std.testing.expectEqual(1, compiled.calcs.len);
 }
 
 test "a disabled rule sets the look of a disabled element" {
