@@ -497,6 +497,25 @@ test "the columns of a cell with a height take what their content needs, whateve
     }.declare);
 }
 
+test "columns inside columns take what their content needs, whatever they held before (css-multicol-1 §7)" {
+    try expectRenewed(
+        \\.around { display: block; width: 200px; height: 200px; columns: 2; column-gap: 0; column-fill: auto }
+        \\.first { display: block; height: 200px }
+        \\.inside { display: block; float: left; width: 100%; columns: 2; column-gap: 0 }
+        \\.content { display: block; height: 200px; background-color: green }
+        \\.empty { height: 0 }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+            defer ui.close(around);
+            ui.close(ui.open(.{ .classes = classesOf(&.{"first"}) }));
+            const inside = ui.open(.{ .classes = classesOf(&.{"inside"}) });
+            defer ui.close(inside);
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "content", "empty" }) else classesOf(&.{"content"}) }));
+        }
+    }.declare);
+}
+
 test "columns that lose their content keep the rules that the gaps of empty ones show (css-gaps-1 §visibility)" {
     try expectRenewed(
         \\.columns { display: block; width: 320px; height: 100px; columns: 3; column-fill: auto; column-gap: 20px; column-rule: 6px solid blue; column-rule-visibility-items: all }

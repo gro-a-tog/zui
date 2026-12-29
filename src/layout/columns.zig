@@ -454,6 +454,12 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         while (at != 0 and !declaredPosition(found, at).isOutOfFlow()) at = parents[at];
         if (at != 0) container.out = at;
     };
+    // The cut places columns in the columns around them by the height that they
+    // start from, and has the passes run again for none, so they start from
+    // their content as in a first layout.
+    for (scratch.all()) |*container| {
+        if (container.outer != none and scratch.all()[container.outer].out == container.out) container.held = null;
+    }
     for (tape.rare_layouts.items) |*record| {
         const of = tape.lengthsOf(record) orelse continue;
         if (of.columns.column_span != .all or record.node == 0 or record.float != .none) continue;
