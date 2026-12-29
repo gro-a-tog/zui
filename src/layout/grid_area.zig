@@ -1,6 +1,7 @@
-//! Boxes out of flow in a grid, by css-grid-2 §9: the grid area that is the
-//! containing block of one whose containing block a grid container makes, and
-//! the static position of a child of a grid container.
+//! The grid areas that boxes outside the passes go by (css-grid-2 §9): the one
+//! that is the containing block of a box out of flow whose containing block a
+//! grid container makes, and the size of the one that a `relative` item is in.
+//! And the static position of a child of a grid container.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -38,12 +39,20 @@ pub const Area = struct {
 pub const Scratch = struct {
     /// Sorted by the box, and empty on a tape that has none.
     areas: std.ArrayList(Area) = .empty,
+    /// The size of the area along the columns and along the rows of each item
+    /// whose insets are a share of it. By key, which a copy of a tape keeps.
+    sizes: std.hash_map.Auto(Tape.Key, [2]f32) = .empty,
+    /// The keys of the elements that the passes lay out.
+    keys: []const Tape.Key = &.{},
+    /// Whether the passes have an area to write.
+    is_asked: bool = false,
     /// The grid of a container with no item in flow, which the passes do not
     /// arrange.
     empty_grid: grid.Layout = .empty,
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         scratch.areas.deinit(gpa);
+        scratch.sizes.deinit(gpa);
         scratch.empty_grid.deinit(gpa);
         scratch.* = undefined;
     }
@@ -67,6 +76,44 @@ pub fn gather(scratch: *const position.Scratch, tape: *Tape) Allocator.Error!voi
         try areas.append(tape.layout_scratch.?.gpa, .{ .node = n, .column = own.column, .row = own.row, .next = container.outs });
         container.outs = @intCast(areas.items.len - 1);
     }
+    if (areas.items.len != 0) tape.layout_scratch.?.grid_areas.is_asked = true;
+}
+
+/// Lists in the scratch of `tape`, which has a grid, the `relative` items whose
+/// insets are a share of their area, as a layout of the whole tape starts.
+pub fn gatherItems(tape: *const Tape) Allocator.Error!void {
+    const scratch = &tape.layout_scratch.?.grid_areas;
+    scratch.is_asked = false;
+    scratch.sizes.clearRetainingCapacity();
+    const positions = tape.positionScratch() orelse return;
+    for (positions.records.items) |*record| {
+        if (record.position != .relative or record.node == 0) continue;
+        const inset = &record.inset;
+        const has_percent = inset.top == .percent or inset.right == .percent or inset.bottom == .percent or inset.left == .percent;
+        if (!has_percent and position.rareLayoutOf(tape, record.node).lengths == Tape.RareLayout.none) continue;
+        const container = find(tape, position.boxParent(tape, record.node)) orelse continue;
+        if (container.template == null) continue;
+        try scratch.sizes.put(tape.layout_scratch.?.gpa, tape.nodes.items(.key)[record.node], @splat(0));
+        scratch.is_asked = true;
+    }
+}
+
+/// Writes the size of the area of each item that `gatherItems` listed among
+/// `nodes`, the items of the grid that `layout` has arranged.
+pub fn noteSizes(scratch: *Scratch, nodes: []const u32, layout: *const grid.Layout) void {
+    if (scratch.sizes.count() == 0) return;
+    for (nodes, 0..) |node, index| {
+        const size = scratch.sizes.getPtr(scratch.keys[node]) orelse continue;
+        size.* = .{ layout.areaWidth(index), layout.areaHeight(index) };
+    }
+}
+
+/// The size of the area of item `n` along the columns and along the rows, or
+/// null for an element that `gatherItems` did not list.
+pub fn sizeOf(tape: *const Tape, n: u32) ?[2]f32 {
+    const scratch = &tape.layout_scratch.?.grid_areas;
+    if (scratch.sizes.count() == 0) return null;
+    return scratch.sizes.get(tape.nodes.items(.key)[n]);
 }
 
 /// Writes where the areas linked from `first` lie along `axis` in the grid

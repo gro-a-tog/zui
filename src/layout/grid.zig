@@ -2171,7 +2171,12 @@ pub const Layout = struct {
         const layout = if (subgrid) |item| &root.subgrids.items[root.placed.items[item].child] else root;
         var edges = layout.edgesOf(axis, placement);
         if (edges.start) |first| {
-            if (edges.end_span) |span| edges.end = layout.spanEnd(axis, first, span);
+            if (edges.end_span) |span| {
+                edges.end = layout.spanEnd(axis, first, span);
+            } else if (edges.end == null and placement.end != .auto) {
+                // Two lines that are one leave the first with a span of 1.
+                edges.end = first + 1;
+            }
         } else if (edges.end) |last| {
             if (edges.start_span) |span| edges.start = layout.spanStart(axis, last, span);
         }
@@ -2226,12 +2231,16 @@ pub const Layout = struct {
                 result[side] = base + if (is_turned) sizer.size[index] else 0;
                 continue;
             }
-            const track = &tracks[
-                if (side == 0)
-                    (if (is_turned) count - 1 - @min(at, count - 1) else @min(at, count - 1))
-                else
-                    (if (is_turned) count - @max(at, 1) else @max(at, 1) - 1)
-            ];
+            var pick = if (side == 0)
+                (if (is_turned) count - 1 - @min(at, count - 1) else @min(at, count - 1))
+            else
+                (if (is_turned) count - @max(at, 1) else @max(at, 1) - 1);
+            // The gutter before a track that collapsed is the one after it, so an
+            // area that ends there ends with the last track that shows.
+            if ((side == 1) != is_turned) {
+                while (pick > 0 and tracks[pick].is_collapsed) pick -= 1;
+            }
+            const track = &tracks[pick];
             result[side] = base + if (side == 0)
                 (if (at < count) track.offset + gap else track.offset + track.base)
             else

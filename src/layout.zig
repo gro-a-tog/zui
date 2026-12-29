@@ -591,6 +591,7 @@ fn forgetLast(tape: *Tape) Allocator.Error!void {
     if (tape.grids.items.len != 0) {
         @branchHint(.unlikely);
         try css_baseline.GridEdges.prepare(tape);
+        try css_grid_area.gatherItems(tape);
     }
     if (scratch.floats) |floats| floats.forgetTexts();
     if (scratch.clamp) |clamp| clamp.start();
@@ -685,6 +686,7 @@ fn runAs(
         try index.resize(scratch.gpa, nodes.len);
         @memset(index.items, Tape.Grid.none);
         for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
+        scratch.grid_areas.keys = nodes.items(.key);
     }
     const P = Pass(flexible, gridded, corners, Error, @TypeOf(context), leafSize);
     // The passes of rows and columns take no list of rare layouts or grids,
@@ -1177,10 +1179,11 @@ const Columns = struct {
             const parent = parents[n];
             // The height that a basis other than `auto` hides is not the
             // one the item takes, which is definite where the basis is and
-            // the item does not flex (css-flexbox-1 §9.8).
+            // the item does not flex (css-flexbox-1 §9.8), and in browsers
+            // where the hidden one is a length.
             const is_hidden = flexbox.flex.basis != .auto and columns.isFlexColumn(parent);
             if (is_hidden and flexbox.flex.basis == .fixed and flexbox.flex.grow == 0 and flexbox.flex.shrink == 0) return true;
-            if (!is_hidden and (height == .fixed or (height == .fit and flexbox.aspect_ratio > 0))) return true;
+            if (height == .fixed or (!is_hidden and height == .fit and flexbox.aspect_ratio > 0)) return true;
             // The height of a cell is where it, its row or its table has one.
             if (flexbox.display.isTablePart() and flexbox.display != .table_caption) {
                 n = parent;
@@ -1917,7 +1920,7 @@ fn spreadLines(alignment: style.AlignContent, free: f32, count: u32, way: css_al
 /// How the main axis of a container with the record `flexbox` runs, along
 /// `axis`. Only blocks that follow each other to a side, which `can_turn` says
 /// there may be, have a left down a column.
-fn mainWay(comptime can_turn: bool, axis: Axis, flexbox: *const Tape.RareLayout) css_alignment.Way {
+pub fn mainWay(comptime can_turn: bool, axis: Axis, flexbox: *const Tape.RareLayout) css_alignment.Way {
     const mode: style.WritingMode = if (can_turn) flexbox.writingMode() else .horizontal_tb;
     if (axis == .vertical and !mode.isVertical()) return .{ .is_reversed = flexbox.reverse };
     const is_flipped = if (axis == .horizontal) flexbox.is_rtl else mode == .vertical_rl or mode == .sideways_rl;
@@ -3127,15 +3130,19 @@ fn Pass(
         /// its parent has placed it: a percent of a definite height (CSS
         /// 2.2 section 10.5), a fixed height within a limit that is one, a
         /// grid item that its area sizes, or a flex item that grows or stretches
-        /// (css-flexbox-1 section 9.8). A height that `fixedHeight` knows
-        /// is known before, and `blockHeight` gives the children their
+        /// (css-flexbox-1 section 9.8). One with a fixed height under a basis
+        /// that is a length has the height that it flexes to. A height that `fixedHeight`
+        /// knows is known before, and `blockHeight` gives the children their
         /// percents of it.
         fn isDefiniteLate(pass: *const Self, n: usize) bool {
             const entry = pass.scratch.block.entries.items[n];
             return switch (pass.columns.layout[n].height) {
                 .percent, .fit => entry.has_definite_height,
                 .grow => if (n == 0) entry.has_definite_height else !entry.is_in_flow,
-                .fixed => if (pass.isBasisOver(n)) entry.has_definite_height else pass.scratch.has_height_share and pass.hasSharedLimit(n),
+                .fixed => if (pass.isBasisOver(n))
+                    entry.has_definite_height or pass.columns.rareLayoutOf(n).flex.basis == .fixed
+                else
+                    pass.scratch.has_height_share and pass.hasSharedLimit(n),
                 .min_content, .max_content, .fit_content => false,
             };
         }
@@ -4894,6 +4901,7 @@ fn Pass(
             if (flexible and pass.has_shares) {
                 @branchHint(.unlikely);
                 pass.whole.resolveShares(axis, n, inner);
+                if (gridded and axis == .horizontal) try pass.whole.recountTracks(n, inner);
                 if (pass.scratch.gaps != null and try pass.whole.arrangeNoted(axis, n, start, inner)) return;
             }
             if (gridded and columns.isGridRoot(n)) {
@@ -5173,6 +5181,26 @@ fn Pass(
                     },
                     .fixed, .percent => {},
                 }
+            }
+        }
+
+        /// Gives each child of `n` that is a grid with the width of its tracks, and
+        /// repeats one as often as its largest width has room for, the width it
+        /// has once `resolvePadding` has taken its padding from that room.
+        noinline fn recountTracks(pass: *const Self, n: usize, inner: f32) Error!void {
+            const columns = pass.columns;
+            if (columns.isGridRoot(n)) return;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                const flexbox = columns.rareLayoutOf(c);
+                if (!flexbox.has_padding_share or !columns.isGridRoot(c) or !columns.gridOf(c).?.template.?.hasAutoRepeat(.horizontal)) continue;
+                switch (columns.layout[c].width) {
+                    .fit, .grow, .min_content, .max_content, .fit_content => {},
+                    .fixed, .percent => continue,
+                }
+                const padding = columns.layout[c].padding.left + columns.layout[c].padding.right;
+                const width = try pass.gridContent(.horizontal, c) + padding;
+                columns.rect[c].w = columns.clampLimits(.horizontal, flexbox, padding, inner, width);
             }
         }
 
@@ -6081,7 +6109,9 @@ fn Pass(
             if (!pass.columns.isGridRoot(n)) return if (axis == .horizontal) pass.widthOfContent(n, 0, false) else 0;
             const gpa = pass.scratch.gpa;
             const template = pass.columns.gridOf(n).?.template.?;
-            const spaces = pass.gridSpaces(n, null);
+            var spaces = pass.gridSpaces(n, null);
+            // No item makes the least width of a contained grid.
+            if (axis == .horizontal and pass.columns.layout[n].width == .min_content and spaces[0].available == .max_content) spaces[0].available = .min_content;
             const layout = &pass.scratch.bare_grid;
             _ = try layout.place(gpa, template, &.{}, spaces);
             try layout.measure(gpa, gridAxis(axis), template, &.{}, GridSizes{ .pass = pass.*, .nodes = &.{} });
@@ -6240,10 +6270,11 @@ fn Pass(
                 @branchHint(.unlikely);
                 pass.markAreas(parts);
             }
-            if ((pass.scratch.grid_areas.areas.items.len | @intFromBool(pass.scratch.grid_edges.is_asked)) != 0) {
+            if (pass.scratch.grid_areas.is_asked or pass.scratch.grid_edges.is_asked) {
                 @branchHint(.unlikely);
                 pass.markAreasOut(gridAxis(axis), n, parts);
                 if (axis == .vertical) {
+                    css_grid_area.noteSizes(&pass.scratch.grid_areas, parts.nodes, parts.layout);
                     pass.markEdges(n, parts);
                     if (pass.scratch.gaps != null) try noteGridGaps(pass.scratch, columns, n, parts.layout, parts.items, parts.nodes);
                 }
@@ -8933,6 +8964,7 @@ fn leastOf(
         try index.resize(scratch.gpa, nodes.len);
         @memset(index.items, Tape.Grid.none);
         for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
+        scratch.grid_areas.keys = nodes.items(.key);
     }
     const P = Pass(flexible, gridded, .none, Error, @TypeOf(context), leafSize);
     var whole: P = .{

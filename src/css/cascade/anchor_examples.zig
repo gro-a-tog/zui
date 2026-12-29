@@ -588,6 +588,21 @@ test "an inline anchor reaches over the block it holds, whose anonymous box fill
     try expectRect(driver.window, "over", .{ 10, 43, 180, 7 });
 }
 
+test "the lines of a centered box that run down are no longer than its insets leave them (css-anchor-position-1 §4.2, css-sizing-3 §5.1)" {
+    const over: Element = comptime .{
+        .box = .{ .id = .named("over"), .classes = classes(&.{"over"}) },
+        .is_paragraph = true,
+        .children = &.{ leaf("one", &.{"part"}), leaf("two", &.{"part"}), leaf("three", &.{"part"}), leaf("four", &.{"part"}) },
+    };
+    const root = comptime pageOf(&.{over});
+    inline for (.{ .{ "top: 20px", 20, 280 }, .{ "bottom: 50px", 0, 250 }, .{ "top: 10px; bottom: 20px", 10, 270 }, .{ "bottom: -20px", 0, 320 } }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, page ++ ".part { display: inline-block; height: 100px; width: 5px } .over { display: block; position: absolute; position-anchor: --a; align-self: anchor-center; writing-mode: vertical-rl; width: 20px; " ++ case[0] ++ " }");
+        defer window.deinit();
+        try expectRect(&window, "over", .{ 0, case[1], 20, case[2] });
+    }
+}
+
 fn heightOf(window: anytype, comptime name: []const u8) f32 {
     return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[examples.find(window, .named(name))].h;
 }

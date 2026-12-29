@@ -50,6 +50,7 @@ test {
     _ = @import("cascade/lane_examples.zig");
     _ = @import("cascade/lane_gaps_examples.zig");
     _ = @import("cascade/generated_examples.zig");
+    _ = @import("cascade/grid_examples.zig");
     _ = @import("cascade/motion_examples.zig");
     _ = @import("cascade/keyframe_side_examples.zig");
     _ = @import("cascade/keyframe_word_examples.zig");

@@ -303,3 +303,17 @@ test "a box out of flow whose lines run across those of its container falls back
         .@"up-right" = .{ 0, 80, 10, 10 },
     });
 }
+
+test "left and right are the sides of a column whose blocks follow each other across, for an item in flow and out of it (css-align-3 §5.1.1)" {
+    const root = comptime box("page", &.{box("root", &.{ box("flowing", &.{}), box("placed", &.{}) })});
+    inline for (.{ "vertical-rl", "vertical-lr" }) |mode| {
+        inline for (.{ "column", "column-reverse" }) |direction| {
+            inline for (.{ .{ "left", 0 }, .{ "right", 60 } }) |case| {
+                errdefer std.log.err("{s} {s} {s}", .{ mode, direction, case[0] });
+                var window = try examples.open(&root, ".page { display: block } .root { display: flex; position: relative; width: 100px; height: 50px; flex-direction: " ++ direction ++ "; writing-mode: " ++ mode ++ "; justify-content: " ++ case[0] ++ " } .flowing, .placed { width: 40px; height: 20px } .placed { position: absolute }");
+                defer window.deinit();
+                try expectRects(&window, .{ .flowing = .{ case[1], 0, 40, 20 }, .placed = .{ case[1], 0, 40, 20 } });
+            }
+        }
+    }
+}

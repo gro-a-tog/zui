@@ -606,3 +606,40 @@ test "a share of the width of a box that shrinks to fit is of its widest line wi
         try testing.expectEqual(40, examples.rect(&window, .named("share")).w);
     }
 }
+
+test "a basis takes the place of the height of an item in a column, which its content has shares of once it is flexed (css-flexbox-1 §7.2, §9.8)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"column"}) }, .children = &.{
+        .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) }, .children = &.{.{ .box = .{ .id = .named("share"), .classes = classes(&.{"share"}) } }} },
+    } };
+    // No share of it is of the height that the basis hides, so that none holds
+    // the item to more than its basis.
+    inline for (.{ "horizontal-tb", "vertical-rl" }) |mode| {
+        inline for (.{ .{ "", 100 }, .{ ".item { min-height: 120px }", 120 } }) |case| {
+            errdefer std.log.err("{s} {s}", .{ mode, case[0] });
+            var window = try examples.open(&root, ".column { display: flex; flex-direction: column; width: 100px } .item, .share { display: block } .item { flex-basis: 100px; width: 100px; height: 200px; writing-mode: " ++ mode ++ " } .share { height: 100% } " ++ case[0]);
+            defer window.deinit();
+            inline for (.{ "item", "share" }) |name| try testing.expectEqual(case[1], examples.rect(&window, .named(name)).h);
+        }
+    }
+}
+
+test "an item whose lines run across those of its container takes a basis that is a size of its content (css-flexbox-1 §7.2)" {
+    const root: Element = .{ .box = .{ .id = .named("around"), .classes = classes(&.{"around"}) }, .children = &.{.{
+        .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) },
+        .is_paragraph = true,
+        .children = &.{ .{ .box = .{ .id = .named("one"), .classes = classes(&.{"part"}) } }, .{ .box = .{ .id = .named("two"), .classes = classes(&.{"part"}) } } },
+    }} };
+    inline for (.{
+        .{ "row", "min-content", 100, 75 },
+        .{ "row", "max-content; width: 300px", 100, 75 },
+        .{ "column", "min-content", 75, 50 },
+        .{ "column", "max-content", 75, 100 },
+    }) |case| {
+        errdefer std.log.err("{s} {s}", .{ case[0], case[1] });
+        var window = try examples.open(&root, ".around { display: flex; align-items: stretch; width: 75px; height: 75px; flex-direction: " ++ case[0] ++ " } .item { display: block; flex-shrink: 0; min-width: 0; min-height: 0; writing-mode: vertical-rl; flex-basis: " ++ case[1] ++ " } .part { display: block; float: left; width: 50px; height: 50px }");
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("item"));
+        try testing.expectEqual(case[2], rect.w);
+        try testing.expectEqual(case[3], rect.h);
+    }
+}

@@ -747,7 +747,7 @@ fn holdsBlocks(tape: *const Tape, n: u32) bool {
 
 /// The nearest element around `n` that makes a box, past those whose
 /// `display` is `contents`.
-fn boxParent(tape: *const Tape, n: u32) u32 {
+pub fn boxParent(tape: *const Tape, n: u32) u32 {
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (at != 0 and rareLayoutOf(tape, at).display == .contents) at = parents[at];
@@ -2301,7 +2301,13 @@ fn placeOut(
         if (flexbox.display == .table and made.sizing == .fit) made.sizing.fit.max = @min(made.sizing.fit.max, cb.w);
         break :fitted made;
     } else along(root.width, cb.w, if (fills[0]) left else null, right, lead_across, margins_across, true);
-    const down = if (is_fitted) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, if (fills[1]) top else null, bottom, lead_down, margins_down, false);
+    var down = if (is_fitted) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, if (fills[1]) top else null, bottom, lead_down, margins_down, false);
+    // An anchored box takes its place in the flow of the screen, where its own
+    // lines may run down, no longer than the room its insets leave.
+    if (turned) |found| if (held != null and down.sizing == .fit and found.modes.items[n].isOrthogonal(found.frame)) {
+        @branchHint(.unlikely);
+        down.space = @max(cb.h - lead_down - (bottom orelse 0), 0);
+    };
     root.width = across.sizing;
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
@@ -2887,10 +2893,8 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
         .space_around, .space_evenly => .center_unsafe,
         else => own.align_main,
     };
-    const main = alignment.ofMain(align_main, .{
-        .is_reversed = flexbox.reverse,
-        .is_leftward = if (is_row) is_main_mirrored else null,
-    }).offset(free[if (is_row) 0 else 1]);
+    const way = if (is_row) layout.mainWay(true, .horizontal, &flexbox) else layout.mainWay(true, .vertical, &flexbox);
+    const main = alignment.ofMain(align_main, way).offset(free[if (is_row) 0 else 1]);
     // It shares its baseline with nothing, and falls back to the start or the
     // end of its container (css-align-3 §9.3), as browsers have it, and not to
     // its own.
@@ -3106,7 +3110,7 @@ inline fn relativeShift(comptime can_turn: bool, scratch: *const Scratch, tape: 
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
     const n = record.node;
-    const basis = if (n == 0) initialBlock(space, rects[0]) else blk: {
+    var basis = if (n == 0) initialBlock(space, rects[0]) else blk: {
         const parent = boxParent(tape, n);
         break :blk inside(rects[parent], nodes.items(.layout)[parent].padding);
     };
@@ -3115,7 +3119,14 @@ inline fn relativeShift(comptime can_turn: bool, scratch: *const Scratch, tape: 
     // The parent's height is along its lines where they run down.
     const is_across = if (turned) |found| found.modes.items[parent].isOrthogonal(found.frame) else false;
     const has_percent = record.inset.top == .percent or record.inset.bottom == .percent;
-    const height = if (has_percent and n != 0 and !is_across) heightBasis(scratch, tape, boxParent(tape, n)) else basis.h;
+    // The containing block of a grid item is its area (css-grid-2 §5.2).
+    const area = if (n != 0) grid_area.sizeOf(tape, n) else null;
+    if (area) |size| {
+        @branchHint(.unlikely);
+        basis.w = size[@intFromBool(is_across)];
+        basis.h = size[@intFromBool(!is_across)];
+    }
+    const height = if (has_percent and n != 0 and !is_across and area == null) heightBasis(scratch, tape, boxParent(tape, n)) else basis.h;
     const offsets = insetsIn(tape, &rareLayoutOf(tape, n), .{ .w = basis.w, .h = height orelse 0 });
     const left = resolveLength(record.inset.left, offsets.left, basis.w);
     const right = resolveLength(record.inset.right, offsets.right, basis.w);

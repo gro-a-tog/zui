@@ -44,6 +44,10 @@ pub const Region = struct {
     /// What a share of its containing block along its lines is of, or null
     /// where only layout tells.
     basis: ?f32 = null,
+    /// The flex basis that hides the size it declares along the direction of its
+    /// container, or `auto`, and whether that size is the one along its lines.
+    flex_basis: style.Basis = .auto,
+    is_flexed_along: bool = false,
     /// The size of its border box in its flow that the boxes around it give
     /// it, where its content does not.
     inline_size: ?f32 = null,
@@ -466,6 +470,16 @@ fn standAlone(held: *Tape.Layout, record: *Tape.RareLayout, lengths: ?*style.Len
     }
     // A share of a size that is not known before layout is none.
     if (region.basis == null and held.width == .percent) held.width = .auto;
+    // A flex basis takes the place of the size along the direction, which its
+    // content then knows nothing of (css-flexbox-1 §7.2, §4.5).
+    const is_width_hidden = region.flex_basis != .auto and region.is_flexed_along;
+    const is_height_hidden = region.flex_basis != .auto and !region.is_flexed_along;
+    if (is_width_hidden) held.width = switch (region.flex_basis) {
+        .min_content => .min_content,
+        .max_content => .max_content,
+        .auto, .content, .fixed, .percent, .fit_content => .auto,
+    };
+    if (is_height_hidden) held.height = .auto;
     const extra = layout.boxExtra(record, held.padding.left + held.padding.right);
     inline for (.{ .min_width, .max_width }) |name| {
         const limit = &@field(record, @tagName(name));
@@ -488,8 +502,8 @@ fn standAlone(held: *Tape.Layout, record: *Tape.RareLayout, lengths: ?*style.Len
     const kept = lengths orelse return;
     kept.margin = .{};
     kept.calculations.margin = .{};
-    if (region.inline_size != null) kept.calculations.width = null;
-    if (region.block_size != null) kept.calculations.height = null;
+    if (region.inline_size != null or is_width_hidden) kept.calculations.width = null;
+    if (region.block_size != null or is_height_hidden) kept.calculations.height = null;
 }
 
 /// Lays out `tape`, which `frames` has the sides of and whose first element
@@ -874,13 +888,22 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
     var limit = room.h;
     if (region.leaf == 0) {
         if (std.math.isFinite(height)) limit = height;
-        region.basis = limit;
+        region.basis = if (copy.layout_scratch.?.containing) |around| around.size.h else limit;
     } else {
         var parent = parents[region.leaf];
         while (parent != 0 and displayOf(copy, parent) == .contents) parent = parents[parent];
         limit = definiteHeight(copy, parent, height) orelse @min(limit, largestHeight(copy, parent) orelse limit);
         // The area of a grid item comes of the tracks.
-        region.basis = if (isGrid(copy, parent)) null else limit;
+        const is_in_grid = isGrid(copy, parent);
+        region.basis = if (is_in_grid) null else limit;
+        const is_item = !is_in_grid and switch (displayOf(copy, parent)) {
+            .flex, .inline_flex => true,
+            else => false,
+        };
+        if (is_item) if (recordOf(copy, region.leaf)) |record| {
+            region.flex_basis = record.flex.basis;
+            region.is_flexed_along = nodes.items(.layout)[parent].direction == .column;
+        };
     }
     if (region.is_cell) {
         const padding = nodes.items(.layout)[parents[region.leaf]].padding;
