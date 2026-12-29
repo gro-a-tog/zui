@@ -378,6 +378,7 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
                 else => {},
             };
             scaled.calculations = try scale(style.Calculations, arena, value.calculations, factor);
+            scaled.radii = try scale(@TypeOf(value.radii), arena, value.radii, factor);
         },
         geometry.Edges, geometry.Corners, geometry.Point, style.BorderSpacing => {
             inline for (@typeInfo(T).@"struct".field_names) |name| @field(scaled, name) *= factor;

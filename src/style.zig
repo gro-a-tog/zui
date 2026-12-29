@@ -1751,6 +1751,8 @@ pub const Keyframe = struct {
         inset: geometry.Edges = .{},
         padding_share: geometry.Edges = .{},
         gap_share: f32 = 0,
+        /// What gives a corner more than the one length of `radius`, or null.
+        radii: ?*const [4]paint.Contour.AnyRadius = null,
         /// That of the gap is the one of `column-gap`.
         calculations: Calculations = .{},
     };

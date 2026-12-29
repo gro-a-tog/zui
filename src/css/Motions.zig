@@ -2182,8 +2182,9 @@ const Builder = struct {
                 .background => frame.background = box.background orelse frame.background,
                 .border_color => frame.border_color = box.border.color orelse frame.border_color,
                 .border_widths => frame.border_widths = box.border.widths orelse frame.border_widths,
-                .radius => if (longhands.corner_radii == null) {
-                    frame.radius = box.radius orelse frame.radius;
+                .radius => {
+                    frame.radius = box.radius orelse continue;
+                    try setOffset(arena, frame, "radii", if (longhands.corner_radii) |*radii| try deep.dupe(arena, @as(?*const [4]style.paint.Contour.AnyRadius, radii)) else null);
                 },
                 .shadow => if (box.shadow) |shadow| {
                     const later: []const style.Shadow = if (box.more_shadows) |more| (if (more) |found| found.list else &.{}) else &.{};
@@ -2286,8 +2287,8 @@ const Builder = struct {
         }
     }
 
-    /// Sets what `name` of the lengths of `frame` adds to `offset`, in `arena`
-    /// where that is something.
+    /// Sets `name` of the lengths of `frame`, what a percentage adds or what gives
+    /// its radii, to `offset`, in `arena` where that is something.
     fn setOffset(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, offset: @FieldType(style.Keyframe.Lengths, name)) Allocator.Error!void {
         if (std.meta.eql(@field(frame.lengthsOf(), name), offset)) return;
         const lengths = try arena.create(style.Keyframe.Lengths);
