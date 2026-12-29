@@ -5494,7 +5494,10 @@ fn Pass(
         /// which fills the container and so declares no width of its own.
         fn hasWordFloor(pass: Self, i: usize, c: usize) bool {
             if (i == c) return true;
-            return pass.scratch.has_block_entries and pass.scratch.block.entries.items[i].is_in_flow and pass.columns.layout[i].width == .grow;
+            const columns = pass.columns;
+            if (columns.layout[i].width != .grow or columns.rareLayoutOf(i).float != .none) return false;
+            // The entries of block flow may be those of a part laid out since.
+            return columns.isBlock(pass.scratch.parents[i]);
         }
 
         /// The least width the content of element `c` and its padding can

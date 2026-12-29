@@ -443,7 +443,7 @@ pub fn App(comptime Backend: type) type {
                     for (exchange.asked.items) |*each| switch (each.request) {
                         .file, .link, .awake => try window.desktop.ask(each, parent),
                         .quit => app.quit(),
-                        .claim, .notify, .withdraw, .store, .lookup, .delete => try app.request(each),
+                        .claim, .release, .notify, .withdraw, .store, .lookup, .delete => try app.request(each),
                     };
                     exchange.clear(window.content.core.gpa);
                 }
@@ -702,8 +702,8 @@ pub fn App(comptime Backend: type) type {
         }
 
         /// Asks the desktop for something that concerns the app and no one
-        /// window, as `desktop.Request` lists: `.claim`, `.notify`,
-        /// `.withdraw`, `.store`, `.lookup` and `.delete`, and `.quit`,
+        /// window, as `desktop.Request` lists: `.claim`, `.release`,
+        /// `.notify`, `.withdraw`, `.store`, `.lookup` and `.delete`, and `.quit`,
         /// which is `quit`. It copies `request` and returns at once. The
         /// event that answers a request about a secret carries `id`. A
         /// dialog and a link are a body's to ask, with `Ui.chooseFile` and
@@ -714,7 +714,7 @@ pub fn App(comptime Backend: type) type {
             switch (asked) {
                 .file, .link, .awake => unreachable,
                 .quit => app.quit(),
-                .claim, .notify, .withdraw, .store, .lookup, .delete => try app.request(&.{ .view = @fromBackingInt(0), .id = id, .request = asked }),
+                .claim, .release, .notify, .withdraw, .store, .lookup, .delete => try app.request(&.{ .view = @fromBackingInt(0), .id = id, .request = asked }),
             }
         }
 
@@ -1909,7 +1909,8 @@ test "a turn of a warm loop allocates nothing" {
     const cold = failing;
     try wake(&app, &.{resized(0, 400, 300)});
     try testing.expect(failing.allocations > cold.allocations);
-    try wake(&app, &.{frameReady(0)});
+    // The first move makes room for the elements under the pointer.
+    try wake(&app, &.{ pointerMoved(0, 1, 1), frameReady(0) });
 
     const before = failing;
     for (0..3) |_| {

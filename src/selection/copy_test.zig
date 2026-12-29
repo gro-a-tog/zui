@@ -117,3 +117,45 @@ test "a copy names the picture in a line where the picture has a name" {
     try testing.expectEqualStrings("a", std.mem.trimEnd(u8, try copyBetween(w, .{ .x = 1, .y = 10 }, .{ .x = 21, .y = 10 }), " "));
     try testing.expectEqualStrings("b", std.mem.trimStart(u8, try copyBetween(w, .{ .x = 41, .y = 10 }, .{ .x = 59, .y = 10 }), " "));
 }
+
+/// Four lines, of which the second is hidden and the third shows in the same
+/// hidden element.
+const Hidden = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Hidden, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.write("one", look);
+        {
+            const hidden = ui.open(.{});
+            defer ui.close(hidden);
+            ui.styleVisibility(.hidden);
+            _ = ui.mount(Line, .{}, .{});
+            const shown = ui.open(.{});
+            defer ui.close(shown);
+            ui.styleVisibility(.visible);
+            ui.write("three", look);
+        }
+        ui.write("four", look);
+    }
+
+    const Line = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Line, ui: *Ui, _: Line.Props) !void {
+            ui.write("two", look);
+        }
+    };
+};
+
+test "a hidden text takes no part in a selection, and the pointer is no I-beam on it (CSS 2.2 §11.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Hidden, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    try testing.expectEqualStrings("one\nthree\nfour", try copyBetween(w, .{ .x = 1, .y = 10 }, .{ .x = 41, .y = 70 }));
+    for ([_]style.Cursor{ .text, .default, .text, .text }, 0..) |shape, line| {
+        try w.act(&.{.{ .pointer_move = .{ .x = 15, .y = @floatFromInt(10 + (20 * line)) } }});
+        try testing.expectEqual(shape, w.cursor());
+    }
+}
