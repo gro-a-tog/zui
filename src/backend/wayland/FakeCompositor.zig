@@ -1,7 +1,7 @@
 //! A compositor that a test serves on a socket of its own, offering what no
 //! compositor on the machine need offer, and logging each request of a
-//! window's backdrop, inhibitor, bell and icon, and the damage of its
-//! buffers. It speaks the Wayland wire format itself and serves one client.
+//! window's backdrop, inhibitor, bell, icon and activation, and the damage of
+//! its buffers. It speaks the Wayland wire format itself and serves one client.
 //! It reads no ancillary data, so it sees the size of a buffer and none of
 //! its pixels.
 
@@ -31,6 +31,8 @@ frames: std.ArrayList(Frame) = .empty,
 serial: u32 = 0,
 /// The `wl_output` the client bound.
 output: ?u32 = null,
+/// The `wl_pointer` the client made, until it enters the window.
+outside_pointer: ?u32 = null,
 /// Guards `log`, which a test reads while `serve` writes it.
 lock: Io.Mutex = .init,
 /// A line for each request of a backdrop.
@@ -59,8 +61,12 @@ pub const Offers = struct {
     /// Whether it offers a `wl_output`, whose mode is another each time the
     /// client asks for a `wl_display.sync`, and says so before it answers.
     changes_display: bool = false,
+    /// Where the pointer of the seat is that it offers beside
+    /// `xdg_activation_v1`, or null for a compositor without the two.
+    activation: ?PointerPlace = null,
 
     pub const Capability = struct { blur: bool = false };
+    pub const PointerPlace = enum { in_window, elsewhere };
 };
 
 const Frame = struct { surface: u32, callback: u32 };
@@ -88,6 +94,10 @@ const Kind = enum {
     shm_pool,
     buffer,
     output,
+    seat,
+    pointer,
+    activation,
+    activation_token,
 };
 
 const Role = struct {
@@ -108,6 +118,8 @@ const globals = [_]struct { kind: Kind, interface: []const u8, version: u32 }{
     .{ .kind = .icon_manager, .interface = "xdg_toplevel_icon_manager_v1", .version = 1 },
     .{ .kind = .shm, .interface = "wl_shm", .version = 1 },
     .{ .kind = .output, .interface = "wl_output", .version = 2 },
+    .{ .kind = .seat, .interface = "wl_seat", .version = 5 },
+    .{ .kind = .activation, .interface = "xdg_activation_v1", .version = 1 },
 };
 
 const endian = builtin.cpu.arch.endian();
@@ -235,6 +247,8 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
             try fake.objects.put(fake.gpa, new, global.kind);
             try fake.print("wl_registry.bind {s} {d}", .{ interface, version });
             if (global.kind == .output) fake.output = new;
+            // capabilities: a pointer
+            if (global.kind == .seat) try send(out, new, 0, &.{1});
             if (global.kind == .background_effect_manager) {
                 const capability = fake.offers.background_effect orelse return error.BadMessage;
                 try send(out, new, 0, &.{@intFromBool(capability.blur)});
@@ -405,6 +419,45 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
             _ = fake.buffers.remove(id);
             try fake.destroy(out, id, "wl_buffer.destroy");
         },
+        .seat => switch (opcode) {
+            // get_pointer
+            0 => {
+                const new = try args.uint();
+                try fake.objects.put(fake.gpa, new, .pointer);
+                fake.outside_pointer = new;
+                try fake.enterWindow(out);
+            },
+            3 => try fake.destroy(out, id, null),
+            else => return error.BadMessage,
+        },
+        .pointer => if (opcode == 1) {
+            if (fake.outside_pointer == id) fake.outside_pointer = null;
+            try fake.destroy(out, id, null);
+        },
+        .activation => switch (opcode) {
+            0 => try fake.destroy(out, id, null),
+            1 => try fake.objects.put(fake.gpa, try args.uint(), .activation_token),
+            2 => {
+                const token = try args.string();
+                try fake.print("xdg_activation_v1.activate {s} {s}", .{ token, fake.objectName(try args.uint()) });
+            },
+            else => return error.BadMessage,
+        },
+        .activation_token => switch (opcode) {
+            0 => {
+                _ = try args.uint();
+                try fake.print("xdg_activation_token_v1.set_serial {s}", .{fake.objectName(try args.uint())});
+            },
+            1 => {},
+            2 => try fake.print("xdg_activation_token_v1.set_surface {s}", .{fake.objectName(try args.uint())}),
+            // commit, which `done` answers with a string
+            3 => {
+                try fake.print("xdg_activation_token_v1.commit", .{});
+                try send(out, id, 0, &.{ "token".len + 1, std.mem.readInt(u32, "toke", endian), std.mem.readInt(u32, "n\x00\x00\x00", endian) });
+            },
+            4 => try fake.destroy(out, id, null),
+            else => return error.BadMessage,
+        },
         .callback, .output => return error.BadMessage,
     }
 }
@@ -417,6 +470,7 @@ fn isOffered(fake: *const FakeCompositor, kind: Kind) bool {
         .system_bell => fake.offers.system_bell,
         .icon_manager, .shm => fake.offers.icon_sizes != null,
         .output => fake.offers.changes_display,
+        .seat, .activation => fake.offers.activation != null,
         else => true,
     };
 }
@@ -456,6 +510,21 @@ fn commit(fake: *FakeCompositor, out: *Io.Writer, surface: u32) ServeError!void 
         try send(out, toplevel, 0, states);
         fake.serial += 1;
         try send(out, role.xdg_surface, 0, &.{fake.serial});
+        try fake.enterWindow(out);
+    }
+}
+
+/// Moves the pointer to the corner of the first window that was configured,
+/// once both are there and the test has it go there.
+fn enterWindow(fake: *FakeCompositor, out: *Io.Writer) Io.Writer.Error!void {
+    if (fake.offers.activation != .in_window) return;
+    const pointer = fake.outside_pointer orelse return;
+    for (fake.roles.items) |role| {
+        if (!role.is_configured) continue;
+        fake.outside_pointer = null;
+        fake.serial += 1;
+        try send(out, pointer, 0, &.{ fake.serial, role.surface, 0, 0 });
+        return;
     }
 }
 
