@@ -531,29 +531,36 @@ pub fn Renderer(comptime Backend: type) type {
                 shown.is_redrawn = false;
             }
 
-            /// Scrolls elements as far as their content goes. No bar shows
+            /// Scrolls elements as far as their content goes, and draws a
+            /// frame between two scrolls where time passed. No bar shows
             /// for it, as none does once a scroll is over.
-            fn scroll(shown: *Shown, wanted: []const Script.Scroll) void {
+            fn scroll(shown: *Shown, wanted: []const Script.Scroll) !void {
                 const core = &shown.window.core;
                 const document = &shown.plan.page.document;
-                for (wanted) |item| for (0..document.len()) |i| {
-                    if (document.origin(@intCast(i)) != item.node) continue;
-                    for (core.views.items(.tape)[0].clips.items, 0..) |clip, index| {
-                        if (clip.node != shown.plan.tape_nodes[i]) continue;
-                        const is_kept = [2]bool{ clip.scroll.isHorizontal() or clip.edge.is_fixed_across, clip.scroll.isVertical() or clip.edge.is_fixed_down };
-                        const has_more = [2]bool{ clip.scroll == .none or clip.content.w > clip.rect.w, clip.scroll == .none or clip.content.h > clip.rect.h };
-                        if ((item.x orelse 0) != 0 and !is_kept[0] and has_more[0]) shown.is_unscrolled = true;
-                        if ((item.y orelse 0) != 0 and !is_kept[1] and has_more[1]) shown.is_unscrolled = true;
-                        if (clip.scroll == .none) continue;
-                        // CSSOM View counts from where the content starts, and
-                        // zui from its top left corner.
-                        const start: zui.geometry.Point = if (core.views.items(.tape)[0].layout_scratch.?.flows) |flows| flows.scrolls.startOf(clip.key) else .{};
-                        var offset = clip.offset;
-                        if (item.x) |x| offset.x = if (item.is_relative) offset.x + x else start.x + x;
-                        if (item.y) |y| offset.y = if (item.is_relative) offset.y + y else start.y + y;
-                        if (core.scrollTo(0, @intCast(index), offset)) shown.is_redrawn = true;
+                for (wanted, 0..) |item, at| {
+                    if (at != 0 and wanted[at - 1].time != item.time) {
+                        core.scrollbars.bars.clearRetainingCapacity();
+                        try shown.window.frame();
                     }
-                };
+                    for (0..document.len()) |i| {
+                        if (document.origin(@intCast(i)) != item.node) continue;
+                        for (core.views.items(.tape)[0].clips.items, 0..) |clip, index| {
+                            if (clip.node != shown.plan.tape_nodes[i]) continue;
+                            const is_kept = [2]bool{ clip.scroll.isHorizontal() or clip.edge.is_fixed_across, clip.scroll.isVertical() or clip.edge.is_fixed_down };
+                            const has_more = [2]bool{ clip.scroll == .none or clip.content.w > clip.rect.w, clip.scroll == .none or clip.content.h > clip.rect.h };
+                            if ((item.x orelse 0) != 0 and !is_kept[0] and has_more[0]) shown.is_unscrolled = true;
+                            if ((item.y orelse 0) != 0 and !is_kept[1] and has_more[1]) shown.is_unscrolled = true;
+                            if (clip.scroll == .none) continue;
+                            // CSSOM View counts from where the content starts, and
+                            // zui from its top left corner.
+                            const start: zui.geometry.Point = if (core.views.items(.tape)[0].layout_scratch.?.flows) |flows| flows.scrolls.startOf(clip.key) else .{};
+                            var offset = clip.offset;
+                            if (item.x) |x| offset.x = if (item.is_relative) offset.x + x else start.x + x;
+                            if (item.y) |y| offset.y = if (item.is_relative) offset.y + y else start.y + y;
+                            if (core.scrollTo(0, @intCast(index), offset)) shown.is_redrawn = true;
+                        }
+                    }
+                }
                 core.scrollbars.bars.clearRetainingCapacity();
             }
 
@@ -590,7 +597,7 @@ pub fn Renderer(comptime Backend: type) type {
                 }
                 window.invalidate();
                 try window.frame();
-                shown.scroll(page.scrolls);
+                try shown.scroll(page.scrolls);
                 try window.frame();
             }
 
@@ -660,7 +667,7 @@ pub fn Renderer(comptime Backend: type) type {
             try shown.init(renderer, first, size, report);
             defer shown.deinit();
             try shown.paintCanvas();
-            shown.scroll(first.scrolls);
+            try shown.scroll(first.scrolls);
             try shown.window.frame();
             var renewed: ?Picture = null;
             errdefer if (renewed) |picture| gpa.free(picture.pixels);

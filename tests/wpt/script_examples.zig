@@ -174,6 +174,17 @@ test "a scroll follows the layout that it needs" {
     try testing.expect(stages[1].scrolls.items[0].is_relative);
 }
 
+test "a frame between two scrolls of one layout shows the first" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const result = try runPage(arena_state.allocator(), "<body><p id=p></p><script>p.scrollTop = 5; p.scrollLeft = 5; requestAnimationFrame(() => p.scrollTop = 0)</script>");
+    try testing.expectEqual(1, result.finished.stages.len);
+    const scrolls = result.finished.stages[0].scrolls.items;
+    try testing.expectEqual(3, scrolls.len);
+    try testing.expectEqual(scrolls[0].time, scrolls[1].time);
+    try testing.expect(scrolls[2].time > scrolls[1].time);
+}
+
 test "a script with one thing that is not known is unread whole" {
     try expectUnread("<body><script>document.body.append('a'); if (false) { unknown() }</script>", "unknown");
     try expectUnread("<body><script>document.body.append('a'); if (false) { document.body.animate() }</script>", ".animate");

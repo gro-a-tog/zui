@@ -80,6 +80,8 @@ pub const Scroll = struct {
     y: ?f32,
     /// Whether they add to the offset it has.
     is_relative: bool = false,
+    /// The time on the harness's clock, in milliseconds.
+    time: u32 = 0,
 };
 
 pub const Result = union(enum) {
@@ -507,7 +509,9 @@ pub fn scroll(script: *Script, wanted: Scroll) Error!void {
     if (!script.dom.isInPage(wanted.node)) return;
     try script.endStage();
     const stage = &script.stages.items[script.stages.items.len - 1];
-    try stage.scrolls.append(script.arena, wanted);
+    var timed = wanted;
+    timed.time = script.now;
+    try stage.scrolls.append(script.arena, timed);
 }
 
 // Promises.
