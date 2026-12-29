@@ -459,6 +459,10 @@ pub fn Renderer(comptime Backend: type) type {
                 errdefer shown.arena.deinit();
                 const arena = shown.arena.allocator();
                 shown.plan = try .init(arena, page);
+                // zui presses what a program made clickable and no more.
+                for (shown.plan.boxes, 0..) |*box, i| {
+                    if (page.document.attribute(@intCast(i), live.pressed) != null) box.* = box.with(.{ .clickable = true });
+                }
                 try shown.open(renderer, page, area, background);
                 const window = &shown.window;
                 errdefer window.deinit();
@@ -635,32 +639,45 @@ pub fn Renderer(comptime Backend: type) type {
             }
 
             /// Moves the pointer onto the element `number` of `marked`, and
-            /// returns which of them it is then over, in `arena`. Null, with
-            /// the pointer out of the window, where others cover it or it has
-            /// no box.
-            fn pointAt(shown: *Shown, arena: Allocator, marked: []const ?live.Marked, number: usize) !?[]const bool {
+            /// returns whether it is over it then. Where others cover it or it
+            /// has no box, the pointer is out of the window.
+            fn pointAt(shown: *Shown, marked: []const ?live.Marked, number: usize) !bool {
                 // A window that waits for a layout finds nothing at a point.
-                try shown.point(null);
+                try shown.leave();
                 try shown.settle();
-                const found = marked[number] orelse return null;
+                const found = marked[number] orelse return false;
                 var node = found.node;
-                const rect = zui.element_rect.placedRect(&shown.window.core, found.view, found.key, &node) orelse return null;
+                const rect = zui.element_rect.placedRect(&shown.window.core, found.view, found.key, &node) orelse return false;
                 const points = [_]zui.geometry.Point{ .{ .x = rect.x + (rect.w / 2), .y = rect.y + (rect.h / 2) }, .{ .x = rect.x + 2, .y = rect.y + 2 } };
                 for (points) |at| {
                     try shown.point(at);
-                    const over = try shown.marksOver(arena, marked);
-                    if (over[number]) return over;
-                    try shown.point(null);
+                    if (shown.window.core.pointer.isOver(found.key)) return true;
+                    try shown.leave();
                     try shown.settle();
                 }
-                return null;
+                return false;
             }
 
-            /// Which elements of `marked` the pointer is over, in `arena`.
-            fn marksOver(shown: *const Shown, arena: Allocator, marked: []const ?live.Marked) Allocator.Error![]const bool {
-                const is_over = try arena.alloc(bool, marked.len);
-                for (is_over, marked) |*is_one, of| is_one.* = of != null and shown.window.core.pointer.isOver(of.?.key);
-                return is_over;
+            /// Presses the left button where the pointer is, or lets it go.
+            fn press(shown: *Shown, is_pressed: bool) !void {
+                try shown.window.dispatch(.{ .pointer_button = .{ .position = shown.window.core.pointer.position orelse .{}, .button = .left, .pressed = is_pressed } });
+            }
+
+            /// Lets the button go and moves the pointer out of the window.
+            fn leave(shown: *Shown) !void {
+                if (shown.window.core.pointer.held != null) try shown.press(false);
+                try shown.point(null);
+            }
+
+            /// Which rules of `hovers`, for the elements `marked`, hold where the
+            /// pointer is, in `arena`.
+            fn rulesHeld(shown: *const Shown, arena: Allocator, marked: []const ?live.Marked, hovers: []const live.Hover) Allocator.Error![]const bool {
+                const pointer = &shown.window.core.pointer;
+                const are_held = try arena.alloc(bool, marked.len);
+                for (are_held, marked, hovers) |*is_held, of, hover| {
+                    is_held.* = of != null and pointer.isOver(of.?.key) and (hover.state == .hover or pointer.held != null);
+                }
+                return are_held;
             }
 
             /// Whether CSS has the window show what follows from its past: a
@@ -826,7 +843,9 @@ pub fn Renderer(comptime Backend: type) type {
             var page = try renderer.hoverPage(arena, path, document, hovers, is_none);
             defer page.deinit();
             // A rule of the page's own holds in no window without a pointer.
-            if (page.blocker != null or std.mem.count(u8, page.sheet, ":hover") != hovers.len) return;
+            var rules: usize = 0;
+            for ([_][]const u8{ ":hover", ":active", ":focus" }) |name| rules += std.mem.count(u8, page.sheet, name);
+            if (page.blocker != null or rules != hovers.len) return;
             // Which rules hold while the pointer is over the element of each, or
             // null where one of them moves it away from the pointer or changes
             // what the loader declares, which only a page of one view tells.
@@ -846,16 +865,20 @@ pub fn Renderer(comptime Backend: type) type {
                     }
                     const shown = living.?.top();
                     const marked = try live.markedIn(arena, &shown.window.core, hovers.len);
-                    const over = try shown.pointAt(arena, marked, number);
+                    const is_over = try shown.pointAt(marked, number);
+                    if (is_over and hovers[number].state == .active) try shown.press(true);
+                    const holds = try shown.rulesHeld(arena, marked, hovers);
                     if (is_cut) {
-                        if (over == null or !std.mem.eql(bool, over.?, held.*.?)) continue;
+                        if (!is_over or !std.mem.eql(bool, holds, held.*.?)) continue;
                     } else {
-                        held.* = if (over != null and !stylesPart(&shown.plan, hovers, over.?)) over else null;
+                        held.* = if (is_over and !stylesPart(&shown.plan, hovers, holds)) holds else null;
                         if (held.* == null) continue;
                     }
                     try shown.settle();
                     const core = &shown.window.core;
-                    const is_kept = !core.hasWork() and std.mem.eql(bool, over.?, try shown.marksOver(arena, marked));
+                    // Of two presses in a row at one place the second selects a
+                    // word.
+                    const is_kept = !core.hasWork() and !(core.after_paint.is_selection_made and core.selection.isActive()) and std.mem.eql(bool, holds, try shown.rulesHeld(arena, marked, hovers));
                     if (!is_kept or (!is_cut and try shown.plan.update(shown.arena.allocator(), core))) {
                         held.* = null;
                         living.?.deinit();
@@ -875,7 +898,7 @@ pub fn Renderer(comptime Backend: type) type {
                     try other.top().settle();
                     for ([_]bool{ false, true }) |is_undone| {
                         const pair = if (is_undone) &first else &other;
-                        if (is_undone) try shown.point(null);
+                        if (is_undone) try shown.leave();
                         // The canvas takes its color from the page, which the
                         // loader reads.
                         shown.takeCanvas(pair.top());

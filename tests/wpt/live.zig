@@ -4,8 +4,8 @@
 //! styles, writes a text twice, or changes the size of the window, and then
 //! puts it back. After each step the window must show what a new window of the
 //! same page shows. It also moves the pointer onto an element whose rule asks
-//! for it and off again, where the new window has what the rule gives from the
-//! start.
+//! for it, presses there where the rule asks for that, and takes it off again,
+//! where the new window has what the rule gives from the start.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -92,12 +92,17 @@ const restyles = [_][]const u8{
     "contain: strict",
 };
 
-/// A rule that restyles elements while the pointer is over `node`.
+/// A rule that restyles elements while the pointer is over `node`, or presses
+/// it.
 pub const Hover = struct {
     node: Document.Index,
     relation: Relation,
     /// Which of `restyles` the rule gives.
     restyle: u8,
+    state: State = .hover,
+
+    /// The pseudo-class that the rule asks for.
+    pub const State = enum { hover, active };
 
     /// Which elements the rule styles, from `node`.
     pub const Relation = enum { itself, inside, child, after, around };
@@ -109,7 +114,7 @@ pub const Hover = struct {
         for (hovers, is_held) |hover, is_one| if (is_one) {
             try w.writeByte(' ');
             try nameElement(document, hover.node, w);
-            try w.print(" ({t}, {s})", .{ hover.relation, restyles[hover.restyle] });
+            try w.print("{s} ({t}, {s})", .{ if (hover.state == .active) ":active" else "", hover.relation, restyles[hover.restyle] });
         };
     }
 
@@ -163,6 +168,10 @@ pub fn markedIn(arena: Allocator, core: anytype, count: usize) Allocator.Error![
 const mark = "zui-mark";
 const held = "zui-held";
 
+/// The attribute of an element whose rule asks for a press, which its box then
+/// has to take.
+pub const pressed = "zui-pressed";
+
 /// At most `limit` rules for elements of `document`, one for each, in `arena`,
 /// as `seed` picks them.
 pub fn hoversOf(arena: Allocator, document: *const Document, seed: u64, limit: usize) Allocator.Error![]const Hover {
@@ -173,7 +182,7 @@ pub fn hoversOf(arena: Allocator, document: *const Document, seed: u64, limit: u
     for (body + 1..document.end(body)) |i| {
         const node: Document.Index = @intCast(i);
         if (document.kind(node) != .element or isUnseen(document.name(node))) continue;
-        try hovers.append(arena, .{ .node = node, .relation = r.enumValue(Hover.Relation), .restyle = r.uintLessThan(u8, restyles.len) });
+        try hovers.append(arena, .{ .node = node, .relation = r.enumValue(Hover.Relation), .restyle = r.uintLessThan(u8, restyles.len), .state = r.enumValue(Hover.State) });
     }
     r.shuffle(Hover, hovers.items);
     return hovers.items[0..@min(limit, hovers.items.len)];
@@ -188,7 +197,11 @@ pub fn withHovers(arena: Allocator, gpa: Allocator, document: *const Document, h
     for (hovers, 0..) |hover, number| {
         try dom.setAttribute(hover.node, mark, try arena.print("{d}", .{number}));
         if (is_held[number]) try dom.setAttribute(hover.node, held, "");
-        for ([_][]const u8{ ":hover", "[" ++ held ++ "]" }) |state| {
+        if (hover.state == .active) try dom.setAttribute(hover.node, pressed, "");
+        for ([_][]const u8{ switch (hover.state) {
+            .hover => ":hover",
+            .active => ":active",
+        }, "[" ++ held ++ "]" }) |state| {
             hover.select(number, state, &rules.writer) catch return error.OutOfMemory;
             rules.writer.print(" {{ {s} !important }}\n", .{restyles[hover.restyle]}) catch return error.OutOfMemory;
         }
@@ -355,20 +368,22 @@ test "a rule holds where the pointer would be, and each names its element" {
     try testing.expectEqual(1, (try hoversOf(arena, &page, 1, 1)).len);
     const hovers = [_]Hover{
         .{ .node = page.find("p").?, .relation = .after, .restyle = 0 },
-        .{ .node = page.find("b").?, .relation = .around, .restyle = 1 },
+        .{ .node = page.find("b").?, .relation = .around, .restyle = 1, .state = .active },
     };
     const after = try withHovers(arena, arena, &page, &hovers, &.{ false, true });
     try testing.expectEqualStrings("0", after.attribute(after.find("p").?, mark).?);
     try testing.expectEqual(null, after.attribute(after.find("p").?, held));
     try testing.expectEqualStrings("", after.attribute(after.find("b").?, held).?);
+    try testing.expectEqual(null, after.attribute(after.find("p").?, pressed));
+    try testing.expectEqualStrings("", after.attribute(after.find("b").?, pressed).?);
     try testing.expectEqualStrings(
         \\[zui-mark="0"]:hover + * { color: teal !important }
         \\[zui-mark="0"][zui-held] + * { color: teal !important }
-        \\:has(> [zui-mark="1"]:hover) { font-size: 150% !important }
+        \\:has(> [zui-mark="1"]:active) { font-size: 150% !important }
         \\:has(> [zui-mark="1"][zui-held]) { font-size: 150% !important }
         \\
     , after.text(after.find("style").? + 1));
     var out: Io.Writer.Allocating = .init(arena);
     try Hover.describeAll(&hovers, &.{ false, true }, &page, &out.writer);
-    try testing.expectEqualStrings("pointer over b#x (around, font-size: 150%)", out.written());
+    try testing.expectEqualStrings("pointer over b#x:active (around, font-size: 150%)", out.written());
 }
