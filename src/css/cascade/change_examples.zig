@@ -480,3 +480,19 @@ test "a scroll container shows its start after its writing mode changes or it sc
         try expectRenewed(sheet, Scrolled(after, before).declare);
     };
 }
+
+test "the columns of a cell with a height take what their content needs, whatever they held before (css-multicol-1 §7, CSS 2.2 §17.5.3)" {
+    try expectRenewed(
+        \\.cell { display: table-cell; column-count: 2; column-gap: 0; width: 50px; height: 10px }
+        \\.content { display: block; height: 200px; background-color: green }
+        \\.gone { display: none }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const table = ui.open(.{ .display = .table });
+            defer ui.close(table);
+            const cell = ui.open(.{ .classes = classesOf(&.{"cell"}) });
+            defer ui.close(cell);
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "content", "gone" }) else classesOf(&.{"content"}) }));
+        }
+    }.declare);
+}

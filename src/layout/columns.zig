@@ -364,7 +364,8 @@ fn orderContainer(n: u32, container: Container) std.math.Order {
 }
 
 /// Finds the containers of `tape` and what spans their columns, before the
-/// passes run. A container keeps the height that the last layout gave it.
+/// passes run. A container keeps the height that the last layout gave it, but for
+/// a cell with a height of its own.
 pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
     const layout_scratch = tape.layout_scratch.?;
     const gpa = layout_scratch.gpa;
@@ -405,7 +406,13 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.is_apart = false;
         container.floor = 0;
         container.is_aligned = false;
-        if (!is_same) container.held = null;
+        // The columns of a cell with a height end with its row, which that
+        // number makes, so they would never outgrow what they held before.
+        const is_held_in = record.display == .table_cell and switch (nodes.items(.layout)[record.node].height) {
+            .fixed, .percent => true,
+            else => false,
+        };
+        if (!is_same or is_held_in) container.held = null;
         if (!is_same) container.baselines = null;
         const role = &scratch.roles.items[record.lengths];
         role.container = @intCast(count);
