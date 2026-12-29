@@ -1218,6 +1218,8 @@ fn flowedSide(side: Side, flow: logical.Flow) Side {
 /// The sides or the corners that a property of the cascade sets of one of
 /// `Side`, or none.
 fn sidesOf(property: Style.Property) Side.Set {
+    // One set for each property.
+    @setEvalBranchQuota(100 * @typeInfo(Style.Property).@"enum".field_names.len);
     switch (property) {
         inline else => |tag| {
             const name = @tagName(tag);
