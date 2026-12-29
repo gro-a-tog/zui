@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const Tape = @import("../../Tape.zig");
 const image = @import("../../image.zig");
+const Core = @import("../../Window.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const compiled_classes = @import("../classes.zig");
@@ -559,6 +560,24 @@ test "a picture that a column flexes takes the width that goes with its new heig
         try testing.expectEqual(60, rect.h);
         try testing.expectEqual(case[1], rect.x);
         try testing.expectEqual(case[2], rect.w);
+    }
+}
+
+test "a column looks again for a picture only where its new height gives it another width" {
+    inline for (.{
+        .{ "align-self: flex-start", true },
+        .{ "align-self: flex-start; width: max-content", true },
+        .{ "margin-left: auto", true },
+        .{ "width: 100%", false },
+        .{ "align-self: flex-start; width: 100%", false },
+        .{ "align-self: flex-start; width: 40px", false },
+        .{ "align-self: stretch", false },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try openPicture(".page { display: block } .around { display: flex; flex-direction: column; width: 100px; height: 60px } .shown { flex: 1 1 0; min-height: 0; " ++ case[0] ++ " }", false);
+        defer window.deinit();
+        const scratch = window.core.views.items(.tape)[Core.root].layout_scratch.?;
+        try testing.expectEqual(case[1], scratch.ratio_container != .none);
     }
 }
 

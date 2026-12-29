@@ -1267,6 +1267,21 @@ const Columns = struct {
         return is_changed;
     }
 
+    /// Whether item `c` of `n` is a picture that takes the width of the
+    /// height that `n`, a column of one line, flexes it to: one that leaves its
+    /// width to its ratio and that `n` does not stretch (css-flexbox-1 §9.4).
+    fn isFitted(columns: Columns, n: usize, c: usize) bool {
+        const flexbox = columns.rareLayoutOf(c);
+        switch (columns.layout[c].width) {
+            .fit => if (columns.alignOf(n, c).isStretch() and flexbox.margin.left != .auto and flexbox.margin.right != .auto) return false,
+            .min_content, .max_content, .fit_content => {},
+            .fixed, .percent, .grow => return false,
+        }
+        if (!flexbox.isReplaced() or flexbox.aspect_ratio <= 0) return false;
+        if (isContentLimit(flexbox.min_width) or isContentLimit(flexbox.max_width)) return false;
+        return columns.isFlexColumn(n) and columns.rareLayoutOf(n).wrap == .nowrap;
+    }
+
     /// Whether element `n` lays its children out as a flex column.
     fn isFlexColumn(columns: Columns, n: usize) bool {
         if (columns.layout[n].direction != .column or columns.isBlock(n) or columns.rareLayoutOf(n).display.isTableKind()) return false;
@@ -2390,17 +2405,16 @@ fn Pass(
         /// for the flex container that shares out its space along `axis`
         /// among its items, where the ratio has a say in what the item
         /// starts from or in its automatic minimum, as `prepareRatios` has
-        /// it, and a picture for the column that gives it a height, as
-        /// `fitPictures` has it.
+        /// it, and a picture that `isFitted` for its column.
         inline fn noteRatio(pass: *const Self, comptime axis: Axis, i: usize) void {
             if (i == 0) return;
             const columns = pass.columns;
             const n = pass.scratch.parents[i];
-            const flexbox = columns.rareLayoutOf(i);
             if (columns.layout[n].direction != axis.direction()) {
-                if (axis == .horizontal and flexbox.isReplaced() and columns.isFlexColumn(n)) pass.scratch.ratio_container.add(n);
+                if (axis == .horizontal and columns.isFitted(n, i)) pass.scratch.ratio_container.add(n);
                 return;
             }
+            const flexbox = columns.rareLayoutOf(i);
             const layout = &columns.layout[i];
             if (hasAutomaticBase(axis, flexbox, layout) or hasAutomaticMinimum(axis, flexbox, layout)) pass.scratch.ratio_container.add(n);
         }
@@ -5375,7 +5389,7 @@ fn Pass(
             var each = items;
             // Whether an item of a row grows from nothing and keeps its
             // content, or holds a slot that does, as `automaticMinimum` leaves
-            // it, or a column may hold a picture.
+            // it, or a column holds a picture that `isFitted`.
             var is_held = false;
             if (axis == .horizontal) pass.scratch.has_held_slot = false;
             while (each.next()) |c| try pass.prepare(axis, n, c, inner, basis, &is_held);
@@ -5394,9 +5408,9 @@ fn Pass(
             if (pass.scratch.ratio_container != .none) {
                 @branchHint(.unlikely);
                 if (pass.scratch.ratio_container.includes(n)) {
-                    try pass.whole.prepareRatios(axis, items, inner, basis);
-                    // `resolveRare` then looks for its pictures.
-                    if (axis == .vertical and flexbox.wrap == .nowrap) is_held = true;
+                    const has_picture = try pass.whole.prepareRatios(axis, items, inner, basis);
+                    // `resolveRare` then has `fitPictures` look for it.
+                    if (axis == .vertical and has_picture) is_held = true;
                 }
             }
             if (flexible and pass.tables != null) {
@@ -5694,13 +5708,20 @@ fn Pass(
         }
 
         /// `prepareRatio` for each of `items` that has an aspect ratio, and
-        /// `prepareCalculated` for each whose size is a `calc-size()`.
-        noinline fn prepareRatios(pass: *const Self, comptime axis: Axis, items: Items, inner: f32, basis: ?f32) Error!void {
+        /// `prepareCalculated` for each whose size is a `calc-size()`. Returns
+        /// whether one is a picture for `fitPictures`.
+        noinline fn prepareRatios(pass: *const Self, comptime axis: Axis, items: Items, inner: f32, basis: ?f32) Error!bool {
+            const columns = pass.columns;
+            var has_picture = false;
             var each = items;
             while (each.next()) |c| {
-                const ratio = pass.columns.rareLayoutOf(c).aspect_ratio;
-                if (ratio > 0) try pass.prepareRatio(axis, c, inner, basis) else if (std.math.signbit(ratio)) try pass.prepareCalculated(axis, c, inner);
+                const ratio = columns.rareLayoutOf(c).aspect_ratio;
+                if (ratio > 0) {
+                    try pass.prepareRatio(axis, c, inner, basis);
+                    if (axis == .vertical and columns.isFitted(pass.scratch.parents[c], c)) has_picture = true;
+                } else if (std.math.signbit(ratio)) try pass.prepareCalculated(axis, c, inner);
             }
+            return has_picture;
         }
 
         /// Gives item `c` of a flex container, which has an aspect ratio, the
@@ -7132,28 +7153,20 @@ fn Pass(
             return taken;
         }
 
-        /// Gives each picture among the `count` items of a column from `first`
-        /// that leaves its width to its ratio the one that goes with the height
-        /// `resolve` left in its position, which is definite then (css-flexbox-1
-        /// §9.4 step 7), and puts it again across the content box of the column,
-        /// `inner` wide.
+        /// Gives each picture that `isFitted` among the `count` items of a column
+        /// from `first` the width that goes with the height `resolve` left in its
+        /// position, which is definite then (css-flexbox-1 §9.4 step 7), and puts
+        /// it again across the content box of the column, `inner` wide.
         noinline fn fitPictures(pass: *const Self, first: Items, count: u32, inner: f32) void {
             const columns = pass.columns;
             var items = first;
             for (0..count) |_| {
                 const c = items.next().?;
-                const flexbox = columns.rareLayoutOf(c);
-                if (!flexbox.isReplaced() or flexbox.aspect_ratio <= 0) continue;
-                if (isContentLimit(flexbox.min_width) or isContentLimit(flexbox.max_width)) continue;
                 const n = pass.scratch.parents[c];
-                const alignment = columns.alignOf(n, c);
+                if (!columns.isFitted(n, c)) continue;
+                const flexbox = columns.rareLayoutOf(c);
                 const margin = &flexbox.margin;
                 const has_auto = margin.left == .auto or margin.right == .auto;
-                switch (columns.layout[c].width) {
-                    .fit => if (alignment.isStretch() and !has_auto) continue,
-                    .min_content, .max_content, .fit_content => {},
-                    .fixed, .percent, .grow => continue,
-                }
                 const rect = &columns.rect[c];
                 const width = columns.clampLimits(.horizontal, flexbox, pass.paddingAcross(c), inner, columns.widthOfRatio(c, rect.y));
                 if (@abs(width - rect.w) * pass.scale < 1) continue;
@@ -7161,7 +7174,7 @@ fn Pass(
                 const free = inner - width - before - columns.marginOn(flexbox, .right, inner, 0);
                 const own = columns.rareLayoutOf(n);
                 const offset = if (!has_auto)
-                    crossOffset(.horizontal, alignment, own, flexbox, free)
+                    crossOffset(.horizontal, columns.alignOf(n, c), own, flexbox, free)
                 else if (margin.left == .auto)
                     @max(if (margin.right == .auto) free / 2 else free, 0)
                 else
