@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="200x400 520x400">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Corners whose radii a function of a length and a percentage gives
+   (css-values-4 §10.9), alone, across and down, under a border and around a
+   picture that they cut. The narrow page takes one argument, and the wide
+   page the other. */
+.page { display: block; width: 100%; padding: 10px; }
+.shown { height: 80px; margin-bottom: 8px; background-color: #2563eb; }
+.all { border-radius: min(20%, 60px); }
+.pair { border-radius: min(50%, 120px) 10px / clamp(10px, 60%, 40px) 20%; }
+.edged { border: 8px solid #f59e0b; border-top-left-radius: max(10%, 30px); border-bottom-right-radius: min(25%, 80px) 50%; }
+.cut { overflow: hidden; border-radius: calc(4px + min(10%, 30px)); }
+.inside { width: 100%; height: 40px; background-color: #059669; }
+</style>
+<div class="page">
+  <div class="shown all"></div>
+  <div class="shown pair"></div>
+  <div class="shown edged"></div>
+  <div class="shown cut"><div class="inside"></div></div>
+</div>

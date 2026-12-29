@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const geometry = @import("../geometry.zig");
+const composed_image = @import("../scene/composed_image.zig");
 const layers = @import("../scene/layers.zig");
 const paint = @import("../style/paint.zig");
 const scene = @import("../scene.zig");
@@ -69,6 +70,7 @@ pub const Pictures = struct {
                 } else true,
                 .fallback => true,
                 .placed => |placed| pictures.draws(placed.image),
+                .calculated => true,
             },
         };
     }
@@ -87,6 +89,7 @@ pub const Pictures = struct {
                 .cross_fade => |all| for (all) |faded| pictures.hash(hasher, faded.image),
                 .fallback => |backed| pictures.hash(hasher, backed.image),
                 .placed => |placed| pictures.hash(hasher, placed.image),
+                .calculated => {},
             },
         }
     }
@@ -117,6 +120,7 @@ pub const Pictures = struct {
                 },
                 .fallback => |backed| return pictures.add(target, gpa, io, wake, backed.image, key),
                 .placed => |placed| return pictures.add(target, gpa, io, wake, placed.image, key),
+                .calculated => return,
             },
         };
         switch (store.at(found).state) {
@@ -255,6 +259,10 @@ fn fillRow(row: []f32, pictures: *const Pictures, image: paint.Image, share: f32
                 for (row) |*alpha| alpha.* += share * alphaOf(backed.color[0]);
             },
             .placed => |placed| fillRow(row, pictures, placed.image, share, line, size),
+            .calculated => |*calculated| {
+                var stops: [layers.max_stops]paint.Stop = undefined;
+                fillRamp(row, composed_image.resolved(calculated, size, &stops), share, line, size);
+            },
         },
     }
 }

@@ -65,7 +65,7 @@ test "a property of one side sizes its two corners, and corner sizes and shapes 
             const lengths = tape.nodes.items(.paint)[n].radius;
             var found: [4][2]f32 = undefined;
             for (&found, contourAt(w, n).?.radii, [_]f32{ lengths.top_left, lengths.top_right, lengths.bottom_right, lengths.bottom_left }) |*held, radius, length| {
-                held.* = if (radius) |r| .{ r.x.px, r.y.px } else .{ length, length };
+                held.* = if (radius == .radius) .{ radius.radius.x.px, radius.radius.y.px } else .{ length, length };
             }
             return found;
         }

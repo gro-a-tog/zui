@@ -173,7 +173,11 @@ pub const Corners = struct {
         const size: Vec2 = .{ @max(rect.w, 0), @max(rect.h, 0) };
         var radii: [4]Vec2 = undefined;
         for (&radii, contour.radii, [4]f32{ own.top_left, own.top_right, own.bottom_right, own.bottom_left }) |*radius, given, length| {
-            const declared = given orelse Contour.Radius{ .x = .pixels(length), .y = .pixels(length) };
+            const declared: Contour.Radius = switch (given) {
+                .box => .{ .x = .pixels(length), .y = .pixels(length) },
+                .radius => |held| held,
+                .calculated => |calculated| calculated.in(size),
+            };
             radius.* = @max(Vec2{ declared.x.resolve(size[0]), declared.y.resolve(size[1]) }, zero2);
             // css-backgrounds-3 §border-radius: a corner with one radius
             // of zero is square.
@@ -329,7 +333,7 @@ pub const Side = union(enum) {
                 .radii = @splat(if (oval.radii.w == 0 or oval.radii.h == 0) zero2 else .{ oval.radii.w, oval.radii.h }),
                 .shapes = @splat(Contour.round),
             },
-            .polygon, .path => rounded: {
+            .polygon, .path, .calculated_polygon, .calculated_path => rounded: {
                 const rect, const radii = figure.plain() orelse return .{ .figure = .{ .figure = figure, .form = .{ .edge = by } } };
                 break :rounded .init(rect, .{}, radii);
             },
@@ -824,19 +828,19 @@ test "an inner edge keeps the border's width along a corner (css-borders-4 §cor
 
 test "radii across and down draw an ellipse, and equal ones an ordinary corner (css-backgrounds-3 §border-radius)" {
     const half: Contour.Radius = .{ .x = .share(0.5), .y = .share(0.5) };
-    const wide: Corners = .init(.{ .w = 100, .h = 50 }, .{ .radii = @splat(half) }, .{});
+    const wide: Corners = .init(.{ .w = 100, .h = 50 }, .{ .radii = @splat(.{ .radius = half }) }, .{});
     try testing.expectEqual(null, wide.plain());
     try testing.expectEqual(Vec2{ 50, 25 }, wide.radii[2]);
-    const square: Corners = .init(.{ .w = 60, .h = 60 }, .{ .radii = @splat(half) }, .{});
+    const square: Corners = .init(.{ .w = 60, .h = 60 }, .{ .radii = @splat(.{ .radius = half }) }, .{});
     try testing.expectEqual(geometry.Corners.all(30), square.plain().?);
     // Radii larger than a side shrink together.
-    const over: Corners = .init(.{ .w = 100, .h = 50 }, .{ .radii = @splat(.{ .x = .pixels(100), .y = .pixels(20) }) }, .{});
+    const over: Corners = .init(.{ .w = 100, .h = 50 }, .{ .radii = @splat(.{ .radius = .{ .x = .pixels(100), .y = .pixels(20) } }) }, .{});
     try testing.expectEqual(Vec2{ 50, 10 }, over.radii[0]);
 }
 
 test "concave corners across from each other shrink until they do not meet (css-borders-4 §corner-shape-constrain-radii)" {
-    const large: Contour.Radius = .{ .x = .share(0.8), .y = .share(0.8) };
-    const declared: Contour = .{ .radii = .{ large, .{}, large, .{} }, .shapes = @splat(Contour.notch) };
+    const large: Contour.AnyRadius = .{ .radius = .{ .x = .share(0.8), .y = .share(0.8) } };
+    const declared: Contour = .{ .radii = .{ large, .{ .radius = .{} }, large, .{ .radius = .{} } }, .shapes = @splat(Contour.notch) };
     const notched: Corners = .init(.{ .w = 100, .h = 100 }, declared, .{});
     try testing.expectApproxEqAbs(@as(f32, 50), notched.radii[0][0], 0.01);
     // Convex corners stay as they are.

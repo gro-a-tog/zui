@@ -137,8 +137,8 @@ const farthest = 1 << 20;
 pub fn miterOf(figure: *const Figure) f32 {
     switch (figure.*) {
         .box, .oval => return curved_limit,
-        .polygon => |drawn| return if (drawn.shape.round.px == 0 and drawn.shape.round.percent == 0) no_limit else 0,
-        .path => |drawn| {
+        inline .polygon, .calculated_polygon => |drawn| return if (drawn.shape.round.isNothing()) no_limit else 0,
+        inline .path, .calculated_path => |drawn| {
             for (drawn.shape.commands) |command| switch (command) {
                 .quad, .cubic, .arc => return curved_limit,
                 .move, .line, .close => {},
@@ -196,7 +196,7 @@ const Shown = struct {
         const on = switch (figure.*) {
             // Their corners have few lines, whatever their size.
             .box, .oval => return .{ .least = @splat(-std.math.inf(f32)) },
-            inline .polygon, .path => |drawn| drawn.on,
+            inline .polygon, .path, .calculated_polygon, .calculated_path => |drawn| drawn.on,
         };
         const from = vec2(on.origin);
         const to = from + Vec2{ on.size.w, on.size.h } * splat(on.scale);

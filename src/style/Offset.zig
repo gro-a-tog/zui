@@ -112,6 +112,7 @@ pub fn placeAt(offset: *const Offset, distance: paint.Distance, own: Rect, block
         .auto => .{ .x = .pixels(own.x - box.x), .y = .pixels(own.y - box.y) },
         .at => |at| at,
     };
+    var started: Shape.Calculated = undefined;
     const figure: Figure = switch (offset.path.line) {
         .ray => |ray| {
             const at = ray.at orelse start orelse paint.Position.center;
@@ -123,19 +124,25 @@ pub fn placeAt(offset: *const Offset, distance: paint.Distance, own: Rect, block
         },
         .edge => block.figureOf(offset.path.box),
         .path => |path| .of(.{ .path = path }, .{ .x = own.x, .y = own.y }),
-        .shape => |shape| placed: {
-            var started = shape;
-            switch (started) {
-                inline .circle, .ellipse => |*oval| oval.center = oval.center orelse start,
-                .inset, .polygon, .path => {},
-            }
-            break :placed .of(started, box);
-        },
+        .shape => |shape| if (shape == .calculated) calculated: {
+            started = startedAt(shape.calculated.*, start);
+            break :calculated .of(.{ .calculated = &started }, box);
+        } else .of(startedAt(shape, start), box),
     };
     const length = figure.length();
     const along = distance.resolve(length);
     // Past the end of a path that closes it goes around again.
     return figure.at(if (figure.isClosed() and length > 0) @mod(along, length) else along);
+}
+
+/// `shape`, which starts at `start` where it is an oval with no center.
+fn startedAt(shape: anytype, start: ?paint.Position) @TypeOf(shape) {
+    var started = shape;
+    switch (started) {
+        inline .circle, .ellipse => |*oval| oval.center = oval.center orelse if (start) |at| if (@TypeOf(shape) == Shape) at else .of(at) else null,
+        .inset, .polygon, .path, .calculated => {},
+    }
+    return started;
 }
 
 const testing = std.testing;

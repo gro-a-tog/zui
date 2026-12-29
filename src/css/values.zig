@@ -673,6 +673,55 @@ pub fn sumOf(terms: *const [3]Numeric) [4]Node {
     return nodes;
 }
 
+/// A tree as `beforeLayout` keeps one, and how many times it counts.
+pub const Weighted = struct { nodes: []const Node, weight: f64 };
+
+/// The tree in `buffer` of the sum of `base` and `parts`, each times its
+/// weight, or null where that takes more nodes than a tree has.
+pub fn weightedSum(base: LengthPercentage, parts: []const Weighted, buffer: *[max_nodes]Node) ?[]const Node {
+    buffer[0..3].* = .{
+        .{ .tag = .sum, .first = @fromBackingInt(1) },
+        .{ .tag = .value, .value = .init(base.length, .px), .next = @fromBackingInt(2) },
+        .{ .tag = .value, .value = .init(base.fraction * 100, .percent) },
+    };
+    var len: usize = 3;
+    var last: usize = 2;
+    for (parts) |part| {
+        if (part.weight == 0) continue;
+        if (len + 2 + part.nodes.len > buffer.len) return null;
+        buffer[last].next = @fromBackingInt(@intCast(len));
+        buffer[len] = .{ .tag = .product, .first = @fromBackingInt(@intCast(len + 1)) };
+        buffer[len + 1] = .{ .tag = .value, .value = .init(part.weight, .number), .next = @fromBackingInt(@intCast(len + 2)) };
+        last = len;
+        len += 2;
+        moveTree(part.nodes, buffer, len);
+        len += part.nodes.len;
+    }
+    return buffer[0..len];
+}
+
+/// The tree in `buffer` of what `nodes`, a tree as `beforeLayout` keeps one,
+/// comes to, or of zero where that is less, or null where that takes more nodes
+/// than a tree has.
+pub fn notNegative(nodes: []const Node, buffer: *[max_nodes]Node) ?[]const Node {
+    if (nodes.len + 2 > buffer.len) return null;
+    buffer[0] = .{ .tag = .max, .first = @fromBackingInt(1) };
+    buffer[1] = .{ .tag = .value, .value = .init(0, .px), .next = @fromBackingInt(2) };
+    moveTree(nodes, buffer, 2);
+    return buffer[0 .. nodes.len + 2];
+}
+
+/// Copies the tree of `nodes` into `buffer` from `start` on.
+fn moveTree(nodes: []const Node, buffer: *[max_nodes]Node, start: usize) void {
+    const by: u8 = @intCast(start);
+    for (nodes, buffer[start..][0..nodes.len]) |node, *to| {
+        to.* = node;
+        for ([_]*Index{ &to.first, &to.next }) |link| {
+            if (link.* != .none) link.* = @fromBackingInt(@backingInt(link.*) + by);
+        }
+    }
+}
+
 /// The tree of `nodes`, as `beforeLayout` keeps one, with the length that
 /// `lengths` hold for it in the place of each function that takes one from an
 /// anchor, and its fallback where they hold none. Null where a function that
