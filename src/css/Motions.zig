@@ -2225,13 +2225,20 @@ const Builder = struct {
                 .scale => if (longhands.scale) |found| {
                     frame.scale = found orelse .{};
                 },
-                .margin => if (!classes.lengthsOf(box).calculations.margin.isAny()) {
+                .margin => {
+                    const lengths = classes.lengthsOf(box);
+                    // Nor has it one for a side that an anchor gives.
+                    if (!lengths.calculations.margin.isMovable()) continue;
                     frame.margin = box.margin orelse continue;
-                    try setOffset(arena, frame, "margin", classes.lengthsOf(box).margin);
+                    try setOffset(arena, frame, "margin", lengths.margin);
+                    try setCalculation(arena, frame, "margin", lengths.calculations.margin);
                 },
-                .inset => if (box.inset) |found| if (!classes.lengthsOf(box).calculations.inset.isAny()) {
+                .inset => if (box.inset) |found| {
+                    const lengths = classes.lengthsOf(box);
+                    if (!lengths.calculations.inset.isMovable()) continue;
                     frame.inset = if (found) |inset| inset.* else .{};
-                    try setOffset(arena, frame, "inset", classes.lengthsOf(box).inset);
+                    try setOffset(arena, frame, "inset", lengths.inset);
+                    try setCalculation(arena, frame, "inset", lengths.calculations.inset);
                 },
                 // What the compiled sheet holds goes with it, so the
                 // keyframe keeps a copy.
@@ -2280,11 +2287,11 @@ const Builder = struct {
         frame.lengths = lengths;
     }
 
-    /// Sets the calculation of the size `name` of `frame` to a copy of
-    /// `calculation` in `arena`, since what the compiled sheet holds goes with
-    /// it, or to none.
-    fn setCalculation(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, calculation: ?*const style.Calculation) Allocator.Error!void {
-        if (calculation == null and @field(frame.lengthsOf().calculations, name) == null) return;
+    /// Sets the calculation of the size or the sides `name` of `frame` to a
+    /// copy of `calculation` in `arena`, since what the compiled sheet holds
+    /// goes with it, or to none.
+    fn setCalculation(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, calculation: @FieldType(style.Calculations, name)) Allocator.Error!void {
+        if (std.meta.eql(@field(frame.lengthsOf().calculations, name), calculation)) return;
         const lengths = try arena.create(style.Keyframe.Lengths);
         lengths.* = frame.lengthsOf().*;
         @field(lengths.calculations, name) = try deep.dupe(arena, calculation);

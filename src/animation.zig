@@ -1801,7 +1801,7 @@ fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
 
 /// The properties whose lengths a math function may give.
-const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .translate, .offset_distance }));
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .translate, .offset_distance }));
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -3303,10 +3303,9 @@ fn startAtRest(next: *Running, transform: *const Transform, target: Mat4, functi
     return true;
 }
 
-/// Makes `next` the transition that a change of `transform` to `target` at
-/// `now` makes of `running`: reversed as `css.Run.reversed` times it when
-/// `target` is its reversing-adjusted start value, and anew otherwise
-/// (css-transitions-1 §3). Returns false when it jumps.
+/// Makes `next` the transition of `transform` to `target` at `now` after
+/// `running`: reversed where `target` is its reversing-adjusted start value,
+/// and anew otherwise (css-transitions-1 §3). Returns false when it jumps.
 fn changeRunning(next: *Running, running: *const Running, transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) bool {
     const shown = running.at(now);
     if (std.meta.eql(shown, target)) return false;
@@ -4885,7 +4884,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .rotate => rotateShown(individualOf(tape, node).rotate),
         .scale => scaleShown(individualOf(tape, node).scale),
         .margin, .min_width, .max_width, .min_height, .max_height => rareLayoutShown(tape, node, property, list),
-        .inset => insetShown(tape, node),
+        .inset => insetShown(tape, node, list),
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
         .backdrop_filter => filterShown(if (decor) |found| found.effect.backdrop_filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
@@ -5183,7 +5182,7 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property, list: *leng
     const record: Tape.RareLayout = if (rareLayoutOf(tape, node)) |found| tape.rare_layouts.items[found] else .{ .node = node };
     const lengths = tape.lengthsOf(&record) orelse &no_lengths;
     return switch (property) {
-        .margin => if (lengths.calculations.margin.isAny()) calculated else sidesShown(record.margin, lengths.margin),
+        .margin => sidesShown(record.margin, lengths.margin, &lengths.calculations.margin, list),
         inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(lengths.calculations, @tagName(limit))) |calculation|
             calculationShown(calculation, list)
         else
@@ -5192,11 +5191,10 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property, list: *leng
     };
 }
 
-/// The insets of element `node` of `tape`.
-fn insetShown(tape: *const Tape, node: u32) Shown {
+/// The insets of element `node` of `tape`. `list` is as `read` has it.
+fn insetShown(tape: *const Tape, node: u32, list: *length_lists.List) Shown {
     const lengths = lengthsAt(tape, node) orelse &no_lengths;
-    if (lengths.calculations.inset.isAny()) return calculated;
-    return sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}, lengths.inset);
+    return sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}, lengths.inset, &lengths.calculations.inset, list);
 }
 
 const no_lengths: style.Lengths = .{};
@@ -5787,8 +5785,9 @@ fn sizingShown(sizing: style.Sizing) Shown {
     };
 }
 
-/// A size, or the sides of a margin or an inset, that only layout works
-/// out. It moves to no other, and `write` leaves what the element declares.
+/// A size, or the sides of a margin or an inset, that only layout works out,
+/// such as `stretch` or an anchor function. It moves to no other, and `write`
+/// leaves what the element declares.
 const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
 
 /// A size or a distance that `calculation` stands in for. `list` is as `read` has it.
@@ -5820,6 +5819,19 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
             if (size == .width or size == .height) @field(tape.nodes.items(.layout)[node], name) = .{ .percent = 0 } else @field(tape.rare_layouts.items[rareLayoutOf(tape, node).?], name) = .{ .percent = 0 };
             @field(held, name) = style.Calculation.placeholder;
             @field(held.calculations, name) = calculation;
+            tape.layout_scratch.?.has_calculation = true;
+        },
+        .margin => {
+            const found = rareLayoutOf(tape, node) orelse return;
+            const held = lengthsAt(tape, node) orelse return;
+            tape.rare_layouts.items[found].margin = sidesIn(style.Margin, list, &held.margin, &held.calculations.margin);
+            tape.layout_scratch.?.has_calculation = true;
+            tape.layout_scratch.?.may_overlap = true;
+        },
+        .inset => {
+            const found = positionOf(tape, node) orelse return;
+            const held = lengthsAt(tape, node) orelse return;
+            tape.positionScratch().?.records.items[found].inset = sidesIn(style.Inset, list, &held.inset, &held.calculations.inset);
             tape.layout_scratch.?.has_calculation = true;
         },
         .translate => {
@@ -5909,7 +5921,10 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .translate => translateShown(keyframe.translate.?, list),
         .rotate => rotateShown(keyframe.rotate.?),
         .scale => scaleShown(keyframe.scale.?),
-        inline .margin, .inset => |sides| sidesShown(@field(keyframe, @tagName(sides)).?, @field(keyframe.lengthsOf(), @tagName(sides))),
+        inline .margin, .inset => |sides| {
+            const lengths = keyframe.lengthsOf();
+            return sidesShown(@field(keyframe, @tagName(sides)).?, @field(lengths, @tagName(sides)), &@field(lengths.calculations, @tagName(sides)), list);
+        },
         inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(keyframe.lengthsOf().calculations, @tagName(limit))) |calculation|
             calculationShown(calculation, list)
         else
@@ -5987,8 +6002,9 @@ const side_names = .{ "top", "right", "bottom", "left" };
 
 /// The four sides of a margin or an inset, each as `lengthShown` holds a
 /// length with what `offsets` adds to its percentage, and those that are
-/// `auto` in `autos`, with numbers of zero.
-fn sidesShown(sides: anytype, offsets: geometry.Edges) Shown {
+/// `auto` in `autos`, with numbers of zero. Where `calculations` has any, all
+/// four go into `list`.
+fn sidesShown(sides: anytype, offsets: geometry.Edges, calculations: *const style.CalculatedSides, list: *length_lists.List) Shown {
     var vector: Vector = @splat(0);
     var autos: u4 = 0;
     inline for (side_names, 0..) |side, i| {
@@ -6001,7 +6017,39 @@ fn sidesShown(sides: anytype, offsets: geometry.Edges) Shown {
             vector[i * 2 + 1] = one.vector[1];
         }
     }
-    return .{ .vector = vector, .autos = autos };
+    const shown: Shown = .{ .vector = vector, .autos = autos };
+    return if (calculations.isAny()) calculatedSides(shown, calculations, list) else shown;
+}
+
+/// `shown`, four sides, with those that `calculations` gives, in `list`. Out of
+/// line, as few sides have one.
+noinline fn calculatedSides(shown: Shown, calculations: *const style.CalculatedSides, list: *length_lists.List) Shown {
+    list.* = shown.lengthList();
+    inline for (side_names, 0..) |side, i| {
+        if (@field(calculations, side)) |calculation| list.items[i] = .{ .calculation = calculation };
+    }
+    return if (list.isMovable()) .ofLengths(list) else calculated;
+}
+
+/// The sides that `list` holds, with what each adds to its percentage in
+/// `offsets` and the function that gives it in `calculations`.
+fn sidesIn(comptime T: type, list: *const length_lists.List, offsets: *geometry.Edges, calculations: *style.CalculatedSides) T {
+    var sides: T = .{};
+    inline for (side_names, 0..) |side, i| {
+        const item = &list.items[i];
+        const mixed: style.Mixed(style.Length) = if ((list.autos & (@as(u4, 1) << i)) != 0)
+            .{ .length = .auto }
+        else if (item.calculation) |calculation|
+            .calculatedSide(calculation)
+        else if (item.distance.percent == 0)
+            .{ .length = .{ .fixed = item.distance.px } }
+        else
+            .{ .length = .{ .percent = item.distance.percent }, .offset = item.distance.px };
+        @field(sides, side) = mixed.length;
+        @field(offsets, side) = mixed.offset;
+        @field(calculations, side) = mixed.calculation;
+    }
+    return sides;
 }
 
 /// The sides `sidesShown` wrote into `shown`, and in `offsets`, when it is

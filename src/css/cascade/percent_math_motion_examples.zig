@@ -31,6 +31,10 @@ const cases = [_]Case{
     .{ "transform", .{ .{ "translateX(min(50%, 30px))", "translateX(30px)" }, .{ "translateX(max(50%, 30px)) scale(2)", "translateX(50px) scale(2)" }, .{ "translateX(12px)", "translateX(12px)" } } },
     .{ "offset-path: path('M 0 0 L 200 0'); offset-distance", .{ .{ "min(50%, 30px)", "30px" }, .{ "max(10%, 2em)", "28px" }, .{ "calc(10% + 4px)", "24px" } } },
     .{ "transform", .{ .{ "none", "none" }, .{ "rotate(30deg) translate(min(50%, 30px), 10%)", "rotate(30deg) translate(30px, 5px)" }, .{ "rotate(60deg) translate(8px, max(10%, 9px))", "rotate(60deg) translate(8px, 9px)" } } },
+    .{ "margin", .{ .{ "min(50%, 30px) 0 0 10%", "30px 0 0 40px" }, .{ "max(5%, 4px) 7px", "20px 7px" }, .{ "calc(1em + min(10%, 9px)) 5% 3px 12px", "23px 20px 3px 12px" } } },
+    .{ "display: flex; margin", .{ .{ "min(5%, 30px) auto 0 0", "20px auto 0 0" }, .{ "4px 7px 0 min(10%, 90px)", "4px 7px 0 40px" }, .{ "max(5%, 4px) auto", "20px auto" } } },
+    .{ "position: relative; inset", .{ .{ "min(50%, 30px) auto auto 10%", "30px auto auto 40px" }, .{ "max(5%, 4px) 7px auto min(2em, 50%)", "10px 7px auto 28px" }, .{ "4px 0", "4px 0" } } },
+    .{ "position: absolute; inset", .{ .{ "min(50%, 30px) 0 0 round(10%, 7px)", "30px 0 0 42px" }, .{ "10% 7px auto auto", "20px 7px auto auto" }, .{ "auto max(5%, 4px) min(5%, 4px) 0", "auto 20px 4px 0" } } },
 };
 
 /// Two windows of one page, one with the functions and one with the lengths.
@@ -45,6 +49,9 @@ const Pair = struct {
             var buffer: [2048]u8 = undefined;
             errdefer for (pair.dials[0..i]) |*open| open.window.deinit();
             try dial.init(try std.mem.print(&buffer, sheet, .{ .name = name, .rest = values[0][i], .on = values[1][i], .hover = values[2][i] }));
+            // Layout rounds an edge to the pixels of the window, here an eighth.
+            try dial.window.resize(.{ .w = 600, .h = 300 }, 8);
+            try dial.window.frame();
         }
     }
 
@@ -70,23 +77,24 @@ const Pair = struct {
         try pair.expectSame();
     }
 
-    /// Checks that the box of both is as large and stands in the same place.
+    /// Checks that the box of both is as large and stands in the same place, to
+    /// the nearest pixel of the window.
     fn expectSame(pair: *Pair) !void {
-        for (shownIn(&pair.dials[1].window), shownIn(&pair.dials[0].window)) |expected, actual| try testing.expectApproxEqAbs(expected, actual, 0.01);
+        for (shownIn(&pair.dials[1].window), shownIn(&pair.dials[0].window)) |expected, actual| try testing.expectApproxEqAbs(expected, actual, 0.13);
     }
 };
 
-/// The size of the box inside the card, and the first two rows of the matrix
-/// that moves it.
-fn shownIn(window: *const TestWindow) [10]f32 {
+/// The size and the place of the box inside the card, and the first two rows of
+/// the matrix that moves it.
+fn shownIn(window: *const TestWindow) [12]f32 {
     const tape = &window.core.views.items(.tape)[0];
     const node = examples.find(window, .named("inner"));
     const rect = tape.nodes.items(.rect)[node];
     const m: space.Mat4 = if (tape.transformOf(node)) |at| animation.shownOf(&window.core.scene.animations, tape, &tape.declaredTransforms()[at]) else .identity;
-    return .{ rect.w, rect.h, m.r0.x, m.r0.y, m.r0.z, m.r0.w, m.r1.x, m.r1.y, m.r1.z, m.r1.w };
+    return .{ rect.w, rect.h, rect.x, rect.y, m.r0.x, m.r0.y, m.r0.z, m.r0.w, m.r1.x, m.r1.y, m.r1.z, m.r1.w };
 }
 
-const page = ".card {{ width: 400px; height: 200px }} .inner {{ width: 100px; height: 50px; {[name]s}: {[rest]s} }} ";
+const page = ".card {{ position: relative; width: 400px; height: 200px }} .inner {{ width: 100px; height: 50px; {[name]s}: {[rest]s} }} ";
 
 test "a transition moves between functions and lengths as between the lengths they come to, and turns back and aside on its way" {
     for (&cases) |*case| {
@@ -175,7 +183,7 @@ test "a function that a transition kept lays its element out once a hover takes 
         try dial.window.resize(.{ .w = width, .h = 300 }, 1);
         try dial.window.frame();
         const shown = shownIn(&dial.window);
-        try testing.expectEqual(expected, [2]f32{ shown[0], shown[5] });
+        try testing.expectEqual(expected, [2]f32{ shown[0], shown[7] });
     }
 }
 
