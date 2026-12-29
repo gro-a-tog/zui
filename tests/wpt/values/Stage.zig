@@ -1,0 +1,722 @@
+//! A page as it was when a check asked something of it, in one window, with a
+//! copy of the part of the page around the check's element for each text that
+//! the check names. A copy that moves shows its first style in one frame and
+//! its last in the next, where the clock has not moved: a page gives the motion
+//! a delay that puts it halfway. Modelled on std/testing/Smith.zig, which stands
+//! between a test and what it draws on.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const zui = @import("zui");
+const animation = zui.animation;
+const css = zui.css;
+const Style = css.cascade.Style;
+const Styles = css.cascade.Styles;
+const Document = @import("../Document.zig");
+const Dom = @import("../Dom.zig");
+const Page = @import("../Page.zig");
+const declare = @import("../declare.zig");
+const namespaces = @import("../namespaces.zig");
+const run = @import("../run.zig");
+const elsewhere = @import("elsewhere.zig");
+const meaning = @import("meaning.zig");
+const plain = @import("plain.zig");
+const texts = @import("texts.zig");
+const used = @import("used.zig");
+const Tolerance = meaning.Tolerance;
+
+/// Where a page is read from.
+pub const Source = struct { gpa: Allocator, io: Io, root: Io.Dir, path: []const u8 };
+
+pub const CopyError = Allocator.Error || error{ NoCopy, NoContainer };
+
+/// What zui does with a declaration.
+pub const Taken = enum {
+    taken,
+    /// It knows no property of the name.
+    unknown,
+    refused,
+    /// Its element shows nothing.
+    absent,
+};
+
+/// A look at what two copies compute.
+pub const View = enum {
+    /// What the cascade computes, with what other parts of zui read from the
+    /// sheet itself.
+    cascade,
+    /// What the window holds once the restyle and the layout had it.
+    shown,
+    /// The same, with each share of a box as the pixels it comes to.
+    used,
+    /// What the element hands down.
+    handed,
+    /// Where the element and what is inside it stand.
+    layout,
+    /// What a motion shows.
+    moved,
+    /// What the element has of the property itself, or takes from around it.
+    inherited,
+};
+
+/// A copy of the part of the page that holds an element.
+pub const Copy = struct {
+    node: Dom.Index,
+    /// The declarations that follow the first ones, for a copy that moves.
+    then: ?[]const u8 = null,
+    /// The place of the element on the tape, or null where it shows nothing.
+    tape: ?u32 = null,
+    /// The rule that its declarations became, or null for none.
+    rule: ?u32 = null,
+    /// What the cascade computes, and what the window then holds.
+    computed: Style = undefined,
+    shown: Style = undefined,
+    handed: zui.style.Inherited.Resolved = undefined,
+    matrix: zui.space.Mat4 = .identity,
+    /// What it shows of the two that the layers of its parents say too.
+    visibility: zui.style.Visibility = .visible,
+    pointer_events: zui.style.PointerEvents = .auto,
+    basis: used.Basis = undefined,
+};
+
+/// The properties that a motion writes where the layout and the paint read them.
+/// Any other stands as the cascade has it.
+const moved_properties: std.EnumSet(Style.Property) = found: {
+    @setEvalBranchQuota(200_000);
+    var set: std.EnumSet(Style.Property) = .initMany(&.{ .more_shadows, .row_gap, .column_gap });
+    for (std.enums.values(Style.Property)) |property| {
+        const name = @tagName(property);
+        const is_side = for (.{ "margin_", "padding_", "inset_" }) |prefix| {
+            if (std.mem.startsWith(u8, name, prefix)) break true;
+        } else std.mem.startsWith(u8, name, "border_") and std.mem.endsWith(u8, name, "_color");
+        if (is_side or @hasField(zui.style.Animatable, name) or @hasField(css.Motions.Stepped, name)) set.insert(property);
+    }
+    break :found set;
+};
+
+/// The most frames a page is declared in before it stands, as `run.zig` has it.
+const max_passes = 4;
+
+pub fn Stage(comptime Backend: type) type {
+    return struct {
+        const Self = @This();
+        const Window = zui.Window(Backend);
+        const Core = @FieldType(Window, "core");
+
+        arena: Allocator,
+        source: Source,
+        text_options: zui.text.System(Backend.Text).Options,
+        dom: Dom,
+        copies: std.ArrayList(Copy) = .empty,
+        by_key: std.array_hash_map.String(void) = .empty,
+        /// What the page has in its body, and the copy of one of those that
+        /// `wholeWith` made last.
+        parts: []const Dom.Index = &.{},
+        counted: ?Dom.Index = null,
+        /// The last copy of each part of the page, by the part.
+        last: std.array_hash_map.Auto(Dom.Index, Dom.Index) = .empty,
+        /// The element that stands for one in no page, and the one around the
+        /// copies of the page's template.
+        loose: ?Dom.Index = null,
+        moving: ?Dom.Index = null,
+        /// Rules beside the page's own.
+        rules_added: std.ArrayList(u8) = .empty,
+        /// What `supports` found, by the declaration.
+        supported: std.array_hash_map.String(bool) = .empty,
+
+        page: Page = undefined,
+        plan: declare.Plan = undefined,
+        context: void = {},
+        window: Window = undefined,
+        /// Why the cascade skips each declaration, or null where it does not.
+        skips: []const ?css.cascade.Rules.Skipped.Reason = &.{},
+
+        pub fn init(arena: Allocator, source: Source, text_options: zui.text.System(Backend.Text).Options, state: *const Document) Allocator.Error!Self {
+            var stage: Self = .{ .arena = arena, .source = source, .text_options = text_options, .dom = try .init(arena, state) };
+            const body = stage.bodyOf() catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.NoCopy, error.NoContainer => return stage,
+            };
+            var parts: std.ArrayList(Dom.Index) = .empty;
+            var child = stage.dom.firstChild(body);
+            while (child) |node| : (child = stage.dom.next(node)) try parts.append(arena, node);
+            stage.parts = parts.items;
+            return stage;
+        }
+
+        pub fn deinit(stage: *Self) void {
+            stage.window.deinit();
+            stage.page.deinit();
+        }
+
+        // The copies.
+
+        fn bodyOf(stage: *Self) CopyError!Dom.Index {
+            const dom = &stage.dom;
+            const root = dom.root orelse return error.NoCopy;
+            var child = dom.firstChild(root);
+            while (child) |node| : (child = dom.next(node)) if (dom.isHtml(node, "body")) return node;
+            // A script of the head runs before the parser meets the body.
+            const made = try dom.createElement("body");
+            dom.insert(made, root, null) catch return error.NoCopy;
+            return made;
+        }
+
+        /// A `div` at the end of the body, once.
+        fn boxIn(stage: *Self, kept: *?Dom.Index) CopyError!Dom.Index {
+            if (kept.*) |node| return node;
+            const made = try stage.dom.createElement("div");
+            stage.dom.insert(made, try stage.bodyOf(), null) catch return error.NoCopy;
+            kept.* = made;
+            return made;
+        }
+
+        /// The element that stands for a new `div` that a page puts nowhere.
+        pub fn looseOf(stage: *Self) CopyError!Dom.Index {
+            return stage.boxIn(&stage.loose);
+        }
+
+        /// The copy in which `target` declares `style` and `#container`, around
+        /// it, declares `around` after its own.
+        pub fn copyOf(stage: *Self, target: Dom.Index, style: []const u8, around: ?[]const u8) CopyError!u32 {
+            const arena = stage.arena;
+            const key = try arena.print("{d}\x00{s}\x00{s}", .{ target, style, around orelse "\x01" });
+            const entry = try stage.by_key.getOrPut(arena, key);
+            if (entry.found_existing) return @intCast(entry.index);
+            errdefer _ = stage.by_key.pop();
+            const dom = &stage.dom;
+            const body = try stage.bodyOf();
+            var part = target;
+            while (true) {
+                const up = dom.parentOf(part) orelse return error.NoCopy;
+                if (up == body) break;
+                part = up;
+            }
+            // A copy beside others stands at another place among its siblings.
+            const is_counted = std.mem.find(u8, style, "sibling-") != null;
+            const made = if (is_counted) try stage.wholeWith(part) else try dom.clone(part, true);
+            const own = if (is_counted) stage.counted.? else made;
+            const node = counterpart(dom, part, own, target);
+            if (around) |declarations| {
+                const container = counterpart(dom, part, own, containerOf(dom, part, target) orelse return error.NoContainer);
+                try dom.setAttribute(container, "style", try arena.print("{s}; {s}", .{ dom.attribute(container, "style") orelse "", declarations }));
+            }
+            try dom.setAttribute(node, "style", style);
+            const before = try stage.last.getOrPut(arena, part);
+            dom.insert(made, body, dom.next(if (before.found_existing) before.value_ptr.* else part)) catch return error.NoCopy;
+            before.value_ptr.* = made;
+            try stage.copies.append(arena, .{ .node = node });
+            return @intCast(entry.index);
+        }
+
+        /// A `div` with a copy of everything that the page has in `body`, the one
+        /// of `part` in `counted`.
+        fn wholeWith(stage: *Self, part: Dom.Index) CopyError!Dom.Index {
+            const dom = &stage.dom;
+            const made = try dom.createElement("div");
+            stage.counted = null;
+            for (stage.parts) |other| {
+                const copy = try dom.clone(other, true);
+                if (other == part) stage.counted = copy;
+                dom.insert(copy, made, null) catch return error.NoCopy;
+            }
+            if (stage.counted == null) {
+                const copy = try dom.clone(part, true);
+                stage.counted = copy;
+                dom.insert(copy, made, null) catch return error.NoCopy;
+            }
+            return made;
+        }
+
+        /// The copy of the page's `#target-template` whose `.target` declares
+        /// `first`, and then `then` where it is given, as
+        /// `createTargetContainer` of `interpolation-testcommon.js` has it.
+        pub fn movingOf(stage: *Self, first: []const u8, then: ?[]const u8) CopyError!u32 {
+            const arena = stage.arena;
+            const key = try arena.print("\x02{s}\x00{s}", .{ first, then orelse "\x01" });
+            const entry = try stage.by_key.getOrPut(arena, key);
+            if (entry.found_existing) return @intCast(entry.index);
+            errdefer _ = stage.by_key.pop();
+            const dom = &stage.dom;
+            const around = try stage.boxIn(&stage.moving);
+            const container = try dom.createElement("div");
+            try dom.setAttribute(container, "class", "container");
+            if (withAttribute(dom, "id", "target-template")) |template| {
+                var child = dom.firstChild(template);
+                while (child) |node| : (child = dom.next(node)) dom.insert(try dom.clone(node, true), container, null) catch return error.NoCopy;
+            }
+            const box = try dom.createElement("div");
+            dom.insert(container, box, null) catch return error.NoCopy;
+            dom.insert(box, around, null) catch return error.NoCopy;
+            var target = container;
+            var at = dom.after(container, container);
+            while (at) |node| : (at = dom.after(node, container)) if (hasClass(dom, node, "target")) {
+                target = node;
+                break;
+            };
+            // The page's own `actual` and `expected` only tell the two apart to
+            // a person.
+            try addClass(dom, arena, target, "target actual");
+            try addClass(dom, arena, dom.parentOf(target).?, "parent");
+            try dom.setAttribute(target, "style", first);
+            try stage.copies.append(arena, .{ .node = target, .then = then });
+            return @intCast(entry.index);
+        }
+
+        fn addClass(dom: *Dom, arena: Allocator, node: Dom.Index, name: []const u8) Allocator.Error!void {
+            try dom.setAttribute(node, "class", if (dom.attribute(node, "class")) |own| try arena.print("{s} {s}", .{ own, name }) else name);
+        }
+
+        fn hasClass(dom: *const Dom, node: Dom.Index, name: []const u8) bool {
+            if (dom.kindOf(node) != .element) return false;
+            var classes = std.mem.tokenizeAny(u8, dom.attribute(node, "class") orelse return false, " \t\n\r\x0c");
+            while (classes.next()) |class| if (std.mem.eql(u8, class, name)) return true;
+            return false;
+        }
+
+        fn withAttribute(dom: *const Dom, name: []const u8, value: []const u8) ?Dom.Index {
+            const root = dom.root orelse return null;
+            var at: ?Dom.Index = root;
+            while (at) |node| : (at = dom.after(node, root)) {
+                if (dom.kindOf(node) != .element) continue;
+                if (std.mem.eql(u8, dom.attribute(node, name) orelse continue, value)) return node;
+            }
+            return null;
+        }
+
+        /// The node of the tree of `made`, a copy of that of `part`, that
+        /// `node` is in the latter.
+        fn counterpart(dom: *const Dom, part: Dom.Index, made: Dom.Index, node: Dom.Index) Dom.Index {
+            var from: ?Dom.Index = part;
+            var to: ?Dom.Index = made;
+            while (from.? != node) {
+                from = dom.after(from.?, part);
+                to = dom.after(to.?, made);
+            }
+            return to.?;
+        }
+
+        fn containerOf(dom: *const Dom, part: Dom.Index, target: Dom.Index) ?Dom.Index {
+            var at: ?Dom.Index = target;
+            while (at) |node| : (at = if (node == part) null else dom.parentOf(node)) {
+                if (dom.attribute(node, "id")) |id| if (std.mem.eql(u8, id, "container") and node != target) return node;
+            }
+            return null;
+        }
+
+        // The window.
+
+        /// Shows the page with its copies, and reads what each computes.
+        pub fn show(stage: *Self) !void {
+            const arena = stage.arena;
+            const source = stage.source;
+            const has_moves = for (stage.copies.items) |*copy| {
+                if (copy.then != null) break true;
+            } else false;
+            const first = try stage.document();
+            if (has_moves) {
+                for (stage.copies.items) |*copy| if (copy.then) |style| try stage.dom.setAttribute(copy.node, "style", style);
+                const then = stage.document() catch |err| {
+                    var made = first;
+                    made.deinit(source.gpa);
+                    return err;
+                };
+                stage.page = try .initStages(source.gpa, source.io, source.root, source.path, &.{ .{ .document = first, .time = 0 }, .{ .document = then, .time = 0 } }, 0);
+            } else stage.page = try .init(source.gpa, source.io, source.root, source.path, first);
+            errdefer stage.page.deinit();
+            const page = &stage.page;
+            stage.plan = try .init(arena, if (has_moves) &page.earlier[0] else page);
+            stage.window = try .initShared(source.gpa, source.io, &stage.context, declare.Root, .{ .plan = &stage.plan }, .{ .size = run.size, .background = .rgb(0xffffff) }, stage.text_options);
+            const window = &stage.window;
+            errdefer window.deinit();
+            window.core.scene.images.dir = source.root;
+            const agent = if (page.has_namespaces) namespaces.html_ua_sheet else run.ua_sheet;
+            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.rules_added.items }), null);
+            try stage.settle();
+            if (has_moves) {
+                stage.plan = try .init(arena, page);
+                // As an event does whose handler changes what the page shows.
+                window.core.allowKeep(0);
+                window.invalidate();
+                try stage.settle();
+            }
+            try stage.read();
+        }
+
+        fn document(stage: *Self) !Document {
+            return stage.dom.document(stage.source.gpa, stage.dom.root.?) catch |err| switch (err) {
+                error.NoElement => unreachable,
+                error.OutOfMemory => error.OutOfMemory,
+            };
+        }
+
+        fn settle(stage: *Self) !void {
+            const window = &stage.window;
+            try window.frame();
+            for (1..max_passes) |_| {
+                if (!try stage.plan.update(stage.arena, &window.core)) break;
+                window.invalidate();
+                try window.frame();
+            }
+        }
+
+        fn read(stage: *Self) !void {
+            const arena = stage.arena;
+            const core = &stage.window.core;
+            const styles = core.styles.?;
+            const sheet = &styles.rules.sheet;
+            const page_document = &stage.page.document;
+
+            const skips = try arena.alloc(?css.cascade.Rules.Skipped.Reason, sheet.declarations.len);
+            @memset(skips, null);
+            for (styles.rules.skipped) |skipped| skips[skipped.declaration] = skipped.reason;
+            stage.skips = skips;
+            const rules = try stage.styleRules();
+
+            const places = try arena.alloc(Document.Index, stage.dom.nodes.items.len);
+            @memset(places, std.math.maxInt(Document.Index));
+            for (0..page_document.len()) |i| if (page_document.origin(@intCast(i))) |node| {
+                places[node] = @intCast(i);
+            };
+            const tape = &core.views.items(.tape)[0];
+            const nodes = tape.nodes.slice();
+            for (stage.copies.items) |*copy| {
+                const place = places[copy.node];
+                if (place == std.math.maxInt(Document.Index)) continue;
+                if (stage.page.styles.get(place)) |number| {
+                    if (number < rules.len) copy.rule = rules[number];
+                }
+                const node = stage.plan.tape_nodes[place];
+                if (node == declare.Plan.no_node) continue;
+                copy.tape = node;
+                const element: css.tree.Element = .{ .view = 0, .node = node };
+                copy.computed = try compute(arena, styles, core, element);
+                copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
+                copy.handed = core.groups.get(styles.groupAt(0, node).?);
+                // What `currentcolor` is.
+                copy.computed.color = copy.computed.color orelse copy.handed.color;
+                copy.visibility = zui.visibility.visibilityUnder(tape, node, .visible);
+                copy.pointer_events = if (zui.hit.isPassedOver(tape, node, .auto)) .none else .auto;
+                if (movedColor(&core.scene.animations, tape, nodes.items(.key)[node])) |color| copy.shown.color = color;
+                if (tape.transforms) |transforms| for (transforms.items) |*transform| {
+                    if (transform.node == node) copy.matrix = animation.shownOf(&core.scene.animations, tape, transform);
+                };
+                const rect = nodes.items(.rect)[node];
+                const position = copy.computed.get(.position).position;
+                const is_placed = position == .absolute or position == .fixed;
+                var parent = nodes.items(.parent)[node];
+                while (is_placed and parent != nodes.items(.parent)[parent]) : (parent = nodes.items(.parent)[parent]) {
+                    const above = try compute(arena, styles, core, .{ .view = 0, .node = parent });
+                    if (above.get(.position).position != .static or above.get(.will_change).will_change.contains_absolute) break;
+                }
+                const around = nodes.items(.rect)[parent];
+                const padding: zui.geometry.Edges = if (is_placed) .{} else nodes.items(.layout)[parent].padding;
+                copy.basis = .{
+                    .around = .{ .w = around.w - padding.left - padding.right, .h = around.h - padding.top - padding.bottom },
+                    .own = .{ .w = rect.w, .h = rect.h },
+                    .font_size = copy.handed.size,
+                };
+            }
+        }
+
+        /// The rule of the window's sheet that each `style` attribute became, by
+        /// its number, or null for one that became none.
+        fn styleRules(stage: *Self) Allocator.Error![]const ?u32 {
+            const sheet = &stage.window.core.styles.?.rules.sheet;
+            var rules: std.ArrayList(?u32) = .empty;
+            const start = "[" ++ Page.style_attribute ++ "=\"";
+            for (sheet.rules, 0..) |rule, i| {
+                if (rule.kind != .style or rule.prelude.len() == 0) continue;
+                const prelude = sheet.source[sheet.tokens[rule.prelude.start].loc.start..sheet.tokens[rule.prelude.end - 1].loc.end];
+                if (!std.mem.startsWith(u8, prelude, start)) continue;
+                const digits = prelude[start.len..std.mem.findScalarPos(u8, prelude, start.len, '"').?];
+                const number = std.fmt.parseInt(u32, digits, 10) catch continue;
+                while (rules.items.len <= number) try rules.append(stage.arena, null);
+                rules.items[number] = @intCast(i);
+            }
+            return rules.items;
+        }
+
+        /// The color that a motion of the element with `key` gives its text, or
+        /// null where none does.
+        fn movedColor(table: *const animation.Table, tape: *const zui.Tape, key: zui.Tape.Key) ?zui.geometry.Color {
+            const shown = if (animation.isHeld(table, key, .initOne(.color))) animation.heldColor(table, tape, key) else moving: {
+                const entry = table.entries.getPtr(.{ .element = key, .property = .color }) orelse return null;
+                break :moving entry.value.property.at(table.now);
+            };
+            return if (shown.class == .discrete) null else animation.colorOf(shown.vector, 0);
+        }
+
+        /// What the cascade computes for `element`, before the restyle turns it
+        /// into what the layout takes.
+        fn compute(arena: Allocator, styles: *Styles, core: *const Core, element: css.tree.Element) Allocator.Error!Style {
+            var entries: std.ArrayList(u32) = .empty;
+            for (styles.matched.rulesOf(element)) |entry| if (styles.isApplying(core, element, entry)) try entries.append(arena, entry);
+            const declared = try styles.bodyDeclared(core, arena, element);
+            const above = css.tree.parent(core, element);
+            const around: zui.style.Inherited.Resolved = if (above) |up| core.groups.get(styles.groupAt(up.view, up.node).?) else .{};
+            var parent: Styles.Parent = .init(styles, core, element, around, styles.customsOf(element));
+            parent.arena = arena;
+            // What an element takes from around it past the text groups.
+            const text_align = if (above != null and styles.rules.sets.contains(.text_align)) (try compute(arena, styles, core, above.?)).text_align else .start;
+            const own: Styles.Own = .init(.empty, text_align);
+            parent.own = &own;
+            var computed: Style = undefined;
+            try Styles.cascade(&styles.rules, entries.items, &declared, &parent, &computed);
+            if (parent.failure) |failure| return failure;
+            return computed;
+        }
+
+        // What zui takes.
+
+        /// The last declaration of `property` that `copy` makes, or null where
+        /// zui's parser kept none.
+        pub fn declarationIn(stage: *const Self, copy: *const Copy, property: []const u8) ?u32 {
+            const sheet = &stage.window.core.styles.?.rules.sheet;
+            const rule = sheet.rules[copy.rule orelse return null];
+            const name = css.properties.lookup(property) orelse return null;
+            var at = rule.declarations.end;
+            while (at > rule.declarations.start) {
+                at -= 1;
+                const declaration = sheet.declarations[at];
+                if (declaration.property != name) continue;
+                switch (name) {
+                    .custom, .vendor, .descriptor => {},
+                    else => return at,
+                }
+                if (std.ascii.eqlIgnoreCase(sheet.tokens[declaration.name].loc.slice(sheet.source), property)) return at;
+            }
+            return null;
+        }
+
+        /// What zui does with the value that `copy` gives `property`.
+        pub fn takes(stage: *Self, copy: *const Copy, property: []const u8) Allocator.Error!Taken {
+            if (!try stage.isKnown(property)) return .unknown;
+            if (copy.tape == null) return .absent;
+            const at = stage.declarationIn(copy, property) orelse return .refused;
+            return switch (stage.skips[at] orelse return .taken) {
+                .custom, .context => .taken,
+                .value, .condition, .starting => .refused,
+                .property => if (elsewhere.isRead(stage.window.core.styles.?, at) or try stage.supports(property, stage.textOf(at))) .taken else .refused,
+            };
+        }
+
+        fn textOf(stage: *const Self, at: u32) []const u8 {
+            const sheet = &stage.window.core.styles.?.rules.sheet;
+            const value = sheet.declarations[at].value;
+            return if (value.start == value.end) "" else sheet.source[sheet.tokens[value.start].loc.start..sheet.tokens[value.end - 1].loc.end];
+        }
+
+        /// Whether zui knows the property `name`, and does something with it.
+        pub fn isKnown(stage: *Self, name: []const u8) Allocator.Error!bool {
+            const property = css.properties.lookup(name) orelse return false;
+            return switch (property) {
+                .custom => true,
+                .vendor, .descriptor => false,
+                _ => css.properties.mapping(property) != null or try stage.supports(name, "initial"),
+            };
+        }
+
+        /// What `@supports (name: value)` says.
+        pub fn supports(stage: *Self, name: []const u8, value: []const u8) Allocator.Error!bool {
+            const arena = stage.arena;
+            if (!try texts.isValue(arena, value)) return false;
+            const entry = try stage.supported.getOrPut(arena, try arena.print("{s}:{s}", .{ name, value }));
+            if (entry.found_existing) return entry.value_ptr.*;
+            errdefer _ = stage.supported.pop();
+            const source = try std.mem.concatWithSentinel(arena, u8, &.{ "@supports (", name, ":", value, ") { a { top: 0 } }" }, 0);
+            const sheet: css.Sheet = try .parseRecovering(arena, source);
+            entry.value_ptr.* = sheet.rules.len == 2 and try css.cascade.Rules.isSupported(arena, &sheet, 1);
+            return entry.value_ptr.*;
+        }
+
+        // What the copies say.
+
+        /// Whether `a` and `b` mean the same in `view`. `property` is what the
+        /// check is about.
+        pub fn isSame(stage: *Self, view: View, a: *const Copy, b: *const Copy, property: []const u8, tolerance: Tolerance) Allocator.Error!bool {
+            if (a == b) return true;
+            switch (view) {
+                .cascade => return try stage.isSameStyle(&a.computed, &b.computed, property, tolerance) and std.mem.eql(u8, try stage.apartOf(a, property), try stage.apartOf(b, property)),
+                .shown => return stage.isSameStyle(&a.shown, &b.shown, property, tolerance),
+                .used => {
+                    if (!std.mem.eql(u8, try stage.apartOf(a, property), try stage.apartOf(b, property))) return false;
+                    for (std.enums.values(Style.Property)) |part| {
+                        if (try stage.isSameProperty(&a.computed, &b.computed, part, tolerance)) continue;
+                        if (!stage.isSameLength(a, b, part, a.computed.get(part), b.computed.get(part))) return false;
+                    }
+                    return true;
+                },
+                .handed => {
+                    var x = a.handed;
+                    var y = b.handed;
+                    x.spacing = .none;
+                    y.spacing = .none;
+                    const groups = &stage.window.core.groups;
+                    return meaning.isNear(x, y, tolerance) and meaning.isNear(groups.spacingOf(a.handed.spacing), groups.spacingOf(b.handed.spacing), tolerance);
+                },
+                .layout => return stage.isSameLayout(a, b),
+                .inherited => {
+                    for (Style.propertiesOf(property)) |part| {
+                        const x = try stage.inheritedOf(a, part);
+                        const y = try stage.inheritedOf(b, part);
+                        if (!try stage.isSameProperty(&x, &y, part, tolerance)) return false;
+                    }
+                    return true;
+                },
+                .moved => {
+                    if (isTransform(property)) return meaning.isNear(a.matrix, b.matrix, .{ .absolute = @max(tolerance.absolute, 0.01) });
+                    for (Style.propertiesOf(property)) |part| switch (part) {
+                        .visibility => if (a.visibility != b.visibility) return false,
+                        .pointer_events => if (a.pointer_events != b.pointer_events) return false,
+                        else => {
+                            const of_a, const of_b = if (moved_properties.contains(part)) .{ &a.shown, &b.shown } else .{ &a.computed, &b.computed };
+                            if (try stage.isSameProperty(of_a, of_b, part, tolerance)) continue;
+                            if (!stage.isSameLength(a, b, part, of_a.get(part), of_b.get(part))) return false;
+                        },
+                    };
+                    return true;
+                },
+            }
+        }
+
+        /// The style that gives `copy` its value of `property`: its own, or the
+        /// one of the nearest element around it that has one.
+        fn inheritedOf(stage: *Self, copy: *const Copy, property: Style.Property) Allocator.Error!Style {
+            const core = &stage.window.core;
+            const parents = core.views.items(.tape)[0].nodes.items(.parent);
+            const none: Style = .{};
+            var node = copy.tape.?;
+            var own = copy.computed;
+            while (parents[node] != node) {
+                const value = own.get(property);
+                if (value != .inherit and !(property.isInherited() and meaning.isNear(value, none.get(property), .{}))) break;
+                node = parents[node];
+                own = try compute(stage.arena, core.styles.?, core, .{ .view = 0, .node = node });
+            }
+            return own;
+        }
+
+        /// Whether two values of `property` come to the same pixels. A length
+        /// below zero where none may be is 0, as the layout has to have it.
+        fn isSameLength(stage: *const Self, a: *const Copy, b: *const Copy, property: Style.Property, of_a: Style.Value, of_b: Style.Value) bool {
+            var x = used.lengthsOf(property, of_a, a.basis) orelse return false;
+            var y = used.lengthsOf(property, of_b, b.basis) orelse return false;
+            var is_cut = false;
+            if (!used.isSigned(property)) for ([_]*[4]f32{ &x, &y }) |lengths| for (lengths) |*length| if (length.* < 0) {
+                length.* = 0;
+                is_cut = true;
+            };
+            return meaning.isNear(x, y, .{ .absolute = 0.01 }) and (!is_cut or stage.isSameLayout(a, b));
+        }
+
+        /// Whether zui moves the property `name`, by a value between two or by a
+        /// flip from one to the other.
+        pub fn moves(name: []const u8) bool {
+            if (isTransform(name)) return !std.mem.startsWith(u8, name, "offset") or std.mem.eql(u8, name, "offset-distance") or std.mem.eql(u8, name, "offset-rotate");
+            for (Style.propertiesOf(name)) |part| if (moved_properties.contains(part)) return true;
+            return false;
+        }
+
+        /// Whether the property `name` turns or moves the plane of its element.
+        pub fn isTransform(name: []const u8) bool {
+            for ([_][]const u8{ "transform", "-webkit-transform", "translate", "rotate", "scale" }) |other| if (std.mem.eql(u8, name, other)) return true;
+            return std.mem.eql(u8, name, "offset") or std.mem.startsWith(u8, name, "offset-");
+        }
+
+        /// Whether two styles are the same, of which one declares `name`:
+        /// what differs most often is looked at first.
+        fn isSameStyle(stage: *Self, a: *const Style, b: *const Style, name: []const u8, tolerance: Tolerance) Allocator.Error!bool {
+            for (Style.propertiesOf(name)) |property| if (!try stage.isSameProperty(a, b, property, tolerance)) return false;
+            for (std.enums.values(Style.Property)) |property| if (!try stage.isSameProperty(a, b, property, tolerance)) return false;
+            return true;
+        }
+
+        pub fn isSameProperty(stage: *Self, a: *const Style, b: *const Style, property: Style.Property, tolerance: Tolerance) Allocator.Error!bool {
+            const x = a.get(property);
+            const y = b.get(property);
+            if (meaning.isNear(x, y, tolerance)) return true;
+            if (x != .corners or y != .corners) return meaning.isNear(try plain.plainOf(stage.arena, a, property), try plain.plainOf(stage.arena, b, property), tolerance);
+            // A number below zero names the radii of a corner.
+            const radii = &stage.window.core.styles.?.rules.corner_radii;
+            return inline for (.{ "top_left", "top_right", "bottom_right", "bottom_left" }) |corner| {
+                const p = @field(x.corners, corner);
+                const q = @field(y.corners, corner);
+                if ((p < 0) != (q < 0)) break false;
+                if (!(if (p < 0) meaning.isNear(radii.radiusOf(p), radii.radiusOf(q), tolerance) else meaning.isNear(p, q, tolerance))) break false;
+            } else true;
+        }
+
+        /// What zui keeps of `copy`'s declaration of `property` outside the
+        /// style of an element, in words.
+        pub fn apartOf(stage: *Self, copy: *const Copy, property: []const u8) Allocator.Error![]const u8 {
+            const at = stage.declarationIn(copy, property) orelse return "";
+            return elsewhere.describe(stage.arena, &stage.window.core, copy.tape.?, at);
+        }
+
+        /// The same of the longhand `longhand` alone, which `copy` declares
+        /// through the shorthand `property` or itself.
+        pub fn apartIn(stage: *Self, copy: *const Copy, property: []const u8, longhand: []const u8) Allocator.Error![]const u8 {
+            const own = stage.declarationIn(copy, longhand);
+            const at = if (own) |one| @max(one, stage.declarationIn(copy, property) orelse one) else stage.declarationIn(copy, property) orelse return "";
+            return elsewhere.describeLonghand(stage.arena, &stage.window.core, copy.tape.?, at, longhand);
+        }
+
+        /// Whether the element and everything inside it stand where they do in
+        /// the other copy.
+        fn isSameLayout(stage: *const Self, a: *const Copy, b: *const Copy) bool {
+            const nodes = stage.window.core.views.items(.tape)[0].nodes.slice();
+            const rects = nodes.items(.rect);
+            const ends = nodes.items(.end);
+            const len = ends[a.tape.?] - a.tape.?;
+            if (ends[b.tape.?] - b.tape.? != len) return false;
+            const x = rects[nodes.items(.parent)[a.tape.?]];
+            const y = rects[nodes.items(.parent)[b.tape.?]];
+            return for (rects[a.tape.?..][0..len], rects[b.tape.?..][0..len]) |p, q| {
+                if (!meaning.isNear([4]f32{ p.x - x.x, p.y - x.y, p.w, p.h }, [4]f32{ q.x - y.x, q.y - y.y, q.w, q.h }, .{ .absolute = 0.02 })) break false;
+            } else true;
+        }
+
+        /// The first properties that `a` and `b` differ in, in words.
+        pub fn difference(stage: *Self, view: View, a: *const Copy, b: *const Copy, property: []const u8) Allocator.Error![]const u8 {
+            var out: Io.Writer.Allocating = .init(stage.arena);
+            stage.writeDifference(&out.writer, view, a, b, property) catch return error.OutOfMemory;
+            return out.written();
+        }
+
+        fn writeDifference(stage: *Self, w: *Io.Writer, view: View, a: *const Copy, b: *const Copy, property: []const u8) !void {
+            if (view == .moved and isTransform(property)) return w.print("matrix {any} not {any}", .{ a.matrix, b.matrix });
+            if (view == .moved) {
+                if (a.visibility != b.visibility) try w.print("{t} not {t} ", .{ a.visibility, b.visibility });
+                if (a.pointer_events != b.pointer_events) try w.print("{t} not {t} ", .{ a.pointer_events, b.pointer_events });
+            }
+            var count: usize = 0;
+            for (if (view == .moved) Style.propertiesOf(property) else std.enums.values(Style.Property)) |part| {
+                const of_a, const of_b = if (view == .moved and moved_properties.contains(part)) .{ &a.shown, &b.shown } else .{ &a.computed, &b.computed };
+                if (try stage.isSameProperty(of_a, of_b, part, .{})) continue;
+                count += 1;
+                if (count > 3) break;
+                try w.print("{t}: ", .{part});
+                try stage.writeValue(w, of_a, part);
+                try w.writeAll(" not ");
+                try stage.writeValue(w, of_b, part);
+                try w.writeAll("; ");
+            }
+            const x = try stage.apartOf(a, property);
+            const y = try stage.apartOf(b, property);
+            if (!std.mem.eql(u8, x, y)) try w.print("{s} not {s}", .{ x, y });
+        }
+
+        fn writeValue(stage: *Self, w: *Io.Writer, style: *const Style, property: Style.Property) Io.Writer.Error!void {
+            const value = style.get(property);
+            if (value != .corners) return meaning.write(w, value);
+            const radii = &stage.window.core.styles.?.rules.corner_radii;
+            inline for (.{ "top_left", "top_right", "bottom_right", "bottom_left" }) |corner| {
+                const radius = @field(value.corners, corner);
+                if (radius < 0) try meaning.write(w, radii.radiusOf(radius)) else try w.print("{d}", .{radius});
+                try w.writeAll(" ");
+            }
+        }
+    };
+}

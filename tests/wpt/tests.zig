@@ -31,6 +31,16 @@ test {
     _ = @import("query.zig");
     _ = @import("rewrite.zig");
     _ = @import("shadow.zig");
+    _ = @import("values/Checks.zig");
+    _ = @import("values/Judge.zig");
+    _ = @import("values/Record.zig");
+    _ = @import("values/examples.zig");
+    _ = @import("values/meaning.zig");
+    _ = @import("values/names.zig");
+    _ = @import("values/plain.zig");
+    _ = @import("values/rules.zig");
+    _ = @import("values/texts.zig");
+    _ = @import("values/used.zig");
     _ = @import("waiting.zig");
 }
 

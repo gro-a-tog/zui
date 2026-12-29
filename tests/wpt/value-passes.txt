@@ -1,0 +1,4 @@
+# The checks of the pages of web-platform-tests about values that zui
+# passes: a page a line, with a key made of the name of each check.
+# `zig build wpt` fails on each that no longer passes, and
+# `zig build wpt -Dwpt-gains` adds what newly passes.
