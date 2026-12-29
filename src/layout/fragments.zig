@@ -5041,6 +5041,9 @@ noinline fn repeatHeads(tape: *Tape) Allocator.Error!void {
         if (record.display != .table_header_group and record.display != .table_footer_group) continue;
         const n = record.node;
         const table = parents[n];
+        // Beside boxes that no table holds, it stands in one of its own.
+        const holder = scratch.records.items[table];
+        if (holder == none or !tape.rare_layouts.items[holder].display.isTable()) continue;
         const own = cut.places.items[n];
         const whole = cut.places.items[table];
         if (!own.isSet() or !whole.isSet() or own.flow == none or own.flow != whole.flow or own.first != own.last) continue;
@@ -6349,6 +6352,11 @@ test "the rows of a table leave room for its header and footer in each column, a
         &.{.{ 200, 45, 100, 15 }},
         &.{.{ 200, 45, 100, 15 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{tableOf(.{}, &.{ caption, header, comptime partOf(.table_row_group, 60, .{}), footer })}));
+}
+
+test "a footer that no table holds takes the boxes beside it for no rows, css-tables-3 §repeated-headers" {
+    const footer = comptime partOf(.table_footer_group, 10, .{ .break_inside = .avoid });
+    try expectRepeats(&.{}, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.{ .box = .{ .display = .block }, .of = &.{ footer, .kept(55) } }}));
 }
 
 test "the footer of a table stands right under the rows before a forced break, css-tables-3 §repeated-headers" {
