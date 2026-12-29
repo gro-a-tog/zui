@@ -608,7 +608,7 @@ const Painter = struct {
         if (!(px > 0)) return;
         const face = try text_element.faceOf(system, painter.gpa, tape, run);
         var span: Span = .{ .scale = painter.scale, .x = 0, .width = 0, .baseline = 0, .size = px, .ascent = 0, .descent = 0 };
-        var drop = painter.measureSpan(&span, system, tape, face, run);
+        const drop = painter.measureSpan(&span, system, tape, face, run);
         const mode = text_element.writingOf(tape, run).mode;
         // A text inside a float or an atomic inline is on the lines of
         // the paragraph inside that box, which is a block container of
@@ -622,73 +622,11 @@ const Painter = struct {
             const kept = &scratch.kept.items[p];
             if (!kept.is_shaped or std.math.isNan(kept.limit)) return;
             const units = kept.shaped.units.items;
-            const u = std.sort.binarySearch(inline_layout.Unit, units, n - paragraph, orderUnit) orelse return;
-            const unit = units[u];
-            // The lines of one decorating box keep one position and thickness on a line
-            // (css-text-decor-4 §2), so a text in a box inside it takes them from that
-            // box's baseline, which `vertical-align` may have moved, and by its font.
-            const boxes = kept.shaped.boxes.items;
-            const outer = decorator -| paragraph;
-            var shift: f32 = 0;
-            if (boxes[unit.box].element != outer and unit.box != 0) {
-                if (inline_layout.shiftWithin(boxes, unit.box, outer, painter.scale)) |below| {
-                    shift = below;
-                    const of = if (outer == 0) tape.texts.items[nodes.items(.payload)[paragraph + 1]] else text_element.boxRun(tape, decorator) orelse run;
-                    const size = of.size * painter.scale;
-                    if (size > 0) {
-                        const outer_face = try text_element.faceOf(system, painter.gpa, tape, of);
-                        span.size = size;
-                        drop = painter.measureSpan(&span, system, tape, outer_face, of);
-                    }
-                }
-            }
-            const box = nodes.items(.rect)[paragraph];
-            painter.flow = if (mode.isVertical()) .of(mode, box, painter.scale) else null;
-            const origin: geometry.Point = if (painter.flow) |flow|
-                .{ .x = kept.inset.x * painter.scale, .y = flow.underOf(kept.inset.y * painter.scale) }
-            else
-                .{ .x = (box.x + kept.inset.x) * painter.scale, .y = (box.y + kept.inset.y) * painter.scale };
-            // The lines stand where the glyphs do, which round from where
-            // the paragraph stood before layout put it on a device pixel.
-            const at = kept.corner.offset();
-            const glyphs = kept.shaped.glyphs.items;
-            const positions = kept.lines.positions.items;
-            const inside = unitsInside(units, outer, nodes.items(.end)[decorator] - paragraph);
-            var insets = painter.insetsOf(tape, kept, inside, paragraph, decorator, run);
-            for (kept.lines.lines.items) |line| {
-                const edges: ?[2]decoration_inset.Extent = if (insets) |*fragments| edges: {
-                    const extent = decoration_inset.extentOn(kept, inside, line) orelse continue;
-                    break :edges .{ extent, fragments.next(extent) };
-                } else null;
-                const first, const last = decoration_inset.spanOn(kept, unit, line) orelse continue;
-                var left = std.math.inf(f32);
-                var right = -std.math.inf(f32);
-                for (first..last) |g| {
-                    left = @min(left, positions[g].x);
-                    right = @max(right, positions[g].x + glyphs[g].advance);
-                }
-                if (painter.look.declared.style == .wavy) {
-                    const extent = if (edges) |found| found[1] else decoration_inset.extentOn(kept, inside, line).?;
-                    span.wave = origin.x + at.x + extent.left;
-                }
-                if (edges) |found| {
-                    const shown = decoration_inset.cut(.{ .left = left, .right = right }, found[0], found[1]) orelse continue;
-                    left = shown.left;
-                    right = shown.right;
-                }
-                span.x = origin.x + at.x + left;
-                span.width = right - left;
-                const y = positions[first].y + painter.underOf(drop) + at.y;
-                const own = origin.y + painter.baselineOf(y);
-                span.baseline = if (shift == 0) own else origin.y + painter.baselineOf(y - painter.underOf(shift));
-                try painter.paintSpan(system, span, .{
-                    .shaped = glyphs[first..last],
-                    .positions = positions[first..last],
-                    .origin = origin,
-                    .shift = -at.x,
-                    .rise = own - span.baseline - drop,
-                    .size = unit.size,
-                });
+            const element = n - paragraph;
+            var u = inline_layout.unitOf(units, element) orelse return;
+            // A first line and a first letter cut a text into units (css-pseudo-4 §2).
+            while (u < units.len and units[u].element == element) : (u += 1) {
+                if (!units[u].is_atomic) try painter.paintUnit(system, tape, kept, units[u], paragraph, decorator, run, span, drop);
             }
             return;
         }
@@ -725,6 +663,83 @@ const Painter = struct {
                 .size = line.key.size,
             };
             try painter.paintSpan(system, span, glyphs);
+        }
+    }
+
+    /// Appends the lines that element `decorator` draws across `unit`, which is
+    /// of text `run` in the paragraph at `paragraph`, whose lines are `kept`.
+    /// `own_span` and `own_drop` are what `measureSpan` found for `run`.
+    fn paintUnit(painter: *Painter, system: anytype, tape: *Tape, kept: *const inline_layout.Kept, unit: inline_layout.Unit, paragraph: u32, decorator: u32, run: Tape.Text, own_span: Span, own_drop: f32) @TypeOf(system.*).Error!void {
+        const nodes = tape.nodes.slice();
+        const units = kept.shaped.units.items;
+        var span = own_span;
+        var drop = own_drop;
+        // The lines of one decorating box keep one position and thickness on a line
+        // (css-text-decor-4 §2), so a text in a box inside it takes them from that
+        // box's baseline, which `vertical-align` may have moved, and by its font.
+        const boxes = kept.shaped.boxes.items;
+        const outer = decorator -| paragraph;
+        var shift: f32 = 0;
+        if (boxes[unit.box].element != outer and unit.box != 0) {
+            if (inline_layout.shiftWithin(boxes, unit.box, outer, painter.scale)) |below| {
+                shift = below;
+                const of = if (outer == 0) tape.texts.items[nodes.items(.payload)[paragraph + 1]] else text_element.boxRun(tape, decorator) orelse run;
+                const size = of.size * painter.scale;
+                if (size > 0) {
+                    const outer_face = try text_element.faceOf(system, painter.gpa, tape, of);
+                    span.size = size;
+                    drop = painter.measureSpan(&span, system, tape, outer_face, of);
+                }
+            }
+        }
+        const box = nodes.items(.rect)[paragraph];
+        const mode = text_element.writingOf(tape, run).mode;
+        painter.flow = if (mode.isVertical()) .of(mode, box, painter.scale) else null;
+        const origin: geometry.Point = if (painter.flow) |flow|
+            .{ .x = kept.inset.x * painter.scale, .y = flow.underOf(kept.inset.y * painter.scale) }
+        else
+            .{ .x = (box.x + kept.inset.x) * painter.scale, .y = (box.y + kept.inset.y) * painter.scale };
+        // The lines stand where the glyphs do, which round from where
+        // the paragraph stood before layout put it on a device pixel.
+        const at = kept.corner.offset();
+        const glyphs = kept.shaped.glyphs.items;
+        const positions = kept.lines.positions.items;
+        const inside = unitsInside(units, outer, nodes.items(.end)[decorator] - paragraph);
+        var insets = painter.insetsOf(tape, kept, inside, paragraph, decorator, run);
+        for (kept.lines.lines.items) |line| {
+            const edges: ?[2]decoration_inset.Extent = if (insets) |*fragments| edges: {
+                const extent = decoration_inset.extentOn(kept, inside, line) orelse continue;
+                break :edges .{ extent, fragments.next(extent) };
+            } else null;
+            const first, const last = decoration_inset.spanOn(kept, unit, line) orelse continue;
+            var left = std.math.inf(f32);
+            var right = -std.math.inf(f32);
+            for (first..last) |g| {
+                left = @min(left, positions[g].x);
+                right = @max(right, positions[g].x + glyphs[g].advance);
+            }
+            if (painter.look.declared.style == .wavy) {
+                const extent = if (edges) |found| found[1] else decoration_inset.extentOn(kept, inside, line).?;
+                span.wave = origin.x + at.x + extent.left;
+            }
+            if (edges) |found| {
+                const shown = decoration_inset.cut(.{ .left = left, .right = right }, found[0], found[1]) orelse continue;
+                left = shown.left;
+                right = shown.right;
+            }
+            span.x = origin.x + at.x + left;
+            span.width = right - left;
+            const y = positions[first].y + painter.underOf(drop) + at.y;
+            const own = origin.y + painter.baselineOf(y);
+            span.baseline = if (shift == 0) own else origin.y + painter.baselineOf(y - painter.underOf(shift));
+            try painter.paintSpan(system, span, .{
+                .shaped = glyphs[first..last],
+                .positions = positions[first..last],
+                .origin = origin,
+                .shift = -at.x,
+                .rise = own - span.baseline - drop,
+                .size = unit.size,
+            });
         }
     }
 
@@ -1287,6 +1302,41 @@ test "an element's underline and line through cross its text in its color, insid
     try testing.expectEqual(Rect{ .x = 10, .y = 23, .w = 24, .h = 1 }, quads[0].rect);
     try testing.expectEqual(Rect{ .x = 10, .y = 18, .w = 24, .h = 1 }, quads[1].rect);
     for (quads) |quad| try testing.expectEqual(Color.rgb(0xff0000), quad.color);
+}
+
+/// A paragraph that a sheet styles by the class `lead`.
+const Lettered = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Lettered, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .classes = &.{.fromName("lead")}, .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("ab cd", .{});
+    }
+};
+
+test "the underline of a paragraph runs under its first letter and both parts of a text that its first line ends in (css-text-decor-4 §2)" {
+    const sheet =
+        \\.lead { font-size: 16px; color: #ff0000; text-decoration: underline; text-decoration-skip-ink: none }
+        \\.lead::first-letter { color: #0000ff } .lead::first-line { color: #00ff00 }
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Lettered, .{}, .{ .size = .{ .w = 20, .h = 60 }, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var rects: std.ArrayList(Rect) = .empty;
+    defer rects.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind != .quad) continue;
+        try testing.expectEqual(Color.rgb(0xff0000), record.color);
+        try rects.append(testing.allocator, record.rect);
+    }
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .x = 0, .y = 13, .w = 8, .h = 1 },
+        .{ .x = 8, .y = 13, .w = 8, .h = 1 },
+        .{ .x = 0, .y = 29, .w = 16, .h = 1 },
+    }, rects.items);
 }
 
 test "an underline raised into the glyphs skips their ink" {
