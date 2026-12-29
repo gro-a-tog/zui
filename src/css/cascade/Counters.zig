@@ -570,16 +570,16 @@ pub fn winnersOf(counters: *const Counters, rules: *const Rules, entries: []cons
     return counters.winnersIn(rules, entries, null, subject);
 }
 
-/// `winnersOf` for the entries whose user action states hold in `now`, or
-/// for all of them where `now` is null.
-fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u32, now: ?Input.States, subject: ?*const Rules.Subject) Found {
+/// `winnersOf` for the entries that apply to `subject` now, as
+/// `Styles.isApplying` has it, or for all of them where `styles` is null.
+fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u32, styles: ?*const Styles, subject: ?*const Rules.Subject) Found {
     var found: Found = .{};
     var ranks: [@typeInfo(Declaration.Value).@"union".field_names.len]u64 = @splat(0);
     var is_set: [ranks.len]bool = @splat(false);
     for (entries) |entry| {
-        if (now) |states| if (!rules.index.entries[entry].requires.subsetOf(states)) continue;
         const run = counters.runs[rules.index.entries[entry].rule];
         if (run.len() == 0) continue;
+        if (styles) |of| if (!of.isApplying(subject.?.core, subject.?.element, entry)) continue;
         const entry_ranks = rules.ranksAt(entry, subject);
         for (counters.declarations[run.start..run.end]) |declaration| {
             var rank = if (declaration.is_important) entry_ranks.important else entry_ranks.normal;
@@ -887,7 +887,7 @@ pub fn markerOf(counters: *Counters, styles: *Styles, core: *const Core, element
         }
         const entries = styles.matched.rulesOf(at);
         if (entries.len == 0) continue;
-        var found = counters.winnersIn(rules, entries, styles.matched.input.of(at), &.{ .core = core, .element = at });
+        var found = counters.winnersIn(rules, entries, styles, &.{ .core = core, .element = at });
         if (found.waiting.count() != 0) try counters.settle(styles, core, at, styles.customsOf(at), .initMany(&.{ .marker, .position }), &found);
         if (marker == null) marker = found.marker;
         if (position == null) position = found.position;
@@ -947,7 +947,7 @@ fn quotingOf(counters: *Counters, styles: *Styles, core: *const Core, box: tree.
         const entries = styles.matched.rulesOf(element);
         if (entries.len == 0) continue;
         const stated = if (element.node == box.node) tree.parent(core, box) orelse box else element;
-        var found = counters.winnersIn(rules, entries, styles.matched.input.of(stated), &.{ .core = core, .element = stated });
+        var found = counters.winnersIn(rules, entries, styles, &.{ .core = core, .element = stated });
         if (found.waiting.count() != 0) try counters.settle(styles, core, element, styles.customsOf(element), .initOne(.quotes), &found);
         quotes = found.quotes;
     }
@@ -1401,6 +1401,26 @@ test "a marker and counter() write a @counter-style with its prefix and suffix, 
     // `counter()` writes no prefix and no suffix.
     try testing.expectEqualStrings("Part \u{4E00} / i", shownBy(&window, .named("c1"), .before));
     try testing.expectEqualStrings("Part \u{4E8C} / ii", shownBy(&window, .named("c2"), .before));
+}
+
+test "a marker and a quote take no list style and no quotes of a rule whose media condition fails (css-conditional-5 §at-media)" {
+    const list: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"list"}) }, .children = &.{
+        listItem("one", &.{"item"}),
+        .{ .box = .{ .id = .named("quoted"), .classes = examples.classes(&.{"quoted"}) }, .text = "q" },
+    } };
+    var window = try examples.open(&list,
+        \\.item { display: list-item }
+        \\.list { list-style-type: decimal; quotes: "<" ">" }
+        \\.quoted::before { content: open-quote }
+        \\@media (max-width: 1px) { .list { list-style-type: upper-roman; quotes: "[" "]" } }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("1. ", shownBy(&window, .named("one"), .marker));
+    try testing.expectEqualStrings("<", shownBy(&window, .named("quoted"), .before));
+    try window.resize(.{ .w = 1, .h = 100 }, 1);
+    try window.frame();
+    try testing.expectEqualStrings("I. ", shownBy(&window, .named("one"), .marker));
+    try testing.expectEqualStrings("[", shownBy(&window, .named("quoted"), .before));
 }
 
 test "an element that an anonymous box holds has its counter's scope in the element around that box (css-lists-3 §4.4, CSS 2.2 §9.2.1.1)" {
