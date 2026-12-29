@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const alignment = @import("alignment.zig");
 const block = @import("block.zig");
 const float = @import("float.zig");
+const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
 const phantom = @import("phantom.zig");
 const ruby = @import("ruby.zig");
@@ -362,6 +363,27 @@ pub noinline fn keepsPlaces(kept: *const Kept, scale: f32) bool {
         if (!std.meta.eql(now.place, item.place)) return false;
     }
     return true;
+}
+
+/// The smallest rectangle around the block-level boxes of the paragraph at
+/// `paragraph` of `tape` that inline box `n` holds, each as wide as the
+/// anonymous box around it, which fills the paragraph (CSS 2.2 §9.2.1.1), or
+/// null where it holds none.
+pub noinline fn rectInside(kept: *const Kept, tape: *const Tape, paragraph: u32, n: u32, scale: f32) ?geometry.Rect {
+    const rects = tape.nodes.items(.rect);
+    const end = tape.nodes.items(.end)[n];
+    const padding = tape.nodes.items(.layout)[paragraph].padding;
+    var top = std.math.inf(f32);
+    var bottom = -std.math.inf(f32);
+    for (kept.lines.blocks.items) |item| {
+        const at = paragraph + kept.shaped.units.items[item.unit].element;
+        if (at < n or at >= end) continue;
+        top = @min(top, rects[at].y);
+        bottom = @max(bottom, rects[at].y + rects[at].h);
+    }
+    if (top > bottom) return null;
+    const around = rects[paragraph];
+    return .{ .x = around.x + padding.left * scale, .y = top, .w = @max(around.w - (padding.left + padding.right) * scale, 0), .h = bottom - top };
 }
 
 /// The index of the item on the line with the glyphs from `first` up to `end`,

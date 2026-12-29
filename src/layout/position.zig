@@ -24,6 +24,7 @@ const grid = @import("grid.zig");
 const grid_area = @import("grid_area.zig");
 const ratio = @import("ratio.zig");
 const anchor = @import("../overlay/anchor.zig");
+const block_item = @import("block_item.zig");
 const css_anchor = @import("anchor.zig");
 const column_anchor = @import("column_anchor.zig");
 const flows = @import("flows.zig");
@@ -1042,8 +1043,8 @@ fn beforeBlocks(tape: *const Tape, n: u32) Rect {
 pub noinline fn rectOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     const paragraphs = tape.paragraphScratch() orelse return null;
     const own = paragraphs.fragmentsOf(tape, n) orelse return null;
-    if (own.count() < 2) return null;
-    var around: ?Rect = null;
+    var around = if (paragraphs.has_blocks) block_item.rectInside(&paragraphs.kept.items[paragraphs.paragraphOfNode(own.paragraph).?], tape, own.paragraph, n, scale) else null;
+    if (own.count() < 2 and around == null) return null;
     for (own.all) |fragment| {
         if (fragment.box != own.box) continue;
         const rect = column_anchor.lineRect(tape, n, own, fragment, scale);
