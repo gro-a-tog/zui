@@ -967,9 +967,10 @@ fn damageLooks(core: *Self, patched: u32) void {
     }
     if (refs == null or changes != patched) {
         // A paint sets aside records that the looks have already rewritten,
-        // so `compose` would find no difference in them.
+        // so `compose` would find no difference in them. It damages a lift
+        // painted since the last one whole, by its generation.
         for (segments, drawn) |segment, *was| {
-            if (was.state == .painted or segment.generation == was.generation) continue;
+            if (was.state == .painted or was.paints != 0 or segment.generation == was.generation) continue;
             core.scene.damageRect(was.covered);
             was.generation = segment.generation;
         }
@@ -4444,6 +4445,62 @@ test "a view whose props change damages what it covers and nothing else" {
         try testing.expectEqual(2, window.core.stats.segments_painted);
         const cell: PixelRect = .of(.{ .x = 48, .y = 4, .w = 20, .h = 10 }, scale, window.core.scene.pixelSize());
         try testing.expectEqualSlices(PixelRect, &.{cell}, window.core.scene.damage.rects());
+    }
+}
+
+/// A view that hands two boxes 50 by 20 out of flow to the view around it, side
+/// by side in a window 100 by 20: one with a hover look, and one that paints
+/// nothing until `is_filled`.
+const Handed = struct {
+    pub const Props = struct { is_filled: *const bool };
+
+    pub fn render(_: *Handed, ui: *Ui, props: Props) !void {
+        _ = ui.mount(Boxes, .{ .is_filled = props.is_filled.* }, .{ .width = .fill, .height = .fill });
+    }
+
+    const Boxes = struct {
+        pub const Props = struct { is_filled: bool };
+
+        pub fn render(_: *Boxes, ui: *Ui, props: Boxes.Props) !void {
+            const boxes = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(boxes);
+            ui.close(ui.open(.{
+                .id = .named("lit"),
+                .position = .absolute,
+                .width = .{ .fixed = 50 },
+                .height = .{ .fixed = 20 },
+                .background = .rgb(0x808080),
+                .hover = .{ .background = .rgb(0xa0a0a0) },
+            }));
+            ui.close(ui.open(.{
+                .position = .absolute,
+                .inset = &.{ .left = .{ .fixed = 50 } },
+                .width = .{ .fixed = 50 },
+                .height = .{ .fixed = 20 },
+                .background = if (props.is_filled) .rgb(0x303030) else .transparent,
+            }));
+        }
+    };
+};
+
+test "a box that a view hands to the one around it is damaged when it fills beside a look" {
+    // The pointer comes before the change, or after it in an event that lays
+    // the window out before its frame.
+    for ([_]bool{ true, false }) |is_early| {
+        var is_filled = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Handed, .{ .is_filled = &is_filled }, .{ .has_damage = true, .size = .{ .w = 100, .h = 20 } });
+        defer window.deinit();
+        try window.frame();
+        const over: input.Event = .{ .pointer_move = .{ .x = 25, .y = 10 } };
+        if (is_early) try window.dispatch(over);
+        try window.frame();
+        window.core.scene.damage.clear();
+        is_filled = true;
+        window.invalidate();
+        if (!is_early) try window.dispatch(over);
+        try window.frame();
+        errdefer std.debug.print("early {}: {any}\n", .{ is_early, window.core.scene.damage.rects() });
+        try testing.expect(window.core.scene.damage.holds(.{ .x = 50, .w = 50, .h = 20 }));
     }
 }
 
