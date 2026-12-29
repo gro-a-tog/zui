@@ -1037,17 +1037,36 @@ noinline fn damageChanged(core: *Self) void {
     }
 }
 
-/// Sets aside the records and clips that segment `index` was drawn with,
-/// before a paint writes new ones, for `compose` to compare them. A segment
+/// Sets aside the records and clips that segment `index`, the one of view
+/// `owner`, was drawn with, before a paint writes new ones, for `compose` to
+/// compare them, and its children where `keepOrder` says so. A segment
 /// painted again before a compose, or after a paint that failed, keeps what
 /// it set aside the first time, which is what was drawn.
-fn keepDrawn(core: *Self, index: u32) void {
+fn keepDrawn(core: *Self, owner: u32, index: u32) void {
     const segment = &core.scene.segments.items[index];
     const drawn = &core.scene.drawn.items[index];
-    if (drawn.state == .painted) return;
-    std.mem.swap(@TypeOf(segment.records), &segment.records, &drawn.records);
-    std.mem.swap(@TypeOf(segment.clips), &segment.clips, &drawn.clips);
-    drawn.state = .painted;
+    if (drawn.state != .painted) {
+        std.mem.swap(@TypeOf(segment.records), &segment.records, &drawn.records);
+        std.mem.swap(@TypeOf(segment.clips), &segment.clips, &drawn.clips);
+        drawn.state = .painted;
+        drawn.has_order = false;
+    }
+    if (segment.children.items.len + drawn.children.items.len != 0) core.keepOrder(owner, index);
+}
+
+/// Sets aside the children of segment `index`, the one of view `owner`, where a
+/// paint may put them in another order: after a run of the body, or in a view
+/// whose elements a sheet may put over others. Out of line, since a view that
+/// mounts none has no order.
+noinline fn keepOrder(core: *Self, owner: u32, index: u32) void {
+    const segment = &core.scene.segments.items[index];
+    const drawn = &core.scene.drawn.items[index];
+    const renders = core.columns.items(.renders)[owner];
+    const may_change = drawn.renders != renders or core.tapeOf(owner).positionScratch() != null;
+    drawn.renders = renders;
+    if (drawn.has_order or !may_change) return;
+    std.mem.swap(@TypeOf(segment.children), &segment.children, &drawn.children);
+    drawn.has_order = true;
 }
 
 /// Counts a paint of `tape` into segment `index` that ended, and takes the ink
@@ -1060,6 +1079,7 @@ fn notePainted(core: *Self, system: anytype, tape: *const Tape, index: u32) Allo
     if (tape.texts.items.len != 0 and system.overhang != 0) holdInk(&core.scene, index, system.overhang);
     try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
     try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
+    if (drawn.has_order) try drawn.children.ensureTotalCapacityPrecise(core.gpa, segment.children.capacity);
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
 }
 
@@ -1978,7 +1998,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (!marks.paint) continue;
         const tape = &views.items(.tape)[index];
         const segment = segments[index];
-        if (core.scene.has_damage) core.keepDrawn(segment);
+        if (core.scene.has_damage) core.keepDrawn(index, segment);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
         if (core.scene.has_damage) {
             try core.notePainted(system, tape, segment);
@@ -2021,7 +2041,7 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         if (parent == at) return;
         const tape = &views.items(.tape)[parent];
         try readyHost(core.gpa, tape);
-        if (core.scene.has_damage) core.keepDrawn(segments[parent]);
+        if (core.scene.has_damage) core.keepDrawn(parent, segments[parent]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
         if (core.scene.has_damage) try core.notePainted(system, tape, segments[parent]);
         core.askForGroups();
@@ -2074,7 +2094,7 @@ fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!
         try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, &core.views.items(.tape)[index], decor.effect, core.views.items(.key)[index]);
     }
     const segments = core.views.items(.segment);
-    if (core.scene.has_damage) core.keepDrawn(segments[index]);
+    if (core.scene.has_damage) core.keepDrawn(index, segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
     core.askForGroups();
@@ -2090,7 +2110,7 @@ fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*)
     core.nameImages();
     store.evictUnnamed(&system.atlas);
     const segments = core.views.items(.segment);
-    if (core.scene.has_damage) core.keepDrawn(segments[index]);
+    if (core.scene.has_damage) core.keepDrawn(index, segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, core.tapeOf(index), segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(system, core.tapeOf(index), segments[index]);
     core.askForGroups();
@@ -2146,7 +2166,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
             if (tape.texts.items.len == 0 and tape.icons.items.len == 0 and !tape.hasImages()) continue;
-            if (core.scene.has_damage) core.keepDrawn(segments[index]);
+            if (core.scene.has_damage) core.keepDrawn(@intCast(index), segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
             core.askForGroups();
@@ -2264,8 +2284,9 @@ fn destroyView(core: *Self, index: u32) void {
         core.scene.damageRect(drawn.covered);
         drawn.records.clearRetainingCapacity();
         drawn.clips.clearRetainingCapacity();
+        drawn.children.clearRetainingCapacity();
         drawn.origins.clearRetainingCapacity();
-        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips, .origins = drawn.origins };
+        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips, .children = drawn.children, .origins = drawn.origins };
     }
     core.free_views.appendAssumeCapacity(index);
 }
@@ -4657,22 +4678,22 @@ test "the look of a box handed on inside another is painted over its own record"
     }
 }
 
-/// A scroll container around a tall box and one after it, in a view of its own
-/// or in the window's.
+/// A scroll container around a box and one after it, in a view of its own or in
+/// the window's.
 const AfterTall = struct {
-    const Shown = struct { is_view: bool, position: style.Position, is_shown: *const bool };
+    const Shown = struct { is_view: bool, position: style.Position, before: f32, is_shown: *const bool };
 
     pub const Props = Shown;
 
     pub fn render(_: *AfterTall, ui: *Ui, props: Shown) !void {
         const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
         defer ui.close(around);
-        const given: Boxes.Given = .{ .position = props.position, .is_shown = props.is_shown.* };
+        const given: Boxes.Given = .{ .position = props.position, .before = props.before, .is_shown = props.is_shown.* };
         if (props.is_view) _ = ui.mount(Boxes, given, .{}) else Boxes.declareIn(ui, given);
     }
 
     const Boxes = struct {
-        const Given = struct { position: style.Position, is_shown: bool };
+        const Given = struct { position: style.Position, before: f32, is_shown: bool };
 
         pub const Props = Given;
 
@@ -4683,20 +4704,21 @@ const AfterTall = struct {
         fn declareIn(ui: *Ui, props: Given) void {
             const scroller = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .display = .block, .scroll = .vertical });
             defer ui.close(scroller);
-            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 200 } }));
-            ui.close(ui.open(.{ .display = if (props.is_shown) .block else .none, .position = props.position, .inset = &.{ .bottom = .{ .fixed = 0 } }, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080) }));
+            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = props.before } }));
+            const inset: *const style.Inset = if (props.before == 0) &.{ .top = .{ .fixed = 30 } } else &.{ .bottom = .{ .fixed = 0 } };
+            ui.close(ui.open(.{ .display = if (props.is_shown) .block else .none, .position = props.position, .inset = inset, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080) }));
         }
     };
 };
 
 test "a positioned box that goes damages where it stuck or a scroll put it, in a view of its own too" {
-    for ([_]bool{ false, true }) |is_view| for ([_]style.Position{ .sticky, .relative }) |position| {
-        errdefer std.debug.print("{t}{s}\n", .{ position, if (is_view) " in a view" else "" });
+    for ([_]bool{ false, true }) |is_view| for ([_]style.Position{ .sticky, .relative }) |position| for ([_]f32{ 200, 0 }) |before| {
+        errdefer std.debug.print("{t} after {d}{s}\n", .{ position, before, if (is_view) " in a view" else "" });
         var is_shown = true;
-        var window: TestWindow = try .init(testing.allocator, testing.io, AfterTall, .{ .is_view = is_view, .position = position, .is_shown = &is_shown }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+        var window: TestWindow = try .init(testing.allocator, testing.io, AfterTall, .{ .is_view = is_view, .position = position, .before = before, .is_shown = &is_shown }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
         defer window.deinit();
         try window.frame();
-        if (position == .relative) {
+        if (position == .relative and before != 0) {
             try window.dispatch(.{ .scroll = .{ .position = .{ .x = 50, .y = 25 }, .delta = .{ .y = 170 } } });
             try window.frame();
         }
@@ -4706,6 +4728,131 @@ test "a positioned box that goes damages where it stuck or a scroll put it, in a
         try window.frame();
         try testing.expect(window.core.scene.damage.holds(.{ .y = 30, .w = 100, .h = 20 }));
     };
+}
+
+/// A transformed box that sticks 10 pixels below the top of a view with no
+/// scroll container.
+const StuckTurned = struct {
+    pub const Props = struct { is_shown: *const bool };
+
+    pub fn render(_: *StuckTurned, ui: *Ui, props: Props) !void {
+        const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(around);
+        _ = ui.mount(Boxes, .{ .is_shown = props.is_shown.* }, .{});
+    }
+
+    const Boxes = struct {
+        pub const Props = struct { is_shown: bool };
+
+        pub fn render(_: *Boxes, ui: *Ui, props: Boxes.Props) !void {
+            const around = ui.open(.{ .display = .block, .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 } });
+            defer ui.close(around);
+            ui.close(ui.open(.{ .display = if (props.is_shown) .block else .none, .position = .sticky, .inset = &.{ .top = .{ .fixed = 10 } }, .transform = .translation(.{ .x = 50, .y = 0, .z = 1 }), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080) }));
+        }
+    };
+};
+
+test "a transformed box that goes damages where it stuck" {
+    var is_shown = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, StuckTurned, .{ .is_shown = &is_shown }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    window.core.scene.damage.clear();
+    is_shown = false;
+    window.invalidate();
+    try window.frame();
+    try testing.expect(window.core.scene.damage.holds(.{ .x = 50, .y = 10, .w = 20, .h = 20 }));
+}
+
+/// Views at one place, each over those before it, in an order that the frames
+/// give.
+const Piled = struct {
+    pub const Props = struct { order: *const []const u8 };
+
+    pub fn render(_: *Piled, ui: *Ui, props: Props) !void {
+        const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(around);
+        for (props.order.*) |at| _ = ui.mount(PiledSheet, .{ .shade = at }, .{ .id = .index(at), .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } });
+    }
+};
+
+/// A view around one that shows `shade`.
+const PiledSheet = struct {
+    pub const Props = struct { shade: u8 };
+
+    pub fn render(_: *PiledSheet, ui: *Ui, props: Props) !void {
+        const around = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } });
+        defer ui.close(around);
+        _ = ui.mount(PiledShade, props, .{});
+    }
+};
+
+const PiledShade = struct {
+    pub const Props = PiledSheet.Props;
+
+    pub fn render(_: *PiledShade, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(props.shade) }));
+    }
+};
+
+test "views that change places damage what they show, and those that keep their order show nothing new" {
+    var order: []const u8 = &.{ 1, 2, 3 };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Piled, .{ .order = &order }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    for ([_]struct { []const u8, bool }{ .{ &.{ 1, 2, 3 }, false }, .{ &.{ 1, 3, 2 }, true }, .{ &.{ 2, 1, 3 }, true }, .{ &.{ 2, 1, 3 }, false } }) |step| {
+        order, const is_changed = step;
+        errdefer std.debug.print("{any}\n", .{order});
+        window.core.scene.damage.clear();
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(is_changed, window.core.scene.damage.holds(.{ .x = 0, .y = 0, .w = 20, .h = 20 }));
+    }
+}
+
+test "a box handed on through a round cut that nothing scrolls damages no more than itself" {
+    const Sheeted = struct {
+        const Turns = struct { turn: *const u32 };
+
+        pub const Props = Turns;
+
+        pub fn render(_: *@This(), ui: *Ui, props: Turns) !void {
+            _ = ui.mount(Pane, .{ .turn = props.turn.* }, .{ .width = .fill, .height = .fill });
+        }
+
+        const Turn = struct { turn: u32 };
+
+        const Pane = struct {
+            pub const Props = Turn;
+
+            pub fn render(_: *Pane, ui: *Ui, props: Turn) !void {
+                const cut = ui.open(.{ .width = .fill, .height = .fill, .clip = true, .radius = .all(4) });
+                defer ui.close(cut);
+                _ = ui.mount(Frame, props, .{ .width = .fill, .height = .fill });
+            }
+        };
+
+        const Frame = struct {
+            pub const Props = Turn;
+
+            pub fn render(_: *Frame, ui: *Ui, _: Turn) !void {
+                const frame = ui.open(.{ .position = .relative, .width = .fill, .height = .fill });
+                defer ui.close(frame);
+                ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = 10 }, .top = .{ .fixed = 5 } }, .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080), .opacity = 0.5 }));
+            }
+        };
+    };
+    var turn: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Sheeted, .{ .turn = &turn }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+    defer window.deinit();
+    try window.frame();
+    try testing.expect(window.core.scene.damage.holds(.{ .x = 10, .y = 5, .w = 30, .h = 20 }));
+    window.core.scene.damage.clear();
+    turn += 1;
+    window.invalidate();
+    try window.frame();
+    const box: @import("scene.zig").PixelRect = .{ .x = 10, .y = 5, .w = 30, .h = 20 };
+    for (window.core.scene.damage.rects()) |rect| try testing.expect(box.contains(rect));
 }
 
 test "a view that goes damages what it showed" {

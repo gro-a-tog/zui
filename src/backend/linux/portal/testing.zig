@@ -209,9 +209,9 @@ pub const Portal = struct {
             var body = call.decoder();
             const parent = try body.readString();
             const uri = try body.readString();
-            const token = try readToken(&body);
-            try portal.respond(call, token, 0, false);
-            try portal.note("OpenURI {s} parent='{s}'", .{ uri, parent });
+            const tokens = try readTokens(&body);
+            try portal.respond(call, tokens.handle, 0, false);
+            try portal.note("OpenURI {s} parent='{s}' activation_token='{s}'", .{ uri, parent, tokens.activation });
         } else if (portal.has_inhibit and call.isCall(requests.inhibit_interface, "Inhibit")) {
             var body = call.decoder();
             const parent = try body.readString();
@@ -645,21 +645,25 @@ fn readUint(call: *const Message) !u32 {
 }
 
 /// Reads the options of a call, `a{sv}`, for the handle token.
-fn readToken(body: *dbus.Decoder) ![]const u8 {
-    var token: []const u8 = "";
+fn readTokens(body: *dbus.Decoder) !struct { handle: []const u8, activation: []const u8 } {
+    var handle: []const u8 = "";
+    var activation: []const u8 = "";
     const options = try body.beginArray(.dict_entry_begin);
     while (body.hasNext(options)) {
         try body.beginStruct();
         const key = try body.readString();
         const contents = try body.readVariant();
-        if (std.mem.eql(u8, key, "handle_token") and std.mem.eql(u8, contents, "s")) {
-            token = try body.readString();
+        const is_string = std.mem.eql(u8, contents, "s");
+        if (std.mem.eql(u8, key, "handle_token") and is_string) {
+            handle = try body.readString();
+        } else if (std.mem.eql(u8, key, "activation_token") and is_string) {
+            activation = try body.readString();
         } else {
             try body.skip(contents);
         }
     }
     try body.endArray(options);
-    return token;
+    return .{ .handle = handle, .activation = activation };
 }
 
 /// What a test calls on the fake portal, over a connection of its own, as

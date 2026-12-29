@@ -520,6 +520,10 @@ pub const Asked = struct {
     /// which `SecretAnswered.id` gives back.
     id: Tape.Id,
     request: Request,
+    /// What lets the program that opens a link raise its window, as
+    /// `activationToken` gives it, or empty. The portal hands it on only to a
+    /// program whose desktop file sets `StartupNotify`.
+    activation_token: []const u8 = "",
 };
 
 /// What reaches the app itself, with or without a window open: what the
@@ -789,6 +793,19 @@ pub const Exchange = struct {
 pub fn windowIdentifier(window: anytype) []const u8 {
     const Window = @typeInfo(@TypeOf(window)).pointer.child;
     return if (std.meta.hasFn(Window, "windowIdentifier")) window.windowIdentifier() else "";
+}
+
+/// A token that a program started from `window`, a pointer to a platform's
+/// window, raises its own window with, where the window declares
+///
+///     activationToken(window: *Window, allocator: Allocator) Allocator.Error![]const u8
+///
+/// A window that does not, or whose platform gives none, gives an empty one.
+///
+/// Caller owns returned memory.
+pub fn activationToken(window: anytype, allocator: Allocator) Allocator.Error![]const u8 {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    return if (std.meta.hasFn(Window, "activationToken")) window.activationToken(allocator) else "";
 }
 
 /// Fails to compile unless `Desktop` is a desktop. A desktop declares:
@@ -1203,4 +1220,19 @@ test windowIdentifier {
     var exported: Exported = .{};
     try testing.expectEqualStrings("", windowIdentifier(&plain));
     try testing.expectEqualStrings("wayland:abc", windowIdentifier(&exported));
+}
+
+test activationToken {
+    const Plain = struct {};
+    const Giving = struct {
+        pub fn activationToken(_: *@This(), allocator: Allocator) Allocator.Error![]const u8 {
+            return allocator.dupe(u8, "token");
+        }
+    };
+    var plain: Plain = .{};
+    var giving: Giving = .{};
+    try testing.expectEqualStrings("", try activationToken(&plain, testing.allocator));
+    const token = try activationToken(&giving, testing.allocator);
+    defer testing.allocator.free(token);
+    try testing.expectEqualStrings("token", token);
 }

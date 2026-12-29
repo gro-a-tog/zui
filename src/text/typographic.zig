@@ -13,11 +13,13 @@ const utf8 = @import("../edit/utf8.zig");
 const css_position = @import("../layout/position.zig");
 const flows = @import("../layout/flows.zig");
 const inline_layout = @import("../layout/inline.zig");
+const looks = @import("../looks.zig");
 const ruby = @import("../layout/ruby.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
 const element = @import("element.zig");
+const emphasis = @import("emphasis.zig");
 const style = @import("../style.zig");
 const text_spacing = @import("spacing.zig");
 const transform = @import("transform.zig");
@@ -253,7 +255,11 @@ fn isColorHanded(run: Tape.Text, paragraph: u32) bool {
 /// is everything `buildParagraph` calls for a paragraph with a first line or
 /// letter, so that it builds every other paragraph as it did.
 pub noinline fn runOf(tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, unit: Unit) Tape.Text {
-    const run = tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]];
+    return lookOn(tape, declared, firsts, unit, tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]]);
+}
+
+/// `runOf` for a unit of `run`.
+fn lookOn(tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, unit: Unit, run: Tape.Text) Tape.Text {
     if (unit.pseudo == .none) return run;
     const on_line = if (firsts.line) |line| lineRun(line.look, tape.texts.items[declared.anchor], declared.node, run) else run;
     if (unit.pseudo == .first_line) return on_line;
@@ -864,12 +870,7 @@ pub noinline fn paintRun(
     const lie: flows.Lines = .of(tape, declared.node);
     // The records before this one are those of the first line.
     const line_records: u32 = if (lines.len > 1) kept.glyph_records.items[lines[0].end] else std.math.maxInt(u32);
-    // An annotation on the first line of its paragraph inherits from it, on
-    // every line of its own.
-    const outer = ruby.firstLineAround(tape, paragraphs, declared.node);
-    const own_color = if (outer) |o| lineColor(tape, paragraphs, o, run.*) else run.color;
-    const line_color = if (outer == null) lineColor(tape, paragraphs, p, run.*) else own_color;
-    const letter_color = if (firsts.letter) |letter| faded(letter.look.color orelse line_color, letter.opacity) else line_color;
+    const inks: Inks = .of(tape, paragraphs, p, run.*);
     const letter_unit = typographic.letter_unit;
     const is_floating = typographic.isLetterFloating();
 
@@ -910,17 +911,115 @@ pub noinline fn paintRun(
     for (start..end) |u| {
         if (u == letter_unit) {
             const range = if (is_floating) typographic.letter_records else kept.unit_records.items[u];
-            place(out, kept.records.items[range[0]..range[1]], origin, letter_color);
+            place(out, kept.records.items[range[0]..range[1]], origin, inks.letter);
             continue;
         }
         if (units[u].is_atomic) continue;
         const range = kept.unit_records.items[u];
         const middle = std.math.clamp(line_records, range[0], range[1]);
-        place(out, kept.records.items[range[0]..middle], origin, line_color);
-        place(out, kept.records.items[middle..range[1]], origin, own_color);
+        place(out, kept.records.items[range[0]..middle], origin, inks.line);
+        place(out, kept.records.items[middle..range[1]], origin, inks.own);
     }
     run.end_record = @intCast(out.items.len);
 }
+
+/// The colors of the glyphs of a run: of the first letter, of the rest of the
+/// first line, and of the lines after it.
+const Inks = struct {
+    letter: geometry.Color,
+    line: geometry.Color,
+    own: geometry.Color,
+
+    /// Those of `run`, a run of paragraph `p`.
+    fn of(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, run: Tape.Text) Inks {
+        const node = paragraphs.declared.items[p].node;
+        // An annotation on the first line of its paragraph inherits from it,
+        // on every line of its own.
+        const outer = ruby.firstLineAround(tape, paragraphs, node);
+        const own = if (outer) |o| lineColor(tape, paragraphs, o, run) else run.color;
+        const line = if (outer == null) lineColor(tape, paragraphs, p, run) else own;
+        const firsts = paragraphs.firstsOf(node) orelse return .{ .letter = line, .line = line, .own = own };
+        const letter = firsts.letter orelse return .{ .letter = line, .line = line, .own = own };
+        return .{ .letter = faded(letter.look.color orelse line, letter.opacity), .line = line, .own = own };
+    }
+};
+
+/// Gives the glyphs that `paintRun` and `element.paintMarks` drew for element
+/// `n` of `tape` the colors they have where its text is in `color`, faded by
+/// `alpha` as `looks.recolor` fades them. Returns whether a record changed.
+/// Out of line, as few tapes style a first line or a first letter.
+pub noinline fn recolorRun(tape: *const Tape, records: []scene.Record, n: u32, color: geometry.Color, alpha: f32) bool {
+    const paragraphs = tape.paragraphScratch().?;
+    const index = tape.nodes.items(.payload)[n];
+    var run = tape.texts.items[index];
+    const p = ruby.paragraphAround(tape, paragraphs, n) orelse return looks.recolor(records, run.first_record, run.end_record, color, alpha);
+    const kept = &paragraphs.kept.items[p];
+    // A paragraph laid out since is painted before it shows.
+    if (kept.records_layouts != kept.layouts or run.first_record > run.end_record or run.end_record > records.len) return false;
+    run.color = color;
+    const inks: Inks = .of(tape, paragraphs, p, run);
+    var glyphs: Glyphs = .{ .records = records[run.first_record..run.end_record], .alpha = alpha };
+    const declared = paragraphs.declared.items[p];
+    if (index == declared.anchor) {
+        glyphs.recolor(kept.typographic.mark_records, inks.line);
+    } else {
+        const lines = kept.lines.lines.items;
+        const line_records: u32 = if (lines.len > 1) kept.glyph_records.items[lines[0].end] else std.math.maxInt(u32);
+        const units = kept.shaped.units.items;
+        const offset = n - declared.node;
+        const start = std.sort.lowerBound(Unit, units, offset, orderUnit);
+        var end = start;
+        while (end < units.len and units[end].element == offset) end += 1;
+        for (start..end) |u| {
+            if (u == kept.typographic.letter_unit) {
+                const range = if (kept.typographic.isLetterFloating()) kept.typographic.letter_records else kept.unit_records.items[u];
+                glyphs.recolor(range[1] - range[0], inks.letter);
+                continue;
+            }
+            if (units[u].is_atomic) continue;
+            const range = kept.unit_records.items[u];
+            const middle = std.math.clamp(line_records, range[0], range[1]);
+            glyphs.recolor(middle - range[0], inks.line);
+            glyphs.recolor(range[1] - middle, inks.own);
+        }
+        // The marks of emphasis come after the text.
+        if (glyphs.records.len == 0 or kept.typographic.emphasis_records.items.len != units.len) return glyphs.is_changed;
+        const firsts: Firsts = paragraphs.firstsOf(declared.node) orelse .{ .node = declared.node };
+        for (units[start..end], kept.typographic.emphasis_records.items[start..end]) |unit, count| {
+            const shown = lookOn(tape, declared, firsts, unit, run);
+            const marks = emphasis.of(tape, shown) orelse continue;
+            if (marks.color == null) glyphs.recolor(count, shown.color) else _ = glyphs.take(count);
+        }
+    }
+    return glyphs.is_changed;
+}
+
+/// Goes over the glyphs among the records of a run, which may stand between
+/// the backgrounds of a line.
+const Glyphs = struct {
+    records: []scene.Record,
+    alpha: f32,
+    is_changed: bool = false,
+
+    /// Gives the next `count` glyphs the color `color`.
+    fn recolor(glyphs: *Glyphs, count: u32, color: geometry.Color) void {
+        const records = glyphs.take(count);
+        if (looks.recolor(records, 0, @intCast(records.len), color, glyphs.alpha)) glyphs.is_changed = true;
+    }
+
+    /// Returns the records up to the end of the next `count` glyphs, or all
+    /// where fewer are left, and goes on past them.
+    fn take(glyphs: *Glyphs, count: u32) []scene.Record {
+        var left = count;
+        var end: usize = 0;
+        while (left != 0 and end < glyphs.records.len) : (end += 1) switch (glyphs.records[end].kind) {
+            .glyph, .image => left -= 1,
+            .quad, .shadow, .gradient => {},
+        };
+        defer glyphs.records = glyphs.records[end..];
+        return glyphs.records[0..end];
+    }
+};
 
 /// The color of `run` as it stands on the first line of paragraph `p`.
 fn lineColor(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, run: Tape.Text) geometry.Color {

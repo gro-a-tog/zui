@@ -17,7 +17,6 @@ const inherit = @import("inherit.zig");
 const looks = @import("looks.zig");
 const motion = @import("motion.zig");
 const scene = @import("scene.zig");
-const scene_fragments = @import("scene/fragments.zig");
 const layout_position = @import("layout/position.zig");
 const length_lists = @import("animation/length_lists.zig");
 const deep = @import("style/deep.zig");
@@ -4318,7 +4317,7 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     if (shown.decor.shadow) |shadow| {
         if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
-    if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
+    if (tape.transforms != null and looks.repaintParts(tape, segment, element.node, target.record, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
         own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)), .fades = fades };
@@ -4364,7 +4363,7 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     const target = tape.targets.items[found];
     const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
     const segment = &core.scene.segments.items[held];
-    if (scene_fragments.repaint(tape, segment, target.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |is_changed| {
+    if (looks.repaintParts(tape, segment, target.node, record, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |is_changed| {
         if (is_changed) scene.damageHeld(&core.scene, index, held, null);
         return if (shown.decor.shadow == null) is_changed else null;
     }
@@ -4462,7 +4461,7 @@ pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) Recolored {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
                 is_lost = is_lost or run.end_record == 0 or run.end_record & Tape.Text.held_flag != 0;
-                changed = looks.recolor(records, run.first_record, run.end_record, run.color, looks.alphaOf(tape, n)) or changed;
+                changed = looks.recolorText(tape, records, n, run.color, looks.alphaOf(tape, n)) or changed;
                 if (casts) changed = text_shadow.recolor(tape, records, @intCast(n), run.color, looks.alphaOf(tape, n)) or changed;
             },
             .icon => {
@@ -4554,7 +4553,7 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
     if (tape.transforms != null) {
-        if (scene_fragments.repaint(tape, segment, node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |changed| return changed or recolored;
+        if (looks.repaintParts(tape, segment, node, target.record, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |changed| return changed or recolored;
     }
     return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
 }

@@ -186,6 +186,12 @@ fn decoratingAround(tape: *const Tape, n: u32, out: []u32) []u32 {
     return out[0..count];
 }
 
+/// Whether the lines of an element reach text element `n` of `tape`.
+pub fn isAround(tape: *const Tape, n: u32) bool {
+    var decor: [1]u32 = undefined;
+    return decoratingAround(tape, n, &decor).len != 0;
+}
+
 /// The decorations one tape declares, which `Ui.decorateText` copies in and
 /// paint reads back, each with the color of its element's text. A decor names
 /// its decoration by one past its index. A tape holds them behind a pointer
