@@ -128,7 +128,7 @@ pub fn drawAgain(gpa: Allocator, tape: *const Tape, segment: *Segment, n: u32, f
     for (cut.repeats.items) |repeat| {
         if (!css_fragments.isRepeatedWith(tape, n, repeat.node)) continue;
         const to = segment.records.items.len;
-        try segment.records.ensureUnusedCapacity(gpa, count);
+        try segment.records.ensureUnusedCapacity(gpa, count + tape.nodes.len + tape.decors.items.len);
         for (0..count) |i| segment.records.appendAssumeCapacity(movedBy(segment.records.items[first + i], repeat.by));
         try cut.copies.append(gpa, .{ .node = n, .from = @intCast(first), .to = @intCast(to), .count = @intCast(count), .by = repeat.by });
         all = scene.hull(all, .{ .x = drawn.x + repeat.by.x, .y = drawn.y + repeat.by.y, .w = drawn.w, .h = drawn.h });
@@ -369,6 +369,8 @@ fn paintBroken(
             own.rect = mode.rectOf(.{ .x = box.x + shown.x - natural.x, .y = box.y, .w = box.w + shown.w - natural.w, .h = box.h }, .{});
         }
         const run = if (is_clone) undefined else try into.openCut(gpa, tape, bandOf(fragment.*, mode));
+        // Each fragment takes a record, and the walk made room for one.
+        try scene.reserveAll(gpa, tape, segment);
         if (try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha)) |part| {
             const shown = if (is_clone) part else cutTo(part, bandOf(fragment.*, mode));
             drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
@@ -819,6 +821,46 @@ test "a broken box draws each fragment with the edges it has there, and a rule s
     try testing.expectEqual([4]f32{ 0, 4, 4, 4 }, edgesOf(records[2]));
 }
 
+/// A box in as many columns 10 wide and 60 high as it takes.
+const InManyColumns = struct {
+    pub const Props = struct { count: u16, radius: geometry.Corners = .{}, decoration: style.columns.Decoration = .slice };
+
+    const lengths: [2]style.Lengths = .{
+        .{ .columns = .{ .box_decoration_break = .slice } },
+        .{ .columns = .{ .box_decoration_break = .clone } },
+    };
+
+    pub fn render(_: *InManyColumns, ui: *Ui, props: Props) !void {
+        const width: f32 = @floatFromInt(props.count * @as(u32, 10));
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = width }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_width = 10, .column_fill = .auto, .gap = .{ .px = 0 } } } });
+        defer ui.close(page);
+        ui.close(ui.open(.{
+            .display = .block,
+            .height = .{ .fixed = @floatFromInt(props.count * @as(u32, 60)) },
+            .radius = props.radius,
+            .background = at_rest,
+            .lengths = &lengths[@backingInt(props.decoration)],
+        }));
+    }
+};
+
+test "a box stands in more columns than its view has elements, css-break-3 §5.4" {
+    for ([_]InManyColumns.Props{
+        .{ .count = 30, .decoration = .clone },
+        // Round corners too high for a fragment to draw by itself.
+        .{ .count = 30, .radius = .all(2000) },
+    }) |props| {
+        errdefer std.debug.print("{any}\n", .{props});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(InManyColumns, props, .{ .size = .{ .w = 300, .h = 200 } });
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(props.count, records.len);
+        for (records) |record| try testing.expectEqual(at_rest, record.color);
+    }
+}
+
 /// A box whose background clips to its text of two lines, each in a column 50
 /// wide of its own.
 const Clipped = struct {
@@ -1224,6 +1266,43 @@ test "a cell whose borders collapse shows its background and its hover look in e
         }
         try testing.expectEqual(2, shown);
         try driver.act(&.{.{ .pointer_move = .{ .x = 150, .y = 20 } }});
+    }
+}
+
+/// A table over two columns 600 high, whose header holds `count` boxes and
+/// stands again in the second.
+const CrowdedHeader = struct {
+    pub const Props = struct { count: u16 };
+
+    pub fn render(_: *CrowdedHeader, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 600 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 } });
+        defer ui.close(table);
+        const header = ui.open(.{ .display = .table_header_group, .lengths = &.{ .columns = .{ .break_inside = .avoid } } });
+        const names = ui.open(.{ .display = .table_row });
+        const name = ui.open(.{ .display = .table_cell });
+        for (0..props.count) |_| ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 1 }, .background = at_rest }));
+        ui.close(name);
+        ui.close(names);
+        ui.close(header);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 900 } }));
+    }
+};
+
+test "a header that stands again leaves room for the boxes after it, css-tables-3 §repeated-headers" {
+    for (60..90) |count| {
+        errdefer std.debug.print("{d} boxes\n", .{count});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(CrowdedHeader, .{ .count = @intCast(count) }, .{ .size = .{ .w = 300, .h = 700 } });
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var shown: usize = 0;
+        for (records) |record| shown += @intFromBool(std.meta.eql(record.color, at_rest));
+        try testing.expectEqual(2 * count, shown);
     }
 }
 
