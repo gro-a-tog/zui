@@ -3284,6 +3284,7 @@ fn paintStacked(
     }
     const is_empty = view.records.items.len == 0 and tape.targets.items.len == 0;
     view.bounds = if (is_empty) .{} else reachOfStuck(tape, view, 0, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
+    holdStrays(tape, view, is_empty);
     if (planes) {
         // An element inside a plane has no record in the view's segment for
         // a look to rewrite, and the plane segment's record goes to `looks`.
@@ -5802,6 +5803,24 @@ fn boundsOfGroup(tape: *const Tape, segment: *const Segment, open: u32, n: usize
     }
     for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
     return reachOfStuck(tape, segment, open, bounds);
+}
+
+/// Grows the bounds of `segment`, which hold nothing where it `is_empty`, to hold
+/// each element of `position.Strays`: the pointer on one is on the element around
+/// it, though it may paint nothing. Out of line, since inlined it takes registers
+/// from the loop that paints each element.
+noinline fn holdStrays(tape: *const Tape, segment: *Segment, is_empty: bool) void {
+    const rects = tape.nodes.items(.rect);
+    const hides = visibility.hasHidden(tape);
+    var strays: position.Strays = .init(tape);
+    var held: ?Rect = null;
+    while (strays.next()) |node| {
+        const rect = rects[node];
+        if (!(rect.w > 0 and rect.h > 0) or (hides and visibility.isHidden(tape, node))) continue;
+        held = if (held) |around| hull(around, rect) else rect;
+    }
+    const reached = reachOfStuck(tape, segment, 0, held orelse return);
+    segment.bounds = if (is_empty) reached else hull(segment.bounds, reached);
 }
 
 /// Returns `rect`, which holds what the records of `segment` from `first` on
