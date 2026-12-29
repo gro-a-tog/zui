@@ -321,6 +321,7 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
     std.safety.assert(at == first + room);
     run.first_record += room;
     run.end_record += room;
+    try scene.reserveAll(gpa, tape, segment);
     return .{ .rect = drawn.?, .room = room };
 }
 
@@ -453,6 +454,37 @@ fn expectShadow(copies: []const Record, text: []const Record, color: Color, by: 
         try testing.expectEqual(record.rect.y + by.y, copy.rect.y);
         try testing.expectEqual(record.rect.w, copy.rect.w);
         try testing.expectEqual(record.rect.h, copy.rect.h);
+    }
+}
+
+/// A text of the class `link`, as long as `props.letters`, before a hundred boxes
+/// that each draw a quad.
+const Rows = struct {
+    pub const Props = struct { letters: []const u8 };
+
+    const boxes = 100;
+
+    pub fn render(_: *Rows, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        {
+            const link = ui.open(.{ .classes = &.{.named("link")} });
+            defer ui.close(link);
+            ui.write(props.letters, .{});
+        }
+        for (0..boxes) |_| ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 2 }, .background = .rgb(0x808080) }));
+    }
+};
+
+test "the shadows of a text leave the boxes after it room to draw" {
+    for (1..64) |count| {
+        const letters: [64]u8 = @splat('a');
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Rows, .{ .letters = letters[0..count] }, .{ .size = .{ .w = 1000, .h = 300 }, .sheet = ".link { text-shadow: 1px 1px #00ff00, 2px 2px #ff0000 }" });
+        const painted = try paintedOf(driver);
+        defer testing.allocator.free(painted);
+        try testing.expectEqual((3 * count) + Rows.boxes, painted.len);
     }
 }
 
