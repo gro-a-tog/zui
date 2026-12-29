@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.page { flex-direction: row; flex-wrap: wrap; width: 400px; padding: 10px; gap: 20px }
+/* A block that clips paints its background with the blocks in flow and its
+   content above the block that a negative margin pulls over it (CSS 2.2
+   appendix E). */
+.stack { display: block; width: 80px }
+.clips { display: block; height: 40px; overflow: hidden; background-color: #cbd5e1 }
+.line { display: block; margin: 0; line-height: 0 }
+.inner { display: inline-block; width: 40px; height: 40px; background-color: #1d4ed8 }
+.pulled { display: block; height: 40px; margin-top: -20px; background-color: #f59e0b }
+/* A height of its own content is no limit to a table (css-sizing-3 3.2). */
+.table { display: table; width: 80px; height: 60px; max-height: min-content; background-color: #0f766e }
+/* A percent past the height of a cell overflows it, and its row does not
+   grow (css-tables-3). */
+.held { display: table; width: 80px; background-color: #e2e8f0 }
+.row { display: table-row }
+.cell { display: table-cell; height: 40px }
+.twice { display: block; width: 30px; height: 150%; background-color: #dc2626 }
+/* The content of an item is its basis though it declares a height
+   (css-flexbox-1 7.2.1). */
+.column { width: 80px; background-color: #e2e8f0 }
+.item { display: block; flex-basis: content; height: 10px; width: 40px; background-color: #9333ea }
+.high { display: block; height: 50px }
+/* What a row holds past its height paints over the block after it (CSS 2.2
+   appendix E). */
+.spills { display: flex; flex-direction: row; height: 20px; background-color: #cbd5e1 }
+.tall { width: 40px; height: 40px; background-color: #1d4ed8 }
+.after { display: block; height: 30px; background-color: #f59e0b }
+/* The cell before draws the joint of two borders that tie (CSS 2.2
+   17.6.2.1). */
+.joints { display: table; border-collapse: collapse }
+.first { display: table-cell; width: 30px; height: 20px; border: 6px solid #dc2626 }
+.second { display: table-cell; width: 30px; height: 20px; border: 6px solid #1d4ed8 }
+/* A share of a box out of flow is of its containing block, not of what its
+   insets leave (CSS 2.2 10.1). */
+.around { position: relative; width: 80px; height: 60px; background-color: #e2e8f0 }
+.apart { position: absolute; inset: 25% 0 0 25%; margin: 0 25% 10% 0; background-color: #0f766e }
+.within { position: absolute; inset: 25% 0 0 25%; max-width: 25%; max-height: 50%; background-color: #dc2626 }
+/* A box out of flow leaves a clip that its containing block is outside of,
+   and fades with the box around it (css-overflow-3 3, css-color-4 3.2). */
+.cut { width: 40px; height: 40px; overflow: hidden; background-color: #cbd5e1 }
+.faded { width: 60px; height: 30px; opacity: 0.5; background-color: #dc2626 }
+.escaped { position: absolute; left: 20px; top: 10px; width: 60px; height: 40px; background-color: #1d4ed8 }
+</style>
+<div class="page">
+<div class="stack"><div class="clips"><p class="line"><span class="inner"></span></p></div><div class="pulled"></div></div>
+<div class="table"></div>
+<div class="held"><div class="row"><div class="cell"><div class="twice"></div></div></div></div>
+<div class="column"><div class="item"><div class="high"></div></div></div>
+<div class="stack"><div class="spills"><div class="tall"></div></div><div class="after"></div></div>
+<div class="joints"><div class="row"><div class="first"></div><div class="second"></div></div><div class="row"><div class="second"></div><div class="first"></div></div></div>
+<div class="around"><div class="apart"></div><div class="within"></div></div>
+<div class="around"><div class="cut"><div class="faded"><div class="escaped"></div></div></div></div>
+</div>

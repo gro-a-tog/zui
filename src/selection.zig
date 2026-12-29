@@ -14,6 +14,7 @@ const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const css_position = @import("layout/position.zig");
 const ruby = @import("layout/ruby.zig");
+const accessibility = @import("accessibility.zig");
 const input = @import("input.zig");
 const scene = @import("scene.zig");
 const Tape = @import("Tape.zig");
@@ -23,9 +24,13 @@ const typographic = @import("css/cascade/typographic.zig");
 const Highlight = @import("selection/Highlight.zig");
 const nearest = @import("selection/nearest.zig");
 const paint = @import("selection/paint.zig");
+const pointed = @import("selection/pointed.zig");
+const Writer = @import("selection/Writer.zig");
 const Pointer = @import("Pointer.zig");
 const Core = @import("Window.zig");
-const WritingMode = @import("style.zig").WritingMode;
+const style = @import("style.zig");
+const visibility = @import("visibility.zig");
+const WritingMode = style.WritingMode;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 const Color = geometry.Color;
@@ -68,6 +73,40 @@ const Gesture = union(enum) {
         at: Point,
         count: u32,
         is_extending: bool,
+        /// What it found, or null where no text shows that a person can
+        /// select.
+        target: ?Target,
+    };
+
+    /// The text a press takes and the point in it, which a scroll or a body may
+    /// move before the frame that finds the byte there.
+    const Target = struct {
+        element: Tape.Key,
+        /// From the corner of its box, with no transform around it.
+        at: Point,
+        column: ?u32,
+        /// Whether the press is on the box, and not beside it.
+        is_inside: bool,
+        /// Whether that selects the element around it that `all` keeps whole.
+        is_whole: bool,
+        contain: Tape.Key,
+        list: Tape.Key,
+        row: u32,
+
+        fn of(core: *const Core, found: nearest.Found, point: Point) Target {
+            const source = core.selection.sources.items[found.index];
+            const is_inside = source.isUnder(core, point);
+            return .{
+                .element = source.key,
+                .at = .{ .x = found.at.x - source.corner.x, .y = found.at.y - source.corner.y },
+                .column = found.column,
+                .is_inside = is_inside,
+                .is_whole = is_inside and source.used == .all,
+                .contain = source.contain,
+                .list = source.list,
+                .row = source.row,
+            };
+        }
     };
 };
 
@@ -125,9 +164,8 @@ pub const Source = struct {
 
     /// Whether `point` of the window is on what shows of its box.
     fn isUnder(source: Source, core: *const Core, point: Point) bool {
-        const at = source.pointOf(core, point) orelse return false;
-        const shown = source.shownPart(source.box());
-        return at.x >= shown.x and at.x < shown.x + shown.w and at.y >= shown.y and at.y < shown.y + shown.h;
+        if (source.is_turned) return nearest.isUnder(core, source, point);
+        return holds(source.shownPart(source.box()), point);
     }
 
     /// `point`, in window coordinates, in the flow of the lines, from the
@@ -176,6 +214,12 @@ const Declared = struct {
     /// The view's `renders` when its body declared it, so that a render
     /// that declares none forgets it, as `element_rect.Read` is forgotten.
     renders: u32,
+
+    /// Whether the body still declares it.
+    pub fn isLive(declared: Declared, core: *const Core) bool {
+        const views = core.columns;
+        return declared.view < views.len and core.by_key.get(declared.view_key) == declared.view and views.items(.renders)[declared.view] == declared.renders;
+    }
 };
 
 /// The rows a copy waits for a body to give.
@@ -235,11 +279,18 @@ pub const State = struct {
     /// The press before, which a press near it in place and time counts
     /// on from.
     last_press: ?struct { at: Point, time: i64, count: u32 } = null,
+    /// What `isOnText` found last, and in which frame.
+    pointed: ?struct { at: Point, frame: u32, is_on_text: bool } = null,
+    /// The elements that `isOnText` found under the pointer.
+    under: std.ArrayList(hit.Element) = .empty,
     sources: std.ArrayList(Source) = .empty,
+    breaks: std.ArrayList(Writer.Break) = .empty,
     lists: std.ArrayList(Listed) = .empty,
     rows: text_element.SelectionRows = .empty,
     /// What painting the highlight keeps between frames.
     room: paint.Room = .{},
+    /// What the sheet gives the selection in each element, for one frame.
+    looks: typographic.SelectionLooks = .empty,
     /// The selected text, as the last gesture that ended left it.
     text: std.ArrayList(u8) = .empty,
     scratch: std.ArrayList(u8) = .empty,
@@ -253,10 +304,13 @@ pub const State = struct {
     pub const empty: State = .{};
 
     pub fn deinit(state: *State, gpa: Allocator) void {
+        state.under.deinit(gpa);
         state.sources.deinit(gpa);
+        state.breaks.deinit(gpa);
         state.lists.deinit(gpa);
         state.rows.deinit(gpa);
         state.room.deinit(gpa);
+        state.looks.deinit(gpa);
         state.text.deinit(gpa);
         state.scratch.deinit(gpa);
         state.readers.deinit(gpa);
@@ -334,16 +388,13 @@ pub fn press(core: *Core, at: Point, is_extending: bool) Allocator.Error!void {
     const is_plain = count == 1 and !is_extending;
     // A first press starts over, so what waited before it counts no more.
     if (is_plain) state.gestures_len = 0;
-    state.push(.{ .press = .{ .at = at, .count = count, .is_extending = is_extending } });
-    if (!is_plain or state.isActive()) return ask(core);
-    // It selects nothing yet. On a text it is taken to its place at once,
-    // before a scroll moves the text from under it. On no text it waits
-    // for the frame that a move, a second press or a Shift with a press
-    // asks for, so that a click on nothing costs a window no frame.
     try walk(core);
-    for (state.sources.items) |source| {
-        if (source.used != .none and source.isUnder(core, at)) return ask(core);
-    }
+    const target: ?Gesture.Target = if (findNearest(core, at)) |found| .of(core, found, at) else null;
+    state.push(.{ .press = .{ .at = at, .count = count, .is_extending = is_extending, .target = target } });
+    if (!is_plain or state.isActive() or (target != null and target.?.is_whole)) return ask(core);
+    // It selects nothing yet, so it waits for a frame that something else
+    // asks for, and a click costs a window no frame.
+    core.after_paint.has_selection = true;
 }
 
 /// The pointer moved to `to` with the button that selects down.
@@ -359,11 +410,12 @@ pub fn drag(core: *Core, to: Point) void {
 }
 
 /// The button that selects went up, or the press was taken away. It waits
-/// with the press when no frame was asked for that one.
+/// with the gestures before it, which asked for a frame if they need one.
 pub fn release(core: *Core) void {
     const state = stateOf(core) orelse return;
+    const is_waiting = state.gestures_len != 0;
     state.push(.release);
-    if (core.after_paint.has_selection) core.is_stale = true;
+    if (!is_waiting) core.is_stale = true;
 }
 
 /// Puts the selected text on the clipboard, in the frame that follows, and
@@ -387,6 +439,19 @@ pub fn clear(core: *Core) void {
     ask(core);
 }
 
+/// Whether `point` is on a line of a text that a press there would select
+/// from.
+pub fn isOnText(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!bool {
+    const state = made(core);
+    if (state.pointed) |last| {
+        // A window that waits for its layout shows what it showed before.
+        if (last.frame == core.frame and (std.meta.eql(last.at, point) or hit.isBlind(core))) return last.is_on_text;
+    }
+    const is_on_text = try pointed.isOnLine(core, system, point);
+    state.pointed = .{ .at = point, .frame = core.frame, .is_on_text = is_on_text };
+    return is_on_text;
+}
+
 /// The text the last gesture that ended selected, or nothing, for a
 /// reader that asks for no word of a change.
 pub fn textOf(core: *Core) []const u8 {
@@ -405,7 +470,7 @@ pub fn read(core: *Core, view: Tape.Key) Allocator.Error![]const u8 {
 /// Keeps `value` as what the element with `key` declares, for as long as
 /// the body of `view` declares it in each of its renders.
 pub fn declare(core: *Core, view: u32, key: Tape.Key, value: UserSelect) Allocator.Error!void {
-    const views = core.views.slice();
+    const views = core.columns;
     try made(core).declared.put(core.gpa, key, .{
         .value = value,
         .view = view,
@@ -559,8 +624,18 @@ const Context = struct {
     next_row: u32 = 0,
     is_before_rows: bool = false,
     row: u32 = 0,
+    /// The row of a table in this tape that the walk is in, or what holds its
+    /// cells with no row around them, and how many cells of it started.
+    cells_node: u32 = std.math.maxInt(u32),
+    cells: u32 = 0,
     /// Whether a plane draws the view.
     is_turned: bool = false,
+
+    /// Whether it is that of an element that holds cells, and `outer` that of
+    /// the element around it.
+    fn isTable(context: *const Context, outer: *const Context) bool {
+        return context.cells_node != outer.cells_node;
+    }
 
     fn take(context: *Context, value: UserSelect, key: Tape.Key) void {
         switch (value) {
@@ -584,11 +659,12 @@ const Context = struct {
 };
 
 /// Fills `sources` with the texts of the window in the order their bodies
-/// declared them, a mounted view's where its slot stands, and `lists` with
-/// its measured lists.
+/// declared them, a mounted view's where its slot stands, `breaks` with where
+/// its tables part them, and `lists` with its measured lists.
 fn walk(core: *Core) Allocator.Error!void {
     const state = &core.selection;
     state.sources.clearRetainingCapacity();
+    state.breaks.clearRetainingCapacity();
     state.lists.clearRetainingCapacity();
     forgetStale(core);
     const viewport = core.scene.viewport;
@@ -599,12 +675,9 @@ fn walk(core: *Core) Allocator.Error!void {
 fn forgetStale(core: *Core) void {
     const declared = &core.selection.declared;
     if (declared.count() == 0) return;
-    const views = core.views.slice();
     var it = declared.iterator();
     while (it.next()) |entry| {
-        const found = entry.value_ptr.*;
-        const is_live = found.view < views.len and core.by_key.get(found.view_key) == found.view and views.items(.renders)[found.view] == found.renders;
-        if (is_live) continue;
+        if (entry.value_ptr.isLive(core)) continue;
         declared.removeByPtr(entry.key_ptr);
         // The table moved under the iterator, which starts over.
         it = declared.iterator();
@@ -613,11 +686,11 @@ fn forgetStale(core: *Core) void {
 
 /// How the clips around an element place it: how far they move it up and
 /// to the left, and the part of the view they show, when they cut any.
-const Placed = struct {
+pub const Placed = struct {
     shift: Point = .{},
     cut: ?Rect = null,
 
-    fn of(tape: *const Tape, node: u32, scale: f32) Placed {
+    pub fn of(tape: *const Tape, node: u32, scale: f32) Placed {
         if (tape.positionScratch()) |positions| {
             if (positions.records.items.len != 0) return .{ .shift = hit.shift(tape, node, scale), .cut = css_position.shownPart(tape, node, scale) };
         }
@@ -659,7 +732,7 @@ fn annotatedAt(state: *const State, place: ruby.Place) ?Annotated {
 
 /// The layer that element `node` of view `index` starts, as `Context.layer`
 /// says, or null where it is no open element.
-fn layerOf(core: *const Core, index: u32, node: u32) ?u32 {
+pub fn layerOf(core: *const Core, index: u32, node: u32) ?u32 {
     for (core.overlays.open.items, 1..) |entry, layer| {
         if (entry.view == index and entry.node == node and entry.isPlaced(core)) return @intCast(layer);
     }
@@ -667,7 +740,7 @@ fn layerOf(core: *const Core, index: u32, node: u32) ?u32 {
 }
 
 /// The first layer that takes input: that of the last modal element to open.
-fn liveLayer(core: *const Core) u32 {
+pub fn liveLayer(core: *const Core) u32 {
     const open = core.overlays.open.items;
     var layer = open.len;
     while (layer != 0) : (layer -= 1) {
@@ -677,7 +750,7 @@ fn liveLayer(core: *const Core) u32 {
 }
 
 /// The layer that the pointer finds at `point`.
-fn layerAt(core: *const Core, point: Point) u32 {
+pub fn layerAt(core: *const Core, point: Point) u32 {
     const open = core.overlays.open.items;
     var layer = open.len;
     while (layer != 0) : (layer -= 1) {
@@ -689,7 +762,7 @@ fn layerAt(core: *const Core, point: Point) u32 {
 
 fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Context) Allocator.Error!void {
     const state = &core.selection;
-    const tape = &core.views.items(.tape)[index];
+    const tape = &core.columns.items(.tape)[index];
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
@@ -704,20 +777,30 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     const targets = tape.targets.items;
     const clips = tape.clips.items;
     const declared_transforms = tape.declaredTransforms();
+    const rare_layouts = tape.rare_layouts.items;
+    const described = tape.accessibles.items;
     const live = liveLayer(core);
+    const seen = visibility.inheritedBy(core, index);
+    const hides = !seen.isShown() or visibility.hasHidden(tape);
     var paragraph: usize = 0;
     var target: usize = 0;
     var clip: usize = 0;
+    var rare_layout: usize = 0;
+    var description: usize = 0;
 
     var stack: [24]Context = undefined;
     stack[0] = inherited;
     stack[0].end = std.math.maxInt(u32);
     stack[0].list_node = std.math.maxInt(u32);
+    stack[0].cells_node = std.math.maxInt(u32);
     var depth: usize = 1;
 
     var n: u32 = 0;
     while (n < nodes.len) : (n += 1) {
-        while (depth > 1 and stack[depth - 1].end <= n) depth -= 1;
+        while (depth > 1 and stack[depth - 1].end <= n) {
+            depth -= 1;
+            if (stack[depth].isTable(&stack[depth - 1])) try addBreak(core, .row);
+        }
         const top = &stack[depth - 1];
         if (n != 0 and parents[n] == top.list_node) {
             // A list's first child stands for the rows before the first
@@ -748,6 +831,21 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
                 is_changed = true;
                 try state.lists.append(core.gpa, .{ .key = keys[n], .view = index, .rows = list.rows, .count = list.count });
             }
+        }
+
+        while (rare_layout < rare_layouts.len and rare_layouts[rare_layout].node < n) rare_layout += 1;
+        const display: style.Display = if (rare_layout < rare_layouts.len and rare_layouts[rare_layout].node == n) rare_layouts[rare_layout].display else .flex;
+        while (description < described.len and described[description].node < n) description += 1;
+        const role: accessibility.Role = if (description < described.len and described[description].node == n) described[description].role else .generic;
+        if (n != 0 and parents[n] == top.cells_node and (display == .table_cell or role == .cell)) {
+            if (top.cells != 0) try addBreak(core, .cell);
+            top.cells += 1;
+        }
+        if (display.holdsCells() or role == .row) {
+            context.cells_node = n;
+            context.cells = 0;
+            is_changed = true;
+            try addBreak(core, .row);
         }
 
         while (target < targets.len and targets[target].node < n) target += 1;
@@ -804,7 +902,9 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             const padding = nodes.items(.layout)[n].padding;
             const child = nodes.items(.payload)[n];
             context.is_turned = is_turned;
-            if (child < core.views.len) try walkView(core, child, .{ .x = corner.x + padding.left, .y = corner.y + padding.top }, shown, context);
+            if (child >= core.views.len) continue;
+            const inside: Point = .{ .x = corner.x + padding.left, .y = corner.y + padding.top };
+            try walkView(core, child, inside, shown, context);
             continue;
         }
         var annotated: ?Annotated = null;
@@ -822,8 +922,9 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .mode = css_flows.Lines.of(tape, n).mode,
             .visible = shown,
             .is_turned = is_turned,
-            // HTML §6.3.1: what a modal dialog makes inert acts as `none`.
-            .used = if (context.layer < live) .none else context.used,
+            // HTML §6.3.1: what a modal dialog makes inert acts as `none`. A
+            // person cannot select what does not show, as in every browser.
+            .used = if (context.layer < live or (hides and visibility.isHiddenUnder(tape, n, seen))) .none else context.used,
             .layer = context.layer,
             .all = context.all,
             .contain = context.contain,
@@ -832,6 +933,16 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .annotated = annotated,
         });
     }
+}
+
+/// Adds where a table parts the text before from the next one.
+fn addBreak(core: *Core, kind: Writer.Break.Kind) Allocator.Error!void {
+    const state = &core.selection;
+    try state.breaks.append(core.gpa, .{ .source = @intCast(state.sources.items.len), .kind = kind });
+}
+
+fn holds(rect: Rect, point: Point) bool {
+    return point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h;
 }
 
 /// Whether element `n` is a paragraph: one of `paragraphs` at `from` or
@@ -845,17 +956,26 @@ fn isParagraph(paragraphs: []const Tape.Paragraph, from: usize, n: u32) bool {
 /// The text of source `index` and its rows, in `state.rows`.
 fn rowsOf(core: *Core, system: anytype, index: usize) @TypeOf(system.*).Error![]const u8 {
     const source = core.selection.sources.items[index];
-    const tape = &core.views.items(.tape)[source.view];
+    const tape = &core.columns.items(.tape)[source.view];
     return text_element.selectionRows(system, core.gpa, tape, source.node, core.scene.scale, core.frame, &core.selection.rows);
 }
 
-/// The place for `point`, in window coordinates, as `nearest.find` finds its
-/// text, among those of the open element under the point where it has any.
-/// Null in a window that shows no text a person can select.
+/// The text for `point`, in window coordinates, as `nearest.find` finds it,
+/// among those of the open element under the point where it has any. Null in a
+/// window that shows no text a person can select.
+fn findNearest(core: *const Core, point: Point) ?nearest.Found {
+    return nearest.find(core, point, layerAt(core, point)) orelse nearest.find(core, point, null);
+}
+
+/// The place for `point`, in window coordinates, in the text that
+/// `findNearest` finds.
 fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?Place {
+    return try placeIn(core, system, findNearest(core, point) orelse return null);
+}
+
+/// The byte of the text of `found` that shows nearest to its point.
+fn placeIn(core: *Core, system: anytype, found: nearest.Found) @TypeOf(system.*).Error!Place {
     const state = &core.selection;
-    const found = nearest.find(core, point, layerAt(core, point)) orelse
-        nearest.find(core, point, null) orelse return null;
     const index = found.index;
     const source = state.sources.items[index];
     const bytes = try rowsOf(core, system, index);
@@ -887,7 +1007,7 @@ fn offsetInColumn(core: *const Core, source: Source, bytes: []const u8, column: 
 /// How far a break moved the row of `source` between `top` and `bottom`, and
 /// the column it is in. Null for a row that stands where layout put it.
 fn pieceOf(core: *const Core, source: Source, top: f32, bottom: f32) ?*const css_fragments.Piece {
-    return css_fragments.pieceAround(&core.views.items(.tape)[source.view], source.node, (top + bottom) / 2, core.scene.scale);
+    return css_fragments.pieceAround(&core.columns.items(.tape)[source.view], source.node, (top + bottom) / 2, core.scene.scale);
 }
 
 fn positionOf(state: *const State, place: Place) Position {
@@ -985,20 +1105,38 @@ fn wordAround(bytes: []const u8, offset: u32) [2]u32 {
 fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     state.held = pressed.at;
-    if (pressed.is_extending and state.anchor != null) {
-        state.unit = .grapheme;
-        return extendTo(core, system, pressed.at);
-    }
-    const place = try locate(core, system, pressed.at) orelse {
-        state.anchor = null;
+    const is_extending = pressed.is_extending and state.anchor != null;
+    const target = pressed.target orelse {
+        if (!is_extending) state.anchor = null;
         return;
     };
-    var at = positionOf(state, place);
     const sources = state.sources.items;
-    const pressed_source = sources[place.index];
+    const index = for (sources, 0..) |source, i| {
+        if (source.key == target.element) break i;
+    } else {
+        // Its row is no longer declared, and the edge of the row stands for it.
+        if (is_extending) return;
+        state.unit = .grapheme;
+        state.contain = target.contain;
+        state.focus = .{ .element = no_key, .offset = 0, .list = target.list, .row = target.row };
+        state.anchor = state.focus;
+        state.kept[0].before.clearRetainingCapacity();
+        state.kept[0].after.clearRetainingCapacity();
+        return;
+    };
+    const pressed_source = sources[index];
+    const place = try placeIn(core, system, .{
+        .index = index,
+        .column = target.column,
+        .at = .{ .x = pressed_source.corner.x + target.at.x, .y = pressed_source.corner.y + target.at.y },
+    });
+    if (is_extending) {
+        state.unit = .grapheme;
+        return extendToPlace(core, system, place);
+    }
+    var at = positionOf(state, place);
     state.contain = pressed_source.contain;
-    const is_on_text = pressed_source.isUnder(core, pressed.at);
-    if (is_on_text and pressed_source.used == .all) {
+    if (target.is_whole) {
         // A press on an element that is selected whole selects it, from
         // its first text to its last (css-ui-4 section 6.2).
         var first = place.index;
@@ -1013,7 +1151,7 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
     }
     // A second or third press selects the word or the text under it, and
     // none where it lies on no text.
-    state.unit = switch (if (is_on_text) pressed.count else 1) {
+    state.unit = switch (if (target.is_inside) pressed.count else 1) {
         1 => .grapheme,
         2 => .word,
         else => .block,
@@ -1035,13 +1173,18 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
     try keepRow(core, system, 0, place.index, state.anchor.?.offset);
 }
 
-/// Takes the focus to the place under `point`, by the unit the press
-/// chose, and no further than the element around the anchor that contains
-/// a selection.
+/// Takes the focus to the place under `point`, as `extendToPlace` does.
 fn extendTo(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!void {
+    if (core.selection.anchor == null) return;
+    try extendToPlace(core, system, try locate(core, system, point) orelse return);
+}
+
+/// Takes the focus to `to`, by the unit the press chose, and no further than the
+/// element around the anchor that contains a selection.
+fn extendToPlace(core: *Core, system: anytype, to: Place) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     var anchor = state.anchor orelse return;
-    var place = try locate(core, system, point) orelse return;
+    var place = to;
     const from = placeOf(state, anchor) orelse return;
     if (state.contain != no_key and state.sources.items[place.index].contain != state.contain) {
         place = containedPlace(state, place, isBefore(state, place, from)) orelse return;
@@ -1096,67 +1239,49 @@ fn keepRow(core: *Core, system: anytype, which: u1, index: usize, offset: u32) @
     if (source.list == no_key) return;
     var first = index;
     while (first > 0 and sources[first - 1].list == source.list and sources[first - 1].row == source.row) first -= 1;
+    var before: Writer = .init(core, &kept.before, first);
+    defer before.finish();
+    var after: Writer = .init(core, &kept.after, index);
+    defer after.finish();
     var i = first;
     while (i < sources.len and sources[i].list == source.list and sources[i].row == source.row) : (i += 1) {
         if (sources[i].used == .none or sources[i].annotated != null) continue;
         const bytes = try rowsOf(core, system, i);
+        try before.next(i);
+        try after.next(i);
         if (sources[i].annotations != 0) {
             @branchHint(.unlikely);
             const at: Place = .{ .index = index, .offset = offset };
-            try appendAnnotated(core, system, &kept.before, .{ .start = .{ .index = first, .offset = 0 }, .end = at, .is_forward = true }, i, bytes);
-            try appendAnnotated(core, system, &kept.after, .{ .start = at, .end = .{ .index = sources.len, .offset = 0 }, .is_forward = true }, i, bytes);
+            try writeAnnotated(core, system, &before, .{ .start = .{ .index = first, .offset = 0 }, .end = at, .is_forward = true }, i, bytes);
+            try writeAnnotated(core, system, &after, .{ .start = at, .end = .{ .index = sources.len, .offset = 0 }, .is_forward = true }, i, bytes);
             continue;
         }
-        const cut: usize = if (i < index) bytes.len else if (i > index) 0 else @min(offset, bytes.len);
-        try appendText(core.gpa, &kept.before, bytes[0..cut]);
-        try appendText(core.gpa, &kept.after, bytes[cut..]);
+        const size: u32 = @intCast(bytes.len);
+        const cut = if (i < index) size else if (i > index) 0 else @min(offset, size);
+        try before.writePart(sources[i], bytes, .{ 0, cut });
+        try after.writePart(sources[i], bytes, .{ cut, size });
     }
 }
 
-/// Appends the part that `range` holds of source `index`, a paragraph that shows
+/// Writes the part that `range` holds of source `index`, a paragraph that shows
 /// `bytes`, with that of each of its annotations where it stands in the
 /// document, as a browser copies ruby.
-noinline fn appendAnnotated(core: *Core, system: anytype, out: *std.ArrayList(u8), range: Range, index: usize, bytes: []const u8) @TypeOf(system.*).Error!void {
+noinline fn writeAnnotated(core: *Core, system: anytype, writer: *Writer, range: Range, index: usize, bytes: []const u8) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     const sources = state.sources.items;
     const part = partOf(state, range, index, bytes.len) orelse .{ 0, 0 };
     var at = part[0];
-    var is_joined = false;
     for (sources[index + 1 ..][0..sources[index].annotations], index + 1..) |source, i| {
         const found = source.annotated orelse continue;
         if (found.source != index) continue;
         const to = std.math.clamp(found.offset, at, part[1]);
-        is_joined = try appendPart(core.gpa, out, bytes[at..to], is_joined);
+        try writer.writePart(sources[index], bytes, .{ at, to });
         at = to;
         const inner = try rowsOf(core, system, i);
-        const held = partOf(state, range, i, inner.len) orelse continue;
-        is_joined = try appendPart(core.gpa, out, inner[held[0]..held[1]], is_joined);
+        try writer.writePart(source, inner, partOf(state, range, i, inner.len) orelse continue);
     }
-    _ = try appendPart(core.gpa, out, bytes[at..part[1]], is_joined);
+    try writer.writePart(sources[index], bytes, .{ at, part[1] });
 }
-
-/// Appends `bytes` to `out` on a line of its own, without the mark that
-/// stands for a box among the texts of a paragraph.
-fn appendText(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!void {
-    _ = try appendPart(gpa, out, bytes, false);
-}
-
-/// `appendText`, on the line that `out` ends in where `is_joined`. Returns
-/// whether what comes after goes on that line.
-fn appendPart(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, is_joined: bool) Allocator.Error!bool {
-    if (bytes.len == 0) return is_joined;
-    try out.ensureUnusedCapacity(gpa, bytes.len + 1);
-    if (out.items.len != 0 and !is_joined) out.appendAssumeCapacity('\n');
-    var rest = bytes;
-    while (std.mem.find(u8, rest, object_replacement)) |at| {
-        out.appendSliceAssumeCapacity(rest[0..at]);
-        rest = rest[at + object_replacement.len ..];
-    }
-    out.appendSliceAssumeCapacity(rest);
-    return true;
-}
-
-const object_replacement = "\u{fffc}";
 
 /// The part of source `index` that a selection over `range` holds, as
 /// bytes of its text `len` long, or null when it holds none of it.
@@ -1268,35 +1393,41 @@ fn collect(core: *Core, system: anytype, target: ?input.Selection) @TypeOf(syste
     out.clearRetainingCapacity();
     const start_kept = &state.kept[@intFromBool(!range.is_forward)];
     const end_kept = &state.kept[@intFromBool(range.is_forward)];
-    if (range.start.is_missing) try appendText(core.gpa, out, start_kept.after.items);
-    var is_provided = wanted == null;
     const reach = reachOf(state, range);
+    var writer: Writer = .init(core, out, reach[0]);
+    if (range.start.is_missing) try writer.block(start_kept.after.items);
+    var is_provided = wanted == null;
     for (reach[0]..reach[1]) |i| {
         const source = sources[i];
         // Its paragraph appends it.
         if (source.annotated != null) continue;
         if (wanted) |rows| {
             const is_listed = source.list == rows.list;
-            if (is_listed and source.row >= rows.rows.first and source.row < rows.rows.end) continue;
+            if (is_listed and source.row >= rows.rows.first and source.row < rows.rows.end) {
+                writer.skip(i);
+                continue;
+            }
             const is_past = if (is_listed) source.row >= rows.rows.end else i > range.start.index;
             if (!is_provided and is_past and state.provided.items.len != 0) {
-                try appendText(core.gpa, out, state.provided.items);
+                try writer.block(state.provided.items);
                 is_provided = true;
             }
         }
         const bytes = try rowsOf(core, system, i);
+        try writer.next(i);
         if (source.annotations != 0) {
             @branchHint(.unlikely);
-            try appendAnnotated(core, system, out, range, i, bytes);
+            try writeAnnotated(core, system, &writer, range, i, bytes);
             continue;
         }
         var part = partOf(state, range, i, bytes.len) orelse continue;
         if (range.start.is_missing and i == range.start.index) part[0] = 0;
         if (range.end.is_missing and i == range.end.index) part[1] = @intCast(bytes.len);
-        try appendText(core.gpa, out, bytes[part[0]..part[1]]);
+        try writer.writePart(source, bytes, part);
     }
-    if (!is_provided and state.provided.items.len != 0) try appendText(core.gpa, out, state.provided.items);
-    if (range.end.is_missing) try appendText(core.gpa, out, end_kept.before.items);
+    if (!is_provided) try writer.block(state.provided.items);
+    if (range.end.is_missing) try writer.block(end_kept.before.items);
+    writer.finish();
 
     try setText(core, out.items);
     if (target) |selection| if (out.items.len != 0) try core.text_input.copy(core.gpa, selection, out.items);
@@ -1333,30 +1464,27 @@ const default_accent: Color = .rgb(0x2563eb);
 /// through, as a text field's selection does.
 const highlight_alpha = 77;
 
-/// The look of a selection in source `index`: what the sheet's
-/// `::selection` rules give the innermost element around the text that
-/// they match, or the accent color.
+/// The look of a selection in source `index`: what the sheet's `::selection`
+/// rules give its element, or the accent color where they give nothing.
 fn lookOf(core: *Core, index: usize) Allocator.Error!paint.Look {
     const source = core.selection.sources.items[index];
     const accent = core.preferences.accent_color orelse default_accent;
-    var look: paint.Look = .{ .background = .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = highlight_alpha } };
-    const styles = core.styles orelse return look;
-    const nodes = core.views.items(.tape)[source.view].nodes.slice();
-    const parents = nodes.items(.parent);
-    var node = if (nodes.items(.kind)[source.node] == .text) parents[source.node] else source.node;
-    while (true) {
-        const found = try typographic.fieldLookOf(styles, core, .{ .view = source.view, .node = node }, .selection);
-        if (found.color != null or found.background != null) {
-            look.color = found.color;
-            if (found.background) |background| look.background = background;
-            // css-pseudo-4 §3.1 paints no background where the rule sets
-            // only the color of the text.
-            if (found.background == null) look.background = .transparent;
-            return look;
-        }
-        if (node == 0) return look;
-        node = parents[node];
-    }
+    const default: paint.Look = .{ .background = .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = highlight_alpha } };
+    const styles = core.styles orelse return default;
+    const nodes = core.columns.items(.tape)[source.view].nodes.slice();
+    const node = if (nodes.items(.kind)[source.node] == .text) nodes.items(.parent)[source.node] else source.node;
+    const given = try typographic.selectionLookOf(styles, core, .{ .view = source.view, .node = node }, &core.selection.looks);
+    if (given.isUnset()) return default;
+    return .{
+        .background = switch (given.background) {
+            .color => |color| color,
+            else => .transparent,
+        },
+        .color = switch (given.color) {
+            .color => |color| color,
+            else => null,
+        },
+    };
 }
 
 /// Puts the highlight of what is selected among the records of the scene.
@@ -1374,6 +1502,7 @@ fn highlight(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const lit: *Highlight = try .of(core.gpa, &core.scene.inserted.highlight);
     lit.begin();
     if (range) |held| {
+        state.looks.clearRetainingCapacity();
         const reach = reachOf(state, held);
         for (reach[0]..reach[1]) |i| try highlightSource(core, system, held, i, lit);
     }
@@ -1399,11 +1528,13 @@ test {
     _ = nearest;
     _ = paint;
     _ = @import("selection/paint_test.zig");
+    _ = @import("selection/copy_test.zig");
     _ = @import("selection/drag_test.zig");
+    _ = @import("selection/look_test.zig");
+    _ = @import("selection/pointed_test.zig");
 }
 
 const testing = std.testing;
-const style = @import("style.zig");
 const Harness = @import("testing.zig").Harness;
 const Ui = @import("Ui.zig");
 

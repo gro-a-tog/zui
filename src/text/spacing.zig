@@ -210,7 +210,7 @@ fn unitsIn(unit: []const u8) u32 {
     var count: u32 = 0;
     var clusters = grapheme.iterator(unit);
     while (clusters.next()) |cluster| {
-        if (cluster[0] >= 0x80 and (isFormat(cluster) or isCursive(cluster))) continue;
+        if (cluster[0] >= 0x80 and (isFormat(cluster) or isCursive(utf8.decodeFirst(cluster).value))) continue;
         count += 1;
     }
     return count;
@@ -223,10 +223,10 @@ pub fn isFormat(cluster: []const u8) bool {
     return first.len == cluster.len and uucode.get(.general_category, first.value) == .other_format;
 }
 
-/// Whether `cluster` is of one of the cursive scripts of css-text-4
+/// Whether `char` is of one of the cursive scripts of css-text-4
 /// Appendix D, by the blocks that hold their letters.
-fn isCursive(cluster: []const u8) bool {
-    return switch (utf8.decodeFirst(cluster).value) {
+pub fn isCursive(char: u21) bool {
+    return switch (char) {
         // Arabic, Syriac and Arabic Supplement, then N'Ko, Mandaic, and the
         // Syriac Supplement with Arabic Extended-B and -A.
         0x600...0x77f, 0x7c0...0x7ff, 0x840...0x85f, 0x860...0x8ff => true,

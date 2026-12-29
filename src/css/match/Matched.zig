@@ -461,12 +461,14 @@ fn matchElement(
 
 /// Appends to `rules` the entries that make the box `which` of `element`
 /// and match it. A generated box is no element to selectors: it takes the
-/// rules of its pseudo-element, matched against the element it belongs to. The
-/// marker of a generated box takes none, since a selector names it by both
-/// pseudo-elements (css-pseudo-4 §4.2).
+/// rules of its pseudo-element, matched against the element it belongs to, and
+/// the marker of a generated box those that name both pseudo-elements, matched
+/// against the element of that box (css-pseudo-4 §4.2).
 fn matchGenerated(gpa: Allocator, context: *check.Context, element: tree.Element, which: Tape.Generated, rules: *std.ArrayList(u32)) Allocator.Error!void {
-    if (which == .marker and tree.isGenerated(context.core.views.items(.tape)[element.view].nodes.slice(), element.node)) return;
-    try context.index.generated.match(gpa, context, element, which, rules);
+    const nodes = context.core.views.items(.tape)[element.view].nodes.slice();
+    const around = if (which == .marker) Tape.generatedOf(nodes, element.node) else null;
+    const origin: tree.Element = .{ .view = element.view, .node = if (around == null) element.node else nodes.items(.parent)[element.node] };
+    try context.index.generated.match(gpa, context, origin, which, around, rules);
 }
 
 fn hasClass(classes: []const Tape.Class, class: Tape.Class) bool {

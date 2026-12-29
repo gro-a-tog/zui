@@ -177,6 +177,9 @@ pub const ServiceError = error{
     /// The person closed the prompt that the service showed, as the one
     /// that unlocks a keyring.
     Dismissed,
+    /// The other instance of the program that owns its name took no launch
+    /// in time.
+    Timeout,
 };
 
 /// How a program was started: what makes it one instance, and what it was
@@ -413,6 +416,9 @@ pub const Request = union(enum) {
     /// To be the one instance of the program, which `Event.activate` or
     /// `Event.handed_over` answers.
     claim: Launch,
+    /// To give back the name that `claim` took, so that a later launch
+    /// starts the program again. Nothing answers.
+    release,
     /// To show a notification. Only a failure answers.
     notify: Notification,
     /// To take down the notification with this id. Nothing answers.
@@ -435,6 +441,7 @@ pub const Request = union(enum) {
         secret.* = &.{};
         switch (request) {
             .quit => return .quit,
+            .release => return .release,
             .awake => |is_awake| return .{ .awake = is_awake },
             .link => |uri| return .{ .link = try arena.dupe(u8, uri) },
             .withdraw => |id| return .{ .withdraw = try arena.dupe(u8, id) },
@@ -844,7 +851,7 @@ pub fn Of(comptime Backend: type) type {
 /// launch's arguments stands under.
 pub fn fail(gpa: Allocator, asked: *const Asked, working_directory: []const u8, err: ServiceError) Allocator.Error!?Event {
     return switch (asked.request) {
-        .file, .link, .quit, .withdraw, .awake => null,
+        .file, .link, .quit, .release, .withdraw, .awake => null,
         .claim => |launch| .{ .activate = try .init(gpa, launch.arguments, working_directory, "", err) },
         .notify => |notification| .{ .notification_failed = .{ .id = try gpa.dupe(u8, notification.id), .err = err } },
         .store, .lookup, .delete => .{ .secret = .{ .id = asked.id, .result = .{ .failed = err } } },

@@ -179,13 +179,13 @@ test "the image-rendering that a body gives stays under a mask and inside anothe
     try expectPixel(&window, 20, 20, lime);
 }
 
-/// A line of two elements that draw the picture `bytes`, of the class
-/// `picture`.
+/// A line of the class `line` with two elements that draw the picture `bytes`,
+/// of the class `picture`.
 const Line = struct {
     pub const Props = struct { bytes: []const u8, images: ?*const style.Images };
 
     pub fn render(_: *Line, ui: *Ui, props: Props) !void {
-        const line = ui.openParagraph(.{}, .{});
+        const line = ui.openParagraph(.{ .classes = &.{.fromName("line")} }, .{});
         defer ui.closeParagraph(line);
         for (0..2) |_| _ = ui.image(.{ .bytes = props.bytes }, .{ .classes = &.{.fromName("picture")}, .images = props.images }, .{});
     }
@@ -220,6 +220,13 @@ test "a line holds an inline picture whole" {
     try expectPictures(null, ".picture { display: inline; vertical-align: top }", &.{
         .{ 0, 0, red }, .{ 3, 0, blue }, .{ 0, 3, lime }, .{ 4, 0, red }, .{ 7, 3, black }, .{ 8, 0, white },
     });
+}
+
+test "a picture whose lines run down keeps a line that fits it as wide as its natural width, whatever share it may be wide (css-sizing-3 §2.1, §5.2.2)" {
+    const line = ".line { width: min-content } .picture { display: inline-block; vertical-align: top; writing-mode: vertical-rl; ";
+    inline for (.{ "max-width: 50%; height: auto }", "width: 50%; height: auto }" }) |share| {
+        try expectPictures(null, line ++ share, &.{ .{ 0, 0, red }, .{ 1, 0, blue }, .{ 2, 0, red }, .{ 3, 1, black }, .{ 4, 0, white }, .{ 0, 2, white } });
+    }
 }
 
 test "object-view-box sizes and draws a picture as the rectangle it shows, which has an area (css-images-5 §object-view-box)" {

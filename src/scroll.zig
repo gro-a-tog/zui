@@ -943,7 +943,8 @@ pub fn page(core: *Core, index: u32, around: u32, direction: Page) bool {
         var clip: u32 = tape.clipOf(node) orelse tape.clipAround(node);
         while (clip != Tape.Clip.none) : (clip = tape.clips.items[clip].parent) {
             const entry = tape.clips.items[clip];
-            if (!entry.scroll.isVertical()) continue;
+            // One of `overflow: hidden` that snaps scrolls for no person.
+            if (!tape.nodes.items(.layout)[entry.node].scroll.isVertical()) continue;
             const limit = entry.limit().y;
             // A container that glides somewhere pages on from there, and
             // one that coasts from where it is.

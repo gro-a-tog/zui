@@ -399,6 +399,7 @@ fn cursorShape(seat: *Seat) ?*wp.CursorShapeDeviceV1 {
 /// does, so a shape it lacks fails to compile here.
 fn shapeOf(cursor: zui.backend.Cursor) wp.CursorShapeDeviceV1.Shape {
     return switch (cursor) {
+        .auto => .default,
         inline else => |each| @field(wp.CursorShapeDeviceV1.Shape, @tagName(each)),
     };
 }

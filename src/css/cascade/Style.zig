@@ -132,7 +132,7 @@ float: style.Float = .none,
 clear: style.Clear = .none,
 /// The shape of the pointer over the element, which its target and its
 /// element's payload hold.
-cursor: style.Cursor = .default,
+cursor: style.Cursor = .auto,
 /// Where a paragraph puts its lines, which only an element that
 /// `Ui.openParagraph` opened reads, and where an element inside a
 /// paragraph stands on its line.
@@ -3569,6 +3569,11 @@ pub fn nextRecords(
         var clip = nextClip(tape, node, current);
         clip.scroll = used.scroll;
         clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
+        // Nobody can scroll a box of `hidden`, but it snaps (css-overflow-3 §3.1).
+        if (used.scroll == .none and (s.overflow_x == .hidden or s.overflow_y == .hidden) and s.rare(.scrolling).scroll_snap_type.axis != .none) {
+            clip.scroll = .both;
+            clip.scrollbar = .none;
+        }
         if (s.display != .none) {
             const is_open = !s.overflow_x.isScrolling() and !s.overflow_y.isScrolling();
             clip.edge = .{
@@ -3576,6 +3581,7 @@ pub fn nextRecords(
                 .is_open_down = is_open and s.overflow_y == .visible,
                 .is_fixed_across = s.overflow_x == .clip,
                 .is_fixed_down = s.overflow_y == .clip,
+                .gutter = if (classes.hasGutter(s.overflow_x, s.overflow_y)) s.rare(.scrollbars).scrollbar_gutter else .auto,
             };
         }
         result.clip = try Records.copyOne(arena, clip);
@@ -3835,6 +3841,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
     }
 
     if (next.clip) |record| {
+        if (record.edge.gutter != .auto) try tape.noteGutters(gpa);
         if (tape.clipOf(node)) |i| {
             tape.clips.items[i].scroll = record.scroll;
             tape.clips.items[i].scrollbar = record.scrollbar;

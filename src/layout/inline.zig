@@ -399,6 +399,8 @@ pub const Unit = struct {
     ascent: f32 = 0,
     descent: f32 = 0,
     line_height: f32 = 0,
+    /// Whether its line height is `normal`, as `Box.is_normal` says of a box.
+    is_normal: bool = false,
     is_atomic: bool = false,
     /// Whether a space or a tab of the run takes room at the end of a
     /// line, as `text_wrap.Wrapping.keepsSpaces` says of the run's
@@ -434,7 +436,7 @@ pub const Unit = struct {
 
     /// The layout bounds of a run, as `Box.bounds` gives a box's.
     pub inline fn bounds(unit: Unit) [2]f32 {
-        return (Box{ .element = 0, .parent = 0, .ascent = unit.ascent, .descent = unit.descent, .line_height = unit.line_height, .x_height = 0, .first = 0, .end = 0, .start_x = 0, .end_x = 0 }).bounds();
+        return (Box{ .element = 0, .parent = 0, .ascent = unit.ascent, .descent = unit.descent, .line_height = unit.line_height, .is_normal = unit.is_normal, .x_height = 0, .first = 0, .end = 0, .start_x = 0, .end_x = 0 }).bounds();
     }
 };
 
@@ -451,6 +453,9 @@ pub const Box = struct {
     ascent: f32,
     descent: f32,
     line_height: f32,
+    /// Whether that is `normal`, which adds the line gap of the font in whole
+    /// pixels, on a line that no central baseline shares.
+    is_normal: bool = false,
     x_height: f32,
     /// Its font size, which `sub` and `super` move the boxes inside it by.
     size: f32 = 0,
@@ -473,10 +478,12 @@ pub const Box = struct {
     /// The top and the bottom of its layout bounds, from its baseline,
     /// with y growing downward. Half the leading goes above and half below,
     /// unrounded, as WebKit's inline layout keeps them, so that an odd
-    /// leading puts the baseline on a half pixel, which paint rounds.
+    /// leading puts the baseline on a half pixel, which paint rounds. The odd
+    /// pixel of a font's line gap goes below, as `vertical.halfGap` has it.
     pub fn bounds(box: Box) [2]f32 {
-        const half = (box.line_height - box.ascent - box.descent) / 2;
-        return .{ -(box.ascent + half), box.descent + half };
+        const leading = box.line_height - box.ascent - box.descent;
+        const half = if (box.is_normal) text_vertical.halfGap(leading, false) else leading / 2;
+        return .{ -(box.ascent + half), box.descent + (leading - half) };
     }
 
     /// Whether its start edge takes room along its line.
@@ -495,6 +502,20 @@ pub fn isAround(boxes: []const Box, outer: u32, b: u32) bool {
     var at = b;
     while (at > outer) at = boxes[at].parent;
     return at == outer;
+}
+
+/// The innermost inline box around both box `a` and box `b`, as an index into
+/// `boxes`.
+pub fn commonBox(boxes: []const Box, a: u32, b: u32) u32 {
+    // A box comes after the box around it.
+    var inner = @max(a, b);
+    var other = @min(a, b);
+    while (inner != other) {
+        const outer = boxes[inner].parent;
+        inner = @max(outer, other);
+        other = @min(outer, other);
+    }
+    return inner;
 }
 
 /// Whether a fragment of an inline box that reads in `direction` has the left
@@ -853,6 +874,8 @@ pub const Lines = struct {
     /// layout reads one comparison of it.
     wrapping: text_wrap.Wrapping = .none,
     hyphen_width: f32 = 0,
+    /// The hyphens of the units that have another, in the paragraph's `Marks`.
+    own_hyphens: []const OwnHyphen = &.{},
     /// The marks that `hanging-punctuation` hangs at the start of the first
     /// line, by its width, and at each break where one may (css-text-3 §8.2).
     start_hang: f32 = 0,
@@ -902,9 +925,9 @@ pub const Lines = struct {
     has_tabs: bool = false,
     /// Whether the content holds an ogham space mark.
     has_ogham: bool = false,
-    /// For each unit, which places its `text-justify` spreads, where one of a
-    /// paragraph that `justify` spreads differs from the paragraph's own, or
-    /// nothing.
+    /// For each unit and then each inline box, which places its `text-justify`
+    /// spreads, where one of a paragraph that `justify` spreads differs from
+    /// the paragraph's own, or nothing.
     reaches: std.ArrayList(justify.Reach) = .empty,
     /// The edges that `text-box-trim` cuts the line boxes to, which
     /// `text/element.zig` sets for a paragraph that holds the first or the
@@ -1063,13 +1086,20 @@ pub const Lines = struct {
         }
     }
 
-    /// Makes the lines phantoms, with no height (css-inline-3 §2.1), and so
-    /// with none of the leading of `root` above their inline boxes.
+    /// Makes the lines phantoms, with no height (css-inline-3 §2.3) and none of
+    /// the leading of `root`. Their inline boxes stand at the top, with no
+    /// height either.
     noinline fn flatten(lines: *Lines, root: Box) void {
         for (lines.lines.items) |*line| {
             const leading = line.baseline - root.ascent;
-            for (lines.fragments.items) |*fragment| fragment.rect.y -= leading;
-            for (lines.box_rects.items) |*rect| rect.y -= leading;
+            for (lines.fragments.items) |*fragment| {
+                fragment.rect.y = line.top;
+                fragment.rect.h = 0;
+            }
+            for (lines.box_rects.items) |*rect| {
+                rect.y = line.top;
+                rect.h = 0;
+            }
             line.baseline -= leading;
             line.height = 0;
         }
@@ -1110,17 +1140,27 @@ pub const Lines = struct {
     /// Cuts the line boxes to `trim`, as css-inline-3 §5.3 trims a block
     /// container: the lines move up so that the first line's over edge is the
     /// content box's top, and the height ends at the last line's under edge.
-    /// The floats the paragraph placed among its lines move with them. Out of
-    /// line, as few paragraphs trim.
+    /// The floats the paragraph placed among its lines move with them, and those
+    /// that end it alone with its end. Out of line, as few paragraphs trim.
     noinline fn trimEdges(lines: *Lines) void {
         const items = lines.lines.items;
-        if (items.len == 0) return;
-        const last = items[items.len - 1];
+        const boxes = lines.lineBoxes();
+        if (boxes.len == 0) return;
+        const last = boxes[boxes.len - 1];
         const start = if (lines.trim.over.unwrap()) |over| items[0].top + items[0].baseline - over else 0;
         const end = if (lines.trim.under.unwrap()) |under| last.height - last.baseline - under else 0;
         lines.size.h -= start + end;
         lines.flow_height -= start + end;
         defer if (lines.float_sizes.items.len != 0) lines.settleHeight();
+        if (boxes.len != items.len) {
+            const after = &items[boxes.len];
+            for (lines.own.items) |*area| {
+                if (area.top < after.top) continue;
+                area.top -= end;
+                area.bottom -= end;
+            }
+            after.top -= end;
+        }
         if (start == 0) return;
         for (items) |*line| line.top -= start;
         for (lines.positions.items) |*position| position.y -= start;
@@ -1429,7 +1469,7 @@ pub const Lines = struct {
         if (!content.isRightToLeft(line.first)) std.mem.reverse(u32, order);
         const shown = contentEnd(content, line.*);
         const hidden_before = lines.hidden.items.len;
-        var width = line.width - if (line.mark == .hyphen) lines.hyphen_width else 0;
+        var width = line.width - if (line.mark == .hyphen) lines.hyphenWidth(line.end) else 0;
         var i: usize = 0;
         while (i < order.len) {
             const cluster = glyphs[order[i]].cluster;
@@ -1467,7 +1507,7 @@ pub const Lines = struct {
         var shown = line.*;
         shown.end = at.glyph;
         line.end = if (mark == .overflow) at.glyph else contentEnd(content, shown);
-        line.width = @max(0, at.content_end - line.x) + lines.markWidth(mark) + if (mark == .overflow) 0 else Clone.after(lines.clones.items, at.glyph);
+        line.width = @max(0, at.content_end - line.x) + lines.markWidth(mark, at.glyph) + if (mark == .overflow) 0 else Clone.after(lines.clones.items, at.glyph);
         line.mark = mark;
     }
 
@@ -1498,15 +1538,20 @@ pub const Lines = struct {
         return lines.blocks.items.len != 0 and block_item.startsAt(lines, content, first);
     }
 
-    /// The width of `mark` at the end of a line.
-    fn markWidth(lines: *const Lines, mark: Marks.Kind) f32 {
+    /// The width of `mark` at the end of a line that ends before glyph `end`.
+    fn markWidth(lines: *const Lines, mark: Marks.Kind, end: u32) f32 {
         return switch (mark) {
             .none => 0,
-            .hyphen => lines.hyphen_width,
+            .hyphen => lines.hyphenWidth(end),
             .ellipsis => lines.ellipsis_width,
-            .hyphen_ellipsis => lines.hyphen_width + lines.ellipsis_width,
+            .hyphen_ellipsis => lines.hyphenWidth(end) + lines.ellipsis_width,
             .overflow => lines.overflow_width,
         };
+    }
+
+    /// The width of the hyphen that a line ending before glyph `end` shows.
+    fn hyphenWidth(lines: *const Lines, end: u32) f32 {
+        return OwnHyphen.widthBefore(lines.own_hyphens, end) orelse lines.hyphen_width;
     }
 
     /// Where `line`, the last that a clamp shows, ends before the block ellipsis
@@ -1520,8 +1565,8 @@ pub const Lines = struct {
         const has_hyphen = line.mark == .hyphen;
         const edges = Clone.after(lines.clones.items, line.end);
         // A mark before the ellipsis is no longer at the line's end.
-        const width = line.width - edges - if (has_hyphen) lines.hyphen_width else -lines.hungBy(content, line);
-        if (width + edges + (if (has_hyphen) lines.hyphen_width else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
+        const width = line.width - edges - if (has_hyphen) lines.hyphenWidth(line.end) else -lines.hungBy(content, line);
+        if (width + edges + (if (has_hyphen) lines.hyphenWidth(line.end) else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
         const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
         var kept: ?wrap.Break = null;
         for (content.breaks[from..]) |b| {
@@ -2205,12 +2250,12 @@ pub const Lines = struct {
         }
         if (lines.gaps.items.len != 0) autospace.openRow(lines.gaps.items, line.first, line.end, levels, gaps);
         const broken = if (line.mark.hasHyphen()) brokenAgainst(content, line) else null;
-        if (broken) |g| gaps[g - line.first][if (content.isRightToLeft(line.first)) 1 else 0] += lines.hyphen_width;
+        if (broken) |g| gaps[g - line.first][if (content.isRightToLeft(line.first)) 1 else 0] += lines.hyphenWidth(line.end);
         // The white space that hangs at the end of a line that reads right to
         // left goes past its left, and the line's mark stands at its left.
         var pen = line.offset;
         if (content.isRightToLeft(line.first)) {
-            pen += lines.markWidth(line.mark) - if (broken != null) lines.hyphen_width else 0;
+            pen += lines.markWidth(line.mark, line.end) - if (broken != null) lines.hyphenWidth(line.end) else 0;
             if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content.glyphs, shown, line.end);
             pen -= lines.hungBy(content, line);
         }
@@ -2283,7 +2328,7 @@ pub const Lines = struct {
         const g = brokenAgainst(content, line) orelse return null;
         const x = lines.positions.items[g].x;
         if (content.isRightToLeft(line.first)) return x - content.offsets[g] + content.glyphs[g].advance;
-        return x + content.offsets[g] - lines.hyphen_width;
+        return x + content.offsets[g] - lines.hyphenWidth(line.end);
     }
 
     /// Returns the fragment of box `b`, which is `part` of `line`, and gives
@@ -2896,6 +2941,8 @@ fn usesEmergency(wrapping: text_wrap.Wrapping, limit: f32) bool {
 const Hyphen = struct {
     /// 0 for a paragraph that shows none.
     width: f32 = 0,
+    /// As `Lines.own_hyphens`.
+    own: []const OwnHyphen = &.{},
     text: []const u8 = "",
     glyphs: []const text.ShapedGlyph = &.{},
     /// The paragraph's breaks, where one is by the patterns.
@@ -2908,7 +2955,7 @@ const Hyphen = struct {
     fn of(lines: *const Lines, content: Content) Hyphen {
         const hangs = lines.hangs.items;
         if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{ .glyphs = content.glyphs, .hangs = hangs, .avoids = lines.avoids.items, .clones = lines.clones.items };
-        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs, .avoids = lines.avoids.items, .clones = lines.clones.items };
+        return .{ .width = lines.hyphen_width, .own = lines.own_hyphens, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs, .avoids = lines.avoids.items, .clones = lines.clones.items };
     }
 
     /// The room that a line ending at `b` takes past its content: for its
@@ -2931,9 +2978,8 @@ const Hyphen = struct {
     fn widthAt(hyphen: Hyphen, b: wrap.Break) f32 {
         if (hyphen.hangs.len != 0) if (hanging.Hang.find(hyphen.hangs, b.glyph)) |hang| return -hang.width;
         if (hyphen.width == 0 or b.mandatory or b.glyph >= hyphen.glyphs.len) return 0;
-        if (b.kind == .hyphen) return hyphen.width;
-        const cluster = hyphen.glyphs[b.glyph].cluster;
-        return if (std.mem.endsWith(u8, hyphen.text[0..cluster], soft_hyphen)) hyphen.width else 0;
+        if (b.kind != .hyphen and !std.mem.endsWith(u8, hyphen.text[0..hyphen.glyphs[b.glyph].cluster], soft_hyphen)) return 0;
+        return OwnHyphen.widthBefore(hyphen.own, b.glyph) orelse hyphen.width;
     }
 
     /// The break of `breaks` before `end` that ends a line from glyph `first`
@@ -2983,6 +3029,33 @@ const Hyphen = struct {
         if (width == 0) return;
         line.mark = .hyphen;
         line.width += width;
+    }
+};
+
+/// The hyphen of a unit whose text has another font or size than the
+/// paragraph's, or asks for another string.
+pub const OwnHyphen = struct {
+    /// The unit's glyphs, the first of them and one past the last.
+    first: u32,
+    end: u32,
+    /// As `Marks.size`.
+    size: u32,
+    mark: Marks.Mark,
+
+    /// That of `hyphens`, which stand in the order of their glyphs, in which a
+    /// line that ends before glyph `end` ends, or null for the paragraph's.
+    pub fn before(hyphens: []const OwnHyphen, end: u32) ?*const OwnHyphen {
+        if (hyphens.len == 0) return null;
+        return &hyphens[std.sort.binarySearch(OwnHyphen, hyphens, end, orderEnd) orelse return null];
+    }
+
+    fn widthBefore(hyphens: []const OwnHyphen, end: u32) ?f32 {
+        return (before(hyphens, end) orelse return null).mark.width;
+    }
+
+    fn orderEnd(end: u32, hyphen: OwnHyphen) std.math.Order {
+        if (end <= hyphen.first) return .lt;
+        return if (end > hyphen.end) .gt else .eq;
     }
 };
 
@@ -3430,20 +3503,6 @@ pub const Shaped = struct {
         shaped.ends_in_floats = false;
     }
 
-    /// The innermost inline box around both box `a` and box `b`, as an
-    /// index into `boxes`.
-    pub fn commonBox(shaped: *const Shaped, a: u32, b: u32) u32 {
-        // A box comes after the box around it.
-        var inner = @max(a, b);
-        var other = @min(a, b);
-        while (inner != other) {
-            const outer = shaped.boxes.items[inner].parent;
-            inner = @max(outer, other);
-            other = @min(outer, other);
-        }
-        return inner;
-    }
-
     /// Advances each tab to its stop on the line that `lines` cuts it to
     /// within `limit`, and moves what follows it on the long line. A line
     /// is cut again once a tab on it is set, since what fits may change.
@@ -3836,6 +3895,8 @@ pub const Marks = struct {
     size: u32 = 0,
     glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
     hyphen: ?Mark = null,
+    /// The hyphens of the units that have another, in the order of their glyphs.
+    own_hyphens: std.ArrayList(OwnHyphen) = .empty,
     ellipsis: ?Mark = null,
     overflow: ?Mark = null,
     /// The room before `overflow` where it is a string.
@@ -3875,12 +3936,14 @@ pub const Marks = struct {
 
     pub fn deinit(marks: *Marks, gpa: Allocator) void {
         marks.glyphs.deinit(gpa);
+        marks.own_hyphens.deinit(gpa);
         marks.* = undefined;
     }
 
     pub fn clearRetainingCapacity(marks: *Marks) void {
         marks.glyphs.clearRetainingCapacity();
-        marks.* = .{ .glyphs = marks.glyphs };
+        marks.own_hyphens.clearRetainingCapacity();
+        marks.* = .{ .glyphs = marks.glyphs, .own_hyphens = marks.own_hyphens };
     }
 
     /// Keeps a copy of the glyphs of `mark`.
@@ -3919,6 +3982,7 @@ pub const Marks = struct {
         for ([_]?Mark{ marks.hyphen, marks.ellipsis, marks.overflow }) |mark| {
             if (mark) |found| most = @max(most, found.end - found.first);
         }
+        for (marks.own_hyphens.items) |own| most = @max(most, own.mark.end - own.mark.first);
         return most;
     }
 };
@@ -4686,8 +4750,10 @@ pub const Scratch = struct {
             return .{ .x = kept.penAtEnd(index, is_reversed), .y = line.top, .height = line.height };
         };
         const middle = rect.y + rect.h / 2;
+        // A line with nothing on it has no height (CSS 2.2 §9.4.2).
+        const is_bare = kept.shaped.glyphs.items.len == 0;
         for (lines.lines.items, 0..) |line, index| {
-            if (middle >= line.top + line.height) continue;
+            if (middle >= line.top + line.height and !is_bare) continue;
             const is_first = box.first == line.first;
             if (is_block) return .{ .y = if (is_first and !hasEdgeBefore(kept.shaped.boxes.items, standing.box)) line.top else line.top + line.height };
             // A run that reads the other way starts at its far side, and ends
@@ -4869,21 +4935,36 @@ pub const Scratch = struct {
         return null;
     }
 
+    /// The last of `declared`, all before element `n`, that `n` is inside, or null.
+    /// What holds one that ended before `n` and `n` itself comes next, since a
+    /// paragraph around `n` is around both, which passes over every sibling.
+    noinline fn paragraphPast(tape: *const Tape, declared: []const Tape.Paragraph, n: u32) ?usize {
+        const ends = tape.nodes.items(.end);
+        const parents = tape.nodes.items(.parent);
+        var p = declared.len;
+        while (p != 0) {
+            p -= 1;
+            var around = declared[p].node;
+            if (n < ends[around]) return p;
+            while (n >= ends[around]) around = parents[around];
+            p = std.sort.upperBound(Tape.Paragraph, declared[0..p], around, orderNode);
+        }
+        return null;
+    }
+
     /// The fragments of element `n` of `tape`, an inline box of a paragraph
     /// the tape declares, as the paragraph's last layout cut them, or null
     /// for any other element.
     pub fn fragmentsOf(scratch: *const Scratch, tape: *const Tape, n: u32) ?Fragments {
         const declared = scratch.declared.items;
         const ends = tape.nodes.items(.end);
-        // The paragraph declared last before `n` that `n` is inside: one
-        // declared after it that ended before `n` is inside a float or an
-        // atomic inline of it.
         var p = std.sort.lowerBound(Tape.Paragraph, declared, n, orderNode);
-        while (true) {
+        // The paragraph is most often one of the few declared last before `n`.
+        inline for (0..4) |_| {
             if (p == 0) return null;
             p -= 1;
             if (n < ends[declared[p].node]) break;
-        }
+        } else p = paragraphPast(tape, declared[0..p], n) orelse return null;
         const paragraph = declared[p].node;
         if (n == paragraph + 1) return null;
         const kept = &scratch.kept.items[p];
@@ -5175,8 +5256,10 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const distance = style.line_height.of(run.line_height, run.size);
                 const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
                 const writing = text_element.writingOf(tape, run);
-                const over = if (text_vertical.isCentral(writing)) text_vertical.centered(metrics).ascent else ascent;
-                const above = (line_height - ascent - descent) / 2 + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
+                const is_central = text_vertical.isCentral(writing);
+                const over = if (is_central) text_vertical.centered(metrics).ascent else ascent;
+                const leading = line_height - ascent - descent;
+                const above = (if (distance > 0) leading / 2 else text_vertical.halfGap(leading, is_central)) + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
                 baseline = if (takes_last and !hangs) (rect.y + rect.h) * scale - line_height + above else top * scale + above;
                 if (!takes_last) break;
                 c += 1;
@@ -5852,6 +5935,13 @@ fn declareTwoSizes(ui: *Ui, _: TestProps) void {
     ui.write("aa ", .{});
     ui.write("BB", .{ .size = 32 });
     ui.write(" cc", .{});
+}
+
+test "the odd pixel of a font's line gap goes below the text, and a line height that the text states has half on each side (css-inline-3 §5.3)" {
+    var box: Box = .{ .element = 0, .parent = 0, .ascent = 12, .descent = 3, .line_height = 18, .is_normal = true, .x_height = 8, .first = 0, .end = 0, .start_x = 0, .end_x = 0 };
+    try testing.expectEqual([2]f32{ -13, 5 }, box.bounds());
+    box.is_normal = false;
+    try testing.expectEqual([2]f32{ -13.5, 4.5 }, box.bounds());
 }
 
 test "a run in a larger font makes its line as tall as its layout bounds, and the runs share one baseline" {
@@ -6549,6 +6639,58 @@ test "a float among a paragraph's runs that holds text lays out its own lines, a
     try testing.expectEqualSlices(f32, &.{ 0, 0, 8, 8, 24, 24, 32, 32, 48, 48, 56, 56 }, &lefts);
     std.mem.sort(f32, &tops, {}, std.sort.asc(f32));
     try testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16 }, &tops);
+}
+
+/// Paragraphs side by side, one with a float, an atomic inline and an inline
+/// box after them, and an inline box in the last and a box in none.
+const ParagraphsAround = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ParagraphsAround, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .display = .block });
+        defer ui.close(root);
+        for (0..3) |i| {
+            const whole = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(whole);
+            ui.write("ab", .{});
+            if (i != 1) continue;
+            for (0..3) |_| for ([_]style.Box{ .{ .float = .left }, .{ .display = .inline_block } }) |inner| {
+                const part = ui.openParagraph(inner, .{});
+                defer ui.closeParagraph(part);
+                span(ui);
+            };
+            span(ui);
+        }
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 4 } }));
+        const last = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(last);
+        span(ui);
+    }
+
+    fn span(ui: *Ui) void {
+        const inlined = ui.open(.{ .display = .@"inline", .background = blue });
+        defer ui.close(inlined);
+        ui.write("cd", .{});
+    }
+};
+
+test "an inline box has the fragments of the nearest paragraph around it, whatever paragraphs ended before it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, ParagraphsAround, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const tape = window.core.tapeOf(Core.root);
+    const paragraphs = tape.paragraphScratch().?;
+    var found: usize = 0;
+    for (tape.nodes.items(.parent), tape.nodes.items(.paint), 0..) |parent, paint, n| {
+        const fragments = paragraphs.fragmentsOf(tape, @intCast(n));
+        if (paint.background.a == 0) {
+            try testing.expectEqual(null, fragments);
+            continue;
+        }
+        try testing.expectEqual(parent, fragments.?.paragraph);
+        found += 1;
+    }
+    try testing.expectEqual(8, found);
 }
 
 fn declareBlocksInInlineBlock(ui: *Ui, _: TestProps) void {
@@ -7751,6 +7893,35 @@ test "text-box-trim cuts a block to the edges of its first and last lines that t
     try testing.expectEqual(144, glyphs[12].y);
     try testing.expectEqual(Rect{ .x = 0, .y = 200, .w = 24, .h = 66 }, rects[14]);
     try testing.expectEqual(208, glyphs[16].y);
+}
+
+/// A paragraph of two lines with a float beside the first and one after the
+/// break that ends the second.
+const TrimmedAround = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TrimmedAround, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .classes = comptime &.{ .fromName("line"), .fromName("both") }, .display = .flow_root }, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 4 }, .height = .{ .fixed = 10 } }));
+        ui.write("a\nb\n", .{});
+        ui.close(ui.open(.{ .float = .right, .width = .{ .fixed = 4 }, .height = .{ .fixed = 10 } }));
+    }
+};
+
+test "text-box-trim cuts the last line of text, and a float after its break stands under the cut edge (css-inline-3 §5.3, CSS 2.2 §9.4.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, TrimmedAround, .{}, .{ .size = .{ .w = 100, .h = 200 }, .sheet =
+        \\.line { font-size: 16px; line-height: 32px; width: 24px; white-space: pre-line }
+        \\.both { text-box-trim: trim-both }
+    });
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 24, .h = 58 }, rects[1]);
+    try testing.expectEqual(Rect{ .x = 0, .y = -8, .w = 4, .h = 10 }, rects[3]);
+    try testing.expectEqual(Rect{ .x = 20, .y = 48, .w = 4, .h = 10 }, rects[5]);
 }
 
 /// A paragraph with a box at the top of its line, one on its baseline and

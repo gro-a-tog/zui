@@ -9,6 +9,7 @@ const gpa = testing.allocator;
 const dbus = @import("dbus");
 const portal = @import("portal");
 const zui = @import("zui");
+const Connection = dbus.Connection;
 const Desktop = portal.Desktop;
 const Preferences = zui.css.query.Preferences;
 
@@ -474,6 +475,73 @@ test "a second launch hands its links to the first and is told to end, and the f
     defer shown.deinit(gpa);
     try testing.expectEqual(0, shown.activate.uris.count());
     try testing.expectEqual(null, first.desktop.takeEvent());
+}
+
+test "a program whose other instance does not answer in time runs alone, and says why" {
+    var bus: dbus.testing.Bus = try .start(io, .abstract);
+    defer bus.stop(io);
+    // It owns the name, and reads the launch only later.
+    var still: Connection = try .connect(gpa, io, bus.address());
+    defer still.deinit();
+    try still.hello();
+    const requested = try still.beginCall(Connection.bus_name, Connection.bus_path, Connection.bus_interface, "RequestName", "su");
+    try still.out.writeString("dev.zui.Test");
+    try still.out.writeInt(u32, 0);
+    try still.send();
+    _ = try still.waitReply(requested, Connection.Refuse{});
+
+    var program: Program = .{ .desktop = try .initWith(gpa, io, .{ .session_bus_address = bus.address(), .launch_limit = .fromMilliseconds(50) }) };
+    program.desktop.attach(&program.woken.wake);
+    defer program.stop();
+    try ask(&program.desktop, .none, .{ .claim = .{ .id = "dev.zui.Test", .arguments = &.{"matrix:r/room:example.org"} } });
+    var alone = try awaitEvent(&program.desktop);
+    defer alone.deinit(gpa);
+    try testing.expectEqual(error.Timeout, alone.activate.err.?);
+    try testing.expectEqualStrings("matrix:r/room:example.org\x00", alone.activate.uris.bytes);
+
+    // An answer that comes after all starts nothing more.
+    while (true) {
+        const message = try still.receive();
+        if (!message.isCall("org.freedesktop.Application", "Open")) continue;
+        try still.beginReply(&message, "");
+        try still.send();
+        break;
+    }
+    try ask(&program.desktop, .none, .{ .notify = .{ .id = "message", .title = "" } });
+    var next = try awaitEvent(&program.desktop);
+    defer next.deinit(gpa);
+    try testing.expectEqual(.notification_failed, std.meta.activeTag(next));
+}
+
+test "a program that gives its name back takes no later launch, and the next launch owns the name" {
+    var bus: dbus.testing.Bus = try .start(io, .abstract);
+    defer bus.stop(io);
+    var first: Program = undefined;
+    try first.start(bus.address());
+    defer first.stop();
+    try ask(&first.desktop, .none, .{ .claim = .{ .id = "dev.zui.Test" } });
+    var own = try awaitEvent(&first.desktop);
+    defer own.deinit(gpa);
+    try testing.expectEqual(null, own.activate.err);
+    try ask(&first.desktop, .none, .release);
+    // No portal shows it, and the bus says so after it took the name back.
+    try ask(&first.desktop, .none, .{ .notify = .{ .id = "message", .title = "" } });
+    var failed = try awaitEvent(&first.desktop);
+    defer failed.deinit(gpa);
+    try testing.expectEqual(.notification_failed, std.meta.activeTag(failed));
+
+    var second: Program = undefined;
+    try second.start(bus.address());
+    defer second.stop();
+    try ask(&second.desktop, .none, .{ .claim = .{ .id = "dev.zui.Test" } });
+    var started = try awaitEvent(&second.desktop);
+    defer started.deinit(gpa);
+    try testing.expectEqual(null, started.activate.err);
+    // The first can claim it again, and finds the second.
+    try ask(&first.desktop, .none, .{ .claim = .{ .id = "dev.zui.Test" } });
+    var ended = try awaitEvent(&first.desktop);
+    defer ended.deinit(gpa);
+    try testing.expectEqual(.handed_over, std.meta.activeTag(ended));
 }
 
 test "a program whose name is no application id runs alone, and says why" {

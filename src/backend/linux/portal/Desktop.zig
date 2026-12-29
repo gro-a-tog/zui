@@ -35,6 +35,9 @@ pub const Options = struct {
     /// `DBUS_SESSION_BUS_ADDRESS` from the environment the process started
     /// with.
     session_bus_address: ?[]const u8 = null,
+    /// How long another instance of the program has to take a launch, which
+    /// is as long as libdbus waits for a reply.
+    launch_limit: Io.Duration = .fromSeconds(25),
 };
 
 pub const InitError = Allocator.Error || Signal.InitError;
@@ -44,6 +47,7 @@ const Shared = struct {
     gpa: Allocator,
     io: Io,
     session_bus_address: ?[]u8,
+    launch_limit: Io.Duration,
     /// Guards every field below but `signal` and `task`, and the answers of
     /// each window.
     lock: Io.Mutex = .init,
@@ -301,7 +305,7 @@ pub fn initWith(gpa: Allocator, io: Io, options: Options) InitError!Desktop {
     errdefer gpa.destroy(shared);
     const address = if (options.session_bus_address) |text| try gpa.dupe(u8, text) else null;
     errdefer if (address) |text| gpa.free(text);
-    shared.* = .{ .gpa = gpa, .io = io, .session_bus_address = address, .signal = try .init() };
+    shared.* = .{ .gpa = gpa, .io = io, .session_bus_address = address, .launch_limit = options.launch_limit, .signal = try .init() };
     shared.task = io.concurrent(run, .{shared}) catch |err| switch (err) {
         error.ConcurrencyUnavailable => task: {
             log.info("the desktop's settings and dialogs are not reached: this io runs nothing concurrently", .{});
@@ -528,9 +532,10 @@ const Serving = struct {
     /// The token the program was started with, which goes with the launch
     /// it claims its name for.
     activation_token: []const u8,
-    /// The path of the object that answers `org.freedesktop.Application`
-    /// for the program, allocated, once the program owns its name.
-    application_path: ?[]u8 = null,
+    /// The program's name on the bus, allocated, while the program owns it.
+    application_id: ?[]u8 = null,
+    /// The launch that another instance of the program has not answered.
+    launching: ?Launching = null,
     /// The notifications whose calls the portal has not answered.
     notified: std.ArrayList(Notified) = .empty,
     /// The portal's version of `org.freedesktop.portal.Notification`, once
@@ -550,6 +555,13 @@ const Serving = struct {
     /// The inhibitions that keep the session from going idle, one for each
     /// window that holds the screen awake.
     inhibits: std.ArrayList(Inhibit) = .empty,
+
+    const Launching = struct {
+        serial: u32,
+        /// What activates the program when no answer comes.
+        own: desktop.Activation,
+        deadline: Io.Clock.Timestamp,
+    };
 
     /// An inhibition of a window, which holds until `Close` on its path.
     const Inhibit = struct {
@@ -661,7 +673,8 @@ const Serving = struct {
         // The portal ends what the connection inhibited when it closes.
         for (serving.inhibits.items) |held| gpa.free(held.path);
         serving.inhibits.deinit(gpa);
-        if (serving.application_path) |path| gpa.free(path);
+        serving.endLaunch(error.NoSessionBus);
+        if (serving.application_id) |id| gpa.free(id);
         serving.secrets.deinit();
         serving.session.deinit();
     }
@@ -696,9 +709,14 @@ const Serving = struct {
         var signal_buffers: [1][]u8 = .{&signal_bytes};
         batch.addAt(signal_index, .{ .file_read_streaming = .{ .file = serving.shared.signal.file(), .data = &signal_buffers } });
 
-        batch.awaitConcurrent(io, .none) catch |err| {
-            batch.cancel(io);
-            return err;
+        const limit: Io.Timeout = if (serving.launching) |launching| .{ .deadline = launching.deadline } else .none;
+        batch.awaitConcurrent(io, limit) catch |err| {
+            if (err != error.Timeout) {
+                batch.cancel(io);
+                return err;
+            }
+            log.info("the program's other instance took no launch in time", .{});
+            serving.endLaunch(error.Timeout);
         };
         // No read stays in flight past this call.
         batch.cancel(io);
@@ -720,8 +738,9 @@ const Serving = struct {
     fn onMessage(serving: *Serving, message: *const Message) MessageError!void {
         switch (message.kind) {
             .method_call => {
-                const path = serving.application_path orelse return Connection.Refuse.handle(.{}, &serving.session, message);
-                if (!std.mem.eql(u8, path, message.path.?)) return Connection.Refuse.handle(.{}, &serving.session, message);
+                const id = serving.application_id orelse return Connection.Refuse.handle(.{}, &serving.session, message);
+                var path_buffer: [application.max_path_len]u8 = undefined;
+                if (!std.mem.eql(u8, application.pathOf(&path_buffer, id), message.path.?)) return Connection.Refuse.handle(.{}, &serving.session, message);
                 try serving.onLaunch(message);
             },
             .method_return, .@"error" => try serving.onReply(message),
@@ -793,6 +812,11 @@ const Serving = struct {
     fn onReply(serving: *Serving, message: *const Message) MessageError!void {
         const serial = message.reply_serial.?;
         if (try serving.onInhibited(message)) return;
+        if (serving.launching) |launching| if (launching.serial == serial) {
+            if (requests.errorOf(message) == null) return serving.endLaunch(null);
+            log.info("the program's other instance took no launch: {s}", .{message.error_name orelse ""});
+            return serving.endLaunch(error.Refused);
+        };
         for (serving.notified.items, 0..) |notified, i| {
             if (notified.serial != serial) continue;
             var ended = serving.notified.orderedRemove(i);
@@ -1019,6 +1043,7 @@ const Serving = struct {
         switch (outgoing.asked.request) {
             .file, .link, .quit, .awake => unreachable,
             .claim => |*launch| try serving.claim(launch),
+            .release => try serving.release(),
             .notify => return serving.notify(outgoing),
             .withdraw => |id| {
                 try notifications.writeRemove(&serving.session, id);
@@ -1034,6 +1059,7 @@ const Serving = struct {
     /// program with its own arguments. When another instance owns the
     /// name, the task hands it the arguments and says so.
     fn claim(serving: *Serving, launch: *const desktop.Launch) !void {
+        serving.endLaunch(error.Refused);
         const shared = serving.shared;
         const gpa = shared.gpa;
         const session = &serving.session;
@@ -1058,28 +1084,44 @@ const Serving = struct {
         };
         switch (owner) {
             .primary, .already => {
-                if (serving.application_path == null) {
-                    var path_buffer: [application.max_path_len]u8 = undefined;
-                    serving.application_path = try gpa.dupe(u8, application.pathOf(&path_buffer, launch.id));
-                }
+                if (serving.application_id == null) serving.application_id = try gpa.dupe(u8, launch.id);
                 shared.tell(.{ .activate = own });
             },
             .exists => {
                 const call = try application.writeLaunch(session, launch.id, own.uris.bytes, own.token);
-                const answer = try serving.roundTrip(call);
-                if (requests.errorOf(&answer) == null) {
-                    gpa.free(own.buffer);
-                    return shared.tell(.handed_over);
-                }
-                log.info("the program's other instance took no launch: {s}", .{answer.error_name orelse ""});
-                own.err = error.Refused;
-                shared.tell(.{ .activate = own });
+                try session.send();
+                serving.launching = .{ .serial = call, .own = own, .deadline = .fromNow(shared.io, .{ .raw = shared.launch_limit, .clock = .awake }) };
             },
             .in_queue, _ => {
                 own.err = error.Refused;
                 shared.tell(.{ .activate = own });
             },
         }
+    }
+
+    /// Ends the launch that waits for the other instance, if one does: handed
+    /// over for null, and otherwise the program runs alone for the reason
+    /// `err`.
+    fn endLaunch(serving: *Serving, err: ?desktop.ServiceError) void {
+        var launching = serving.launching orelse return;
+        serving.launching = null;
+        if (err != null) {
+            launching.own.err = err;
+            return serving.shared.tell(.{ .activate = launching.own });
+        }
+        serving.shared.gpa.free(launching.own.buffer);
+        serving.shared.tell(.handed_over);
+    }
+
+    /// Gives the program's name back to the bus.
+    fn release(serving: *Serving) !void {
+        const id = serving.application_id orelse return;
+        serving.application_id = null;
+        defer serving.shared.gpa.free(id);
+        const session = &serving.session;
+        _ = try session.beginCall(Connection.bus_name, Connection.bus_path, Connection.bus_interface, "ReleaseName", "s");
+        try session.out.writeString(id);
+        try session.send();
     }
 
     /// Asks the bus to route to this connection what `rule` matches, and

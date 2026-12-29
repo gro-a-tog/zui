@@ -53,95 +53,87 @@ fn isShown(source: Source, layer: ?u32) bool {
     return source.is_turned or (source.visible.w > 0 and source.visible.h > 0);
 }
 
-/// An element of a view.
-const Holder = struct {
-    view: u32,
-    node: u32,
-
-    /// Whether `source` is inside it.
-    fn holds(holder: Holder, core: *const Core, source: Source) bool {
-        const views = core.views.slice();
-        var view = source.view;
-        var node = source.node;
-        while (view != holder.view) {
-            if (view == Core.root) return false;
-            node = views.items(.slot)[view];
-            view = views.items(.parent)[view];
-        }
-        return node >= holder.node and node < views.items(.tape)[view].nodes.items(.end)[holder.node];
-    }
-};
-
 /// The sources inside the innermost element under `point` that shows one of
 /// `layer`, from the first up to the end, or all of them where none is under
 /// the point.
 fn around(core: *const Core, point: Point, layer: ?u32) [2]usize {
     const sources = core.selection.sources.items;
-    var innermost: ?Holder = null;
+    var innermost: ?hit.Element = null;
     var first: usize = 0;
-    var before: ?Source = null;
+    var before: ?Before = null;
     for (sources, 0..) |source, i| {
         if (!isShown(source, layer)) continue;
-        // An element that holds the source before too was looked at then.
-        if (holderUnder(core, source, before, point)) |holder| {
-            if (innermost == null or !isOver(core, innermost.?, holder)) {
-                innermost = holder;
+        const holder = holderUnder(core, source, before, point);
+        if (holder) |found| {
+            if (innermost == null or !innermost.?.isOver(core, found)) {
+                innermost = found;
                 first = i;
             }
         }
-        before = source;
+        const last_holder = holder orelse if (before) |other| other.holder else null;
+        before = .{ .element = .{ .view = source.view, .node = source.node }, .holder = last_holder };
     }
     const holder = innermost orelse return .{ 0, sources.len };
+    while (first > 0 and holder.holds(core, .{ .view = sources[first - 1].view, .node = sources[first - 1].node })) first -= 1;
     var end = first + 1;
-    while (end < sources.len and holder.holds(core, sources[end])) end += 1;
+    while (end < sources.len and holder.holds(core, .{ .view = sources[end].view, .node = sources[end].node })) end += 1;
     return .{ first, end };
 }
 
-/// Whether `a` draws over `b`, which was declared after it and is not inside
-/// it: only where the stacking contexts of a view say so.
-fn isOver(core: *const Core, a: Holder, b: Holder) bool {
-    if (a.view != b.view) return false;
-    const tape = &core.views.items(.tape)[a.view];
-    const positions = tape.positionScratch() orelse return false;
-    const rank = positions.rank.items;
-    if (rank.len != tape.nodes.len) return false;
-    const none = std.math.maxInt(u32);
-    return rank[a.node] != none and rank[b.node] != none and rank[a.node] > rank[b.node];
+/// A source that `around` looked at, and the last element it found under the
+/// point.
+const Before = struct {
+    element: hit.Element,
+    holder: ?hit.Element,
+
+    /// Whether that search looked at `element`, or found one inside it that
+    /// it stopped at.
+    fn isPast(before: Before, core: *const Core, element: hit.Element) bool {
+        if (!element.holds(core, before.element)) return false;
+        const holder = before.holder orelse return true;
+        return std.meta.eql(holder, element) or !element.holds(core, holder);
+    }
+};
+
+/// Whether `point`, in window coordinates, is on what the clips around
+/// `source` show of its element.
+pub fn isUnder(core: *const Core, source: Source, point: Point) bool {
+    const found = holderUnder(core, source, null, point) orelse return false;
+    return found.view == source.view and found.node == source.node;
 }
 
 /// The innermost element around `source`, itself included, that is under
-/// `point`, or null for none and for one that holds `before` too.
-fn holderUnder(core: *const Core, source: Source, before: ?Source, point: Point) ?Holder {
-    const views = core.views.slice();
-    var found: ?Holder = null;
-    var at: Holder = .{ .view = source.view, .node = source.node };
+/// `point`, or null for none and for one that the search for `before` looked
+/// at.
+fn holderUnder(core: *const Core, source: Source, before: ?Before, point: Point) ?hit.Element {
+    const views = core.columns;
+    var found: ?hit.Element = null;
+    var at: hit.Element = .{ .view = source.view, .node = source.node };
     var inside: hit.PointIn = .of(core, at.view, point);
     while (true) {
-        if (found == null) if (before) |other| if (at.holds(core, other)) return null;
-        const tape = &views.items(.tape)[at.view];
-        const nodes = tape.nodes.slice();
-        const rect = nodes.items(.rect)[at.node];
-        if (inside.element(at.node)) |local| {
-            if (found == null) {
-                if (local.x >= 0 and local.x < rect.w and local.y >= 0 and local.y < rect.h) found = at;
-            } else if (tape.clipOf(at.node)) |clip| {
-                // What it cuts away is not under the point.
-                const shown = tape.clips.items[clip].rect;
-                const seen: Point = .{ .x = local.x + rect.x, .y = local.y + rect.y };
-                if (seen.x < shown.x or seen.x >= shown.x + shown.w or seen.y < shown.y or seen.y >= shown.y + shown.h) found = null;
+        if (found == null) {
+            if (before) |other| if (other.isPast(core, at)) return null;
+            if (inside.isOnBox(at.node)) {
+                found = at;
+            } else {
+                // What is around an annotation in its paragraph holds the base as
+                // well, which is the paragraph's.
+                if (source.annotated != null) return null;
+                const parent = views.items(.tape)[at.view].nodes.items(.parent)[at.node];
+                if (parent != at.node) {
+                    at.node = parent;
+                    continue;
+                }
             }
         }
-        // What is around an annotation in its paragraph holds the base as well,
-        // which is the paragraph's.
-        if (found == null and source.annotated != null) return null;
-        const parent = nodes.items(.parent)[at.node];
-        if (parent != at.node) {
-            at.node = parent;
-        } else {
-            if (at.view == Core.root) return found;
-            at.node = views.items(.slot)[at.view];
-            at.view = views.items(.parent)[at.view];
-            inside = .of(core, at.view, point);
+        const mounted = at.view;
+        if (mounted == Core.root) return found;
+        at = .{ .view = views.items(.parent)[mounted], .node = views.items(.slot)[mounted] };
+        inside = .of(core, at.view, point);
+        // What the clips around the view cut away is not under the point.
+        if (found != null and !inside.isInSlot(at.node)) {
+            if (source.annotated != null) return null;
+            found = null;
         }
     }
 }
@@ -150,7 +142,7 @@ fn holderUnder(core: *const Core, source: Source, before: ?Source, point: Point)
 /// part of it nearest to `point`, whose column goes in `column`.
 fn boxAt(core: *const Core, source: Source, point: Point, column: *?u32) Rect {
     const whole = source.box();
-    const tape = &core.views.items(.tape)[source.view];
+    const tape = &core.columns.items(.tape)[source.view];
     const columns = tape.columnScratch() orelse return whole;
     const own = tape.nodes.items(.rect)[source.node];
     var nearest = whole;

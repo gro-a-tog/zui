@@ -2842,8 +2842,8 @@ fn shareOrCascade(
     // The first element of a view has its parent in another view, and a decor
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
-    const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesStepped(&styles.rules, entries)));
+    const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .auto;
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesStepped(&styles.rules, entries)));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
@@ -2947,7 +2947,8 @@ fn styleGenerated(
     slot.declared = try declared.style(styles.rare.allocator());
     try attach(&slot.declared, styles.rare.allocator(), attached);
     const conditional = conditionalOf(index, entries);
-    const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(.{ .view = element.view, .node = parent });
+    const origin = if (which == .marker) Tape.originOf(core.views.items(.tape)[element.view].nodes.slice(), element.node) else parent;
+    const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(.{ .view = element.view, .node = origin });
     slot.applicable.clearRetainingCapacity();
     for (entries) |entry| {
         if (index.entries[entry].requires.subsetOf(now)) try slot.applicable.append(gpa, entry);
@@ -2958,7 +2959,7 @@ fn styleGenerated(
     slot.styled.follows = conditional;
     if (stepsProperties(styles.rules.features)) try styles.endCascade(core, slot.applicable.items, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
-    const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
+    const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = origin } };
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (index.generated.holds_pictures) styles.shown_pictures = .none;
     if (which == .marker) {
@@ -3145,11 +3146,11 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
         .text => styles.generated.textOf(content).?,
         .parts => |range| text: {
             if (styles.generated.hasCounters(range)) return is_changed;
-            if (has_pictures) return styles.generated.writeRuns(gpa, tape, &view.rooms, node, range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{}, .initial);
+            if (has_pictures) return styles.generated.writeRuns(gpa, tape, &view.rooms, node, range, tape.declaredBy(Tape.originOf(nodes, node)), NoCounters{}, .initial);
             var w: std.Io.Writer = .fixed(&buffer);
             // A text longer than its room is cut, so a full buffer is no
             // failure.
-            styles.generated.writeParts(range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{}, .initial, &w) catch {};
+            styles.generated.writeParts(range, tape.declaredBy(Tape.originOf(nodes, node)), NoCounters{}, .initial, &w) catch {};
             break :text w.buffered();
         },
         .inherited, .substituted => unreachable,
@@ -3300,8 +3301,8 @@ fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?stat
             // The cascade weighed the box's own shape against the sheet's
             // rules where one sets `cursor`. Where none does, it computed
             // the default, and the box keeps its own.
-            if (view.weighs_cursor or handle.cursor == .default) handle.cursor = asked.cursor;
-            target.flags.handle = handle.cursor != .default or handle.draggable;
+            if (view.weighs_cursor or handle.cursor == .auto) handle.cursor = asked.cursor;
+            target.flags.handle = handle.cursor != .auto or handle.draggable;
             payload = .{ .slot = slot, .was = slot.*, .next = @backingInt(handle) };
         }
     }
@@ -3486,14 +3487,23 @@ pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
 }
 
 /// The boxes that `::before`, `::after` and `::marker` generate for
-/// `element`, where its view's tape holds the body's last run.
-fn generatedBoxes(styles: *const Styles, core: *const Core, element: tree.Element) [3]?tree.Element {
-    var boxes: [3]?tree.Element = @splat(null);
+/// `element`, and the markers of the first two, where its view's tape holds
+/// the body's last run.
+fn generatedBoxes(styles: *const Styles, core: *const Core, element: tree.Element) [5]?tree.Element {
+    var boxes: [5]?tree.Element = @splat(null);
     if (element.view >= styles.views.items.len) return boxes;
     const tape = &core.views.items(.tape)[element.view];
     if (element.node >= tape.nodes.len) return boxes;
-    for (Tape.generatedBoxes(tape.nodes.slice(), element.node), &boxes) |found, *box| {
+    const nodes = tape.nodes.slice();
+    const own = Tape.generatedBoxes(nodes, element.node);
+    for (own, boxes[0..own.len]) |found, *box| {
         if (found) |node| box.* = .{ .view = element.view, .node = node };
+    }
+    for (own[0..2], boxes[own.len..]) |found, *box| {
+        const node = found orelse continue;
+        // Its text comes before its marker.
+        if (nodes.items(.end)[node] == node + 2) continue;
+        if (Tape.generatedBoxes(nodes, node)[@backingInt(Tape.Generated.marker)]) |marker| box.* = .{ .view = element.view, .node = marker };
     }
     return boxes;
 }
@@ -6471,6 +6481,14 @@ test "a cell takes what a sibling that declared the same computed, and one that 
     for ([_]u32{ 5, 6, 7, 8 }) |node| {
         try testing.expectEqual(geometry.Edges.all(if (node == 6) 3 else 1), (try styles.declaredOf(tape, node)).padding);
     }
+}
+
+test "cells that declare no cursor take what a sibling computed in a sheet that sets one" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cells, .{}, .{ .size = .{ .w = 400, .h = 100 } });
+    defer window.deinit();
+    try window.setSheet(".cell { width: 10px; height: 10px } .row { cursor: pointer }", null);
+    try window.frame();
+    try testing.expectEqual(3, window.core.styles.?.stats.shared);
 }
 
 test {

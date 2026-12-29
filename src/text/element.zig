@@ -1584,6 +1584,7 @@ noinline fn writtenMetrics(system: anytype, tape: *const Tape, face: text.FontId
     const central = vertical.centered(.{ .ascent = made.ascent, .descent = made.descent, .line_gap = 0 });
     made.ascent = central.ascent;
     made.descent = central.descent;
+    made.is_normal = false;
     return made;
 }
 
@@ -1606,6 +1607,7 @@ inline fn facedMetrics(system: anytype, face: text.FontId, run: Tape.Text, scale
         // A line height the run states grows with the text scale, as
         // its font does.
         .line_height = lineHeightOf(run, scale * system.text_scale, ascent + descent + @round(metrics.line_gap)),
+        .is_normal = style_line_height.of(run.line_height, run.size) <= 0,
         .x_height = system.xHeight(face, px),
         .size = px,
         .first = 0,
@@ -1740,6 +1742,7 @@ fn buildParagraph(
                     .ascent = metrics.ascent,
                     .descent = metrics.descent,
                     .line_height = metrics.line_height,
+                    .is_normal = metrics.is_normal,
                     .text_start = offset,
                     .text_end = offset + run.len,
                 });
@@ -2163,7 +2166,7 @@ fn spaceBefore(tape: *const Tape, shaped: *const inline_layout.Shaped, first: u3
     const units = shaped.units.items;
     const before = shaped.text.items[0..flowingEnd(shaped)];
     const is_after_space = before.len == 0 or before[before.len - 1] == '\n' or
-        (before[before.len - 1] == ' ' and !endsCombinedBox(tape, units[0 .. units.len - 1], before.len, first));
+        (before[before.len - 1] == ' ' and !endsInKeptSpace(tape, units[0 .. units.len - 1], before.len, first));
     return .{
         .is_after_space = is_after_space and !isCombinedBox(units[units.len - 1], value),
         .before = before,
@@ -2171,16 +2174,18 @@ fn spaceBefore(tape: *const Tape, shaped: *const inline_layout.Shaped, first: u3
     };
 }
 
-/// Whether the byte before `end` in the text of a paragraph whose first element
-/// is `first` is that of a unit of `units` that `isCombinedBox` is true of.
-fn endsCombinedBox(tape: *const Tape, units: []const inline_layout.Unit, end: usize, first: u32) bool {
-    if (!tape.spacings.?.has_modes) return false;
+/// Whether no space collapses into the one before `end` in the text of a paragraph
+/// whose first element is `first`: it is preserved (css-text-3 §4.1.1), or of a
+/// unit that `isCombinedBox` is true of.
+fn endsInKeptSpace(tape: *const Tape, units: []const inline_layout.Unit, end: usize, first: u32) bool {
     var u = units.len;
     while (u > 0) {
         u -= 1;
         if (units[u].text_start >= end) continue;
         const run = tape.texts.items[tape.nodes.items(.payload)[first + units[u].element]];
-        return run.spacing != .none and isCombinedBox(units[u], tape.spacings.?.get(run.spacing));
+        if (run.spacing == .none) return false;
+        const value = tape.spacings.?.get(run.spacing);
+        return !value.wrapping.collapse.isCollapsing() or isCombinedBox(units[u], value);
     }
     return false;
 }
@@ -2346,7 +2351,7 @@ noinline fn cutDigits(tape: *const Tape, declared: Tape.Paragraph, shaped: *inli
         defer last = unit;
         const before = last orelse continue;
         if (!std.ascii.isDigit(bytes[at - 1]) or !std.ascii.isDigit(bytes[at])) continue;
-        const combine = combineOf(tape, spacingOfBox(tape, declared, shaped, shaped.commonBox(before.box, unit.box)));
+        const combine = combineOf(tape, spacingOfBox(tape, declared, shaped, inline_layout.commonBox(shaped.boxes.items, before.box, unit.box)));
         if (combine.digits() == null) continue;
         if (combineOf(tape, spacingOfUnit(tape, declared, shaped, before.*)) != combine) continue;
         if (combineOf(tape, spacingOfUnit(tape, declared, shaped, unit.*)) != combine) continue;
@@ -2413,7 +2418,7 @@ fn tailorBoundaries(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u3
         const is_after_space = !before.is_atomic and white_space.isHanging(bytes, grapheme.previousBoundary(bytes, before.text_end));
         if (is_kept and is_after_space) continue;
         const ids: [2]style_text_spacing.Id = .{ spacingOfUnit(tape, declared, shaped, before), spacingOfUnit(tape, declared, shaped, unit) };
-        const outer = spacingOfBox(tape, declared, shaped, shaped.commonBox(before.box, unit.box));
+        const outer = spacingOfBox(tape, declared, shaped, inline_layout.commonBox(shaped.boxes.items, before.box, unit.box));
         if (is_kept and ids[0] == ids[1] and ids[0] == outer) continue;
         const around = rulesOf(tape, outer);
         var sides: [2]line_break.Rules = .{ rulesOf(tape, ids[0]), rulesOf(tape, ids[1]) };
@@ -2451,7 +2456,7 @@ pub fn spacingOfUnit(tape: *const Tape, declared: Tape.Paragraph, shaped: *const
 /// The spacing that inline box `box` of the paragraph hands its texts: the
 /// anchor's for the root, and otherwise that of a run right inside it, or of
 /// the first run anywhere inside when it holds none.
-fn spacingOfBox(tape: *const Tape, declared: Tape.Paragraph, shaped: *const inline_layout.Shaped, box: u32) style_text_spacing.Id {
+pub fn spacingOfBox(tape: *const Tape, declared: Tape.Paragraph, shaped: *const inline_layout.Shaped, box: u32) style_text_spacing.Id {
     if (box == 0) return tape.texts.items[declared.anchor].spacing;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -2527,24 +2532,46 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
         marks.overflow_room = try .of(system, gpa, overflow.string, value.autospaceIn(), value.autospace_size, anchor.font, px);
     }
     if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
-        const glyphs = if (value.hyphenation.character.slice()) |string|
-            try system.shapeString(gpa, string, anchor.font, px, direction, value.writing)
-        else
-            try markGlyphs(system, gpa, anchor.font, px, value.writing, "\u{2010}", "-");
-        marks.hyphen = try marks.append(paragraphs.gpa, glyphs);
-        const device: spacing.Device = .of(value, anchor.size, scale);
-        if (device.letter != 0) spaceHyphen(marks, device.letter);
+        marks.hyphen = try appendHyphen(system, gpa, paragraphs.gpa, marks, anchor, value, scale, direction);
+        try shapeOwnHyphens(system, gpa, tape, paragraphs, p, scale);
     }
 }
 
-/// Moves the characters of the hyphen of `marks` apart by `letter` device
-/// pixels, as `wrap.spaceMark` does.
-fn spaceHyphen(marks: *inline_layout.Marks, letter: f32) void {
-    const hyphen = &marks.hyphen.?;
-    const glyphs = marks.glyphs.items[hyphen.first..hyphen.end];
+/// Shapes the hyphen of each unit of paragraph `p` whose run has another font,
+/// size or hyphen than the anchor's. A hyphen has the style of the text that it
+/// ends (css-text-4 §5.3). Out of line, as few paragraphs have such a unit.
+noinline fn shapeOwnHyphens(system: anytype, gpa: Allocator, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) @TypeOf(system.*).Error!void {
+    const kept = &paragraphs.kept.items[p];
+    const declared = paragraphs.declared.items[p];
+    const anchor = tape.texts.items[declared.anchor];
+    for (kept.shaped.units.items) |unit| {
+        if (unit.is_atomic or unit.first == unit.end) continue;
+        const run = tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]];
+        if (run.size == anchor.size and std.meta.eql(run.font, anchor.font) and run.spacing == anchor.spacing) continue;
+        // A run with no spacing of its own has none, and the default string.
+        const value: style.TextSpacing = if (run.spacing == .none) .{} else tape.spacings.?.get(run.spacing);
+        const mark = try appendHyphen(system, gpa, paragraphs.gpa, &kept.marks, run, value, scale, .ofLevel(kept.shaped.base_level));
+        try kept.marks.own_hyphens.append(paragraphs.gpa, .{ .first = unit.first, .end = unit.end, .size = system.keySize(run.size * scale), .mark = mark });
+    }
+}
+
+/// Appends to `marks` the hyphen of `run`, whose spacing is `value`: its
+/// `hyphenate-character`, or the hyphen of its font, with its letter spacing.
+fn appendHyphen(system: anytype, gpa: Allocator, own_gpa: Allocator, marks: *inline_layout.Marks, run: Tape.Text, value: style.TextSpacing, scale: f32, direction: bidi.Direction) @TypeOf(system.*).Error!inline_layout.Marks.Mark {
+    const px = run.size * scale;
+    const shaped = if (value.hyphenation.character.slice()) |string|
+        try system.shapeString(gpa, string, run.font, px, direction, value.writing)
+    else
+        try markGlyphs(system, gpa, run.font, px, value.writing, "\u{2010}", "-");
+    var mark = try marks.append(own_gpa, shaped);
+    const device: spacing.Device = .of(value, run.size, scale);
+    if (device.letter == 0) return mark;
+    // The characters go apart as `wrap.spaceMark` moves them.
+    const glyphs = marks.glyphs.items[mark.first..mark.end];
     std.sort.insertion(text.ShapedGlyph, glyphs, {}, isLeftOf);
-    wrap.spaceMark(glyphs, letter);
-    hyphen.width = wrap.Ellipsis.fromGlyphs(glyphs).width;
+    wrap.spaceMark(glyphs, device.letter);
+    mark.width = wrap.Ellipsis.fromGlyphs(glyphs).width;
+    return mark;
 }
 
 fn isLeftOf(_: void, a: text.ShapedGlyph, b: text.ShapedGlyph) bool {
@@ -2808,7 +2835,7 @@ fn canJoin(
     const payloads = tape.nodes.items(.payload);
     const a = tape.texts.items[payloads[first + before.element]];
     const b = tape.texts.items[payloads[first + unit.element]];
-    if (!std.meta.eql(a.font, b.font) or a.spacing != b.spacing) return false;
+    if (!std.meta.eql(a.font, b.font) or (a.spacing != b.spacing and !shapeAlike(tape, .{ a.spacing, b.spacing }))) return false;
     if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity)) |found| {
         if (opportunities[found].mandatory) return false;
     }
@@ -2821,6 +2848,21 @@ fn canJoin(
     // Characters share the room of one only within one box.
     if (a.spacing != .none and vertical.combines(tape.spacings.?.writingOf(a.spacing))) return false;
     return meetsAt(shaped, edges, levels, unit.text_start);
+}
+
+/// Whether runs of the two spacings `ids`, which differ, shape as one: what
+/// differs is how their text wraps or transforms, or something else that moves
+/// no glyph. Out of line, as few runs beside each other differ so.
+noinline fn shapeAlike(tape: *const Tape, ids: [2]style_text_spacing.Id) bool {
+    const none: style.TextSpacing = .none;
+    const spacings = tape.spacings.?;
+    const a = if (ids[0] == .none) none else spacings.get(ids[0]);
+    const b = if (ids[1] == .none) none else spacings.get(ids[1]);
+    if (a.wrapping.isNone() != b.wrapping.isNone()) return false;
+    inline for (.{ "letter_spacing", "letter_share", "word_spacing", "tab_size", "variant", "writing" }) |name| {
+        if (!std.meta.eql(@field(a, name), @field(b, name))) return false;
+    }
+    return true;
 }
 
 /// Whether the text before byte `offset` of a paragraph meets the text after
@@ -3025,6 +3067,7 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.wrapping = wrapping;
     kept.lines.has_patterns = kept.shaped.tailored.patterns;
     kept.lines.hyphen_width = kept.marks.widthOf(.hyphen);
+    kept.lines.own_hyphens = kept.marks.own_hyphens.items;
     kept.lines.ellipsis_width = kept.marks.widthOf(.ellipsis) - kept.marks.ellipsis_hang;
     kept.lines.overflow_width = kept.marks.widthOf(.overflow);
     kept.lines.overflow_room = kept.marks.overflow_room;
@@ -3290,7 +3333,9 @@ noinline fn appendMark(
     target: *scene.Scene,
     made: *std.ArrayList(scene.Record),
 ) @TypeOf(system.*).Error!bool {
-    const mark = kept.marks.of(kind) orelse return true;
+    const own = if (kind == .hyphen) inline_layout.OwnHyphen.before(kept.marks.own_hyphens.items, line.end) else null;
+    const mark = if (own) |found| found.mark else kept.marks.of(kind) orelse return true;
+    const size = if (own) |found| found.size else kept.marks.size;
     // An ellipsis stands after the hyphen.
     const hang = if (line.mark.hasEllipsis()) kept.marks.ellipsis_hang else 0;
     const content_view = kept.shaped.content();
@@ -3300,12 +3345,14 @@ noinline fn appendMark(
     const at = kept.corner.offset();
     const within = if (kind == .hyphen) kept.lines.hyphenWithin(content_view, line) else null;
     const x = at.x + (within orelse (line.offset + if (content_view.isRightToLeft(line.first)) beside else line.stretchedWidth(content_view) - mark.width - beside));
-    const pen: geometry.Point = .{ .x = x, .y = line.top + line.baseline + at.y };
+    // It stands on the baseline of its text, which `vertical-align` may move.
+    const y = if (own != null) kept.lines.positions.items[line.end - 1].y else line.top + line.baseline;
+    const pen: geometry.Point = .{ .x = x, .y = y + at.y };
     const glyphs = kept.marks.glyphs.items[mark.first..mark.end];
     const is_right_to_left = content_view.isRightToLeft(line.first);
     const width = widthOf(glyphs);
     const shown = (if (kind == .ellipsis) shownWidth(kept, line, width, glyphs, is_right_to_left) else null) orelse
-        return appendMarkGlyphs(system, gpa, kept.marks.size, glyphs, pen, scale, mode, target, made);
+        return appendMarkGlyphs(system, gpa, size, glyphs, pen, scale, mode, target, made);
     // The clusters of a string in two directions that the cut keeps need not
     // follow one another.
     var first: usize = 0;

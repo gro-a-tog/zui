@@ -37,6 +37,8 @@ pub const Filing = struct {
     /// As an index into the index's `entries`.
     entry: u32,
     generated: Tape.Generated,
+    /// The box whose marker it is, or null for the marker of an element.
+    around: ?Tape.Generated = null,
     /// Whether its rule may make the box a list item, which has a marker of its
     /// own.
     is_item: bool = false,
@@ -64,7 +66,7 @@ pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Generated {
         const generated = complex.generates orelse continue;
         if (complex.is_never or isOutOfScope(index, scoped, entry.rule)) continue;
         const subject = index.compounds[complex.compounds.end - 1];
-        try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end - 1), .entry = @intCast(i), .generated = generated, .is_item = makes[entry.rule] });
+        try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end - complex.pseudoLen()), .entry = @intCast(i), .generated = generated, .around = complex.around, .is_item = makes[entry.rule] });
     }
     std.mem.sortUnstable(Filing, filings.items, {}, orderFiling);
     const owned = try filings.toOwnedSlice(gpa);
@@ -188,19 +190,20 @@ fn visitRun(filings: []const Filing, key: Key, visitor: anytype) !void {
     for (filings[start..end]) |filing| try visitor.visit(filing);
 }
 
-/// Appends to `rules` the entries that make the box `which` of `element`
-/// and match it, with the user action pseudo-classes of their subjects
-/// left to the cascade.
+/// Appends to `rules` the entries that make the box `which` of `element`, or
+/// that of its box `around` where it has one, and match the element, with the
+/// user action pseudo-classes of their subjects left to the cascade.
 pub fn match(
     generated: *const Generated,
     gpa: Allocator,
     context: *check.Context,
     element: tree.Element,
     which: Tape.Generated,
+    around: ?Tape.Generated,
     rules: *std.ArrayList(u32),
 ) Allocator.Error!void {
     if (generated.filings.len == 0) return;
-    var matcher: Matcher = .{ .gpa = gpa, .context = context, .element = element, .which = which, .rules = rules };
+    var matcher: Matcher = .{ .gpa = gpa, .context = context, .element = element, .which = which, .around = around, .rules = rules };
     try generated.reach(context.declaredOf(element), &matcher);
 }
 
@@ -209,10 +212,11 @@ const Matcher = struct {
     context: *check.Context,
     element: tree.Element,
     which: Tape.Generated,
+    around: ?Tape.Generated,
     rules: *std.ArrayList(u32),
 
     pub fn visit(matcher: *Matcher, filing: Filing) Allocator.Error!void {
-        if (filing.generated != matcher.which) return;
+        if (filing.generated != matcher.which or filing.around != matcher.around) return;
         if (!matcher.context.matchesGenerated(filing.entry, matcher.element)) return;
         try matcher.rules.append(matcher.gpa, filing.entry);
     }

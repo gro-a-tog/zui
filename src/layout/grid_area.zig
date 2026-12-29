@@ -25,6 +25,10 @@ pub const Area = struct {
     /// from the start of the container's content box. An edge that is null
     /// is the edge of the container's padding box.
     edges: [2][2]?f32 = @splat(.{ null, null }),
+    /// Written by the cut into columns: where the area starts and ends down,
+    /// as `edges` has it, once the breaks in its container have moved the rows
+    /// that it goes by.
+    broken: [2]?f32 = .{ null, null },
     is_marked: bool = false,
 
     pub const none = std.math.maxInt(u32);
@@ -81,6 +85,24 @@ pub fn mark(areas: []Area, first: u32, layout: *const grid.Layout, items: []cons
     }
 }
 
+/// Moves the edges down of the areas linked from `first` that go by a row, which
+/// the cut into columns took from `natural` to `placed`, each a top and a bottom
+/// in the content box. The rows come from the top down.
+pub fn moveRow(areas: []Area, first: u32, natural: [2]f32, placed: [2]f32) void {
+    const tolerance = 0.01;
+    var at = first;
+    while (at != Area.none) : (at = areas[at].next) {
+        const area = &areas[at];
+        for (area.edges[1], &area.broken, 0..) |edge, *moved, side| {
+            const y = edge orelse continue;
+            // The top of a row starts an area, and does not end one.
+            if (if (side == 0) y < natural[0] - tolerance else y <= natural[0] + tolerance) continue;
+            const is_past = y > natural[0] + tolerance and y >= natural[1] - tolerance;
+            moved.* = if (is_past) y + placed[1] - natural[1] else y + placed[0] - natural[0];
+        }
+    }
+}
+
 /// Writes where the area of element `n` lies when no pass has, since its
 /// container holds no item in flow: its grid is then as large as its tracks
 /// alone, in the content box that layout has given it.
@@ -115,10 +137,11 @@ pub fn markEmpty(positions: *const position.Scratch, tape: *Tape, n: u32) Alloca
 pub fn containingBlock(areas: []const Area, n: u32, padding_box: Rect, content_box: Rect, scale: f32) Rect {
     const found = std.sort.binarySearch(Area, areas, n, order) orelse return padding_box;
     const edges = areas[found].edges;
+    const down: [2]?f32 = .{ areas[found].broken[0] orelse edges[1][0], areas[found].broken[1] orelse edges[1][1] };
     const left = if (edges[0][0]) |x| snapped(content_box.x + x, scale) else padding_box.x;
     const right = if (edges[0][1]) |x| snapped(content_box.x + x, scale) else padding_box.x + padding_box.w;
-    const top = if (edges[1][0]) |y| snapped(content_box.y + y, scale) else padding_box.y;
-    const bottom = if (edges[1][1]) |y| snapped(content_box.y + y, scale) else padding_box.y + padding_box.h;
+    const top = if (down[0]) |y| snapped(content_box.y + y, scale) else padding_box.y;
+    const bottom = if (down[1]) |y| snapped(content_box.y + y, scale) else padding_box.y + padding_box.h;
     return .{ .x = left, .y = top, .w = @max(right - left, 0), .h = @max(bottom - top, 0) };
 }
 
