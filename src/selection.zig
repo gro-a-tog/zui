@@ -8,7 +8,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const grapheme = @import("edit/grapheme.zig");
 const word = @import("edit/word.zig");
-const inline_layout = @import("layout/inline.zig");
 const css_flows = @import("layout/flows.zig");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
