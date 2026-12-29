@@ -590,6 +590,18 @@ pub fn Renderer(comptime Backend: type) type {
                 shown.is_redrawn = true;
             }
 
+            /// Whether CSS has the window show what follows from its past: a
+            /// transition runs, or a box keeps the position among several that
+            /// it last fit in (css-anchor-position-1 §fallback-apply).
+            fn keepsPast(shown: *Shown) bool {
+                if (shown.window.hasFrameTimers()) return true;
+                for (shown.window.core.views.items(.tape)) |*tape| {
+                    const anchors = tape.anchors() orelse continue;
+                    for (anchors.entries.items) |*entry| if ((entry.chosen orelse 0) != 0) return true;
+                }
+                return false;
+            }
+
             /// Scrolls each box as far as it is scrolled in `other`, whose page
             /// is the same, and returns whether that moved any.
             fn followScrolls(shown: *Shown, other: *const Shown) !bool {
@@ -648,7 +660,7 @@ pub fn Renderer(comptime Backend: type) type {
                         try shown.window.frame();
                     }
                     // A new window starts its motions anew.
-                    if (shown.window.hasFrameTimers() or std.ascii.findIgnoreCase(page.sheet, "animation") != null) continue;
+                    if (shown.keepsPast() or std.ascii.findIgnoreCase(page.sheet, "animation") != null) continue;
                     // A box keeps to its anchor from the scroll it was first
                     // placed at (css-anchor-position-1 §scroll), which a new
                     // window has not.
@@ -665,8 +677,10 @@ pub fn Renderer(comptime Backend: type) type {
         /// in a window that shows the whole page as one view and in one that
         /// cuts it into views, and undoes each. Returns what a change left
         /// there that a new window does not show, in `arena`, or null for a
-        /// page that zui does not run or whose scripts change it.
-        pub fn findLive(renderer: *Self, arena: Allocator, path: []const u8, limit: usize, keeps_pictures: bool) !?[]const Live.Fault {
+        /// page that zui does not run or whose scripts change it. For a person
+        /// to look at, it keeps the pictures and names each change on stderr
+        /// before it is made.
+        pub fn findLive(renderer: *Self, arena: Allocator, path: []const u8, limit: usize, is_shown: bool) !?[]const Live.Fault {
             const gpa = renderer.gpa;
             var page = try renderer.open(path) orelse return null;
             defer page.deinit();
@@ -690,6 +704,9 @@ pub fn Renderer(comptime Backend: type) type {
                 var living: ?Showing = null;
                 defer if (living) |*pair| pair.deinit();
                 for (changes, last.earlier) |change, *next| {
+                    var what: Io.Writer.Allocating = .init(arena);
+                    try change.describe(&page.document, &what.writer);
+                    if (is_shown) std.debug.print("{s}{s}\n", .{ if (is_cut) "in views, " else "", what.written() });
                     if (living == null) {
                         living = @as(Showing, undefined);
                         errdefer living = null;
@@ -701,19 +718,16 @@ pub fn Renderer(comptime Backend: type) type {
                     defer other.deinit();
                     for ([_]*Showing{ &other, &first }) |pair| {
                         try shown.turn(pair.top());
-                        // A window that lives through a transition is on its way.
-                        if (shown.window.hasFrameTimers()) return faults.items;
+                        if (shown.keepsPast()) return faults.items;
                         const difference = fuzzy.measure(shown.picture(), pair.top().picture());
                         if (difference.isNone()) continue;
-                        var what: Io.Writer.Allocating = .init(arena);
-                        try change.describe(&page.document, &what.writer);
                         try faults.append(arena, .{
                             .what = what.written(),
                             .is_cut = is_cut,
                             .is_undone = pair == &first,
                             .difference = difference,
-                            .shown = if (keeps_pictures) try copied(arena, shown.picture()) else null,
-                            .renewed = if (keeps_pictures) try copied(arena, pair.top().picture()) else null,
+                            .shown = if (is_shown) try copied(arena, shown.picture()) else null,
+                            .renewed = if (is_shown) try copied(arena, pair.top().picture()) else null,
                         });
                         // The next change starts from a window with no fault.
                         living.?.deinit();
