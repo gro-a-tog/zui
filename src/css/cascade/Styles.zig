@@ -2255,10 +2255,10 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
     const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
-    if (!is_plain_forced and styles.isExtended(core, row))
-        try @call(.never_inline, restyleViewIn, .{ styles, core, row, true })
-    else
-        try @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
+    if (!is_plain_forced and styles.isExtended(core, row)) {
+        try @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
+        if (styles.rules.has_zoom) try zooming.noteView(styles, core, row);
+    } else try @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
     if (styles.rules.hands_down) try styles.handToViews(core, row);
 }
 
@@ -2592,7 +2592,6 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
         }
     }
-    if (features.contains(.zoom)) try zooming.noteView(styles, core, row);
     if (extended and (tracks_flow or view.handed_flow != was_flow)) if (tape.layout_scratch) |scratch| {
         scratch.mode = view.handed_flow.mode;
         scratch.apart.has_modes = scratch.mode.isVertical() or tape.hasModes();

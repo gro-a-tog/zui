@@ -8326,13 +8326,10 @@ noinline fn paintSpatial(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
-    // One that lies over an element after it stays there until it has moved
-    // back, though it rests clear of it.
-    const is_covering = placePlanes(&scene.animations, tape) and tape.declaredPositions().len == 0 and
-        ((index < scene.spatial.items.len and scene.spatial.items[index].is_covering) or coversLater(tape));
+    const is_covering = placePlanes(&scene.animations, tape) and coversLater(scene, tape, index);
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
-    if (!is_stacked and (is_covering or isOutOfTreeOrder(tape) or mayRootBackdrops(tape))) {
-        try tape.markStepped(gpa);
+    if (is_covering or (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape)))) {
+        if (!is_stacked) try tape.markStepped(gpa);
         is_stacked = true;
     }
     if (is_stacked) {
@@ -8407,7 +8404,7 @@ noinline fn paintSpatial(
 ///
 /// An element inside an element whose `display` is `none`, or that is one,
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
-/// Returns whether an element may come after one that a transform moves, which it
+/// Returns whether an element comes after one that a transform moves, which it
 /// may then lie under.
 /// Inline, since each copy of `paintSpatial` calls it and a frame with a
 /// plane pays for the call.
@@ -8421,11 +8418,11 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
     var innermost: u32 = none;
     // The last plane that joined a context.
     var joined: u32 = none;
-    var has_later = false;
+    const count: u32 = @intCast(ends.len);
+    // Not 0 once a plane ends before the tape does.
+    var ends_early: u32 = 0;
     for (transforms, 0..) |*declared, i| {
-        while (innermost != none and ends[transforms[innermost].node] <= declared.node) : (innermost = transforms[innermost].outer) {
-            if (transforms[innermost].role != .participant) has_later = true;
-        }
+        while (innermost != none and ends[transforms[innermost].node] <= declared.node) innermost = transforms[innermost].outer;
         while (hidden.len != 0 and ends[hidden[0]] <= declared.node) hidden = hidden[1..];
         if (hidden.len != 0 and hidden[0] <= declared.node) {
             declared.outer = innermost;
@@ -8459,21 +8456,24 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         declared.plane = none;
         declared.role = if (is_participant)
             (if (is_transformed or declared.backface == .hidden or declared.individual.will_change.transforms or (declared.style == .preserve_3d and isAfterPlane(transforms, joined, innermost))) .participant else .none)
-        else if (is_transformed or (declared.style == .preserve_3d and !isGrouping(tape, declared.node)))
-            (if (innermost == none) .root else .flattened)
-        else
-            .none;
+        else if (is_transformed or (declared.style == .preserve_3d and !isGrouping(tape, declared.node))) apart: {
+            ends_early |= ends[declared.node] ^ count;
+            break :apart if (innermost == none) .root else .flattened;
+        } else .none;
         if (declared.role != .none) innermost = @intCast(i);
         if (declared.role == .participant) joined = @intCast(i);
     }
-    // Those around the innermost end where it does or later.
-    return has_later or (innermost != none and ends[transforms[innermost].node] != ends.len);
+    return ends_early != 0;
 }
 
-/// Whether an element of `tape` that a transform moves may reach over one after
-/// it, which it then paints over, as the stacking context it is does (CSS 2.2
-/// Appendix E). `placePlanes` has placed the planes.
-noinline fn coversLater(tape: *const Tape) bool {
+/// Whether an element of `tape`, that of view `index`, that a transform moves may
+/// reach over one after it, which it then paints over, as the stacking context it
+/// is does (CSS 2.2 Appendix E). `placePlanes` has placed the planes.
+noinline fn coversLater(scene: *const Scene, tape: *const Tape, index: u32) bool {
+    if (tape.declaredPositions().len != 0) return false;
+    // One that lies over an element after it stays there until it has moved
+    // back, though it rests clear of it.
+    if (index < scene.spatial.items.len and scene.spatial.items[index].is_covering) return true;
     const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     const ends = nodes.items(.end);
@@ -8526,7 +8526,7 @@ const Reach = struct {
             low = @min(low, place - extent);
             high = @max(high, place + extent);
         } else {
-            const matrix = perspectiveOf(tape, index).times(rest.about(pivot));
+            const matrix = perspectiveOf(false, tape, index).times(rest.about(pivot));
             for ([_]f32{ low[0], high[0], low[0], high[0] }, [_]f32{ low[1], low[1], high[1], high[1] }) |x, y| {
                 const corner = matrix.timesVec4(.{ .x = x, .y = y, .z = 0, .w = 1 });
                 if (corner.w <= 0) return null;
@@ -8955,9 +8955,7 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .role = declared.role,
         .transform = animation.shownOf(animations, tape, declared),
         .origin = declared.origin.in(rect),
-        // Inlined by force, as std/hash/cityhash.zig inlines its mixing, since
-        // each plane would pay for the call.
-        .perspective = @call(.always_inline, perspectiveOf, .{ tape, index }),
+        .perspective = perspectiveOf(true, tape, index),
         .outline = .{},
         .context = context,
         .backface = declared.backface,
@@ -8993,7 +8991,9 @@ pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *Spatial, index: u
 /// context. Each is `perspective()` about the element's
 /// `perspective_origin`, and a length under one pixel takes one, as CSS's
 /// used value of `perspective` does.
-fn perspectiveOf(tape: *const Tape, index: u32) space.Mat4 {
+fn perspectiveOf(comptime opens: bool, tape: *const Tape, index: u32) space.Mat4 {
+    // Each caller has a copy of its own, which the compiler then inlines.
+    _ = opens;
     const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
