@@ -1727,10 +1727,9 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
-    const scratch = tape.layout_scratch.?;
-    // A last call, so that a view with no clip saves no register for it.
-    if (tape.clips.items.len != 0 or scratch.scrolls != null) return scroll_origin.mark(tape, stands_in);
-    return stands_in or scratch.apart != Tape.LayoutScratch.Apart.none;
+    // A last call, so that a view with nothing apart saves no register for it.
+    if (tape.layout_scratch.?.apart != Tape.LayoutScratch.Apart.none) return scroll_origin.mark(tape, stands_in);
+    return stands_in;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is

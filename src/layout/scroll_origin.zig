@@ -120,25 +120,28 @@ pub fn startOf(tape: *const Tape, key: Tape.Key) geometry.Point {
     return Scratch.shiftIn((scratch.scrolls orelse return .{}).origins.items, key);
 }
 
-/// Notes whether a scroll container of `tape` may start elsewhere than at the
-/// left and the top, did in the last layout, is a grid, whose tracks scroll, or
-/// waits for this layout to scroll. Returns whether the tape `stands_in` or
-/// `LayoutScratch.apart` now holds something.
+/// Notes whether a clip of `tape` scrolls, and whether a scroll container of
+/// it may start elsewhere than at the left and the top, did in the last layout,
+/// is a grid, whose tracks scroll, or waits for this layout to scroll. Returns
+/// whether the tape `stands_in` or lays out by passes of its own.
 pub noinline fn mark(tape: *Tape, stands_in: bool) bool {
-    const scratch = tape.layout_scratch.?;
-    // Most clips scroll nothing, and a tape of those keeps no origins.
-    if (scratch.scrolls != null) return markScrollers(tape, stands_in);
-    for (tape.clips.items) |*clip| if (clip.scroll != .none) return markScrollers(tape, stands_in);
-    return stands_in or scratch.apart != Tape.LayoutScratch.Apart.none;
+    const apart = &tape.layout_scratch.?.apart;
+    if (apart.has_scrollers) markScrollers(tape);
+    var asked = apart.*;
+    asked.has_scrollers = false;
+    return stands_in or asked != Tape.LayoutScratch.Apart.none;
 }
 
-noinline fn markScrollers(tape: *Tape, stands_in: bool) bool {
+fn markScrollers(tape: *Tape) void {
     const scratch = tape.layout_scratch.?;
     const is_held = if (scratch.scrolls) |own| hidden.open(tape) or own.origins.items.len != 0 else false;
-    scratch.apart.has_origins = is_held or for (tape.clips.items) |*clip| {
+    const clips = tape.clips.items;
+    scratch.apart.has_scrollers = scratch.scrolls != null or for (clips) |*clip| {
+        if (clip.scroll != .none) break true;
+    } else false;
+    scratch.apart.has_origins = is_held or for (clips) |*clip| {
         if (clip.scroll != .none and standsApart(tape, clip.node, .horizontal_tb)) break true;
     } else false;
-    return stands_in or scratch.apart != Tape.LayoutScratch.Apart.none;
 }
 
 /// Lists the containers that `mark` looks for before a layout of `tape`, whose

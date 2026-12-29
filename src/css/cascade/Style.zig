@@ -3871,6 +3871,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
 
     if (next.clip) |record| {
         if (record.edge.gutter != .auto) try tape.noteGutters(gpa);
+        if (record.scroll != .none) tape.noteScroller();
         if (tape.clipOf(node)) |i| {
             tape.clips.items[i].scroll = record.scroll;
             tape.clips.items[i].scrollbar = record.scrollbar;

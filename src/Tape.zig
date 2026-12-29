@@ -2272,8 +2272,9 @@ pub const LayoutScratch = struct {
     /// elsewhere than at the left and the top, or null for a tape that never
     /// had one.
     scrolls: ?*scroll_origin.Scratch = null,
-    /// What has `Window.layoutStandingIn` lay the tape out.
-    apart: Apart = .none,
+    /// What has `Window.layoutStandingIn` lay the tape out. A clip may scroll
+    /// before the tape has a layout scratch, so the first layout looks.
+    apart: Apart = .{ .has_scrollers = true },
     /// What layout and paint keep for the containers of columns, or null for a
     /// tape that never laid one out.
     columns: ?*css_columns.Scratch = null,
@@ -2441,7 +2442,10 @@ pub const LayoutScratch = struct {
         /// Whether a clip of the tape ever kept room for a bar beside its
         /// content.
         has_gutters: bool = false,
-        _: u3 = 0,
+        /// Whether a clip of the tape may scroll, for `scroll_origin.mark` to
+        /// look at. That alone gives a view no pass of its own.
+        has_scrollers: bool = false,
+        _: u2 = 0,
 
         pub const none: Apart = .{};
     };
@@ -2583,6 +2587,7 @@ pub fn ensureScrolls(tape: *Tape, gpa: Allocator) Allocator.Error!*scroll_origin
     const made = try scratch.gpa.create(scroll_origin.Scratch);
     made.* = .{};
     scratch.scrolls = made;
+    scratch.apart.has_scrollers = true;
     return made;
 }
 
@@ -2761,6 +2766,12 @@ pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 pub noinline fn noteGutters(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     tape.layout_scratch.?.apart.has_gutters = true;
+}
+
+/// Notes that a clip of the tape scrolls. A tape that makes its layout scratch
+/// later has noted it.
+pub fn noteScroller(tape: *const Tape) void {
+    if (tape.layout_scratch) |scratch| scratch.apart.has_scrollers = true;
 }
 
 /// Notes that an element of the tape has a `line-clamp` or a `max-lines`. Out
@@ -3071,6 +3082,7 @@ pub fn appendClipAssumeCapacity(tape: *Tape, node: u32, key: Key, parent: u32, s
     const added = tape.clips.addOneAssumeCapacity();
     added.* = .{ .node = node, .key = key, .parent = parent, .scroll = scroll };
     if (scroll == .none) return;
+    tape.noteScroller();
     // A body mostly declares its clips where it declared them before.
     const last = tape.last_clips.items;
     const found = if (index < last.len and last[index].key == key) index else for (last, 0..) |clip, i| {
