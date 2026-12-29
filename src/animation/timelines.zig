@@ -494,19 +494,21 @@ fn portOf(core: *const Core, container: scroll.Container, axis: Axis, limit: f64
         .key = views.items(.tape)[container.view].clips.items[container.clip].key,
         .at = container,
         .is_horizontal = axis.isHorizontal(),
-        .back_from = if (startsAtRight(core, container, axis)) limit else null,
+        .back_from = if (startsAtEnd(core, container, axis)) limit else null,
     };
 }
 
 /// Whether a timeline along `axis` of `container`, or of the window, starts at
-/// the right, as the scroll of one that runs right to left does whether the
-/// axis is `inline` or `x` (scroll-animations-1 §2.1).
-fn startsAtRight(core: *const Core, container: ?scroll.Container, axis: Axis) bool {
-    if (!axis.isHorizontal()) return false;
+/// the right or at the bottom, where the content of the container does
+/// (scroll-animations-1 §2.1).
+fn startsAtEnd(core: *const Core, container: ?scroll.Container, axis: Axis) bool {
     const tapes = core.views.items(.tape);
-    if (container) |found| return tapes[found.view].isRightToLeft(tapes[found.view].clips.items[found.clip].node);
+    if (container) |found| {
+        const corner = scroll.cornerOf(&tapes[found.view], tapes[found.view].clips.items[found.clip].node);
+        return if (axis.isHorizontal()) corner.is_right else corner.is_bottom;
+    }
     const root = rootOf(core);
-    return tapes[root.view].isRightToLeft(root.node);
+    return axis.isHorizontal() and tapes[root.view].isRightToLeft(root.node);
 }
 
 /// The container that `scroller` is for `element`, which scrolls along `axis`:
@@ -588,7 +590,7 @@ fn subjectOf(core: *Core, element: tree.Element, container: ?scroll.Container, v
         break :of .{ clip.rect, clip.key };
     } else .{ .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h }, keyOf(core, rootOf(core)) };
     const is_horizontal = view.axis.isHorizontal();
-    const is_reversed = startsAtRight(core, container, view.axis);
+    const is_reversed = startsAtEnd(core, container, view.axis);
     const near, const length, const port_length = if (is_horizontal)
         .{ rect.x - port.x, rect.w, port.w }
     else
@@ -596,12 +598,11 @@ fn subjectOf(core: *Core, element: tree.Element, container: ?scroll.Container, v
     const start = if (is_reversed) port_length + limit - near - length else near;
     const initial: scroll.Properties = .{};
     const padding = scroll.styleOf(core, key) orelse &initial;
-    const before, const after = if (is_reversed)
-        .{ padding.scroll_padding_right, padding.scroll_padding_left }
-    else if (is_horizontal)
+    const near_padding, const far_padding = if (is_horizontal)
         .{ padding.scroll_padding_left, padding.scroll_padding_right }
     else
         .{ padding.scroll_padding_top, padding.scroll_padding_bottom };
+    const before, const after = if (is_reversed) .{ far_padding, near_padding } else .{ near_padding, far_padding };
     const units: ranges.Units = .{ .core = core, .element = element };
     return .{
         .tape = &tapes[port_view],
@@ -903,6 +904,32 @@ test "a timeline along the inline axis starts at the right in a box that runs ri
         const rect = examples.rect(&window, .named("card"));
         _ = try movePointer(&window, .{ .x = rect.x + 30, .y = rect.y + 60 });
         try expectProgress(case[1], &window, .named("card"));
+    }
+}
+
+test "a timeline starts at the bottom or the right of a container whose content does" {
+    for ([_]struct { []const u8, []const u8, Point, f32 }{
+        // The frame of 300 scrolls 200, and the card shows for its last 200.
+        .{ "flex-direction: column-reverse", "scroll(y)", .{ .y = -50 }, 0.25 },
+        .{ "flex-flow: row wrap-reverse", "scroll(y)", .{ .y = -50 }, 0.25 },
+        .{ "flex-direction: row-reverse", "scroll(x)", .{ .x = -50 }, 0.25 },
+        .{ "flex-direction: row; direction: rtl", "scroll(inline)", .{ .x = -50 }, 0.25 },
+        .{ "flex-direction: row-reverse; direction: rtl", "scroll(x)", .{ .x = 50 }, 0.25 },
+        .{ "flex-direction: column-reverse", "view(y)", .{ .y = -150 }, 0.25 },
+        .{ "flex-direction: row-reverse", "view(x)", .{ .x = -150 }, 0.25 },
+    }) |case| {
+        const css, const timeline, const by, const progress = case;
+        errdefer std.debug.print("{s}, {s}\n", .{ css, timeline });
+        var buffer: [512]u8 = undefined;
+        var window = try openCard(&nested, try std.mem.print(&buffer,
+            \\.page {{ display: flex; {s}; overflow: auto; width: 100px; height: 100px }}
+            \\.frame {{ flex: none; width: 300px; height: 300px }} .card {{ animation-timeline: {s} }}
+        , .{ css, timeline }));
+        defer window.deinit();
+        try window.dispatch(.{ .scroll = .{ .position = .{ .x = 50, .y = 50 }, .delta = by } });
+        try window.runFrameTimers();
+        try window.frame();
+        try expectProgress(progress, &window, .named("card"));
     }
 }
 

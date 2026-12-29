@@ -3337,17 +3337,13 @@ pub const Layout = struct {
     }
 
     /// Steps 2.2 to 2.4 of §extra-space for one item: `space` goes to the
-    /// affected tracks of `span` up to their limits, then is held by the
-    /// other tracks up to theirs, then goes beyond limits.
+    /// affected tracks of `span` up to their limits and then beyond them.
     fn shareUpToLimits(span: []Track, step: Step, space: f32) void {
         for (span) |*track| track.is_frozen = !step.affects(track, false);
         var left = fill(span, step, space, .up_to_limits);
         if (left <= 0) return;
-        // The tracks the step does not affect hold what they have room for,
-        // so that the affected ones keep within their limits.
-        for (span) |*track| track.is_frozen = step.affects(track, false);
-        left = fill(span, step, left, .held);
-        if (left <= 0) return;
+        // Browsers give a track that the step does not affect no space, against
+        // css-grid-2 §12.5.1, which has it take what these leave.
         for (span) |*track| track.is_frozen = !(step.affects(track, false) and step.growsBeyond(track));
         left = fill(span, step, left, .beyond);
         if (left <= 0 or step.isLimit()) return;
@@ -3364,12 +3360,11 @@ pub const Layout = struct {
         }
     }
 
-    const Fill = enum { up_to_limits, held, beyond };
+    const Fill = enum { up_to_limits, beyond };
 
     /// Gives `space` to the tracks of `span` that are not frozen in equal
     /// shares, freezing each as it reaches its room, and returns what is
-    /// left. Space held by a track the step does not affect counts as given
-    /// and goes nowhere.
+    /// left.
     fn fill(span: []Track, step: Step, space: f32, mode: Fill) f32 {
         var left = space;
         while (left > 1e-6) {
@@ -3383,14 +3378,14 @@ pub const Layout = struct {
             for (span) |*track| {
                 if (track.is_frozen) continue;
                 const room = switch (mode) {
-                    .up_to_limits, .held => step.limitOf(track) - (step.sizeOf(track) + track.incurred),
+                    .up_to_limits => step.limitOf(track) - (step.sizeOf(track) + track.incurred),
                     // Beyond limits, a `fit-content()` track grows only to its
                     // argument, past which it counts as fixed.
                     .beyond => if (track.max == .fit_content) track.max.fit_content - (step.sizeOf(track) + track.incurred) else inf,
                 };
                 if (room <= share) {
                     const taken = @max(room, 0);
-                    if (mode != .held) track.incurred += taken;
+                    track.incurred += taken;
                     left -= taken;
                     track.is_frozen = true;
                     is_any_frozen = true;
@@ -3399,7 +3394,7 @@ pub const Layout = struct {
             if (is_any_frozen) continue;
             for (span) |*track| {
                 if (track.is_frozen) continue;
-                if (mode != .held) track.incurred += share;
+                track.incurred += share;
             }
             left = 0;
         }
@@ -4662,6 +4657,26 @@ test "§algo-spanning-items: Peter Salas's two auto tracks and a spanning item" 
     try layout.measure(testing.allocator, .horizontal, &template, &items, boxes);
     try testing.expectApproxEqAbs(30, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .min_content), 1e-3);
     try expectTracks(&layout, .horizontal, &.{ 10, 20 });
+}
+
+test "§extra-space: a track that a step does not affect takes no space from those it grows" {
+    // An item 100 wide at both sizes spans both tracks, and its minimum width
+    // is that or nothing.
+    const Case = struct { columns: []const TrackPart, tracks: [2]f32, scrolling: [2]f32 };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    for ([_]Case{
+        .{ .columns = trackList(&.{ .minmax(.min_content, .{ .fixed = 20 }), .minmax(.{ .fixed = 10 }, .auto) }), .tracks = .{ 90, 10 }, .scrolling = .{ 90, 10 } },
+        .{ .columns = trackList(&.{ .minmax(.min_content, .{ .fixed = 20 }), .minmax(.{ .fixed = 10 }, .{ .fixed = 50 }) }), .tracks = .{ 90, 50 }, .scrolling = .{ 90, 50 } },
+        .{ .columns = trackList(&.{ .minmax(.min_content, .{ .fixed = 20 }), .fitContent(.{ .fixed = 200 }) }), .tracks = .{ 20, 80 }, .scrolling = .{ 100, 0 } },
+        .{ .columns = trackList(&.{ .minmax(.auto, .{ .fixed = 20 }), .minmax(.{ .fixed = 10 }, .auto) }), .tracks = .{ 90, 10 }, .scrolling = .{ 20, 80 } },
+    }) |case| {
+        for ([_]Item{ .{ .column = .lines(1, 3) }, .{ .column = .lines(1, 3), .min_width = .{ .fixed = 0 } } }, [_][2]f32{ case.tracks, case.scrolling }) |item, tracks| {
+            const template: Template = .{ .columns = case.columns, .justify_content = .start };
+            _ = try layout.layOut(testing.allocator, &template, &.{item}, .{ .definite(300), .max_content }, Boxes{ .contents = &.{.{ .min = 100, .max = 100 }} });
+            try expectTracks(&layout, .horizontal, &tracks);
+        }
+    }
 }
 
 test "§fr-unit: flexible tracks share the leftover space by factor" {

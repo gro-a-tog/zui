@@ -2,7 +2,7 @@
 //! ask a browser: which values a property takes, what they compute to and what
 //! lies between two of them.
 //!
-//!     wpt-values run <root> <out> <record> [--quick] [--gains <file>] [--jobs <n>]
+//!     wpt-values run <root> <out> <record> [--quick] [--gains <file> <lost>] [--jobs <n>]
 //!     wpt-values worker <root> <page>...
 //!
 //! `run` finds the pages under `css/` of the checkout at `<root>`, runs their
@@ -10,8 +10,10 @@
 //! `values.tsv` in `<out>`. It fails on each check that `<record>` holds and that
 //! no longer passes, and on each page that crashes zui. `--quick` runs the
 //! pages of the record alone, and `--gains` writes the record with each new
-//! pass to `<file>`. A worker prints a line for each check of a page, and then
-//! one for the page. The driver is modelled on std/Build/Step/Run.zig.
+//! pass to `<file>`. It then fails on nothing, since the build copies what a run
+//! wrote only when the run succeeds, and writes to `<lost>` what it would have
+//! failed on. A worker prints a line for each check of a page, and then one for
+//! the page. The driver is modelled on std/Build/Step/Run.zig.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -70,9 +72,9 @@ pub fn main(init: std.process.Init) !void {
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--quick")) {
             driver.is_quick = true;
-        } else if (std.mem.eql(u8, args[i], "--gains") and i + 1 < args.len) {
-            i += 1;
-            driver.gains_path = args[i];
+        } else if (std.mem.eql(u8, args[i], "--gains") and i + 2 < args.len) {
+            driver.gains = .{ .record_path = args[i + 1], .lost_path = args[i + 2] };
+            i += 2;
         } else if (std.mem.eql(u8, args[i], "--jobs") and i + 1 < args.len) {
             i += 1;
             driver.jobs = std.fmt.parseInt(u32, args[i], 10) catch usage(args[0]);
@@ -83,7 +85,7 @@ pub fn main(init: std.process.Init) !void {
 
 fn usage(name: []const u8) noreturn {
     std.process.fatal(
-        \\usage: {s} run <root> <out> <record> [--quick] [--gains <file>] [--jobs <n>]
+        \\usage: {s} run <root> <out> <record> [--quick] [--gains <file> <lost>] [--jobs <n>]
         \\       {s} worker <root> <page>...
     , .{ name, name });
 }
@@ -94,7 +96,7 @@ const check_mark = "\t";
 fn worker(gpa: Allocator, io: Io, root: Io.Dir, pages: []const []const u8) !void {
     limitMemory();
     var buffer: [16 << 10]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     const out = &stdout.interface;
     for (pages) |path| {
         var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -184,7 +186,7 @@ const Driver = struct {
     out_path: []const u8,
     record_path: []const u8,
     self_path: []const u8,
-    gains_path: ?[]const u8 = null,
+    gains: ?Gains = null,
     is_quick: bool = false,
     jobs: u32 = 0,
     pages: []const []const u8 = &.{},
@@ -193,6 +195,13 @@ const Driver = struct {
     next: std.atomic.Value(usize) = .init(0),
     /// Guards `arena`.
     mutex: Io.Mutex = .init,
+
+    const Gains = struct {
+        /// Gets the record with each new pass.
+        record_path: []const u8,
+        /// Gets what a run without gains fails on, empty when that is nothing.
+        lost_path: []const u8,
+    };
 
     fn drive(driver: *Driver) !void {
         const arena = driver.arena;
@@ -341,7 +350,7 @@ const Driver = struct {
         if (!driver.is_quick) try out_dir.writeFile(io, .{ .sub_path = "values.tsv", .data = tsv.written() });
 
         var buffer: [4096]u8 = undefined;
-        var stdout = Io.File.stdout().writer(io, &buffer);
+        var stdout = Io.File.stdout().writerStreaming(io, &buffer);
         const out = &stdout.interface;
         defer out.flush() catch {};
         var total: usize = 0;
@@ -350,9 +359,10 @@ const Driver = struct {
         for (std.enums.values(judge.Verdict)) |verdict| try out.print(" {d} {t}", .{ counts.get(verdict), verdict });
         try out.print("; {d} pages not read to their end, {d} crashed\n", .{ unread, crashed });
 
+        var failures: Io.Writer.Allocating = .init(arena);
         var lost: usize = 0;
         for (driver.pages, driver.outcomes) |path, *outcome| {
-            if (outcome.is_crash) try out.print("  {s}: crashed: {s}\n", .{ path, outcome.why });
+            if (outcome.is_crash) try failures.writer.print("  {s}: crashed: {s}\n", .{ path, outcome.why });
             const passes = record.pages.get(path) orelse continue;
             for (passes.keys()) |key| {
                 if (outcome.passes.contains(key)) continue;
@@ -361,23 +371,27 @@ const Driver = struct {
                 const check = for (outcome.checks) |check| {
                     if (!Outcome.isPassed(check) and std.mem.eql(u8, &Outcome.keyOf(check), &key)) break check;
                 } else {
-                    try out.print("  {s}: the check {s} is no longer made\n", .{ path, key });
+                    try failures.writer.print("  {s}: the check {s} is no longer made\n", .{ path, key });
                     continue;
                 };
-                try out.print("  {s} no longer passes: {s}\n", .{ path, check });
+                try failures.writer.print("  {s} no longer passes: {s}\n", .{ path, check });
             }
         }
-        if (lost != 0) try out.print("{d} recorded checks no longer pass\n", .{lost});
+        if (lost != 0) try failures.writer.print("{d} recorded checks no longer pass\n", .{lost});
 
-        if (driver.gains_path) |path| {
+        if (driver.gains) |gains| {
+            const cwd = Io.Dir.cwd();
             var gained: usize = 0;
             for (driver.pages, driver.outcomes) |page, *outcome| gained += try record.add(arena, page, &outcome.passes);
             var written: Io.Writer.Allocating = .init(arena);
             try record.write(&written.writer);
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = written.written() });
+            try cwd.writeFile(io, .{ .sub_path = gains.record_path, .data = written.written() });
+            try cwd.writeFile(io, .{ .sub_path = gains.lost_path, .data = failures.written() });
             try out.print("recorded {d} new passes\n", .{gained});
+            return;
         }
-        if (lost != 0 or crashed != 0) {
+        try out.writeAll(failures.written());
+        if (failures.written().len != 0) {
             try out.flush();
             std.process.exit(1);
         }

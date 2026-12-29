@@ -322,8 +322,11 @@ fn reveal(core: *Core, at: hit.Hit) void {
         var clip = tape.clipAround(node);
         while (clip != Tape.Clip.none) : (clip = tape.clips.items[clip].parent) {
             const entry = tape.clips.items[clip];
+            // The program moves one that no person scrolls.
+            var moved = entry;
+            moved.scroll = entry.scroll.with(scroll.hidden.closedAxes(&entry));
             // A container that glides there is seen where it comes to rest.
-            const placed = if (entry.scroll != .none) scroll.to(core, index, clip, entry.reveal(rect), .auto) else entry.placed(core.scene.scale);
+            const placed = if (moved.scroll != .none) scroll.to(core, index, clip, moved.reveal(rect), .auto) else entry.placed(core.scene.scale);
             rect.x -= placed.x;
             rect.y -= placed.y;
         }

@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A `flex` that names no basis has one of 0%, which in a column of no
+   definite height is the content, and in one of a definite height is
+   nothing (css-flexbox-1 §7.2). */
+.page { flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 16px 20px; padding: 16px; width: 400px }
+.column { width: 70px; align-items: stretch; background: #cbd5e1 }
+.tall { height: 120px }
+.least { min-height: 90px }
+.one { flex: 1; min-height: 0; background: #bae6fd }
+.two { flex: 2; min-height: 0; background: #fde68a }
+.hidden { flex: 1; overflow: hidden; background: #fbcfe8 }
+.still { flex: 0; min-height: 0; background: #ddd6fe }
+.low { height: 18px; width: 30px; background: #0f766e }
+.high { height: 30px; width: 20px; background: #f59e0b }
+.row { flex-direction: row; background: #cbd5e1 }
+</style>
+<div class="page">
+  <div class="column">
+    <div class="one"><div class="low"></div></div>
+    <div class="two"><div class="high"></div></div>
+    <div class="hidden"><div class="low"></div></div>
+    <div class="still"><div class="low"></div></div>
+  </div>
+  <div class="column tall">
+    <div class="one"><div class="low"></div></div>
+    <div class="two"><div class="high"></div></div>
+  </div>
+  <div class="column least">
+    <div class="one"><div class="low"></div></div>
+    <div class="two"><div class="high"></div></div>
+  </div>
+  <div class="row">
+    <div class="one"><div class="low"></div></div>
+    <div class="two"><div class="high"></div></div>
+  </div>
+  <div class="row">
+    <div class="still"><div class="low"></div></div>
+    <div class="hidden"><div class="high"></div></div>
+  </div>
+</div>

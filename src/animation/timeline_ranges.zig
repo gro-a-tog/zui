@@ -180,7 +180,8 @@ pub const Subject = struct {
     /// The element of `tape` that is the subject or mounts the view it is in.
     node: u32,
     is_horizontal: bool,
-    /// Whether the timeline starts at the right, at the largest offset.
+    /// Whether the timeline starts at the right or at the bottom, at the
+    /// largest offset.
     is_reversed: bool,
     scale: f32,
     /// Its border edges at the start of the timeline, and the edges it is seen
@@ -258,7 +259,7 @@ pub const Subject = struct {
     fn stickyShift(subject: *const Subject) f64 {
         const inner = position.stickyShift(subject.tape, subject.node, subject.scale);
         const outer: geometry.Point = if (subject.clip) |clip| position.stickyShift(subject.tape, subject.tape.clips.items[clip].node, subject.scale) else .{};
-        if (subject.is_reversed) return outer.x - inner.x;
-        return if (subject.is_horizontal) inner.x - outer.x else inner.y - outer.y;
+        const shift = if (subject.is_horizontal) inner.x - outer.x else inner.y - outer.y;
+        return if (subject.is_reversed) -shift else shift;
     }
 };
