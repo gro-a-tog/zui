@@ -2471,12 +2471,21 @@ const Builder = struct {
                     const name = @tagName(property);
                     const held = classes.lengthsOf(box);
                     const calculation = @field(held.calculations, name);
-                    // A keyframe has no place for a size of content or of
-                    // the room left, and sets nothing by one.
-                    if (calculation) |found| if (found.* != .nodes) continue;
+                    // No motion shows a limit of `fit-content()` that a function
+                    // gives, or a length from an anchor.
+                    if (calculation) |found| switch (found.*) {
+                        .limit, .anchored => continue,
+                        else => {},
+                    };
                     @field(frame, name) = @field(box, name) orelse continue;
                     @field(lengths, name) = @field(held, name);
                     @field(lengths.calculations, name) = try deep.dupe(arena, calculation);
+                    // `calc-size(auto, size)` moves as no other `auto` does.
+                    if (property == .width or property == .height) {
+                        const sizing: style.Sizing = @field(frame, name).?;
+                        const is_length = sizing == .fixed or sizing == .percent;
+                        if (@field(held, "is_" ++ name ++ "_calc_size") and calculation == null and !is_length) @field(lengths.calculations, name) = &style.Calculation.content;
+                    }
                 },
                 .padding => {
                     frame.padding = box.padding orelse continue;

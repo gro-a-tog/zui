@@ -34,6 +34,7 @@ test {
     _ = @import("cascade/float_shape_examples.zig");
     _ = @import("cascade/float_shape_motion_examples.zig");
     _ = @import("cascade/shape_motion_examples.zig");
+    _ = @import("cascade/size_motion_examples.zig");
     _ = @import("cascade/kept_examples.zig");
     _ = @import("cascade/containment_examples.zig");
     _ = @import("cascade/overflow_examples.zig");

@@ -94,7 +94,7 @@ pub const Entry = struct {
     fn isActive(entry: *const Entry, now: Io.Timestamp) bool {
         return switch (entry.value) {
             .transform => |*transform| transform.running != null,
-            .property => |*moving| moving.running != null or moving.measures or !moving.target.eql(moving.declared),
+            .property => |*moving| moving.running != null or !moving.target.eql(moving.declared),
             .keyframes => |*keyframed| keyframed.applied or keyframed.timeline != null or keyframed.isMoving(now),
         };
     }
@@ -329,7 +329,12 @@ pub const Shown = struct {
     /// `isInterpolable` for two values of which `held` holds one. Out of line,
     /// as few motions move one.
     noinline fn canReshape(a: Shown, b: Shown) bool {
-        if (a.class == .lengths or b.class == .lengths) return a.class != .discrete and b.class != .discrete and (heldLengths(a) orelse &length_lists.List{}).isMovable() and (heldLengths(b) orelse &length_lists.List{}).isMovable();
+        if (a.class == .lengths or b.class == .lengths) {
+            if (a.class == .discrete or b.class == .discrete) return false;
+            const from = heldLengths(a) orelse &length_lists.List{};
+            const to = heldLengths(b) orelse &length_lists.List{};
+            return from.basis.meets(to.basis) and from.isMovable() and to.isMovable();
+        }
         if (a.isShadow() or b.isShadow()) return a.isShadow() and b.isShadow() and shadows.isInterpolable(a.items().slice(), b.items().slice());
         if (a.class == .border or b.class == .border) return a.class == b.class and a.held.border.isMovable(b.held.border);
         return a.held.clip != null and b.held.clip != null and a.held.clip.?.isMovable(b.held.clip.?);
@@ -358,6 +363,20 @@ pub const Shown = struct {
         return shown.class == .fixed or shown.class == .percent;
     }
 
+    /// The keyword of the size of content that it is or is over, `none` for a
+    /// length, or null for a value of the size `property` that moves to no other.
+    fn basisOf(shown: Shown, property: Property) ?length_lists.List.Basis {
+        if (shown.class == .lengths) return shown.held.lengths.basis;
+        if (shown.class != .discrete) return .none;
+        if (shown.eql(calculated) or shown.eql(stretch)) return null;
+        return if (isSize(property)) basisOfSizing(sizingOf(shown)) else basisOfLimit(mixedOf(shown.vector, 0).length, property);
+    }
+
+    /// Whether it is a size of content that `calc-size()` gives.
+    fn isCalcSize(shown: Shown) bool {
+        return shown.is_calc_size or (shown.class == .lengths and shown.held.lengths.basis != .none);
+    }
+
     fn ofLengths(list: *const length_lists.List) Shown {
         return .{ .class = .lengths, .autos = list.autos, .filters = list.kinds, .held = .{ .lengths = list } };
     }
@@ -381,8 +400,14 @@ pub const Shown = struct {
     }
 
     /// `lengthList` of a value of `property`, whose numbers are otherwise where
-    /// it is a radius, as `radiiShown` has them, or widths of a border.
+    /// it is a radius, as `radiiShown` has them, or widths of a border, and which
+    /// may be a keyword where it is a size.
     fn lengthsAs(shown: Shown, property: Property) length_lists.List {
+        if (shown.class == .discrete and size_properties.contains(property)) {
+            var list: length_lists.List = .of(&.{.{ .calculation = &style.Calculation.content }});
+            list.basis = shown.basisOf(property).?;
+            return list;
+        }
         if (layer_properties.contains(property)) return shown.layerList();
         if ((property != .radius and property != .border_widths) or shown.class == .lengths) return shown.lengthList();
         const values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
@@ -472,14 +497,6 @@ pub const Moving = struct {
     /// holds the two that `running` goes between, whose first number says how
     /// far it is, or null while it moves numbers.
     stored: ?*Stored = null,
-    /// Whether it waits for layout to find the size its keyword target lays
-    /// out at, which `measure` starts it toward. Until then it shows the keyword.
-    measures: bool = false,
-    from: f32 = 0,
-    /// The length its keyword target laid out at, as `measure` last found
-    /// it, which a motion back from the keyword starts from where no layout
-    /// of the element before the change is left.
-    size: ?f32 = null,
     /// Where its shadows are kept once it moves more than one. The numbers
     /// of `running` then go from 0 to 1, and weigh two of the lists.
     lists: ?*shadows.Lists = null,
@@ -505,12 +522,9 @@ pub const Moving = struct {
     /// The value at `now`, before the end of `running`, its transition. In line,
     /// as each frame asks it of each transition under way.
     inline fn during(moving: *const Moving, running: *const css.Transition, now: Io.Timestamp) Shown {
-        if (moving.measures) return moving.target;
         const shown = css.lerp(running.from, running.to, running.run.output(now));
         if (moving.flips != null or moving.stored != null or moving.lists != null) return moving.duringHeld(shown[0]);
         const class: Shown.Class = switch (moving.target.class) {
-            // A size on its way to or from a keyword moves as a length.
-            .discrete => .fixed,
             // The share it leaves goes with the way it has left.
             .fixed => if (shown[1] == 0) .fixed else .percent,
             .shadow, .inset_shadow => |class| return .ofShadow(shown, class),
@@ -569,6 +583,7 @@ pub const Moving = struct {
         const has_shares = share_properties.contains(property);
         if (!isSize(property) and !has_shares) return false;
         if (moving.target.class == .lengths or moving.stored != null) return true;
+        if (moving.flips) |from| if (from.eql(stretch)) return true;
         if (has_shares) {
             var most = @abs(moving.target.vector);
             if (moving.running) |*running| most += @abs(running.from) + @abs(running.to);
@@ -639,6 +654,9 @@ pub const Keyframed = struct {
     /// Whether they set one of `inherited`, which `runThrough` notes so that a
     /// step of any others asks once.
     is_inherited: bool = false,
+    /// Whether its sizes move to and from keywords, as `interpolate-size:
+    /// allow-keywords` of its element says.
+    allows_keywords: bool = false,
 
     /// Takes `keyframes` as those it runs through.
     pub fn runThrough(keyframed: *Keyframed, keyframes: *const style.Keyframes) void {
@@ -806,10 +824,9 @@ pub const Table = struct {
     /// The elements of the view the take-in under way is at whose `display`
     /// is `none`, kept for their capacity.
     hidden_nodes: std.ArrayList(u32) = .empty,
-    /// How many transitions of a size wait for the layout of the frame
-    /// under way to find the size of a keyword, which `measure` takes, and
-    /// more than none while an animation follows a timeline.
-    measures: u32 = 0,
+    /// Whether an animation follows a timeline, which `measure` places after
+    /// each layout.
+    measures: bool = false,
     /// The filter lists and clip paths that motions show, by element and
     /// property, which the elements' decors point at while they move.
     stored: std.array_hash_map.Auto(Stored.Key, *Stored) = .empty,
@@ -1620,9 +1637,9 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         if (shown.class == .lengths) try keepLengths(table, gpa, key, property, shown);
     }
     if (wanted.intersectWith(gap_properties).count() != 0) try keepGaps(core, row, key, node, wanted, &fresh);
-    if (animated != null and wanted.intersectWith(length_properties).count() != 0) try reserveLengths(table, tape, gpa, key, node, wanted, animated, &fresh);
+    if (animated != null and wanted.intersectWith(length_properties).count() != 0) try reserveLengths(table, tape, gpa, key, node, wanted, animated, &fresh, sizes);
     if (wanted.contains(.radius) and table.stored.count() != 0) try keepCorners(table, tape, gpa, key, node, fresh[@backingInt(Property.radius)]);
-    if (wanted.intersectWith(size_properties).count() != 0) if (mixesSizes(animated, &fresh)) try ensureOffsets(tape, gpa, node);
+    if (wanted.intersectWith(size_properties).count() != 0) if (mixesSizes(animated, &fresh, sizes)) try ensureOffsets(tape, gpa, node);
     if (animated != null and wanted.intersectWith(share_properties).count() != 0) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
     if (wanted.intersectWith(shadow_properties).count() != 0) try keepShadows(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.contains(.outline_color)) inkOutline(core, row, node, &fresh[@backingInt(Property.outline_color)]);
@@ -1646,7 +1663,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         }
         const after = afterChange(core, tape, node, key, property, declared);
         const allows: Allows = .{
-            .keywords = isSize(property) and (sizes == .allow_keywords or item.sizes == .allow_keywords),
+            .keywords = sizes == .allow_keywords or item.sizes == .allow_keywords,
             .discrete = item.allows_discrete,
         };
         const found = try table.put(gpa, .{ .element = key, .property = property }, segment);
@@ -1676,11 +1693,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
                 .is_hidden = is_hidden,
             } } };
             if (declared.isShadow()) found.value_ptr.value.property.moveBy(try listsWith(table, gpa, key, property, start));
-            if (start) |from| {
-                const between = allowsBetween(allows, from, after);
-                const past = if (between.keywords and isKeyword(from)) spareSize(core, row, key, property) else null;
-                try send(table, tape, gpa, key, property, &found.value_ptr.value.property, after, now, between, past);
-            }
+            if (start) |from| try send(table, tape, gpa, key, property, &found.value_ptr.value.property, after, now, allowsBetween(allows, property, from, after));
         } else if (is_hidden or found.value_ptr.value.property.is_hidden) {
             // An element whose `display` is `none` moves nothing, and one that
             // leaves it has no before-change style.
@@ -1704,7 +1717,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
                     if (from.class == .lengths) try keepLengthsBeside(table, gpa, key, property, &start, after);
                     if (holdsShape(property)) start = try keepClipOf(table, gpa, key, property, start, &.{after.outer()});
                     moving.settleAt(start);
-                    try send(table, tape, gpa, key, property, moving, after, now, .{}, null);
+                    try send(table, tape, gpa, key, property, moving, after, now, allowsBetween(allows, property, start, after));
                 }
             }
             moving.is_hidden = is_hidden;
@@ -1713,18 +1726,13 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             entry.seen = table.pass;
             const moving = &entry.value.property;
             if (declared.isShadow()) moving.moveBy(listsOf(table, key, property));
-            const was_renders = moving.renders;
             moving.view = row;
             moving.node = node;
             moving.renders = renders;
             moving.declared = declared;
             moving.timing = item.timing;
             moving.delay = item.delay;
-            if (!moving.target.eql(after)) {
-                const between = allowsBetween(allows, moving.target, after);
-                const past = if (between.keywords and isKeyword(moving.target)) pastSize(core, row, key, node, property, was_renders == renders) else null;
-                try send(table, tape, gpa, key, property, moving, after, now, between, past);
-            }
+            if (!moving.target.eql(after)) try send(table, tape, gpa, key, property, moving, after, now, allowsBetween(allows, property, moving.target, after));
         }
         const entered = &found.value_ptr.value.property;
         entered.is_bare = bare.is;
@@ -1790,6 +1798,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.easing = item.easing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
+        keyframed.allows_keywords = sizes == .allow_keywords;
         keyframed.functions = functions;
         keyframed.has_views = keyframed.sets.contains(.color) and text_color.hasViews(core, row, node);
         table.hands_color = table.hands_color or keyframed.has_views;
@@ -1880,7 +1889,7 @@ noinline fn followTimeline(core: *Core, row: u32, key: Key, keyframed: *Keyframe
     const followed = try timelines.follow(store, core.gpa, keyframed, declared, item.play_state, attachment);
     // Where keyframes stand that name a range depends on the delay too.
     if (timelines.awaitsPlaces(store, key, keyframed) or followed == .timeline or (followed == .timing and keyframed.keyframes != item.keyframes)) {
-        core.scene.animations.measures += 1;
+        core.scene.animations.measures = true;
         inherit.markLayout(core, row);
     } else if (followed == .timing) try markShown(core, row, item.keyframes);
 }
@@ -2033,14 +2042,15 @@ fn heldLengths(shown: Shown) ?*const length_lists.List {
 /// Makes the `Stored` of each property among `wanted` of which a keyframe of
 /// `animated`, or element `key`, whose own values `fresh` holds, has a length
 /// that a function gives, with room for what the animations show together.
-noinline fn reserveLengths(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32, wanted: Property.Set, animated: ?*const style.Animation, fresh: *const [property_count]Shown) Allocator.Error!void {
+noinline fn reserveLengths(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32, wanted: Property.Set, animated: ?*const style.Animation, fresh: *const [property_count]Shown, sizes: style.InterpolateSize) Allocator.Error!void {
     var each = wanted.intersectWith(length_properties).iterator();
     while (each.next()) |property| {
         const own = fresh[@backingInt(property)];
         // Paint holds one length at each corner and no other radii.
         const is_radius = property == .radius;
-        var is_held = own.class == .lengths or (is_radius and own.class != .number);
-        var parts = if (own.class == .lengths) own.held.lengths.countParts() else 0;
+        const moves_keywords = size_properties.contains(property) and (sizes == .allow_keywords or own.is_calc_size);
+        var is_held = own.class == .lengths or (is_radius and own.class != .number) or (moves_keywords and isKeyword(own, property));
+        var parts = countParts(own, property);
         var at = animated;
         while (at) |item| : (at = item.next) {
             var most: usize = 0;
@@ -2048,8 +2058,8 @@ noinline fn reserveLengths(table: *Table, tape: *const Tape, gpa: Allocator, key
                 if (!frame.sets(property)) continue;
                 var list: length_lists.List = undefined;
                 const shown = encodeKeyframe(frame, property, tape, node, &list);
-                is_held = is_held or shown.class == .lengths or (is_radius and shown.class != .number);
-                if (shown.class == .lengths) most = @max(most, list.countParts());
+                is_held = is_held or shown.class == .lengths or (is_radius and shown.class != .number) or (moves_keywords and isKeyword(shown, property));
+                most = @max(most, countParts(shown, property));
             }
             const is_split = item.keyframes.split().contains(property);
             is_held = is_held or (is_split and own.class == .discrete);
@@ -2061,6 +2071,13 @@ noinline fn reserveLengths(table: *Table, tape: *const Tape, gpa: Allocator, key
         const lists = try table.stored.get(.{ .element = key, .property = property }).?.lengthLists(gpa);
         try lists.ensureRoom(gpa, parts);
     }
+}
+
+/// How many trees the lengths of `shown`, a value of `property`, hold together,
+/// of which a keyword of a size is one.
+fn countParts(shown: Shown, property: Property) usize {
+    if (shown.class == .lengths) return shown.held.lengths.countParts();
+    return @intFromBool(size_properties.contains(property) and isKeyword(shown, property));
 }
 
 const shadow_properties: Property.Set = .initMany(&.{ .shadow, .text_shadow });
@@ -2304,20 +2321,23 @@ fn showsContentSize(animated: ?*const style.Animation, starting: ?*const Startin
 }
 
 /// Whether a width or a height that the keyframes of `animated` move over the
-/// element's own, which `fresh` holds of each property they set, has pixels
-/// and a share on its way, as `Moving.isMixed` asks of a transition.
-fn mixesSizes(animated: ?*const style.Animation, fresh: *const [property_count]Shown) bool {
+/// element's own, which `fresh` holds of each property they set, needs lengths
+/// of the element's own on its way, as `Moving.isMixed` asks of a transition.
+/// `sizes` is the element's.
+fn mixesSizes(animated: ?*const style.Animation, fresh: *const [property_count]Shown, sizes: style.InterpolateSize) bool {
     if (animated == null) return false;
     inline for (.{ Property.width, Property.height }) |property| {
         var has_pixels = false;
         var has_share = false;
+        const own = fresh[@backingInt(property)];
+        const moves_keywords = sizes == .allow_keywords or own.is_calc_size;
         var at = animated;
         while (at) |item| : (at = item.next) {
             for (item.keyframes.frames) |*frame| {
                 if (!frame.sets(property)) continue;
                 var list: length_lists.List = undefined;
-                inline for (.{ keyframeSize(frame, property, &list), fresh[@backingInt(property)] }) |shown| {
-                    if (shown.class == .lengths) return true;
+                inline for (.{ keyframeSize(frame, property, &list), own }) |shown| {
+                    if (shown.class == .lengths or shown.eql(stretch) or (moves_keywords and isKeyword(shown, property))) return true;
                     if (shown.isLength() and shown.vector[0] != 0) has_pixels = true;
                     if (shown.class == .percent) has_share = true;
                 }
@@ -2620,40 +2640,17 @@ const Allows = struct {
 
 /// Sends `moving`, of `property` of element `key`, on toward `after` as
 /// `sendOn` does, or as `sendHeld` does where no numbers hold a value of it.
-inline fn send(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Key, property: Property, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows, past: ?f32) Allocator.Error!void {
+/// `allows` is as `allowsBetween` has it.
+inline fn send(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Key, property: Property, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows) Allocator.Error!void {
     if (property == .radius) try reserveCorners(table, tape, gpa, key, moving, after);
-    if (holdsShape(property) or Shown.movesByLength(property, moving.target, after) or moving.stored != null) return sendHeld(table, gpa, key, property, moving, after, now, allows);
-    sendOn(table, moving, after, now, allows, past);
+    if (allows.keywords or holdsShape(property) or Shown.movesByLength(property, moving.target, after) or moving.stored != null) return sendHeld(table, gpa, key, property, moving, after, now, allows);
+    sendOn(moving, after, now, allows);
 }
 
 /// Sends `moving` on toward `after` as `restart` does, and past it as
-/// `allows` lets it: a size between a length and a keyword moves as a
-/// length (css-values-5 §interpolate-size), and two values that do not
-/// interpolate flip halfway (css-transitions-2 §transition-behavior).
-fn sendOn(table: *Table, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows, past: ?f32) void {
-    if (allows.keywords and isKeywordPair(moving.target, after)) keyword: {
-        const shown = moving.at(now);
-        const from = if (shown.class == .fixed) shown.vector[0] else past orelse moving.size orelse break :keyword;
-        if (moving.flips != null) {
-            moving.flips = null;
-            moving.running = null;
-        }
-        moving.target = after;
-        if (isKeyword(after)) {
-            moving.from = from;
-            if (!moving.measures) table.measures += 1;
-            moving.measures = true;
-            return;
-        }
-        if (moving.measures) table.measures -= 1;
-        moving.measures = false;
-        const running = moving.running;
-        moving.running = if (running != null and !running.?.isDone(now))
-            running.?.change(after.vector, now, moving.timing, moving.delay)
-        else
-            css.Transition.init(numbers(1, .{from}).vector, after.vector, now, moving.timing, moving.delay);
-        return;
-    }
+/// `allows` lets it: two values that do not interpolate flip halfway
+/// (css-transitions-2 §transition-behavior).
+fn sendOn(moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows) void {
     if (allows.discrete and (moving.target.autos != after.autos or !moving.target.isInterpolable(after))) {
         const shown = moving.at(now);
         const is_there = shown.eql(after);
@@ -2665,112 +2662,43 @@ fn sendOn(table: *Table, moving: *Moving, after: Shown, now: Io.Timestamp, allow
     restart(moving, after, now);
 }
 
-/// Whether a size moves between a length and a keyword, either way.
-fn isKeywordPair(a: Shown, b: Shown) bool {
-    return (isKeyword(a) and b.class == .fixed) or (a.class == .fixed and isKeyword(b));
+/// Whether the size `property` moves between `a` and `b`, one of which is a
+/// size of content or over one, where `is_allowed` says that keywords do or
+/// `calc-size()` gives either (css-values-5 §interpolate-size).
+fn movesOverContent(property: Property, a: Shown, b: Shown, is_allowed: bool) bool {
+    if (!size_properties.contains(property) or !(is_allowed or a.isCalcSize() or b.isCalcSize())) return false;
+    const one = a.basisOf(property) orelse return false;
+    const other = b.basisOf(property) orelse return false;
+    return (one != .none or other != .none) and one.meets(other);
 }
 
-/// Whether `shown` is a size of a keyword that lays out at the size of the
-/// element's content, as `auto` does.
-fn isKeyword(shown: Shown) bool {
-    return shown.class == .discrete and shown.vector[0] == 0;
+/// Whether `shown`, a value of the size `property`, is a keyword that a motion
+/// is over.
+fn isKeyword(shown: Shown, property: Property) bool {
+    return shown.class == .discrete and (shown.basisOf(property) orelse .none) != .none;
 }
 
 fn isSize(property: Property) bool {
     return property == .width or property == .height;
 }
 
-/// The length element `node` of the view at row `row`, whose key is `key`,
-/// laid out at along `property` before the change the take-in follows:
-/// from the tape the window kept while the body ran, or from its own tape
-/// when no body ran since layout, `is_laid_out`. Null when neither has it.
-fn pastSize(core: *const Core, row: u32, key: Tape.Key, node: u32, property: Property, is_laid_out: bool) ?f32 {
-    if (spareSize(core, row, key, property)) |length| return length;
-    if (!is_laid_out) return null;
-    return laidOutSize(&core.views.items(.tape)[row], node, property);
-}
-
-/// The length element `key` of the view at row `row` laid out at along
-/// `property` in the tape that the window kept while the view's body ran,
-/// as `spareBefore` reads it, or null.
-fn spareSize(core: *const Core, row: u32, key: Tape.Key, property: Property) ?f32 {
-    if (core.kept.items.len == 0) return null;
-    const renders = core.views.items(.renders)[row];
-    const was_kept = for (core.kept.items) |kept| {
-        if (kept.view == row and kept.renders == renders) break true;
-    } else false;
-    if (!was_kept or row >= core.spares.items.len) return null;
-    const old = core.spares.items[row].tape orelse return null;
-    const node: u32 = for (old.nodes.items(.key), 0..) |found, i| {
-        if (found == key) break @intCast(i);
-    } else return null;
-    return laidOutSize(old, node, property);
-}
-
-/// The length that element `node` of `tape`, which layout laid out, takes
-/// along `property`, as its `width` or `height` would declare it: its
-/// border box, less its padding and border where its box sizing is the
-/// content box.
-fn laidOutSize(tape: *const Tape, node: u32, property: Property) f32 {
-    const nodes = tape.nodes.slice();
-    const rect = nodes.items(.rect)[node];
-    const padding = nodes.items(.layout)[node].padding;
-    // A tape's rare layout records need not follow its elements.
-    const is_content = for (tape.rare_layouts.items) |flexbox| {
-        if (flexbox.node == node) break flexbox.box_sizing == .content_box;
-    } else false;
-    return switch (property) {
-        .width => @max(rect.w - (if (is_content) padding.left + padding.right else 0), 0),
-        else => @max(rect.h - (if (is_content) padding.top + padding.bottom else 0), 0),
-    };
-}
-
-/// Starts each transition of a size that waits for the size its keyword
-/// lays out at, now that the layout of the frame under way found it, reads
-/// the timelines of what it placed, and writes where each shows now.
-/// Returns whether that asks the window to lay out again before it paints.
+/// Reads the timelines of what the layout of the frame under way placed, and
+/// writes where the animations that follow them are. Returns whether that asks
+/// the window to lay out again before it paints.
 pub fn measure(core: *Core) Allocator.Error!bool {
     const table = &core.scene.animations;
-    table.measures = 0;
+    table.measures = false;
     table.timelines.measured = null;
-    const now = table.now;
-    var started = false;
     var lays_out = false;
     const keys = table.entries.keys();
-    var i: usize = 0;
-    while (i < table.active.items.len) {
-        const at = table.active.items[i];
+    for (table.active.items) |at| {
         const entry = &table.entries.values()[at];
-        if (entry.value == .keyframes and entry.value.keyframes.timeline != null) {
-            table.measures = 1;
-            if (try timelines.place(core, keys[at], &entry.value.keyframes)) lays_out = try showPlaced(core, keys[at].element, &entry.value.keyframes) or lays_out;
-        }
-        if (entry.value != .property or !entry.value.property.measures) {
-            i += 1;
-            continue;
-        }
-        const key = keys[at];
-        const moving = &entry.value.property;
-        moving.measures = false;
-        const tape = &core.views.items(.tape)[moving.view];
-        const length = laidOutSize(tape, moving.node, key.property);
-        moving.size = length;
-        const to = numbers(1, .{length}).vector;
-        const running = moving.running;
-        moving.running = if (running != null and !running.?.isDone(now))
-            running.?.change(to, now, moving.timing, moving.delay)
-        else
-            css.Transition.init(numbers(1, .{moving.from}).vector, to, now, moving.timing, moving.delay);
-        _ = write(table, tape, moving.node, key.property, moving.at(now));
-        relayout(core, moving.view);
-        started = true;
-        table.follow(at);
-        // One that came to rest gave its place to another.
-        i += @intFromBool(entry.active != Entry.resting);
+        if (entry.value != .keyframes or entry.value.keyframes.timeline == null) continue;
+        table.measures = true;
+        if (try timelines.place(core, keys[at], &entry.value.keyframes)) lays_out = try showPlaced(core, keys[at].element, &entry.value.keyframes) or lays_out;
     }
     if (table.timelines.placed.map.count() != 0) table.timelines.placed.sweep(core.gpa);
-    if (started) count(table);
-    return started or lays_out;
+    return lays_out;
 }
 
 /// Writes what the element with `key` shows once a layout placed the timeline
@@ -2839,17 +2767,20 @@ fn keepClipOf(table: *Table, gpa: Allocator, key: Tape.Key, property: Property, 
     return result;
 }
 
-/// `sendOn` for a clip path, a border shape, or lengths of which a function
-/// gives some at an end. Two values that numbers hold move by them, and others
+/// `sendOn` for a clip path, a border shape, lengths of which a function gives
+/// some at an end, or a size that is of content at one. Two values that numbers hold move by them, and others
 /// between copies: back toward the one it came from, or on from what it shows.
 noinline fn sendHeld(table: *Table, gpa: Allocator, key: Tape.Key, property: Property, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows) Allocator.Error!void {
     const running: ?css.Transition = if (moving.running) |found| (if (found.isDone(now)) null else found) else null;
     const is_between = running != null and moving.flips == null and moving.stored != null;
-    if (!moving.target.isShape() and !after.isShape() and !Shown.movesByLength(property, moving.target, after) and !is_between) {
+    if (allows.keywords) {
+        try ensureStored(table, gpa, key, property);
+        _ = try table.stored.get(.{ .element = key, .property = property }).?.lengthLists(gpa);
+    } else if (!moving.target.isShape() and !after.isShape() and !Shown.movesByLength(property, moving.target, after) and !is_between) {
         moving.stored = null;
-        return sendOn(table, moving, after, now, allows, null);
+        return sendOn(moving, after, now, allows);
     }
-    if (property != .radius and !moving.target.isInterpolable(after)) {
+    if (property != .radius and !allows.keywords and !moving.target.isInterpolable(after)) {
         if (is_between and moving.stored.?.ends == .lengths) {
             // A flip outlives the steps that what it shows would last for.
             const stored = moving.stored.?;
@@ -2857,7 +2788,7 @@ noinline fn sendHeld(table: *Table, gpa: Allocator, key: Tape.Key, property: Pro
             moving.target = .ofLengths(try stored.lengths.?.keep(gpa, moving.at(now).held.lengths, &.{ ends[0], ends[1] }));
             moving.running = null;
         }
-        sendOn(table, moving, after, now, allows, null);
+        sendOn(moving, after, now, allows);
         moving.stored = null;
         return;
     }
@@ -3080,8 +3011,11 @@ fn keyframeValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tap
     const from = frameValue(keyframed, stored, tape, property, frames[interval.first], base, &lists[0]);
     if (interval.first == interval.second) return lasting(stored, from);
     const to = frameValue(keyframed, stored, tape, property, frames[interval.second], base, &lists[1]);
-    if (Shown.movesByLength(property, from, to)) return betweenLengths(stored.?.lengths.?, property, from, to, interval.fraction);
-    if (!from.isInterpolable(to)) return if (interval.fraction < 0.5) from else to;
+    if (Shown.movesByLength(property, from, to)) return betweenLengths(stored.?.lengths.?, property, from, to, interval.fraction, keyframed.allows_keywords);
+    if (!from.isInterpolable(to)) {
+        if (movesOverContent(property, from, to, keyframed.allows_keywords)) return betweenLengths(stored.?.lengths.?, property, from, to, interval.fraction, true);
+        return if (interval.fraction < 0.5) from else to;
+    }
     if (from.autos != to.autos) return betweenSides(from, to, interval.fraction);
     if (from.filters != to.filters) {
         const pair = pairFilters(from, to).?;
@@ -3212,7 +3146,8 @@ inline fn frameValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const
     const value = encodeKeyframe(own, property, tape, keyframed.node, list);
     const composition = keyframed.compositionOf(own);
     if (composition == .replace) return value;
-    return if (Shown.movesByLength(property, base, value)) composeLengths(stored.?.lengths.?, property, base, value) else compose(property, base, value, composition);
+    if (Shown.movesByLength(property, base, value) or movesOverContent(property, base, value, keyframed.allows_keywords)) return composeLengths(stored.?.lengths.?, property, base, value, keyframed.allows_keywords);
+    return compose(property, base, value, composition);
 }
 
 /// `shown` with the lengths that it holds in `stored`.
@@ -3234,16 +3169,17 @@ fn frameList(keyframed: *const Keyframed, out: *shadows.List, tape: *const Tape,
 
 /// The lengths of `property` `fraction` of the way from `from` to `to`, which
 /// `movesByLength` says it moves by. A value that does not move, and a side that
-/// is `auto` at one end only, flips half way.
-noinline fn betweenLengths(lists: *length_lists.Lists, property: Property, from: Shown, to: Shown, fraction: f32) Shown {
+/// is `auto` at one end only, flips half way. `allows_keywords` is as `Keyframed`
+/// has it.
+noinline fn betweenLengths(lists: *length_lists.Lists, property: Property, from: Shown, to: Shown, fraction: f32, allows_keywords: bool) Shown {
     const nearer = if (fraction < 0.5) from else to;
-    if (property != .radius and !from.isInterpolable(to)) return if (nearer.class == .lengths) .ofLengths(lists.show(nearer.held.lengths)) else nearer;
+    if (property != .radius and !from.isInterpolable(to) and !movesOverContent(property, from, to, allows_keywords)) return if (nearer.class == .lengths) .ofLengths(lists.show(nearer.held.lengths)) else nearer;
     return .ofLengths(lists.between(&from.lengthsAs(property), &to.lengthsAs(property), fraction, nearer.autos));
 }
 
 /// `compose` for lengths of `property` that `movesByLength` says it moves by.
-noinline fn composeLengths(lists: *length_lists.Lists, property: Property, under: Shown, value: Shown) Shown {
-    if (property != .radius and (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none)) return value;
+noinline fn composeLengths(lists: *length_lists.Lists, property: Property, under: Shown, value: Shown, allows_keywords: bool) Shown {
+    if (property != .radius and !movesOverContent(property, under, value, allows_keywords) and (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none)) return value;
     return .ofLengths(lists.sum(&under.lengthsAs(property), &value.lengthsAs(property)));
 }
 
@@ -5400,7 +5336,7 @@ fn orderInherited(node: u32, record: Tape.Inherited) std.math.Order {
 }
 
 fn distanceShown(distance: style.paint.AnyDistance, list: *length_lists.List) Shown {
-    if (distance.calculation) |calculation| return calculationShown(calculation, list);
+    if (distance.calculation != null) return listShown(&.{distance}, list);
     return numbers(2, .{ distance.distance.px, distance.distance.percent });
 }
 
@@ -5612,7 +5548,7 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property, list: *leng
     return switch (property) {
         .margin => sidesShown(record.margin, lengths.margin, &lengths.calculations.margin, list),
         inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(lengths.calculations, @tagName(limit))) |calculation|
-            calculationShown(calculation, list)
+            calculationShown(calculation, basisOfLimit(@field(record, @tagName(limit)), limit), list)
         else
             lengthShown(@field(record, @tagName(limit)), @field(lengths, @tagName(limit))),
         else => unreachable,
@@ -6390,13 +6326,19 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             decor.opacity = std.math.clamp(v[0], 0, 1);
         },
         inline .width, .height => |size| {
-            if (shown.class == .discrete and shown.eql(calculated)) return false;
+            if (shown.class == .discrete) {
+                if (shown.eql(calculated)) return false;
+                if (shown.eql(stretch)) {
+                    writeStretch(table, tape, node, property);
+                    return false;
+                }
+            }
             @field(layout, @tagName(size)) = shownSizing(tape, node, shown);
             // The take-in gave an element whose size has pixels beside its
-            // share lengths of its own.
-            if (shown.class == .percent) if (lengthsAt(tape, node)) |lengths| {
+            // share, or is over a size of content, lengths of its own.
+            if (shown.class == .percent or (shown.class == .discrete and hasCalculation(tape))) if (lengthsAt(tape, node)) |lengths| {
                 @field(lengths.calculations, @tagName(size)) = null;
-                @field(lengths, @tagName(size)) = v[0];
+                @field(lengths, @tagName(size)) = if (shown.class == .percent) v[0] else 0;
             };
         },
         .padding => writePadding(tape, node, shown),
@@ -6424,6 +6366,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         },
         .margin, .min_width, .max_width, .min_height, .max_height => {
             if (shown.eql(calculated)) return false;
+            if (shown.eql(stretch)) {
+                writeStretch(table, tape, node, property);
+                return false;
+            }
             const found = rareLayoutOf(tape, node) orelse return false;
             const record = &tape.rare_layouts.items[found];
             // A value between a length and a percentage keeps both parts
@@ -6640,13 +6586,47 @@ fn sizingShown(sizing: style.Sizing) Shown {
 }
 
 /// A size, or the sides of a margin or an inset, that only layout works out,
-/// such as `stretch` or an anchor function. It moves to no other, and `write`
-/// leaves what the element declares.
+/// such as those of an anchor function. It moves to no other, and `write` leaves
+/// what the element declares.
 const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
 
-/// A size or a distance that `calculation` stands in for. `list` is as `read` has it.
-fn calculationShown(calculation: *const style.Calculation, list: *length_lists.List) Shown {
-    return listShown(&.{.{ .calculation = calculation }}, list);
+/// The size `stretch`, which moves to no other.
+const stretch: Shown = .{ .vector = numbers(1, .{-2}).vector, .class = .discrete };
+
+const stretch_calculation: style.Calculation = .stretch;
+
+/// The keyword of the size of content that `sizing` is, `none` for a length, or
+/// null for one that no motion is over, as `fit-content()` is.
+fn basisOfSizing(sizing: style.Sizing) ?length_lists.List.Basis {
+    return switch (sizing) {
+        .fixed, .percent => .none,
+        .fit => if (std.meta.eql(sizing, style.Sizing.auto)) .auto else null,
+        .grow => null,
+        .min_content => .min_content,
+        .max_content => .max_content,
+        .fit_content => if (std.meta.eql(sizing, style.Sizing.fit_content_stretch)) .fit_content else null,
+    };
+}
+
+/// `basisOfSizing` for `length`, the limit `property`, of which a maximum of
+/// `none` is no size.
+fn basisOfLimit(length: style.Length, property: Property) ?length_lists.List.Basis {
+    return switch (length) {
+        .fixed, .percent => .none,
+        .auto => if (property == .min_width or property == .min_height) .auto else null,
+        .min_content => .min_content,
+        .max_content => .max_content,
+        .fit_content => .fit_content,
+    };
+}
+
+/// A size that `calculation` stands in for, over `basis` where it is over a size
+/// of content. `list` is as `read` has it.
+fn calculationShown(calculation: *const style.Calculation, basis: ?length_lists.List.Basis, list: *length_lists.List) Shown {
+    if (calculation.* == .stretch) return stretch;
+    const shown = listShown(&.{.{ .calculation = calculation }}, list);
+    if (calculation.isOverContent()) list.basis = basis orelse return calculated;
+    return shown;
 }
 
 /// `items`, of which a function gives one, in `list`, or `calculated` where one
@@ -6664,13 +6644,25 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
         inline .width, .height, .min_width, .max_width, .min_height, .max_height => |size| {
             // Where a motion starts or ends, the function weighs nothing.
             const calculation = items[0].calculation orelse {
-                _ = write(table, tape, node, property, .{ .vector = numbers(2, .{ items[0].distance.px, items[0].distance.percent }).vector, .class = .percent });
+                const distance = items[0].distance;
+                _ = write(table, tape, node, property, .{ .vector = numbers(2, .{ distance.px, distance.percent }).vector, .class = if (distance.percent == 0) .fixed else .percent });
                 return;
             };
             // The take-in gave the element lengths of its own.
             const held = lengthsAt(tape, node) orelse return;
+            const record = &tape.rare_layouts.items[rareLayoutOf(tape, node).?];
             const name = @tagName(size);
-            if (size == .width or size == .height) @field(tape.nodes.items(.layout)[node], name) = .{ .percent = 0 } else @field(tape.rare_layouts.items[rareLayoutOf(tape, node).?], name) = .{ .percent = 0 };
+            const is_limit = size != .width and size != .height;
+            const field = &@field(if (is_limit) record else &tape.nodes.items(.layout)[node], name);
+            field.* = switch (list.basis) {
+                .none => .{ .percent = 0 },
+                .auto => .auto,
+                .min_content => .min_content,
+                .max_content => .max_content,
+                .fit_content => if (is_limit) .fit_content else .fit_content_stretch,
+            };
+            // Layout asks for the calculation where the record says so.
+            if (list.basis != .none and record.aspect_ratio == 0) record.aspect_ratio = Tape.RareLayout.calculated_ratio;
             @field(held, name) = style.Calculation.placeholder;
             @field(held.calculations, name) = calculation;
             tape.layout_scratch.?.has_calculation = true;
@@ -6716,30 +6708,38 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
     }
 }
 
+/// Gives the size `property` of element `node` of `tape` the size `stretch`.
+/// Out of line, as few motions show one.
+noinline fn writeStretch(table: *const Table, tape: *Tape, node: u32, property: Property) void {
+    writeLengths(table, tape, node, property, &.of(&.{.{ .calculation = &stretch_calculation }}));
+}
+
+/// Whether a length of some element of `tape` may have a calculation.
+fn hasCalculation(tape: *const Tape) bool {
+    return if (tape.layout_scratch) |scratch| scratch.has_calculation else false;
+}
+
 /// The width or the height `sizing` of element `node` of `tape`, marked
 /// when its lengths say that it was written as `calc-size()`.
 fn sizeShown(tape: *const Tape, node: u32, sizing: style.Sizing, comptime property: Property, list: *length_lists.List) Shown {
     var shown = sizingShown(sizing);
     if (lengthsAt(tape, node)) |lengths| {
         const name = @tagName(property);
-        if (sizing == .percent) {
-            if (@field(lengths.calculations, name)) |calculation| return calculationShown(calculation, list);
-            shown.vector[0] = @field(lengths, name);
-        }
+        if (sizing != .fixed) if (@field(lengths.calculations, name)) |calculation| return calculationShown(calculation, basisOfSizing(sizing), list);
+        if (sizing == .percent) shown.vector[0] = @field(lengths, name);
         shown.is_calc_size = @field(lengths, "is_" ++ name ++ "_calc_size");
     }
     return shown;
 }
 
-/// What `allows` lets a size move between `before` and `after`: to and
-/// from a keyword also where either side was written as `calc-size()`,
-/// which interpolates with a length (css-sizing-4 §7.2), and to and from
-/// what only layout works out by no flip.
-fn allowsBetween(allows: Allows, before: Shown, after: Shown) Allows {
-    var both = allows;
-    both.keywords = allows.keywords or before.is_calc_size or after.is_calc_size;
-    both.discrete = allows.discrete and !before.eql(calculated) and !after.eql(calculated);
-    return both;
+/// What `allows` lets `property` do between `before` and `after`: a size moves
+/// over a size of content as `movesOverContent` says, and no value flips to or
+/// from what only layout works out.
+fn allowsBetween(allows: Allows, property: Property, before: Shown, after: Shown) Allows {
+    return .{
+        .keywords = movesOverContent(property, before, after, allows.keywords),
+        .discrete = allows.discrete and !before.eql(calculated) and !after.eql(calculated),
+    };
 }
 
 /// The size `shown` gives element `node` of `tape`. A size of content needs
@@ -6794,7 +6794,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
             return sidesShown(@field(keyframe, @tagName(sides)).?, @field(lengths, @tagName(sides)), &@field(lengths.calculations, @tagName(sides)), list);
         },
         inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(keyframe.lengthsOf().calculations, @tagName(limit))) |calculation|
-            calculationShown(calculation, list)
+            calculationShown(calculation, basisOfLimit(@field(keyframe, @tagName(limit)).?, limit), list)
         else
             lengthShown(@field(keyframe, @tagName(limit)).?, @field(keyframe.lengthsOf(), @tagName(limit))),
         .filter => filterShown(keyframe.filter.?),
@@ -6824,8 +6824,9 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
 /// The width or the height that `keyframe` sets. `list` is as `read` has it.
 fn keyframeSize(keyframe: *const style.Keyframe, comptime property: Property, list: *length_lists.List) Shown {
     const lengths = keyframe.lengthsOf();
-    if (@field(lengths.calculations, @tagName(property))) |calculation| return calculationShown(calculation, list);
-    var shown = sizingShown(@field(keyframe, @tagName(property)).?);
+    const sizing = @field(keyframe, @tagName(property)).?;
+    if (@field(lengths.calculations, @tagName(property))) |calculation| return calculationShown(calculation, basisOfSizing(sizing), list);
+    var shown = sizingShown(sizing);
     if (shown.class == .percent) shown.vector[0] = @field(lengths, @tagName(property));
     return shown;
 }

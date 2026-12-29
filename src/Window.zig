@@ -854,7 +854,7 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.views.items(.dirty)[root].render) try core.render();
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     if (core.styles != null) try core.requery(system);
-    if (core.scene.animations.measures != 0) try core.remeasure(system);
+    if (core.scene.animations.measures) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
     if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
@@ -872,14 +872,13 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const views = core.columns;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
-    if (core.scene.animations.measures != 0) try core.remeasure(system);
+    if (core.scene.animations.measures) try core.remeasure(system);
     if (core.lists.states.count() != 0) measured_list.followScrolls(core);
 }
 
-/// Starts the transitions of a size to a keyword that wait for the size
-/// layout found, moves the animations whose timelines it placed, and lays
-/// out again, so that the frame shows where each is. Out of line, so that a
-/// frame with none pays only the check before the call.
+/// Moves the animations whose timelines the layout placed, and lays out again,
+/// so that the frame shows where each is. Out of line, so that a frame with none
+/// pays only the check before the call.
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const is_measured = try animation.measure(core);
     const is_followed = if (core.styles) |styles| try styles.followTimelines(core) else false;
