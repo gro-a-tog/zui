@@ -60,11 +60,15 @@ pub const Scratch = struct {
     /// on a tape whose sheet names no anchor.
     anchors: ?*css_anchor.Declared = null,
 
-    /// Written by layout: each element's index in `records`, or `none`.
+    /// Written by layout: each element's index in `records`, or `none`. A
+    /// restyle keeps it in step with `records`.
     index: std.ArrayList(u32) = .empty,
     /// Written by layout: where each element that has a record stood before
     /// its edges moved to device pixels, by its index in `records`.
     exact: std.ArrayList(Exact) = .empty,
+    /// The elements that the last layout found a record for and a restyle took
+    /// it from since, in declaration order. It may have put it in again.
+    removed: std.ArrayList(u32) = .empty,
     /// Written by layout and by `plan`: whether an element of the tape may be
     /// a containing block by its transform or its filter, for which
     /// `containerAround` looks only then.
@@ -208,6 +212,7 @@ pub const Scratch = struct {
         }
         scratch.index.deinit(gpa);
         scratch.exact.deinit(gpa);
+        scratch.removed.deinit(gpa);
         scratch.hidden.deinit(gpa);
         scratch.outs.deinit(gpa);
         scratch.stickies.deinit(gpa);
@@ -297,26 +302,40 @@ pub const Scratch = struct {
         return if (at == none) null else &scratch.records.items[at];
     }
 
-    /// Has `index` name the same record for each element as before a restyle put
-    /// one in for `node` or took it away, for what reads the tape until the next
-    /// layout, which alone places `node` by a new one. Only one put in as the
-    /// first allocates.
-    pub noinline fn followRecord(scratch: *Scratch, gpa: Allocator, tape: *const Tape, node: u32) Allocator.Error!void {
+    /// Has `index` name the record of each element that the last layout found
+    /// one for, now that a restyle put one in for `node` or took it away. One
+    /// that no layout has seen yet stays unnamed until the next. To take away
+    /// one that was put in allocates nothing.
+    pub noinline fn followRecord(scratch: *Scratch, tape: *const Tape, node: u32) Allocator.Error!void {
+        const gpa = scratch.gpa;
         const records = scratch.records.items;
-        if (records.len == 1 and records[0].node == node) {
-            // The last layout may have written none.
-            try scratch.index.resize(gpa, tape.nodes.len);
-            @memset(scratch.index.items, none);
-            return;
-        }
-        const index = scratch.index.items;
-        // The view rendered since, and the layout of this frame writes them.
-        if (index.len != tape.nodes.len) return;
-        index[node] = none;
         const first = std.sort.lowerBound(Tape.Position, records, node, orderRecord);
+        const is_put_in = first < records.len and records[first].node == node;
+        if (is_put_in) try scratch.removed.ensureTotalCapacity(gpa, records.len);
+        // The last layout, if there was one, found nothing positioned.
+        if (scratch.index.items.len == 0 and is_put_in and records.len == 1) try forgetRecords(scratch, tape.nodes.len);
+        const index = scratch.index.items;
+        // The view declared other elements since, which a layout follows.
+        if (index.len != tape.nodes.len) return;
+        const at = std.sort.lowerBound(u32, scratch.removed.items, node, orderNode);
+        const was_removed = at < scratch.removed.items.len and scratch.removed.items[at] == node;
+        if (is_put_in) {
+            if (was_removed) index[node] = @intCast(first);
+        } else if (index[node] != none) {
+            index[node] = none;
+            if (!was_removed) try scratch.removed.insert(gpa, at, node);
+        }
+        // A view that declares again what it declared before is not laid out,
+        // so each element that had a record then has it by its new index.
         for (records[first..], first..) |*record, i| {
             if (index[record.node] != none) index[record.node] = @intCast(i);
         }
+    }
+
+    /// Whether the last layout found a record, or was of another number of
+    /// elements than `len`.
+    pub fn hasNotes(scratch: *const Scratch, len: usize) bool {
+        return scratch.exact.items.len != 0 or scratch.index.items.len != len;
     }
 
     /// How element `n` is placed, by the last layout.
@@ -436,6 +455,10 @@ fn orderU32(key: u32, item: u32) std.math.Order {
 
 fn orderSticky(node: u32, sticky: Sticky) std.math.Order {
     return std.math.order(node, sticky.node);
+}
+
+fn orderNode(node: u32, other: u32) std.math.Order {
+    return std.math.order(node, other);
 }
 
 fn orderRecord(node: u32, record: Tape.Position) std.math.Order {
@@ -1239,6 +1262,7 @@ pub fn run(
     @memset(scratch.index.items, none);
     try scratch.exact.resize(gpa, scratch.records.items.len);
     @memset(scratch.exact.items, .{});
+    scratch.removed.clearRetainingCapacity();
     scratch.around = none;
     scratch.outs.clearRetainingCapacity();
     scratch.met = .none;
@@ -3425,12 +3449,20 @@ fn contextOutsidePlanes(scratch: *const Scratch, tape: *const Tape, slot: u32, c
     return 0;
 }
 
+/// Leaves in the scratch no record for any of the `len` elements of a tape that
+/// positions nothing, where an earlier layout may have left some.
+pub noinline fn forgetRecords(scratch: *Scratch, len: usize) Allocator.Error!void {
+    scratch.exact.clearRetainingCapacity();
+    scratch.removed.clearRetainingCapacity();
+    try scratch.index.resize(scratch.gpa, len);
+    @memset(scratch.index.items, none);
+}
+
 /// Leaves in the scratch what layout leaves of a tape that positions
 /// nothing, which `run` did not lay out: no record for any element, no
 /// sticky element, and the hidden elements that `layout.run` found.
 pub fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
-    try scratch.index.resize(scratch.gpa, tape.nodes.len);
-    @memset(scratch.index.items, none);
+    try forgetRecords(scratch, tape.nodes.len);
     scratch.stickies.clearRetainingCapacity();
     scratch.hidden.clearRetainingCapacity();
     if (tape.rare_layouts.items.len != 0) try scratch.hidden.appendSlice(scratch.gpa, tape.layout_scratch.?.block.hidden.items);
