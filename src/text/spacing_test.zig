@@ -7,6 +7,7 @@ const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
+const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const text_element = @import("element.zig");
 const Core = @import("../Window.zig");
@@ -247,6 +248,59 @@ test "a hanging indent moves every line but the first, and each-line the first a
     const lines = try glyphCorners(&each);
     defer testing.allocator.free(lines);
     try testing.expectEqualSlices([2]f32, &.{ .{ 8, 0 }, .{ 16, 0 }, .{ 8, 16 }, .{ 16, 16 } }, lines);
+}
+
+/// A text of its own in a box 100 wide with an indent, or a paragraph.
+fn Starting(comptime indent: style.text_spacing.Indent, comptime direction: bidi.Direction, comptime words: []const u8, comptime is_paragraph: bool) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .{ .fixed = 100 } });
+            defer ui.close(root);
+            ui.styleDirection(direction);
+            ui.styleText(.{ .size = 16, .spacing = &.{ .text_indent = indent } });
+            if (!is_paragraph) return ui.write(words, .{ .wrap = .words });
+            const p = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.write(words, .{});
+        }
+    };
+}
+
+test "a text that is no paragraph starts in by its indent as one does, in either direction (css-text-3 §7.1)" {
+    const Case = struct { indent: f32 = 20, each_line: bool = false, direction: bidi.Direction = .left_to_right, words: []const u8 };
+    const cases = [_]Case{
+        .{ .words = "aaa bbb ccc" },
+        .{ .indent = -4, .words = "aaa bbb ccc ddd" },
+        .{ .each_line = true, .words = "aa\nbb cc" },
+        .{ .words = "aa\nbb cc" },
+        .{ .direction = .right_to_left, .words = "\u{5e9}\u{5dc}\u{5d5} \u{5dd} ab" },
+        .{ .direction = .right_to_left, .words = "12 \u{5e9}\u{5dc}" },
+        .{ .words = "\u{5e9}\u{5dc} ab" },
+        .{ .words = "ab \u{5e9}\u{5dc}" },
+    };
+    inline for (cases) |case| {
+        const indent: style.text_spacing.Indent = comptime .{ .length = .pixels(case.indent), .each_line = case.each_line };
+        var corners: [2][][2]f32 = undefined;
+        inline for (&corners, .{ true, false }) |*found, is_paragraph| {
+            var window = try open(Starting(indent, case.direction, case.words, is_paragraph));
+            defer window.deinit();
+            found.* = try glyphCorners(&window);
+            // A text of its own is as wide as its rows, and a paragraph
+            // fills the box, at whose right end it starts.
+            if (case.direction == .right_to_left) {
+                var left = std.math.inf(f32);
+                for (found.*) |corner| left = @min(left, corner[0]);
+                for (found.*) |*corner| corner[0] -= left;
+            }
+        }
+        defer for (corners) |found| testing.allocator.free(found);
+        testing.expectEqualSlices([2]f32, corners[0], corners[1]) catch |err| {
+            std.debug.print("{s}\n", .{case.words});
+            return err;
+        };
+    }
 }
 
 test "an indent longer than any window puts its line's glyphs out of sight, and leaves the texts beside it in place" {

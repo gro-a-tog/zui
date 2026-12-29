@@ -77,13 +77,26 @@ pub fn shape(
     direction: text.Direction,
     out: *std.ArrayList(text.ShapedGlyph),
 ) Allocator.Error!void {
+    return stack.shapeRun(gpa, line, font, px, direction, true, out);
+}
+
+fn shapeRun(
+    stack: *Text,
+    gpa: Allocator,
+    line: []const u8,
+    font: text.FontId,
+    px: f32,
+    direction: text.Direction,
+    has_ligatures: bool,
+    out: *std.ArrayList(text.ShapedGlyph),
+) Allocator.Error!void {
     stack.shape_calls += 1;
     const advance = px / 2;
     const first = out.items.len;
     var x: f32 = 0;
     var offset: usize = 0;
     while (offset < line.len) {
-        if (std.mem.startsWith(u8, line[offset..], "<=")) {
+        if (has_ligatures and std.mem.startsWith(u8, line[offset..], "<=")) {
             try out.append(gpa, .{ .glyph = 0x2264, .font = font, .x = x, .y = 0, .advance = advance, .cluster = @intCast(offset) });
             x += advance;
             offset += 2;
@@ -105,9 +118,9 @@ pub fn shape(
     if (direction == .right_to_left) reverseRun(out.items[first..]);
 }
 
-/// `shape`, whatever the variant and the letter spacing. An upright glyph is
-/// as high as the font size and stands in the middle of its line, and a full
-/// stop has another glyph there, U+FE12.
+/// `shape`, whatever the variant, with no ligature where letters are spaced.
+/// An upright glyph is as high as the font size and stands in the middle of
+/// its line, and a full stop has another glyph there, U+FE12.
 pub fn shapeWith(
     stack: *Text,
     gpa: Allocator,
@@ -119,7 +132,7 @@ pub fn shapeWith(
     out: *std.ArrayList(text.ShapedGlyph),
 ) Allocator.Error!void {
     const first = out.items.len;
-    try stack.shape(gpa, line, font, px, direction, out);
+    try stack.shapeRun(gpa, line, font, px, direction, !options.is_letter_spaced, out);
     if (!options.is_upright) return;
     for (out.items[first..], 0..) |*glyph, index| {
         if (glyph.glyph == 0x3002) glyph.glyph = 0xfe12;

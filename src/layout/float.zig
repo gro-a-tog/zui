@@ -116,17 +116,6 @@ inline fn roomBeside(comptime edges: Edges, areas: []const Area, top: f32, botto
     return result;
 }
 
-/// Whether a float of `areas` beside the stretch from `top` down to `bottom`
-/// ends at `edge`, the edge of a content box on the side it floats to, which
-/// a float of no width does. O(n).
-pub fn isHeld(areas: []const Area, side: style.Float, top: f32, bottom: f32, edge: f32) bool {
-    for (areas) |area| {
-        if (area.side != side or area.bottom <= top or area.top >= @max(bottom, top + tolerance)) continue;
-        if (@abs((if (side == .left) area.right else area.left) - edge) < tolerance) return true;
-    }
-    return false;
-}
-
 /// Where the first of the floats of `areas` beside the stretch from `top`
 /// down to `bottom` ends, which is below `top`, or null when none stands
 /// beside it. A shape may leave more room anywhere down it, so beside one it
@@ -1287,6 +1276,23 @@ test "a float stands in the margin of a box beside it, and the margin past its e
     try testing.expectEqual(Rect{ .x = 30, .y = 20, .w = 60, .h = 10 }, rects[4]);
 }
 
+/// Boxes of `auto` width with a negative margin, each beside a float 30 wide
+/// that ends at 20.
+fn declareNegativeMargins(ui: *Ui) void {
+    ui.close(ui.open(box(30, 20, .{ .float = .left })));
+    for ([_]f32{ -10, -80 }) |right| ui.close(ui.open(.{ .display = .flow_root, .height = .{ .fixed = 10 }, .margin = .{ .right = .{ .fixed = right } } }));
+}
+
+test "a negative margin gives a box no room beside a float, and one that adds more width than is there puts the box below it (CSS 2.2 §9.5, §10.3.3)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareNegativeMargins), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .x = 30, .w = 70, .h = 10 }, rects[2]);
+    // The margin of 80 makes it at least as wide, and 70 are left.
+    try testing.expectEqual(Rect{ .y = 20, .w = 180, .h = 10 }, rects[3]);
+}
+
 fn declareShrunk(ui: *Ui) void {
     const holder = ui.open(.{ .display = .block, .float = .left });
     defer ui.close(holder);
@@ -1408,6 +1414,36 @@ test "the max-content width of a line beside a float counts its indent (css-text
     defer window.deinit();
     try window.frame();
     try testing.expectEqual(20 + 12 + 2 * 8, rectsOf(&window)[2].w);
+}
+
+/// A box as wide as the least and one as wide as the most that `words` take
+/// under an indent of -24.
+fn Outdented(comptime words: []const u8) type {
+    return Flow(struct {
+        fn declare(ui: *Ui) void {
+            for ([_]style.Sizing{ .min_content, .max_content }) |width| {
+                const box_node = ui.open(.{ .display = .block, .width = width });
+                defer ui.close(box_node);
+                ui.styleText(.{ .spacing = &.{ .text_indent = .{ .length = .pixels(-24) } } });
+                const p = ui.openParagraph(.{}, .{});
+                defer ui.closeParagraph(p);
+                ui.write(words, .{});
+            }
+        }
+    }.declare);
+}
+
+test "a negative indent narrows the first line, and no width leaves a break untaken or is less than the least (css-sizing-3 §2.1)" {
+    inline for (.{ "a b", "aaaa b", "aa bbb b" }, .{ .{ 8, 8 }, .{ 8, 24 }, .{ 24, 40 } }) |words, widths| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Outdented(words), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        var found: std.ArrayList(f32) = .empty;
+        defer found.deinit(testing.allocator);
+        const nodes = window.core.tapeOf(Core.root).nodes;
+        for (nodes.items(.parent), nodes.items(.rect), 0..) |parent, rect, i| if (parent == 0 and i > 0) try found.append(testing.allocator, rect.w);
+        try testing.expectEqualSlices(f32, &widths, found.items);
+    }
 }
 
 /// A block of each class around a float 30 high.

@@ -886,8 +886,8 @@ pub const Synthesis = bitpack struct(u8) {
 };
 
 /// What the core asks of a stack that shapes with a variant, beyond the
-/// variant itself: whether the run is letter spaced, where css-text-3 §8.2
-/// asks that optional ligatures be off.
+/// variant itself: whether room opens between the letters of the run, where
+/// css-text-3 §8.2 asks that optional ligatures be off.
 pub const ShapeOptions = struct {
     variant: *const Variant = &.none,
     is_letter_spaced: bool = false,

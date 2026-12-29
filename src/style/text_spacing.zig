@@ -51,7 +51,8 @@ pub const TextSpacing = struct {
     /// `ruby-position`, `ruby-align` and `ruby-overhang`.
     ruby: Ruby = .initial,
     /// How far the first line of a paragraph starts in from its start edge,
-    /// as `Indent` says.
+    /// as `Indent` says, or of a text that is none, which takes no share and
+    /// no `hanging`.
     text_indent: Indent = .{},
     /// How far apart the stops of a tab character are.
     tab_size: TabSize = .{},
@@ -333,7 +334,8 @@ pub const Table = struct {
     /// Whether a value it met hangs a mark.
     has_hanging: bool = false,
     /// Whether a value it met has emphasis marks or a vertical writing mode,
-    /// whose texts `scene.paintLinedText` paints.
+    /// or a first line or first letter draws lines, whose texts
+    /// `scene.paintLinedText` paints.
     has_lined: bool = false,
     /// Whether a value has a vertical writing mode.
     has_modes: bool = false,

@@ -13,11 +13,15 @@ const utf8 = @import("../edit/utf8.zig");
 const css_position = @import("../layout/position.zig");
 const flows = @import("../layout/flows.zig");
 const inline_layout = @import("../layout/inline.zig");
+const looks = @import("../looks.zig");
 const ruby = @import("../layout/ruby.zig");
 const scene = @import("../scene.zig");
+const layers = @import("../scene/layers.zig");
+const text_decoration = @import("../scene/text_decoration.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
 const element = @import("element.zig");
+const emphasis = @import("emphasis.zig");
 const style = @import("../style.zig");
 const text_spacing = @import("spacing.zig");
 const transform = @import("transform.zig");
@@ -253,7 +257,11 @@ fn isColorHanded(run: Tape.Text, paragraph: u32) bool {
 /// is everything `buildParagraph` calls for a paragraph with a first line or
 /// letter, so that it builds every other paragraph as it did.
 pub noinline fn runOf(tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, unit: Unit) Tape.Text {
-    const run = tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]];
+    return lookOn(tape, declared, firsts, unit, tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]]);
+}
+
+/// `runOf` for a unit of `run`.
+fn lookOn(tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, unit: Unit, run: Tape.Text) Tape.Text {
     if (unit.pseudo == .none) return run;
     const on_line = if (firsts.line) |line| lineRun(line.look, tape.texts.items[declared.anchor], declared.node, run) else run;
     if (unit.pseudo == .first_line) return on_line;
@@ -338,7 +346,7 @@ pub noinline fn splitUnits(
     const letter = letterIn(element.writingOf(tape, anchor).mode, firsts.letter.?);
     if (letter.float != .none) {
         try floatLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
-    } else if (letter.hasBox() or hasFrame(letter)) {
+    } else if (letter.hasBox() or hasFrame(letter) or letter.vertical_align.kind != .baseline) {
         try boxLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
     }
 }
@@ -589,8 +597,27 @@ fn floatLetter(
         .float = letter.float,
         .pseudo = .first_letter,
     };
+    dropSpace(tape, declared, firsts, &kept.shaped, typographic.letter_unit);
     // Layout sizes the floats of a paragraph that has some.
     try kept.lines.float_sizes.append(own_gpa, .of(typographic.letter_extent));
+}
+
+/// Gives the spaces after the first letter that unit `u` of `shaped` stands for
+/// to that unit, so that no line shows them: the letter is out of the flow, and
+/// a space that collapses goes at the start of a line (css-text-3 §4.1.2).
+fn dropSpace(tape: *const Tape, declared: Tape.Paragraph, firsts: Firsts, shaped: *inline_layout.Shaped, u: usize) void {
+    const letter = &shaped.units.items[u];
+    for (shaped.units.items[u + 1 ..]) |*unit| {
+        if (unit.is_atomic) return;
+        const spaces = std.mem.trimStart(u8, shaped.text.items[unit.text_start..unit.text_end], " ");
+        const start: u32 = @intCast(unit.text_end - spaces.len);
+        if (start == unit.text_start and start != unit.text_end) return;
+        const wrapping = spacingOf(tape, declared, firsts, unit.*).wrapping;
+        if (start != unit.text_start and !wrapping.changesText() and !wrapping.isNone()) return;
+        unit.text_start = start;
+        letter.text_end = start;
+        if (spaces.len != 0) return;
+    }
 }
 
 /// What a first letter's margins, border and padding add to its glyphs on
@@ -729,8 +756,9 @@ fn cover(into: *geometry.Rect, rect: geometry.Rect) void {
 
 /// Hands `sink` what building the content of paragraph `p` reads of its
 /// first line and first letter, as `text/element.zig`'s `visitInputs` hands
-/// it the rest: of each, the values that move a glyph, and where a first
-/// line whose look moves glyphs ends. Colors and backgrounds are left out.
+/// it the rest: of each, the values that move a glyph, where a first line whose
+/// look moves glyphs ends, and whether the letter has a box to paint. Colors
+/// and backgrounds are left out.
 pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anytype) @TypeOf(sink.*).Error!void {
     const kept = &paragraphs.kept.items[p];
     const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return sinkValue(sink, @as(u8, 0));
@@ -747,11 +775,13 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
     });
     try visitSpacing(line.look, sink);
     const letter = firsts.letter orelse return;
-    try sinkValue(sink, [4]u32{
+    try sinkValue(sink, [6]u32{
         @bitCast(letter.look.size orelse no_size),
         if (letter.look.weight) |weight| @backingInt(weight) else no_weight,
         @bitCast(letter.look.line_height orelse no_size),
         @backingInt(letter.float),
+        @intFromBool(letter.hasBox()),
+        @as(u16, @bitCast(letter.vertical_align)),
     });
     try visitSpacing(letter.look, sink);
     const frame = [3]geometry.Edges{ letter.margin, letter.border_widths, letter.padding };
@@ -838,7 +868,7 @@ pub noinline fn appendLetterRecords(
 /// `text/element.zig`'s `paintRun` for a run of a paragraph in a tape whose
 /// paragraphs have a first line or a first letter: each unit of the run
 /// copies its records in the color of the line or the letter they stand
-/// for, over the box of a floating first letter.
+/// for, over the box of the first letter.
 pub noinline fn paintRun(
     gpa: Allocator,
     tape: *Tape,
@@ -846,9 +876,10 @@ pub noinline fn paintRun(
     p: u32,
     n: u32,
     origin: geometry.Point,
-    scale: f32,
+    pictures: layers.Pictures,
     out: *std.ArrayList(scene.Record),
 ) Allocator.Error!void {
+    const scale = pictures.target.scale;
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
     const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
@@ -864,12 +895,7 @@ pub noinline fn paintRun(
     const lie: flows.Lines = .of(tape, declared.node);
     // The records before this one are those of the first line.
     const line_records: u32 = if (lines.len > 1) kept.glyph_records.items[lines[0].end] else std.math.maxInt(u32);
-    // An annotation on the first line of its paragraph inherits from it, on
-    // every line of its own.
-    const outer = ruby.firstLineAround(tape, paragraphs, declared.node);
-    const own_color = if (outer) |o| lineColor(tape, paragraphs, o, run.*) else run.color;
-    const line_color = if (outer == null) lineColor(tape, paragraphs, p, run.*) else own_color;
-    const letter_color = if (firsts.letter) |letter| faded(letter.look.color orelse line_color, letter.opacity) else line_color;
+    const inks: Inks = .of(tape, paragraphs, p, run.*);
     const letter_unit = typographic.letter_unit;
     const is_floating = typographic.isLetterFloating();
 
@@ -885,24 +911,12 @@ pub noinline fn paintRun(
         if (is_floating and letter_unit >= start and letter_unit < end and letter.hasBox()) {
             // The box covers whole pixels, as that of a float of text does.
             const rect = lie.toTape(element.snapped(typographic.letter_rect, scale, kept.corner.offset()));
-            out.appendAssumeCapacity(.quad(.{
-                .rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .w = rect.w, .h = rect.h },
-                .background = faded(letter.background, letter.opacity),
-                .border_color = faded(letter.border_color, letter.opacity),
-                .border_widths = letter.border_widths,
-                .corner_radii = letter.radius,
-            }));
+            try paintBox(gpa, &letter, .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .w = rect.w, .h = rect.h }, pictures, count, out);
         }
         if (letter_box) |b| {
             if (letter.hasBox()) for (kept.lines.fragments.items) |fragment| {
                 if (fragment.box != b) continue;
-                out.appendAssumeCapacity(.quad(.{
-                    .rect = inline_layout.Fragments.rectIn(lie, fragment, origin, kept.corner.offset(), scale),
-                    .background = faded(letter.background, letter.opacity),
-                    .border_color = faded(letter.border_color, letter.opacity),
-                    .border_widths = letter.border_widths,
-                    .corner_radii = letter.radius,
-                }));
+                try paintBox(gpa, &letter, inline_layout.Fragments.rectIn(lie, fragment, origin, kept.corner.offset(), scale), pictures, count, out);
             };
         }
     }
@@ -910,17 +924,181 @@ pub noinline fn paintRun(
     for (start..end) |u| {
         if (u == letter_unit) {
             const range = if (is_floating) typographic.letter_records else kept.unit_records.items[u];
-            place(out, kept.records.items[range[0]..range[1]], origin, letter_color);
+            place(out, kept.records.items[range[0]..range[1]], origin, inks.letter);
             continue;
         }
         if (units[u].is_atomic) continue;
         const range = kept.unit_records.items[u];
         const middle = std.math.clamp(line_records, range[0], range[1]);
-        place(out, kept.records.items[range[0]..middle], origin, line_color);
-        place(out, kept.records.items[middle..range[1]], origin, own_color);
+        place(out, kept.records.items[range[0]..middle], origin, inks.line);
+        place(out, kept.records.items[middle..range[1]], origin, inks.own);
     }
     run.end_record = @intCast(out.items.len);
 }
+
+/// Appends the border box `rect` of first letter `letter` to `out`, which
+/// has room for it: its background color, its pictures over that and its
+/// border, and leaves room for `room` records after it.
+fn paintBox(gpa: Allocator, letter: *const inline_layout.FirstLetter, rect: geometry.Rect, pictures: layers.Pictures, room: usize, out: *std.ArrayList(scene.Record)) Allocator.Error!void {
+    var box: scene.Record = .quad(.{
+        .rect = rect,
+        .background = faded(letter.background, letter.opacity),
+        .border_color = faded(letter.border_color, letter.opacity),
+        .border_widths = letter.border_widths,
+        .corner_radii = letter.radius,
+    });
+    if (letter.backgrounds.len == 0) return out.appendAssumeCapacity(box);
+    out.appendAssumeCapacity(.quad(.{ .rect = rect, .background = faded(letter.background, letter.opacity), .corner_radii = letter.radius }));
+    const widths = letter.border_widths;
+    const insets: geometry.Edges = .{
+        .top = widths.top + letter.padding.top,
+        .right = widths.right + letter.padding.right,
+        .bottom = widths.bottom + letter.padding.bottom,
+        .left = widths.left + letter.padding.left,
+    };
+    const first = out.items.len;
+    _ = try layers.append(gpa, out, pictures, .of(rect, letter.radius, widths, insets), letter.backgrounds);
+    if (letter.opacity != 1) for (out.items[first..]) |*record| {
+        record.* = record.faded(letter.opacity);
+    };
+    box.color.a = 0;
+    try out.ensureUnusedCapacity(gpa, room + 1);
+    out.appendAssumeCapacity(box);
+}
+
+/// The color of `run` as the first letter of paragraph `p`, or, where `letter`
+/// is null, as it stands on its first line.
+pub fn colorOf(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, letter: ?inline_layout.FirstLetter, run: Tape.Text) geometry.Color {
+    const outer = ruby.firstLineAround(tape, paragraphs, paragraphs.declared.items[p].node);
+    const color = lineColor(tape, paragraphs, outer orelse p, run);
+    return if (letter) |own| own.look.color orelse color else color;
+}
+
+/// Whether text element `n` of `tape` is in a paragraph whose first line or
+/// first letter draws a box or lines, which its glyphs stand over.
+pub fn hasDrawnFirsts(tape: *const Tape, n: u32) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    if (paragraphs.firsts.items.len == 0) return false;
+    const p = ruby.paragraphAround(tape, paragraphs, n) orelse return false;
+    const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return false;
+    return firsts.hasBox() or firsts.hasLines();
+}
+
+/// The colors of the glyphs of a run: of the first letter, of the rest of the
+/// first line, and of the lines after it.
+const Inks = struct {
+    letter: geometry.Color,
+    line: geometry.Color,
+    own: geometry.Color,
+
+    /// Those of `run`, a run of paragraph `p`.
+    fn of(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, run: Tape.Text) Inks {
+        const node = paragraphs.declared.items[p].node;
+        // An annotation on the first line of its paragraph inherits from it,
+        // on every line of its own.
+        const outer = ruby.firstLineAround(tape, paragraphs, node);
+        const own = if (outer) |o| lineColor(tape, paragraphs, o, run) else run.color;
+        const line = if (outer == null) lineColor(tape, paragraphs, p, run) else own;
+        const firsts = paragraphs.firstsOf(node) orelse return .{ .letter = line, .line = line, .own = own };
+        const letter = firsts.letter orelse return .{ .letter = line, .line = line, .own = own };
+        return .{ .letter = faded(letter.look.color orelse line, letter.opacity), .line = line, .own = own };
+    }
+};
+
+/// Gives the glyphs that `paintRun` and `element.paintMarks` drew for element
+/// `n` of `tape` the colors they have where its text is in `color`, faded by
+/// `alpha` as `looks.recolor` fades them. Returns whether a record changed.
+/// Out of line, as few tapes style a first line or a first letter.
+pub noinline fn recolorRun(tape: *const Tape, records: []scene.Record, n: u32, color: geometry.Color, alpha: f32) bool {
+    const paragraphs = tape.paragraphScratch().?;
+    const index = tape.nodes.items(.payload)[n];
+    var run = tape.texts.items[index];
+    const p = ruby.paragraphAround(tape, paragraphs, n) orelse return looks.recolor(records, run.first_record, run.end_record, color, alpha);
+    const kept = &paragraphs.kept.items[p];
+    // A paragraph laid out since is painted before it shows.
+    if (kept.records_layouts != kept.layouts or run.first_record > run.end_record or run.end_record > records.len) return false;
+    run.color = color;
+    const inks: Inks = .of(tape, paragraphs, p, run);
+    const declared = paragraphs.declared.items[p];
+    var glyphs: Glyphs = .{ .records = records[run.first_record..run.end_record], .alpha = alpha };
+    glyphs.is_changed = recolorLines(tape, records, n, declared, inks);
+    if (index == declared.anchor) {
+        glyphs.recolor(kept.typographic.mark_records, inks.line);
+    } else {
+        const lines = kept.lines.lines.items;
+        const line_records: u32 = if (lines.len > 1) kept.glyph_records.items[lines[0].end] else std.math.maxInt(u32);
+        const units = kept.shaped.units.items;
+        const offset = n - declared.node;
+        const start = std.sort.lowerBound(Unit, units, offset, orderUnit);
+        var end = start;
+        while (end < units.len and units[end].element == offset) end += 1;
+        for (start..end) |u| {
+            if (u == kept.typographic.letter_unit) {
+                const range = if (kept.typographic.isLetterFloating()) kept.typographic.letter_records else kept.unit_records.items[u];
+                glyphs.recolor(range[1] - range[0], inks.letter);
+                continue;
+            }
+            if (units[u].is_atomic) continue;
+            const range = kept.unit_records.items[u];
+            const middle = std.math.clamp(line_records, range[0], range[1]);
+            glyphs.recolor(middle - range[0], inks.line);
+            glyphs.recolor(range[1] - middle, inks.own);
+        }
+        // The marks of emphasis come after the text.
+        if (glyphs.records.len == 0 or kept.typographic.emphasis_records.items.len != units.len) return glyphs.is_changed;
+        const firsts: Firsts = paragraphs.firstsOf(declared.node) orelse .{ .node = declared.node };
+        for (units[start..end], kept.typographic.emphasis_records.items[start..end]) |unit, count| {
+            const shown = lookOn(tape, declared, firsts, unit, run);
+            const marks = emphasis.of(tape, shown) orelse continue;
+            if (marks.color == null) glyphs.recolor(count, shown.color) else _ = glyphs.take(count);
+        }
+    }
+    return glyphs.is_changed;
+}
+
+/// Gives the lines in `currentcolor` of the first line of `declared`, where `n`
+/// is its anchor, or of its first letter, where that stands in text `n`, the
+/// color of theirs in `inks`. Returns whether a record changed.
+fn recolorLines(tape: *const Tape, records: []scene.Record, n: u32, declared: Tape.Paragraph, inks: Inks) bool {
+    const is_anchor = tape.nodes.items(.payload)[n] == declared.anchor;
+    var is_changed = false;
+    for (text_decoration.drawnOf(tape)) |*drawn| {
+        const color = switch (drawn.by) {
+            .decor => continue,
+            .first_line => |paragraph| if (is_anchor and paragraph == declared.node) inks.line else continue,
+            .first_letter => |paragraph| if (drawn.text == n and paragraph == declared.node) inks.letter else continue,
+        };
+        if (drawn.recolor(records, color, looks.alphaOf(tape, drawn.text))) is_changed = true;
+    }
+    return is_changed;
+}
+
+/// Goes over the glyphs among the records of a run, which may stand between
+/// the backgrounds of a line.
+const Glyphs = struct {
+    records: []scene.Record,
+    alpha: f32,
+    is_changed: bool = false,
+
+    /// Gives the next `count` glyphs the color `color`.
+    fn recolor(glyphs: *Glyphs, count: u32, color: geometry.Color) void {
+        const records = glyphs.take(count);
+        if (looks.recolor(records, 0, @intCast(records.len), color, glyphs.alpha)) glyphs.is_changed = true;
+    }
+
+    /// Returns the records up to the end of the next `count` glyphs, or all
+    /// where fewer are left, and goes on past them.
+    fn take(glyphs: *Glyphs, count: u32) []scene.Record {
+        var left = count;
+        var end: usize = 0;
+        while (left != 0 and end < glyphs.records.len) : (end += 1) switch (glyphs.records[end].kind) {
+            .glyph, .image => left -= 1,
+            .quad, .shadow, .gradient => {},
+        };
+        defer glyphs.records = glyphs.records[end..];
+        return glyphs.records[0..end];
+    }
+};
 
 /// The color of `run` as it stands on the first line of paragraph `p`.
 fn lineColor(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, run: Tape.Text) geometry.Color {
@@ -940,16 +1118,16 @@ pub fn colorsOf(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: 
     return .{ line.look.color orelse anchor.color, anchor.color };
 }
 
-/// Appends the background that the first line of paragraph `p` of `tape` has,
+/// Appends the backgrounds that the first line of paragraph `p` of `tape` has,
 /// if any, to `out`, under all that the line holds, and leaves room there for
 /// `room` records after it. Returns the rectangle it fills, or an empty one.
-pub noinline fn paintLine(gpa: Allocator, tape: *Tape, p: u32, scale: f32, room: usize, out: *std.ArrayList(scene.Record)) Allocator.Error!geometry.Rect {
+pub noinline fn paintLine(gpa: Allocator, tape: *Tape, p: u32, pictures: layers.Pictures, room: usize, out: *std.ArrayList(scene.Record)) Allocator.Error!geometry.Rect {
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
     const node = paragraphs.declared.items[p].node;
     const firsts = paragraphs.firstsOf(node) orelse return .{};
     const line = firsts.line orelse return .{};
-    if (line.background.a == 0 or !kept.is_shaped or std.math.isNan(kept.limit) or kept.lines.lines.items.len == 0) return .{};
+    if (!line.hasBackground() or !kept.is_shaped or std.math.isNan(kept.limit) or kept.lines.lines.items.len == 0) return .{};
     const first = kept.lines.lines.items[0];
     const typographic = &kept.typographic;
     const root: inline_layout.Fragment = .{ .box = 0, .rect = .{
@@ -959,14 +1137,18 @@ pub noinline fn paintLine(gpa: Allocator, tape: *Tape, p: u32, scale: f32, room:
         .h = typographic.line_ascent + typographic.line_descent,
     } };
     const origin = css_position.lineOrigin(tape, node, kept.inset, node + 1);
-    const rect = inline_layout.Fragments.rectIn(.of(tape, node), root, origin, kept.corner.offset(), scale);
+    const rect = inline_layout.Fragments.rectIn(.of(tape, node), root, origin, kept.corner.offset(), pictures.target.scale);
     try out.ensureTotalCapacity(gpa, out.items.len + 1 + room);
     out.appendAssumeCapacity(.quad(.{ .rect = rect, .background = line.background }));
+    if (line.backgrounds.len != 0) {
+        _ = try layers.append(gpa, out, pictures, .of(rect, .{}, .{}, .{}), line.backgrounds);
+        try out.ensureUnusedCapacity(gpa, room);
+    }
     return rect;
 }
 
 /// `color` under an opacity, which fades each record, as an element's does.
-fn faded(color: geometry.Color, opacity: f32) geometry.Color {
+pub fn faded(color: geometry.Color, opacity: f32) geometry.Color {
     if (opacity == 1) return color;
     var result = color;
     result.a = @trunc(@as(f32, @floatFromInt(color.a)) * opacity + 0.5);

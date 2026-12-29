@@ -248,6 +248,16 @@ test "text-wrap-style: balance balances what line-clamp and its ellipsis leave o
     const greedy = try lastGlyph(words, ".p { width: 73px; line-clamp: 3 }");
     try testing.expectEqual(9 + 2 + 1, greedy[0]);
     try testing.expectEqual(16, greedy[1]);
+    // The ellipsis would cut the word on the third line, so the content before
+    // the word takes all three: "1 2 3", "4 5 6" and "7 8 9", and the ellipsis
+    // at 40.
+    const cut = try lastGlyph("1 2 3 4 5 6 7 8 9 bbbbbbbbbbbb cc", ".p { width: 73px; text-wrap-style: balance; line-clamp: 3 }");
+    try testing.expectEqual(9 + 1, cut[0]);
+    try testing.expectEqual(40, cut[1]);
+    // One word cannot take two lines, so the ellipsis cuts the next one.
+    const alone = try lastGlyph("aaaa bbbbbbbbbbbb cc", ".p { width: 73px; text-wrap-style: balance; line-clamp: 2 }");
+    try testing.expectEqual(4 + 8 + 1, alone[0]);
+    try testing.expectEqual(64, alone[1]);
 }
 
 /// Where the glyphs of `page(words)` styled by `block` and `sheet` end

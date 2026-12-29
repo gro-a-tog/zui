@@ -263,6 +263,7 @@ pub fn System(comptime Stack: type) type {
             const levels: Levels = if (vertical.isUpright(device.writing)) .left_to_right else .{ .resolve = properties };
             try system.shapeSegments(gpa, bytes, face, shaped_px, levels, .{ .device = device, .space = space, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
             if (rooms) |found| try autospace.openLine(gpa, bytes, device.autospace, found, device.writing.mode.isVertical(), system.glyphs.items, system.breaks.items);
+            if (device.indent != 0) spacing.indentLines(device, system.base_level & 1 == 1, system.glyphs.items, system.glyph_levels.items, system.breaks.items);
             var breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style };
             if (has_patterns) breaking = breaking.withPatterns();
             if (has_after_solidus) breaking = breaking.withAfterSolidus();
@@ -888,7 +889,7 @@ pub fn System(comptime Stack: type) type {
         }
 
         fn optionsOf(device: *const spacing.Device) text.ShapeOptions {
-            return .{ .variant = &device.variant, .is_letter_spaced = device.letter != 0 };
+            return .{ .variant = &device.variant, .is_letter_spaced = device.letter != 0 or device.is_spread };
         }
 
         /// Shapes one run of a vertical text into `glyphs`, in visual order,

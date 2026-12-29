@@ -1528,7 +1528,13 @@ const Walk = struct {
         if (walk.layouts[n].scroll != .none or walk.isTurned(n)) return true;
         const record = walk.recordOf(n) orelse return walk.hasPicture(n);
         if (record.contain.size == .size or record.context == .scroll_container) return true;
-        return record.display.isAtomicInline() or walk.hasPicture(n);
+        return walk.isAtomic(n, record) or walk.hasPicture(n);
+    }
+
+    /// Whether `n` is an atomic inline in a line of text. Anywhere else a box
+    /// with such a display is a block (CSS 2.2 §9.7, css-display-3 §2.7).
+    fn isAtomic(walk: *const Walk, n: u32, record: *const Tape.RareLayout) bool {
+        return record.display.isAtomicInline() and record.float == .none and !walk.isOut(n) and walk.paragraphAround(n) != null;
     }
 
     fn isGrid(walk: *const Walk, n: u32) bool {
@@ -3791,6 +3797,15 @@ const Walk = struct {
             return all.count == 0 or all.of(all.count - 1, scale)[1] <= all.start + tolerance;
         }
 
+        /// How many of the last ones have no height, as the one that a float
+        /// after a forced break stands on, which are no line boxes (CSS 2.2
+        /// §9.4.2).
+        fn emptyAtEnd(all: Lines) u32 {
+            var count: u32 = 0;
+            while (count < all.count and all.items[all.count - 1 - count].height == 0) count += 1;
+            return count;
+        }
+
         /// The piece in `column` of those from the first of `range` up to the
         /// second, which moved by `by`.
         fn piece(all: Lines, walk: *const Walk, n: u32, range: [2]u32, by: f32, column: u32) Piece {
@@ -4136,7 +4151,7 @@ const Walk = struct {
         var pinned = is_pinned;
         var is_moved = false;
         var orphans = @max(walk.state.orphans -| if (k == all.column) all.before else 0, 1);
-        const widows = @max(walk.state.widows -| all.after, 1);
+        const widows = @max(walk.state.widows -| all.after, 1) + all.emptyAtEnd();
         // With too few above them, a break before the first is no better than
         // one between them.
         const is_short = k == all.column and all.before != 0 and all.before < walk.state.orphans;
@@ -6135,6 +6150,23 @@ test "a box out of flow breaks across the columns that its containing block is i
     }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{ .high(30), around }));
 }
 
+test "an inline display keeps no box whole that is a block for where it stands, CSS 2.2 §9.7" {
+    const around: style.Box = .{ .display = .block, .position = .relative, .height = .{ .fixed = 100 } };
+    for ([_]style.Display{ .block, .inline_block, .inline_flex }) |display| {
+        const out: Tree = .{ .box = .{ .display = display, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } }, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
+        const float: Tree = .{ .box = .{ .display = display, .float = .left, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
+        const item: Tree = .{ .box = .{ .display = display, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
+        for ([_]Tree{
+            .{ .box = around, .of = &.{out} },
+            .{ .box = around, .of = &.{float} },
+            .{ .box = .{ .display = .flex, .height = .{ .fixed = 100 } }, .of = &.{item} },
+        }) |tree| try expectCut(&.{
+            &.{ .{ 0, 0, 100, 50 }, .{ 100, 0, 100, 50 } },
+            &.{ .{ 0, 0, 50, 50 }, .{ 100, 0, 50, 50 } },
+        }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{tree}));
+    }
+}
+
 test "a box out of flow whose containing block is around the columns stands whole where the flow reached" {
     const out: Tree = .{ .box = .{ .display = .block, .position = .absolute, .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } } };
     try expectCut(&.{ &.{ .{ 0, 0, 100, 50 }, .{ 100, 0, 100, 20 } }, &.{.{ 100, 20, 50, 100 }} }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{ .high(70), out }));
@@ -7428,16 +7460,17 @@ test "the marker of a list item stands in the column of the item's first line, c
 }
 
 const FloatInLines = struct {
-    pub const Props = struct { before: []const u8, after: []const u8, float: [2]f32, avoids: bool = false };
+    pub const Props = struct { before: []const u8, after: []const u8, float: [2]f32, avoids: bool = false, is_styled: bool = false };
 
     pub fn render(_: *FloatInLines, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .display = .block, .width = .{ .fixed = 300 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 3, .column_fill = .auto, .orphans = 1, .widows = 2 } } });
         defer ui.close(page);
         const paragraph = ui.openParagraph(.{ .display = .block }, .{});
         defer ui.closeParagraph(paragraph);
+        if (props.is_styled) ui.styleText(.{ .spacing = &.{ .wrapping = .{ .collapse = .preserve_breaks, .mode = .wrap } } });
         ui.write(props.before, .{ .size = 20, .line_height = 20, .wrap = .words });
         ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = props.float[0] }, .height = .{ .fixed = props.float[1] }, .lengths = if (props.avoids) &.{ .columns = .{ .break_inside = .avoid } } else null }));
-        ui.write(props.after, .{ .size = 20, .line_height = 20, .wrap = .words });
+        if (props.after.len != 0) ui.write(props.after, .{ .size = 20, .line_height = 20, .wrap = .words });
     }
 };
 
@@ -7450,6 +7483,9 @@ test "a float in a paragraph goes with the lines around it, and the lines that i
         .{ .props = .{ .before = "", .after = "aaaa bbbb cccc dddd eeee ffff", .float = .{ 100, 120 } }, .pieces = &.{.{ 0, 3, 2 }}, .float = .{ 0, 1 } },
         // The column ends between the top of the box and its first line.
         .{ .props = .{ .before = "", .after = "aaaa bbbb cccc dddd eeee ffff", .float = .{ 100, 50 } }, .pieces = &.{.{ 0, 3, 1 }}, .float = .{ 0, 0 } },
+        // The float after the last forced break stands on no line, so the
+        // widows are the two above it.
+        .{ .props = .{ .before = "aaaa\nbbbb\ncccc\ndddd\n", .after = "", .float = .{ 10, 10 }, .is_styled = true }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 5, 1 } }, .float = .{ 1, 1 } },
         // The two lines above the break have all of the width, since the
         // float that they went around has no room beside them.
         .{ .props = .{ .before = "aaaa bbbb ", .after = "cccc dddd eeee ffff gggg hhhh", .float = .{ 50, 50 }, .avoids = true }, .pieces = &.{ .{ 0, 3, 0 }, .{ 3, 5, 1 } }, .float = .{ 1, 1 } },

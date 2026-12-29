@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A first letter and a first line paint the gradients behind them as an
+   element does: over their color, under their border and their text. */
+.column { padding: 12px; gap: 12px }
+.para { width: 300px }
+.drop::first-letter { float: left; font-size: 40px; line-height: 40px; color: #ffffff; padding: 0 8px; margin-right: 8px; border: 4px solid #1e3a8a; background: linear-gradient(90deg, #ef4444 50%, #3b82f6 50%) }
+.inline::first-letter { padding: 0 6px; background: linear-gradient(#fde047 0 50%, transparent 50%) #86efac }
+.line::first-line { background: linear-gradient(90deg, #bfdbfe 50%, #fecaca 50%) }
+.both::first-line { background: linear-gradient(90deg, #bfdbfe 50%, #fecaca 50%) }
+.both::first-letter { background: #fde047 }
+</style>
+<div class="column">
+<p class="para drop">Once a drop cap floats, the lines of its paragraph go around it, and the rest of the text runs under it as far as the paragraph goes.</p>
+<p class="para inline">Once a letter stands in its line, its box is as wide as the letter and its padding.</p>
+<p class="para line">Once a line ends, the picture behind it ends with it, and the next line has none.</p>
+<p class="para both">Once a letter has a color of its own, that color covers the picture of its line.</p>
+</div>
