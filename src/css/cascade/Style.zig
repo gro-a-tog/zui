@@ -3827,11 +3827,8 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
     } else if (current.grid != null) _ = tape.grids.orderedRemove(find(Tape.Grid, tape.grids.items, node).?);
 
     if (next.transform) |record| {
-        if (tape.transformOf(node)) |i| tape.declaredTransforms()[i] = record.* else {
-            try tape.appendTransform(gpa, record.*);
-            moveIntoPlace(Tape.Transform, tape.declaredTransforms());
-        }
-    } else if (current.transform != null) _ = tape.transforms.?.orderedRemove(tape.transformOf(node).?);
+        if (tape.transformOf(node)) |i| tape.declaredTransforms()[i] = record.* else try tape.insertTransform(gpa, record.*);
+    } else if (current.transform != null) tape.removeTransform(node);
 
     if (next.position) |record| {
         if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.positionScratch().?.records.items[i] = record.* else {
