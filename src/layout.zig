@@ -2127,11 +2127,11 @@ fn Pass(
             return try pass.clampContent(axis, i, null, if (is_unmeasured) null else padded, extent);
         }
 
-        /// Notes for paint that the content of element `i` reaches `length` past
-        /// the height it declares, over what follows, unless `i` clips it or it is
-        /// no more than what rounds away.
+        /// Notes for paint and the hit test that the content of element `i` reaches
+        /// `length` past the height it declares, over what follows, unless `i` clips
+        /// it or it is no more than what rounds away.
         noinline fn noteSpill(pass: anytype, i: usize, length: f32) void {
-            if (length <= 1 or i == 0 or pass.columns.layout[i].scroll != .none or pass.columns.rareLayoutOf(i).context == .scroll_container) return;
+            if (length <= 1 or pass.columns.layout[i].scroll != .none or pass.columns.rareLayoutOf(i).context == .scroll_container) return;
             pass.scratch.has_spill = true;
             pass.scratch.may_overlap = true;
         }

@@ -2375,7 +2375,7 @@ pub const LayoutScratch = struct {
     has_block: bool = false,
     /// Whether in the last layout an element that clips nothing had content past
     /// the height it declares, which paints over the background of a block after
-    /// it.
+    /// it, or for the first element, over what comes after the view.
     has_spill: bool = false,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.

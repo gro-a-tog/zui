@@ -4769,6 +4769,32 @@ pub fn isLayeredInFlow(tape: *const Tape) bool {
     return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
 }
 
+/// The elements of a view that may stand outside one around them, from the first
+/// to the last, which a hit test looks at beside the view's targets, since the
+/// pointer on what is inside an element is on the element wherever that stands
+/// (selectors-4 §9.1): those the view positions, or every element where what is
+/// in flow may reach out of its box. It leaves out what a transform moves.
+pub const Strays = struct {
+    /// Null for every element.
+    records: ?[]const Tape.Position,
+    next_at: u32 = 0,
+    len: u32,
+
+    pub fn init(tape: *const Tape) Strays {
+        const records = tape.declaredPositions();
+        return if (isLayeredInFlow(tape))
+            .{ .records = null, .len = @intCast(tape.nodes.len) }
+        else
+            .{ .records = records, .len = @intCast(records.len) };
+    }
+
+    pub fn next(strays: *Strays) ?u32 {
+        if (strays.next_at == strays.len) return null;
+        defer strays.next_at += 1;
+        return if (strays.records) |records| records[strays.next_at].node else strays.next_at;
+    }
+};
+
 /// Whether a table of the last layout, whose scratch is `scratch`, paints in
 /// layers.
 noinline fn isTableLayered(scratch: *const Tape.LayoutScratch) bool {
@@ -4933,6 +4959,9 @@ pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermos
     const scratch = tape.positionScratch().?;
     if (scratch.cuts_pointer and isOutsideCut(tape, n, point, scale, outermost)) return null;
     const clips = tape.clips.items;
+    // Most tapes have nothing that moves or cuts an element, for which the walk
+    // below looks at every element around this one.
+    if (clips.len == 0 and scratch.stickies.items.len == 0 and cutCells(tape).len == 0) return point;
     // What every mover around the element adds, then each clip's rectangle
     // checked in the coordinates of the movers around it alone.
     var walk: Movers = .init(scratch, tape, n, scale, outermost);

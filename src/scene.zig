@@ -3239,7 +3239,17 @@ fn paintStacked(
         low = @min(low, @Vector(2, f32){ rect.x, rect.y });
         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
     }
-    const is_empty = view.records.items.len == 0 and tape.targets.items.len == 0;
+    // The pointer on one of these is on the element around it, though it may
+    // paint nothing.
+    var strays: position.Strays = .init(tape);
+    const hides = visibility.hasHidden(tape);
+    while (strays.next()) |node| {
+        const rect = rects[node];
+        if (!(rect.w > 0 and rect.h > 0) or (hides and visibility.isHidden(tape, node))) continue;
+        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+    }
+    const is_empty = low[0] > high[0];
     view.bounds = if (is_empty) .{} else reachOfStuck(tape, view, 0, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
     if (planes) {
         // An element inside a plane has no record in the view's segment for
