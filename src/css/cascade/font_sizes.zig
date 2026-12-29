@@ -41,10 +41,12 @@ pub fn apply(styles: *Styles, core: *const Core, entries: []const u32, declared:
 }
 
 /// Computes `styled` again with `size` as the element's font size, where it
-/// is another than the cascade gave it. What the transitions of `step` move
+/// is another than the cascade gave it. A motion that goes past its ends stops
+/// at no size (css-values-4 §combining-range). What the transitions of `step` move
 /// beside the font size keeps its value, since it goes to what the end of the
 /// font size makes it (css-transitions-1 §3, the after-change style).
-fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *Styles.Parent, styled: *state_looks.Styled, size: f32, step: ?*const CustomMotions.Step) Allocator.Error!void {
+fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *Styles.Parent, styled: *state_looks.Styled, moved_size: f32, step: ?*const CustomMotions.Step) Allocator.Error!void {
+    const size = @max(moved_size, 0);
     if (size == up.font_size.?) return;
     // A frame of the size writes more than what reads a live value.
     styles.live_readers.is_noting = false;
