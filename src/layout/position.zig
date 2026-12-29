@@ -295,6 +295,28 @@ pub const Scratch = struct {
         return if (at == none) null else &scratch.records.items[at];
     }
 
+    /// Has `index` name the same record for each element as before a restyle put
+    /// one in for `node` or took it away, for what reads the tape until the next
+    /// layout, which alone places `node` by a new one. Only one put in as the
+    /// first allocates.
+    pub noinline fn followRecord(scratch: *Scratch, gpa: Allocator, tape: *const Tape, node: u32) Allocator.Error!void {
+        const records = scratch.records.items;
+        if (records.len == 1 and records[0].node == node) {
+            // The last layout may have written none.
+            try scratch.index.resize(gpa, tape.nodes.len);
+            @memset(scratch.index.items, none);
+            return;
+        }
+        const index = scratch.index.items;
+        // The view rendered since, and the layout of this frame writes them.
+        if (index.len != tape.nodes.len) return;
+        index[node] = none;
+        const first = std.sort.lowerBound(Tape.Position, records, node, orderRecord);
+        for (records[first..], first..) |*record, i| {
+            if (index[record.node] != none) index[record.node] = @intCast(i);
+        }
+    }
+
     /// How element `n` is placed, by the last layout.
     pub fn positionOf(scratch: *const Scratch, n: u32) style.Position {
         const record = scratch.recordOf(n) orelse return .static;
