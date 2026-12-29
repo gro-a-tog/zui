@@ -3047,6 +3047,8 @@ css/CSS2/media/media-dependency-014.xht
 css/CSS2/media/media-dependency-015.xht
 css/CSS2/media/media-dependency-016.xht
 css/CSS2/media/media-dependency-017.xht
+css/CSS2/normal-flow/auto-margins-used-values-with-floats.tentative.html # positions
+css/CSS2/normal-flow/auto-margins-used-values.html # positions
 css/CSS2/normal-flow/block-formatting-context-height-001.xht
 css/CSS2/normal-flow/block-formatting-context-height-002.xht
 css/CSS2/normal-flow/block-formatting-context-height-003.xht
@@ -6594,6 +6596,7 @@ css/css-anchor-position/anchor-scroll-update-009.html
 css/css-anchor-position/anchor-scroll-update-010.html
 css/css-anchor-position/anchor-scroll-vlr.html
 css/css-anchor-position/anchor-scroll-vrl.html
+css/css-anchor-position/anchor-size-001.html # positions
 css/css-anchor-position/anchor-size-css-zoom.html
 css/css-anchor-position/anchor-size-function-chain-pseudo-elements.html
 css/css-anchor-position/anchor-size-function-chain.html # positions
@@ -6651,6 +6654,7 @@ css/css-anchor-position/position-area-pseudo-element-implicit-anchor.html
 css/css-anchor-position/position-try-001.html # positions
 css/css-anchor-position/position-try-002.html # positions
 css/css-anchor-position/position-try-003.html # positions
+css/css-anchor-position/position-try-004.html # positions
 css/css-anchor-position/position-try-005.html
 css/css-anchor-position/position-try-custom-property.html # positions
 css/css-anchor-position/position-try-fallbacks-001.html
@@ -8853,6 +8857,7 @@ css/css-conditional/container-queries/no-layout-containment-abspos.html
 css/css-conditional/container-queries/no-layout-containment-baseline.html
 css/css-conditional/container-queries/no-layout-containment-fixedpos-dynamic.html
 css/css-conditional/container-queries/no-layout-containment-fixedpos.html
+css/css-conditional/container-queries/no-layout-containment-scroll.html # positions
 css/css-conditional/container-queries/pseudo-elements-002.html
 css/css-conditional/container-queries/pseudo-elements-002b.html
 css/css-conditional/container-queries/resize-while-content-visibility-hidden.html
@@ -10502,6 +10507,7 @@ css/css-flexbox/flexbox_writing_mode_vertical_lays_out_contents_from_top_to_bott
 css/css-flexbox/flexible-box-float.html
 css/css-flexbox/flexible-order.html
 css/css-flexbox/flexitem-no-margin-collapsing.html # positions
+css/css-flexbox/flexitem-stretch-image.html # positions
 css/css-flexbox/gap-001-lr.html
 css/css-flexbox/gap-001-ltr.html
 css/css-flexbox/gap-001-rl.html
@@ -11938,6 +11944,8 @@ css/css-grid/alignment/grid-column-axis-alignment-positioned-items-014.html # po
 css/css-grid/alignment/grid-column-axis-alignment-positioned-items-015.html # positions
 css/css-grid/alignment/grid-column-axis-alignment-positioned-items-016.html # positions
 css/css-grid/alignment/grid-column-axis-alignment-positioned-items-017.html # positions
+css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-001.html # positions
+css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-002.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-002.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-004.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-005.html # positions
@@ -11947,6 +11955,7 @@ css/css-grid/alignment/grid-content-alignment-and-self-alignment-001.html # posi
 css/css-grid/alignment/grid-content-alignment-and-self-alignment-002.html # positions
 css/css-grid/alignment/grid-content-alignment-auto-sized-tracks-001.html # positions
 css/css-grid/alignment/grid-content-alignment-overflow-001.html # positions
+css/css-grid/alignment/grid-content-alignment-overflow-002.html # positions
 css/css-grid/alignment/grid-content-alignment-second-pass-001.html # positions
 css/css-grid/alignment/grid-content-alignment-second-pass-002.html # positions
 css/css-grid/alignment/grid-content-alignment-with-abspos-001.html # positions
@@ -12087,6 +12096,8 @@ css/css-grid/alignment/grid-row-axis-alignment-positioned-items-014.html # posit
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-015.html # positions
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-016.html # positions
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-017.html # positions
+css/css-grid/alignment/grid-row-axis-alignment-sticky-positioned-items-001.html # positions
+css/css-grid/alignment/grid-row-axis-alignment-sticky-positioned-items-002.html # positions
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-002.html # positions
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-004.html # positions
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-005.html # positions
@@ -12395,6 +12406,7 @@ css/css-grid/grid-items/grid-item-minmax-img-002.html
 css/css-grid/grid-items/grid-item-overflow-auto-max-height-percentage.html
 css/css-grid/grid-items/grid-item-paddings-and-writing-modes-001.html
 css/css-grid/grid-items/grid-item-percentage-height-auto-height-grid-001.html # positions
+css/css-grid/grid-items/grid-item-percentage-margins-computed-style-001.html # positions
 css/css-grid/grid-items/grid-item-percentage-margins-intrinsic-tracks-001.html
 css/css-grid/grid-items/grid-item-percentage-margins-intrinsic-tracks-002.html
 css/css-grid/grid-items/grid-item-percentage-padding-auto-row-001.html
@@ -12431,6 +12443,8 @@ css/css-grid/grid-items/grid-items-minimum-width-vertical-rl-001.html # position
 css/css-grid/grid-items/grid-items-minimum-width-vertical-rl-002.html # positions
 css/css-grid/grid-items/grid-items-painted-once-001.html
 css/css-grid/grid-items/grid-items-painting-order-dom-001.html
+css/css-grid/grid-items/grid-items-percentage-margins-001.html # positions
+css/css-grid/grid-items/grid-items-percentage-margins-002.html # positions
 css/css-grid/grid-items/grid-items-percentage-margins-003.html
 css/css-grid/grid-items/grid-items-percentage-margins-004.html
 css/css-grid/grid-items/grid-items-percentage-margins-005.html
@@ -12444,6 +12458,10 @@ css/css-grid/grid-items/grid-items-percentage-margins-012.html
 css/css-grid/grid-items/grid-items-percentage-margins-013.html
 css/css-grid/grid-items/grid-items-percentage-margins-014.html
 css/css-grid/grid-items/grid-items-percentage-margins-and-fixed-paddings-001.html
+css/css-grid/grid-items/grid-items-percentage-margins-vertical-lr-001.html # positions
+css/css-grid/grid-items/grid-items-percentage-margins-vertical-lr-002.html # positions
+css/css-grid/grid-items/grid-items-percentage-margins-vertical-rl-001.html # positions
+css/css-grid/grid-items/grid-items-percentage-margins-vertical-rl-002.html # positions
 css/css-grid/grid-items/grid-items-percentage-paddings-001.html # positions
 css/css-grid/grid-items/grid-items-percentage-paddings-002.html # positions
 css/css-grid/grid-items/grid-items-percentage-paddings-003.html
@@ -12460,6 +12478,8 @@ css/css-grid/grid-items/grid-items-percentage-paddings-013.html
 css/css-grid/grid-items/grid-items-percentage-paddings-014.html
 css/css-grid/grid-items/grid-items-percentage-paddings-015.html # positions
 css/css-grid/grid-items/grid-items-percentage-paddings-016.html
+css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html # positions
+css/css-grid/grid-items/grid-items-percentage-paddings-margins-writing-modes-001.html # positions
 css/css-grid/grid-items/grid-items-percentage-paddings-vertical-lr-001.html # positions
 css/css-grid/grid-items/grid-items-percentage-paddings-vertical-lr-002.html # positions
 css/css-grid/grid-items/grid-items-percentage-paddings-vertical-rl-001.html # positions
@@ -13615,6 +13635,7 @@ css/css-grid/layout-algorithm/grid-fit-content-indefinite-percentage-not-stretch
 css/css-grid/layout-algorithm/grid-fit-content-width-percent-height-aspect-ratio-001.html
 css/css-grid/layout-algorithm/grid-flex-and-auto-columns-fill-available-width-001.html
 css/css-grid/layout-algorithm/grid-flex-rows-container-height-change-001.html # positions
+css/css-grid/layout-algorithm/grid-flex-tracks-item-with-border-001.html # positions
 css/css-grid/layout-algorithm/grid-float-intrinsic-width-percent-height-aspect-ratio-001.html
 css/css-grid/layout-algorithm/grid-inline-grid-intrinsic-width-percent-height-aspect-ratio-001.html
 css/css-grid/layout-algorithm/grid-intrinsic-size-dynamic-block-size.html
@@ -14856,6 +14877,7 @@ css/css-multicol/multicol-span-all-012.html
 css/css-multicol/multicol-span-all-013.html
 css/css-multicol/multicol-span-all-014.html
 css/css-multicol/multicol-span-all-015.html
+css/css-multicol/multicol-span-all-016.html # positions
 css/css-multicol/multicol-span-all-017.html
 css/css-multicol/multicol-span-all-018.html
 css/css-multicol/multicol-span-all-019.html
@@ -15437,6 +15459,7 @@ css/css-overflow/overflow-clip-transform-001.html
 css/css-overflow/overflow-clipped-transparent-border-clip.html
 css/css-overflow/overflow-does-not-apply-to-inline-box.html
 css/css-overflow/overflow-ellipsis-dynamic-001.html
+css/css-overflow/overflow-empty-child-box.html # positions
 css/css-overflow/overflow-hidden-resize-with-stacking-context-child.html
 css/css-overflow/overflow-img-border-radius.html
 css/css-overflow/overflow-img-display-table.html
@@ -15475,6 +15498,9 @@ css/css-overflow/scrollable-overflow-transform-007.html # positions
 css/css-overflow/scrollable-overflow-transform-008.html # positions
 css/css-overflow/scrollable-overflow-transform-009.html # positions
 css/css-overflow/scrollable-overflow-transform-010.tentative.html # positions
+css/css-overflow/scrollable-overflow-with-nested-elements-001.html # positions
+css/css-overflow/scrollable-overflow-with-nested-elements-002.html # positions
+css/css-overflow/scrollable-overflow-with-nested-elements-003.html # positions
 css/css-overflow/scrollable-overflow-zero-one-axis.html # positions
 css/css-overflow/scrollbar-empty-001.html
 css/css-overflow/scrollbar-gutter-abspos-001.html
@@ -15609,11 +15635,13 @@ css/css-position/position-absolute-in-inline-011.html
 css/css-position/position-absolute-in-inline-012.html
 css/css-position/position-absolute-in-inline-margin-top.html
 css/css-position/position-absolute-large-negative-inset.html
+css/css-position/position-absolute-margin-auto-001.html # positions
 css/css-position/position-absolute-multicol-001.html
 css/css-position/position-absolute-replaced-with-display-table.html
 css/css-position/position-absolute-root-element-dynamic-height.html
 css/css-position/position-absolute-root-element-flex.html
 css/css-position/position-absolute-root-element-grid.html
+css/css-position/position-absolute-scrollable-overflow-001.html # positions
 css/css-position/position-change.html
 css/css-position/position-fixed-dynamic-transformed-sibling.html
 css/css-position/position-fixed-root-element-flex.html
@@ -16586,6 +16614,7 @@ css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-024.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-025.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-026.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-027.html
+css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-030.html # positions
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-031.html # positions
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-logical-001.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-logical-002.html
@@ -16834,6 +16863,7 @@ css/css-style-attr/style-attr-specificity-001.xht
 css/css-style-attr/style-attr-specificity-002.xht
 css/css-style-attr/style-attr-urls-001.xht
 css/css-syntax/missing-semicolon.html
+css/css-tables/absolute-tables-001.html # positions
 css/css-tables/absolute-tables-002.html # positions
 css/css-tables/absolute-tables-003.html # positions
 css/css-tables/absolute-tables-004.html # positions
