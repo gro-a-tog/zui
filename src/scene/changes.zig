@@ -55,10 +55,14 @@ pub const Stay = struct {
 /// Adds to the damage what records of painted segment `index` came, went or
 /// changed since it was drawn show and showed, and the views in it that draw in
 /// another order, and returns true. Returns false and adds nothing where that
-/// is most of the segment, or where a run that came, went or changed holds
-/// records that stay. The segment holds more or fewer records than it was drawn
-/// with, and shows the part `covered` of the window.
+/// is most of the segment, where the damage has most of it already, or where a
+/// run that came, went or changed holds records that stay. The segment holds
+/// more or fewer records than it was drawn with, and shows the part `covered`
+/// of the window.
 pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
+    // The look of an element that fills the view, such as a row under the
+    // pointer, damaged it before.
+    if (isMostDamaged(scene, covered)) return false;
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
     const records = segment.records.items;
@@ -124,6 +128,27 @@ pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
 fn swapLists(segment: *Segment, drawn: *scenes.Drawn) void {
     std.mem.swap(std.ArrayList(Record), &segment.records, &drawn.records);
     std.mem.swap(std.ArrayList(Segment.Clip), &segment.clips, &drawn.clips);
+}
+
+/// Whether the damage holds half or more of `covered`.
+fn isMostDamaged(scene: *const Scene, covered: Rect) bool {
+    const scale = scene.scale;
+    const left = covered.x * scale;
+    const top = covered.y * scale;
+    const right = left + (covered.w * scale);
+    const bottom = top + (covered.h * scale);
+    var rest = covered.w * scale * covered.h * scale / 2;
+    // The rectangles share no pixel.
+    for (scene.damage.rects()) |rect| {
+        const x: f32 = @floatFromInt(rect.x);
+        const y: f32 = @floatFromInt(rect.y);
+        const w = @min(right, x + @as(f32, @floatFromInt(rect.w))) - @max(left, x);
+        const h = @min(bottom, y + @as(f32, @floatFromInt(rect.h))) - @max(top, y);
+        if (w <= 0 or h <= 0) continue;
+        rest -= w * h;
+        if (rest <= 0) return true;
+    }
+    return false;
 }
 
 /// Whether `record` draws over half or more of `covered`, by its size alone.
