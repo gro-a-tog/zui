@@ -273,6 +273,8 @@ test "a gap that a hover changes moves from what the element has, and a gap of n
                 try stepTo(&window, @as(i96, @intCast(quarter)) * 250);
                 try testing.expectEqual(0, window.core.stats.views_rendered);
                 try testing.expectApproxEqAbs(wanted, examples.rect(&window, .index(1)).x, 0.01);
+                // The gap between the lines, which are 20 pixels high, is the same.
+                try testing.expectApproxEqAbs(wanted - 10, Boxes.lastOf(&window)[1], 0.01);
             }
         }
     }
@@ -349,4 +351,30 @@ test "a gap of zero that a body declares moves as a length" {
             for (0..2) |i| try testing.expectEqual(30 + 2 * @as(f32, @floatFromInt(quarter)), rects[examples.find(&window, .index(i)) + 2].x);
         }
     }
+}
+
+test "a transition moves a gap of zero that the element had, in each direction and layout, whether or not it had the transition before" {
+    for (layouts) |layout| for ([_][]const u8{ ".card { transition: gap 1s linear } .on { gap: 16px 8px }", ".on { gap: 16px 8px; transition: gap 1s linear }" }) |moves| {
+        const parts = .{ layout[0], ".inside { display: block; width: 30px; height: 20px; flex: none }" };
+        const sheet = try testing.allocator.print(".card {{ {s}; gap: 0 }} {s} {s}", parts ++ .{moves});
+        defer testing.allocator.free(sheet);
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var is_on = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Boxes, .{ .is_on = &is_on }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        window.core.allowKeep(0);
+        is_on = true;
+        window.invalidate();
+        try window.frame();
+        for ([_]struct { i96, []const u8 }{ .{ 0, "0" }, .{ 500, "8px 4px" }, .{ 1000, "16px 8px" } }) |at| {
+            try stepTo(&window, at[0]);
+            const still_sheet = try testing.allocator.print(".card {{ {s}; gap: {s} }} {s}", .{ parts[0], at[1], parts[1] });
+            defer testing.allocator.free(still_sheet);
+            var still: TestWindow = try .init(testing.allocator, testing.io, Boxes, .{ .is_on = &is_on }, .{ .sheet = still_sheet });
+            defer still.deinit();
+            try still.frame();
+            try testing.expectEqual(Boxes.lastOf(&still), Boxes.lastOf(&window));
+        }
+    };
 }

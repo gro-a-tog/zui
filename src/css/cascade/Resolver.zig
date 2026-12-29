@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const css_color = @import("../color.zig");
+const logical = @import("../logical.zig");
 const Sheet = @import("../Sheet.zig");
 const system_colors = @import("../system_colors.zig");
 const tokenizer = @import("../tokenizer.zig");
@@ -409,7 +410,7 @@ noinline fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, custo
         var buffer: [Holes.max_holes]Holes.Hole = undefined;
         // The branch of an `if()` follows the live values, so its value
         // is read whole each time.
-        const found = if (holdsIf(&rules.sheet, rules.contextual[index])) null else Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
+        const found = if (rules.contextual[index].is_far or holdsIf(&rules.sheet, rules.contextual[index])) null else Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
         template.* = if (found) |holes| .{ .found = .{ .holes = try gpa.dupe(Holes.Hole, holes) } } else .none;
     }
     const found = switch (template.*) {
@@ -526,7 +527,8 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         error.OutOfMemory => error.OutOfMemory,
         error.ParseCss => invalid,
     };
-    const compiled = try classes.compileUsing(arena, arena, &parsed, .initial);
+    const flow: logical.Flow = if (contextual.is_far) .far else .initial;
+    const compiled = try classes.compileUsing(arena, arena, &parsed, flow);
     if (has_substituted) switch (contextual.property) {
         .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
             if (resolver.named == null) resolver.named = .init(gpa);
@@ -553,7 +555,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         error.ParseCss => invalid,
     };
     errdefer kept_sheet.deinit(gpa);
-    const kept_compiled = try classes.compile(gpa, &kept_sheet);
+    const kept_compiled = try classes.compileFlowing(gpa, &kept_sheet, flow);
     resolver.kept.appendAssumeCapacity(.{ .sheet = kept_sheet, .compiled = kept_compiled });
     return .{ .value = valueOf(&kept_compiled, contextual.property).? };
 }

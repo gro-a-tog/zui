@@ -88,7 +88,8 @@ pub fn snappedValue(value: Style.Value, scale: f32) Style.Value {
     };
 }
 
-fn snappedEdges(edges: geometry.Edges, scale: f32) geometry.Edges {
+/// `edges` with each width snapped at `scale`.
+pub fn snappedEdges(edges: geometry.Edges, scale: f32) geometry.Edges {
     return .{
         .top = snapped(edges.top, scale),
         .right = snapped(edges.right, scale),

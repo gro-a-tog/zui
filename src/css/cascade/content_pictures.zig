@@ -84,7 +84,7 @@ pub fn fitted(picture: *const style.Background, look: *const Style.MoreLayers, p
         .cover => layer.size = .cover,
         .none => layer.size = .auto,
     };
-    classes.placeAt(&layer, placed, look.object_position orelse .center);
+    layer.placeAt(placed, look.object_position orelse .center);
     return layer;
 }
 

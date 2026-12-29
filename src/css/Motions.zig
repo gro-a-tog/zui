@@ -78,6 +78,8 @@ forgotten: std.heap.ArenaAllocator.State = .init,
 keyframe_rules: []u32 = &.{},
 /// Whether the sheet declares a longhand of `transition` or the shorthand.
 has_transitions: bool = false,
+/// Whether an animation may show the functions of an element's own transform.
+shows_transforms: bool = false,
 /// Whether an item of `transition-property` names a custom property, or
 /// one of `transition-behavior` allows discrete motion, which may move
 /// custom properties where the sheet registers none, or a keyframe declares
@@ -120,9 +122,11 @@ timelines: css_timelines.Declarations,
 /// Whether a transition moves `color` and not every property, in a sheet
 /// where an element may draw in its color, as `inkedBy` finds.
 moves_ink: bool = false,
-/// Whether keyframes or a starting style set a flow-relative property, whose
-/// sides are those of the element's flow.
+/// Whether keyframes, a starting style or `transition-property` names a
+/// flow-relative property, which is that of the element's flow.
 follows_flow: bool = false,
+/// Whether an item of `transition-property` is an `Item.axis`.
+names_axes: bool = false,
 /// Whether one of `keyframes` is in `waiting_rules`, or a starting style holds a
 /// CSS-wide keyword.
 waits: bool = false,
@@ -183,6 +187,9 @@ pub const Read = struct {
 /// One item of a longhand's list.
 pub const Item = union(enum) {
     properties: style.Animatable.Set,
+    /// A size along an axis of the flow, such as `block-size` of
+    /// `transition-property`, as the initial flow has it.
+    axis: Style.Property,
     /// A custom property that `transition-property` names, as the sheet
     /// writes it.
     custom: []const u8,
@@ -265,7 +272,8 @@ pub const Rare = struct {
     /// What the element's animations follow, as
     /// `css_timelines.Declarations.followedBy` reads it, or `none` for the clock.
     timeline: u32 = none,
-    /// The flow that the flow-relative declarations of `starting` follow.
+    /// The flow that the flow-relative declarations of `starting` and each
+    /// `Item.axis` follow.
     flow: logical.Flow = .initial,
 };
 
@@ -419,6 +427,9 @@ pub const StepFrame = struct {
     range: ?RangeName = null,
     /// The easing of its keyframe, or null for the animation's own.
     easing: ?motion.Easing,
+    /// How its value goes with the one under it, or null for the animation's
+    /// own.
+    composition: ?style.Animation.Composition,
     property: Stepped,
     /// What it computes to for each element, as `Rules.contextual_value`
     /// names it.
@@ -456,6 +467,8 @@ pub const CustomAnimation = struct {
     timing: motion.css.Iterations,
     /// The easing of each keyframe that names none.
     easing: motion.Easing,
+    /// The composition of each step that names none.
+    composition: style.Animation.Composition,
     play_state: style.Animation.PlayState,
     /// What it follows in place of the clock.
     timeline: ?*const Attachment = null,
@@ -543,7 +556,8 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .starting_runs = builder.starting_runs,
         .arena = builder.arena,
         .points = points,
-        .has_transitions = builder.reads_transforms,
+        .has_transitions = builder.has_transitions,
+        .shows_transforms = builder.shows_transforms,
         .moves_customs = builder.moves_customs or custom_frames.len != 0,
         .sets_sizes = builder.sets_sizes,
         .asks_element = for (reads) |read| {
@@ -555,6 +569,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .step_runs = step_runs,
         .stepping = stepping,
         .follows_flow = builder.follows_flow,
+        .names_axes = builder.names_axes,
         .waits = waiting_rules.len != 0 or for (startings) |read| {
             if (read.waits) break true;
         } else false,
@@ -656,15 +671,16 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         }
     }
     if (motions.asks_element) try motions.settleWinners(gpa, rules, winners, subject);
-    // Only a transition moves the functions of a transform or starts from
-    // a starting style, so an element with none builds what its other
-    // winners make.
+    // Only a transition or an animation moves the functions of a transform, and
+    // only a transition starts from a starting style, so an element with none
+    // builds what its other winners make.
     const has_transition = hasTransition(winners.*);
-    if (!has_transition) winners[@backingInt(Longhand.transform)] = none;
+    if (!has_transition and !(motions.shows_transforms and winners[@backingInt(Longhand.animation_name)] != none)) winners[@backingInt(Longhand.transform)] = none;
     const parts: Parts = .{
         .starting = has_transition and motions.startings.len != 0,
         .animation = motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none,
         .inked = motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none,
+        .axes = motions.names_axes and winners[@backingInt(Longhand.transition_property)] != none,
     };
     if (parts != Parts{}) key.rare = try motions.rareOf(gpa, rules, entries, subject, parts);
     const found = try motions.built.getOrPut(gpa, key);
@@ -676,7 +692,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 }
 
 /// Which parts of `Rare` an element may have.
-const Parts = bitpack struct(u3) { starting: bool = false, animation: bool = false, inked: bool = false };
+const Parts = bitpack struct(u4) { starting: bool = false, animation: bool = false, inked: bool = false, axes: bool = false };
 
 /// The place in `rares` of what `entries` give the element `subject` of `parts`,
 /// or `none` where they give nothing.
@@ -696,6 +712,10 @@ noinline fn rareOf(motions: *Motions, gpa: Allocator, rules: *const Rules, entri
     if (parts.inked) {
         rare.inked = inkedBy(rules, entries, subject);
         if (rare.inked.count() != 0) has_any = true;
+    }
+    if (parts.axes and flow.mode.isVertical()) {
+        rare.flow = flow;
+        has_any = true;
     }
     return if (has_any) @intCast((try motions.rares.getOrPut(gpa, rare)).index) else none;
 }
@@ -769,6 +789,7 @@ pub fn addOwn(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32,
         motions.has_widened = true;
     }
     if (rules.drawsInColor() and movesColorAlone(made, builder.items.items)) motions.moves_ink = true;
+    if (builder.names_axes) motions.names_axes = true;
     const steps = stepsOf(rules, own, builder.items.items);
     if (steps.count() != 0) try motions.widenStepping(gpa, read, steps);
     return @intCast(builder.reads.items.len - 1);
@@ -945,6 +966,9 @@ pub fn mayMove(motions: *const Motions, moved: style.Animatable.Set) bool {
         const range = read.lists.get(.transition_property);
         for (motions.items.items[range.start..range.end]) |item| switch (item) {
             .properties => |set| if (set.intersectWith(moved).count() != 0) return true,
+            .axis => |size| for ([_]logical.Flow{ .initial, .{ .mode = .vertical_rl } }) |flow| {
+                if (moved.contains(animatableOf(Style.flowed(size, flow)).?)) return true;
+            },
             else => {},
         };
     }
@@ -1197,7 +1221,9 @@ fn isFlowRelative(declaration: Sheet.Declaration) bool {
 
 /// Whether an animation or a transition moves what `property` sets.
 pub fn isMoved(property: Style.Property) bool {
-    return animatableOf(property) != null or sidesOf(property).count() != 0;
+    // It gives the place along each axis that `background-position-x` or its like
+    // does not.
+    return property == .background_position or animatableOf(property) != null or sidesOf(property).count() != 0;
 }
 
 /// The property of `style.Animatable` that a property of the cascade sets,
@@ -1242,6 +1268,10 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .pointer_events => .pointer_events,
         .transform_origin => .transform_origin,
         .perspective_origin => .perspective_origin,
+        .background_position_x => .background_position_x,
+        .background_position_y => .background_position_y,
+        .background_size => .background_size,
+        .object_position => .object_position,
         else => null,
     };
 }
@@ -1285,6 +1315,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             // An item that names a custom property moves no other.
             .properties = switch (names[i]) {
                 .properties => |set| set,
+                .axis => |size| .initOne(animatableOf(Style.flowed(size, rare.flow)).?),
                 else => .empty,
             },
             .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = timed(easings[i % easings.len].easing, durations[i % durations.len].time) } },
@@ -1357,6 +1388,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                     .fill = fills[i % fills.len].fill,
                 },
                 .easing = timed(easings[i % easings.len].easing, duration),
+                .composition = compositions[i % compositions.len].composition,
                 .play_state = states[i % states.len].play_state,
                 .timeline = timeline,
                 .index = count,
@@ -1379,6 +1411,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         }
         built.animation = first;
         built.custom_animations = custom_animations.items;
+        if (motions.shows_transforms) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
     }
     return built;
 }
@@ -1635,7 +1668,19 @@ fn propertyItem(word: []const u8) Item {
     var stepping = Stepped.setBy(word);
     stepping.remove(.gap_ink);
     if (stepping.count() != 0) return .{ .stepped = stepping };
-    return .{ .properties = animatedBy(word) };
+    return if (axisSize(word)) |size| .{ .axis = size } else .{ .properties = animatedBy(word) };
+}
+
+/// The size that `name` gives along an axis of the flow, as the initial flow
+/// has it, or null for any other property.
+fn axisSize(name: []const u8) ?Style.Property {
+    const known = (properties.lookup(name) orelse return null).text() orelse return null;
+    if (logical.physicalOf(known) == null) return null;
+    for (Style.propertiesOf(known)) |property| switch (property) {
+        .width, .height, .min_width, .max_width, .min_height, .max_height => return property,
+        else => {},
+    };
+    return null;
 }
 
 /// `easing`, which runs over `duration`: a spring's progress spans that
@@ -1725,8 +1770,12 @@ fn timedFrames(comptime Frame: type, arena: Allocator, frames: []const Frame, du
 /// `transition-property` moves, by its CSS name.
 fn animatedBy(name: []const u8) style.Animatable.Set {
     const table = [_]struct { []const u8, []const style.Animatable }{
-        .{ "background", &.{.background} },
+        .{ "background", &.{ .background, .background_position_x, .background_position_y, .background_size } },
         .{ "background-color", &.{.background} },
+        .{ "background-position", &.{ .background_position_x, .background_position_y } },
+        .{ "background-position-x", &.{.background_position_x} },
+        .{ "background-position-y", &.{.background_position_y} },
+        .{ "background-size", &.{.background_size} },
         .{ "border", &.{ .border_color, .border_widths } },
         .{ "border-color", &.{.border_color} },
         .{ "box-shadow", &.{.shadow} },
@@ -1734,6 +1783,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "column-gap", &.{.column_gap} },
         .{ "gap", &.{ .row_gap, .column_gap } },
         .{ "height", &.{.height} },
+        .{ "object-position", &.{.object_position} },
         .{ "opacity", &.{.opacity} },
         .{ "rotate", &.{.rotate} },
         .{ "row-gap", &.{.row_gap} },
@@ -2086,9 +2136,12 @@ const Builder = struct {
     /// What `Motions` keeps in its own arena.
     arena: std.heap.ArenaAllocator,
     points: *LinearPoints,
-    /// Whether the sheet declares a transition, without which no
-    /// declaration of `transform` is read.
-    reads_transforms: bool = false,
+    /// Whether the sheet declares a transition.
+    has_transitions: bool = false,
+    /// Whether an animation may show the functions of an element's own
+    /// transform. Without that and a transition no declaration of `transform`
+    /// is read.
+    shows_transforms: bool = false,
     /// Whether an item names a custom property or allows discrete motion.
     moves_customs: bool = false,
     /// Whether the items outlive the sheet, and keep copies of its names.
@@ -2100,6 +2153,7 @@ const Builder = struct {
     has_zoom: bool = false,
     /// Whether a declaration names a flow-relative property, as `Motions` says.
     follows_flow: bool = false,
+    names_axes: bool = false,
     /// The color of the element whose own keyframes are read.
     current: ?geometry.Color = null,
     /// That element, where a keyframe holds a CSS-wide keyword.
@@ -2218,28 +2272,25 @@ const Builder = struct {
                     if (!cursor.nextItem()) break;
                 }
             }
-            // Keyframes of one offset merge, the later winning for each
-            // property it sets. The sort keeps the order of equal offsets, and
-            // of those that name a range, which it puts last, and which merge
-            // at the place of the later where they have one easing.
+            // Keyframes of one offset, one easing and one composition merge at
+            // the place of the later, which wins for each property it sets
+            // (css-animations-2 §keyframes). The sort keeps the order of equal
+            // offsets, and of those that name a range, which it puts last.
             std.sort.insertion(style.Keyframe, b.frames.items[start..], {}, offsetBefore(style.Keyframe));
             var kept = start;
             for (start..b.frames.items.len) |i| {
                 const frame = b.frames.items[i];
-                const earlier = if (frame.range != null) earlierOf(style.Keyframe, b.frames.items[start..kept], &frame) else null;
-                if (earlier) |k| {
+                if (earlierOf(style.Keyframe, b.frames.items[start..kept], &frame)) |k| {
                     const group = b.frames.items[start + k .. kept];
                     std.mem.rotate(style.Keyframe, group, 1);
                     try merge(b.arena.allocator(), &group[group.len - 1], &frame);
-                } else if (frame.range == null and kept > start and b.frames.items[kept - 1].offset == frame.offset) {
-                    try merge(b.arena.allocator(), &b.frames.items[kept - 1], &frame);
                 } else {
                     b.frames.items[kept] = frame;
                     kept += 1;
                 }
             }
             b.frames.shrinkRetainingCapacity(kept);
-            forgetFunctions(b.frames.items[start..kept]);
+            moveByNumbers(b.frames.items[start..kept]);
             // A later declaration of one property at one offset wins, which
             // the sort keeps after the earlier.
             std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, offsetBefore(CustomFrame));
@@ -2284,7 +2335,7 @@ const Builder = struct {
         for (b.contextual, 0..) |contextual, i| {
             const property = Stepped.of(contextual.property) orelse continue;
             if (contextual.declaration < rule.declarations.start or contextual.declaration >= rule.declarations.end) continue;
-            const found: StepFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .property = property, .value = Rules.contextual_value | @as(u32, @intCast(i)) };
+            const found: StepFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .composition = frame.composition, .property = property, .value = Rules.contextual_value | @as(u32, @intCast(i)) };
             if (found.range != null) if (earlierOf(StepFrame, b.step_frames.items[start..], &found)) |k| {
                 _ = b.step_frames.orderedRemove(start + k);
             };
@@ -2343,6 +2394,11 @@ const Builder = struct {
             if (try easingOf(b.gpa, b.points, cursor, part)) |easing| frame.easing = easing;
             return;
         }
+        if (std.ascii.eqlIgnoreCase(name, "animation-composition")) {
+            const part = cursor.next() orelse return;
+            if (keywordOf(style.Animation.Composition, cursor, part, &composition_names)) |composition| frame.composition = composition;
+            return;
+        }
         const word: ?Style.Value = Customs.keywordOf(tokens, sheet.source) orelse if (needs.contains(.customs)) .unset else null;
         if (word == null and std.ascii.eqlIgnoreCase(name, "transform")) {
             var functions: std.ArrayList(style.TransformFunction) = .empty;
@@ -2351,6 +2407,7 @@ const Builder = struct {
                 for (targets.items) |*target| if (target.frame == index) target.properties.remove(.transform);
                 frame.transform = if (Sum.of(functions.items)) |sum| sum.transforms else .identity;
                 frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
+                frame.is_listed = true;
                 return;
             }
         }
@@ -2414,7 +2471,12 @@ const Builder = struct {
             else
                 .{ .box = compiled_class.class.box, .color = compiled_class.class.text.color, .longhands = compiled_class.longhands };
             const box = given.box;
-            const longhands = given.longhands;
+            var longhands = given.longhands;
+            if (box.background != null) {
+                // The shorthand resets the layers though it names none.
+                longhands.background_position = longhands.background_position orelse &.{};
+                longhands.background_size = longhands.background_size orelse &.{};
+            }
             const into = &frames[target.frame];
             var lengths: style.Keyframe.Lengths = .{};
             var piece: style.Keyframe = .{ .offset = into.offset, .unset = target.sides.complement() };
@@ -2439,12 +2501,16 @@ const Builder = struct {
                     const name = @tagName(property);
                     const held = classes.lengthsOf(box);
                     const calculation = @field(held.calculations, name);
-                    // A keyframe has no place for a size of content or of
-                    // the room left, and sets nothing by one.
-                    if (calculation) |found| if (found.* != .nodes) continue;
+                    // No motion shows a limit of `fit-content()` that a function
+                    // gives, or a length from an anchor.
+                    if (calculation) |found| switch (found.*) {
+                        .limit, .anchored => continue,
+                        else => {},
+                    };
                     @field(frame, name) = @field(box, name) orelse continue;
                     @field(lengths, name) = @field(held, name);
                     @field(lengths.calculations, name) = try deep.dupe(arena, calculation);
+                    if (property == .width or property == .height) @field(lengths, "is_" ++ name ++ "_calc_size") = @field(held, "is_" ++ name ++ "_calc_size");
                 },
                 .padding => {
                     frame.padding = box.padding orelse continue;
@@ -2468,6 +2534,7 @@ const Builder = struct {
                 .transform => if (given.functions) |functions| {
                     frame.transform = .identity;
                     frame.functions = try deep.dupe(arena, functions);
+                    frame.is_listed = true;
                 },
                 // A keyframe holds `none` as the value that moves as it
                 // does: no move, no turn about an axis of no length, and a
@@ -2505,7 +2572,7 @@ const Builder = struct {
                     frame.backdrop_filter = try arena.dupe(style.Filter, filters);
                 },
                 .clip_path => if (box.clip_path) |found| {
-                    frame.clip_path = if (found) |clip| try clip.dupe(arena) else .{ .shape = .{ .inset = .{} } };
+                    frame.clip_path = if (found) |clip| @as(?style.ClipPath, try clip.dupe(arena)) else @as(?style.ClipPath, null);
                 },
                 .border_shape => if (longhands.border_shape) |found| {
                     frame.border_shape = if (found) |shape| kept: {
@@ -2534,10 +2601,28 @@ const Builder = struct {
                     const pivot: style.Pivot = @field(given, name) orelse .init(@field(box, name) orelse continue, @field(classes.lengthsOf(box), name));
                     @field(frame, name) = try deep.dupe(arena, pivot);
                 },
+                inline .background_position_x, .background_position_y => |axis| @field(frame, @tagName(axis)) = try placesOf(arena, &longhands, axis),
+                .background_size => if (longhands.background_size) |sizes| {
+                    frame.background_size = if (sizes.len == 0) &.{.auto} else try deep.dupe(arena, sizes);
+                },
+                .object_position => if (longhands.object_position) |at| {
+                    if (!at.isCalculated()) frame.object_position = at.distances();
+                },
             };
             piece.lengths = &lengths;
             try merge(arena, into, &piece);
         }
+    }
+
+    /// The place of each background layer along `axis` that `longhands` give,
+    /// copied into `arena`, or null where they give none.
+    fn placesOf(arena: Allocator, longhands: *const classes.Longhands, comptime axis: style.Animatable) Allocator.Error!?[]const style.paint.AnyDistance {
+        if (@field(longhands, @tagName(axis))) |own| if (own.len != 0) return try deep.dupe(arena, own);
+        const both = longhands.background_position orelse return null;
+        if (both.len == 0) return &.{.{}};
+        const places = try arena.alloc(style.paint.AnyDistance, both.len);
+        for (places, both) |*place, at| place.* = try deep.dupe(arena, if (axis == .background_position_x) at.x else at.y);
+        return places;
     }
 
     /// Whether the property of class `class` of `sheet` takes the value there.
@@ -2562,7 +2647,8 @@ const Builder = struct {
         // the sorted list of names.
         const first = comptime @backingInt(properties.lookup("transition").?);
         const last = comptime @backingInt(properties.lookup("transition-timing-function").?);
-        b.reads_transforms = for (sheet.declarations) |declaration| {
+        b.shows_transforms = b.showsTransforms();
+        b.has_transitions = for (sheet.declarations) |declaration| {
             const at = @backingInt(declaration.property);
             if (at >= first and at <= last) break true;
         } else false;
@@ -2738,6 +2824,10 @@ const Builder = struct {
     /// The item of `transition-property` that `word` names.
     fn namedItem(b: *Builder, word: []const u8) Allocator.Error!Item {
         const item = propertyItem(word);
+        if (item == .axis) {
+            b.names_axes = true;
+            b.follows_flow = true;
+        }
         if (item != .custom or !b.keeps_names) return item;
         return .{ .custom = try b.arena.allocator().dupe(u8, word) };
     }
@@ -2839,13 +2929,32 @@ const Builder = struct {
         return found;
     }
 
+    /// Whether keyframes of a transform leave an end to the element's own or
+    /// may go over it.
+    fn showsTransforms(b: *const Builder) bool {
+        const composition = comptime properties.lookup("animation-composition").?;
+        const composes = for (b.sheet.declarations) |declaration| {
+            if (declaration.property == composition) break true;
+        } else false;
+        for (b.keyframes.items) |*keyframes| {
+            var first: ?f32 = null;
+            var last: f32 = 0;
+            for (keyframes.frames) |*frame| if (frame.transform != null) {
+                first = first orelse frame.offset;
+                last = frame.offset;
+            };
+            if (first) |start| if (composes or start > 0 or last < 1) return true;
+        }
+        return false;
+    }
+
     /// Reads a declaration of `transform` as its list of functions, in a
-    /// sheet that declares a transition and when the cascade applies it.
+    /// sheet that moves its functions and when the cascade applies it.
     /// A value the cascade applies that does not read so, such as one in
     /// `em`, still wins over the declarations below it, with no list.
     /// Returns whether it is read.
     fn readTransform(b: *Builder, d: u32, read: *Read) Allocator.Error!bool {
-        if (!b.reads_transforms or b.isSkipped(d)) return false;
+        if (!(b.has_transitions or b.shows_transforms) or b.isSkipped(d)) return false;
         const value = b.sheet.declarations[d].value;
         var list: ?*const style.TransformList = null;
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
@@ -3000,11 +3109,12 @@ fn offsetBefore(comptime Frame: type) fn (void, Frame, Frame) bool {
 }
 
 /// The one of `frames`, each a `Frame`, that `later` takes the place of: at the
-/// same offset of the same range with the same easing, and of the same
-/// property where a frame is one of a property.
+/// same offset of the same range with the same easing and composition, and of
+/// the same property where a frame is one of a property.
 fn earlierOf(comptime Frame: type, frames: []const Frame, later: *const Frame) ?usize {
     return for (frames, 0..) |*frame, i| {
         if (frame.range != later.range or frame.offset != later.offset or !std.meta.eql(frame.easing, later.easing)) continue;
+        if (@hasField(Frame, "composition") and frame.composition != later.composition) continue;
         if (@hasField(Frame, "name") and !values.eqlCustomName(@field(frame, "name"), @field(later, "name"))) continue;
         if (@hasField(Frame, "property") and @field(frame, "property") != @field(later, "property")) continue;
         break i;
@@ -3028,7 +3138,10 @@ fn shareOf(cursor: Cursor, part: Cursor.Part) ?f32 {
 /// lengths in `arena`.
 fn merge(arena: Allocator, earlier: *style.Keyframe, later: *const style.Keyframe) Allocator.Error!void {
     if (later.easing) |easing| earlier.easing = easing;
-    if (later.functions) |functions| earlier.functions = functions;
+    if (later.functions) |functions| {
+        earlier.functions = functions;
+        earlier.is_listed = later.is_listed;
+    }
     var merging: Merging = .init(earlier);
     for (std.enums.values(style.Animatable)) |property| if (later.sets(property)) merging.add(later, property);
     try merging.finish(arena);
@@ -3064,6 +3177,8 @@ const Merging = struct {
                 @field(merging.into, name) = @field(from, name);
                 @field(merging.lengths, name) = @field(lengths, name);
                 @field(merging.lengths.calculations, name) = @field(lengths.calculations, name);
+                const mark = "is_" ++ name ++ "_calc_size";
+                if (@hasField(style.Keyframe.Lengths, mark)) @field(merging.lengths, mark) = @field(lengths, mark);
             },
             inline else => |other| @field(merging.into, @tagName(other)) = @field(from, @tagName(other)),
         }
@@ -3136,10 +3251,10 @@ const Merging = struct {
     }
 };
 
-/// Forgets the lists of functions of `frames` where each fits its
-/// `Transforms` and no two differ in the kind of a function, since the
-/// numbers of `Transforms` then move as the lists do.
-fn forgetFunctions(frames: []style.Keyframe) void {
+/// Has `frames` move by their `Transforms` where each list of functions fits
+/// its own and no two differ in the kind of a function, since the numbers of
+/// `Transforms` then move as the lists do.
+fn moveByNumbers(frames: []style.Keyframe) void {
     var longest: Sum = .{};
     for (frames) |*frame| {
         const sum = Sum.of(frame.functions orelse continue) orelse return;
@@ -3147,7 +3262,7 @@ fn forgetFunctions(frames: []style.Keyframe) void {
         if (!std.mem.eql(Sum.Kind, sum.kinds[0..len], longest.kinds[0..len])) return;
         if (sum.len > longest.len) longest = sum;
     }
-    for (frames) |*frame| frame.functions = null;
+    for (frames) |*frame| frame.is_listed = false;
 }
 
 /// A list of functions as `style.Transforms` holds one: translations, then a

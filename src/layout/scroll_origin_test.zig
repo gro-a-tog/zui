@@ -76,6 +76,7 @@ test "a scroll container starts where its lines and items do, past which its con
         .{ "display: flex; direction: rtl; flex-direction: row-reverse", .{}, .{ .w = 360, .h = 100 }, .{} },
         .{ "display: flex; flex-direction: column-reverse", .{ .y = 260 }, .{ .w = 100, .h = 360 }, .{ .y = 40 } },
         .{ "display: flex; flex-flow: row wrap-reverse", .{ .y = 260 }, .{ .w = 100, .h = 360 }, .{ .y = 40 } },
+        .{ "display: flex; flex-flow: row wrap-reverse balance", .{ .y = 260 }, .{ .w = 100, .h = 360 }, .{ .y = 40 } },
         .{ "display: flex; flex-direction: row; justify-content: center", .{ .x = 130 }, .{ .w = 360, .h = 100 }, .{ .x = -130 } },
         .{ "display: flex; flex-direction: row; justify-content: safe center", .{}, .{ .w = 360, .h = 100 }, .{} },
         .{ "display: flex; flex-direction: column; justify-content: flex-end", .{ .y = 260 }, .{ .w = 100, .h = 360 }, .{ .y = -260 } },

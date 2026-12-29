@@ -3,7 +3,6 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
-const motion = @import("../../motion.zig");
 const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
 const examples = @import("examples.zig");
@@ -11,7 +10,6 @@ const Dial = @import("font_size_examples.zig").Dial;
 const Color = geometry.Color;
 const Rules = style.gap_rules.Rules;
 
-const red: Color = .rgb(0xff0000);
 const blue: Color = .rgb(0x0000ff);
 
 /// The lines that the card of `dial` shows in its gaps.
@@ -51,12 +49,30 @@ test "a transition moves the widths, the colors and the insets of lines with no 
         try testing.expectEqual(0, dial.window.core.stats.views_rendered);
         try expectWidths(&dial, &.{ 15, 25 });
         const row = &(try linesOf(&dial)).row;
-        try testing.expectEqualDeep(&[_]?Color{motion.interpolate.lerp(Color, red, blue, 0.5)}, row.colors.leading);
+        try testing.expectEqualDeep(&[_]?Color{Color.rgb(0x800080)}, row.colors.leading);
         try testing.expectApproxEqAbs(6, row.insets.cap_start.distance.distance.px, 0.01);
         try testing.expectApproxEqAbs(0.2, row.insets.cap_end.distance.distance.percent, 0.001);
         try dial.step(1001);
         try expectWidths(&dial, &.{ 20, 40 });
         try testing.expect(!isMoving(&dial));
+    }
+}
+
+test "the width of a line that moves is a whole number of device pixels (css-values-4 §snap-a-length-as-a-border-width)" {
+    for ([_][]const u8{
+        ".card { transition: row-rule-width 1s linear } .on { row-rule-width: 4px }",
+        "@keyframes grow { to { row-rule-width: 4px } } .on { animation: grow 1s linear }",
+    }) |moves| {
+        errdefer std.debug.print("{s}\n", .{moves});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ display: grid; row-rule: 1px solid red }} {s}", .{moves}));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        try dial.step(500);
+        try expectWidths(&dial, &.{2});
+        try dial.step(750);
+        try expectWidths(&dial, &.{3});
     }
 }
 
@@ -100,8 +116,31 @@ test "a line of no color goes with the text's, css-color-4 §resolving-other-col
         try dial.turn(true);
         try dial.step(500);
         const moves = !std.mem.eql(u8, name, "rule-color");
-        try testing.expectEqual(if (moves) motion.interpolate.lerp(Color, red, blue, 0.5) else blue, (try linesOf(&dial)).ink);
+        try testing.expectEqual(if (moves) Color.rgb(0x800080) else blue, (try linesOf(&dial)).ink);
     }
+}
+
+test "a line of the text's color moves from it to one of its own, mixed in sRGB (css-color-4 §12)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { display: grid; color: red; row-rule: 2px solid; transition: row-rule-color 1s linear }
+        \\.on { row-rule-color: lime }
+    );
+    defer dial.window.deinit();
+    try dial.turn(true);
+    try dial.step(250);
+    try testing.expectEqualDeep(&[_]?Color{.rgb(0xbf4000)}, (try linesOf(&dial)).row.colors.leading);
+}
+
+test "an animation of lines starts from what those before it show (web-animations-1 §the-effect-stack)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\@keyframes under { from, to { row-rule-width: 20px } }
+        \\@keyframes over { to { row-rule-width: 40px } }
+        \\.card { display: grid; row-rule: 10px solid red; animation: under 1s linear -0.5s paused, over 1s linear -0.5s paused }
+    );
+    defer dial.window.deinit();
+    try expectWidths(&dial, &.{30});
 }
 
 test "a change of lines under way turns them back or goes on from where they show, css-transitions-1 §reversing" {
