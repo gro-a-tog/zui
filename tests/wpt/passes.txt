@@ -1923,7 +1923,21 @@ css/CSS2/generated-content/content-097.xht
 css/CSS2/generated-content/content-099.xht
 css/CSS2/generated-content/content-100.xht
 css/CSS2/generated-content/content-103.xht
+css/CSS2/generated-content/content-105.xht
+css/CSS2/generated-content/content-107.xht
+css/CSS2/generated-content/content-108.xht
+css/CSS2/generated-content/content-109.xht
+css/CSS2/generated-content/content-110.xht
+css/CSS2/generated-content/content-111.xht
+css/CSS2/generated-content/content-112.xht
 css/CSS2/generated-content/content-113.xht
+css/CSS2/generated-content/content-114.xht
+css/CSS2/generated-content/content-115.xht
+css/CSS2/generated-content/content-116.xht
+css/CSS2/generated-content/content-117.xht
+css/CSS2/generated-content/content-118.xht
+css/CSS2/generated-content/content-119.xht
+css/CSS2/generated-content/content-121.xht
 css/CSS2/generated-content/content-123.xht
 css/CSS2/generated-content/content-126.xht
 css/CSS2/generated-content/content-127.xht
@@ -9787,8 +9801,10 @@ css/css-flexbox/css-flexbox-test1.html
 css/css-flexbox/display-flex-001.htm
 css/css-flexbox/dynamic-baseline-change-nested.html
 css/css-flexbox/dynamic-baseline-change.html
+css/css-flexbox/dynamic-bsize-change.html
 css/css-flexbox/dynamic-change-simplified-layout-002.html
 css/css-flexbox/dynamic-change-simplified-layout.html
+css/css-flexbox/dynamic-grid-flex-abspos.html # positions
 css/css-flexbox/dynamic-isize-change-001.html
 css/css-flexbox/dynamic-isize-change-002.html
 css/css-flexbox/dynamic-isize-change-003.html
@@ -10474,6 +10490,7 @@ css/css-flexbox/image-as-flexitem-size-005v.html # positions
 css/css-flexbox/image-as-flexitem-size-007.html # positions
 css/css-flexbox/image-as-flexitem-size-007v.html # positions
 css/css-flexbox/image-items-flake-001.html
+css/css-flexbox/inline-flex-column-image-load.html
 css/css-flexbox/inline-flex-min-content-height.html
 css/css-flexbox/inline-flex.html # positions
 css/css-flexbox/inline-flexbox-wrap-vertically-width-calculation.html # positions
@@ -11056,6 +11073,7 @@ css/css-gaps/flex/flex-gap-decorations-multi-value-wrap-reverse.html
 css/css-gaps/flex/flex-gap-decorations-multi-value-writing-mode.html
 css/css-gaps/flex/flex-gap-decorations-overlap-join-wrap-reverse.html
 css/css-gaps/flex/flex-gap-decorations-repaint-on-child-resize.html
+css/css-gaps/flex/flex-gap-decorations-repaint-on-container-shift.html
 css/css-gaps/flex/flex-gap-decorations-writing-mode.html
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-001.html
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-002.html
@@ -13742,6 +13760,7 @@ css/css-images/gradient/gradient-eval-006.html
 css/css-images/gradient/gradient-eval-007.html
 css/css-images/gradient/gradient-eval-008.html
 css/css-images/gradient/gradient-eval-009.html
+css/css-images/gradient/gradient-eval-predefined-color-spaces.html
 css/css-images/gradient/gradient-hue-direction.html
 css/css-images/gradient/gradient-increasing-hue-hsl.html
 css/css-images/gradient/gradient-increasing-hue-lch.html
@@ -13984,6 +14003,7 @@ css/css-inline/br-line-height-zero.html
 css/css-inline/br-line-height.html
 css/css-inline/empty-span-height.html
 css/css-inline/empty-span-size-002.html
+css/css-inline/empty-text-node-001.html
 css/css-inline/firefox-bug-2073465.html
 css/css-inline/inline-block-baseline-with-block-in-inline.html
 css/css-inline/inline-block-last-baseline-skips-non-contributing-block-in-inline.html
@@ -14903,6 +14923,8 @@ css/css-overflow/clip-007.html
 css/css-overflow/clip-008.html
 css/css-overflow/clipped-scroller-add-content.html
 css/css-overflow/content-change-then-scroll-into-view.html
+css/css-overflow/dynamic-visible-to-clip-001.html
+css/css-overflow/dynamic-visible-to-clip-002.html
 css/css-overflow/flex-column-container-with-scrollable-descendant.html
 css/css-overflow/flex-container-multiple-items-with-scrollable-descendant.html
 css/css-overflow/flex-container-with-scrollable-descendant.html
@@ -15412,6 +15434,9 @@ css/css-position/absolute-pos-box-inside-fixed-pos-box-with-changing-height.html
 css/css-position/block-axis-constraint-changes-for-out-of-flow-box.html
 css/css-position/change-insets-inside-strict-containment-nested.html
 css/css-position/hypothetical-box-scroll-parent.html
+css/css-position/hypothetical-dynamic-change-001.html
+css/css-position/hypothetical-dynamic-change-002.html
+css/css-position/hypothetical-dynamic-change-003.html
 css/css-position/invalidate-opacity-negative-z-index.html
 css/css-position/multicol/static-position/vlr-ltr-ltr-in-multicol.html
 css/css-position/multicol/static-position/vlr-ltr-rtl-in-multicol.tentative.html
@@ -15596,6 +15621,7 @@ css/css-pseudo/first-letter-list-item-dynamic-001.html
 css/css-pseudo/first-letter-opacity-001-ref.html
 css/css-pseudo/first-letter-opacity-001.html
 css/css-pseudo/first-letter-opacity-float-001.html
+css/css-pseudo/first-letter-punctuation-dynamic.html
 css/css-pseudo/first-letter-require-first-formatted-line.html
 css/css-pseudo/first-letter-skip-empty-span-nested.html
 css/css-pseudo/first-letter-skip-empty-span.html
@@ -16477,6 +16503,14 @@ css/css-sizing/hori-block-size-small-or-larger-than-container-with-min-or-max-co
 css/css-sizing/hori-block-size-small-or-larger-than-container-with-min-or-max-content-2a.html
 css/css-sizing/hori-block-size-small-or-larger-than-container-with-min-or-max-content-2b.html
 css/css-sizing/image-max-width-and-height-behaves-as-auto.html
+css/css-sizing/image-min-max-content-intrinsic-size-change-001.html
+css/css-sizing/image-min-max-content-intrinsic-size-change-002.html
+css/css-sizing/image-min-max-content-intrinsic-size-change-003.html
+css/css-sizing/image-min-max-content-intrinsic-size-change-004.html
+css/css-sizing/image-min-max-content-intrinsic-size-change-005.html
+css/css-sizing/image-min-max-content-intrinsic-size-change-006.html
+css/css-sizing/image-min-max-content-intrinsic-size-change-007.html
+css/css-sizing/image-min-max-content-intrinsic-size-change-008.html
 css/css-sizing/image-percentage-max-height-in-anonymous-block.html
 css/css-sizing/inline-intrinsic-size-calc.html
 css/css-sizing/intrinsic-fixed-width-with-max-content-height.html
@@ -17540,6 +17574,7 @@ css/css-text/line-breaking/line-breaking-atomic-024.html
 css/css-text/line-breaking/line-breaking-atomic-025.html
 css/css-text/line-breaking/line-breaking-atomic-026.html
 css/css-text/line-breaking/line-breaking-atomic-027.html
+css/css-text/line-breaking/line-breaking-dynamic-text-removal-001.html
 css/css-text/line-breaking/line-breaking-ic-001.html
 css/css-text/line-breaking/line-breaking-ic-002.html
 css/css-text/line-breaking/line-breaking-ic-003.html
@@ -17664,6 +17699,7 @@ css/css-text/overflow-wrap/overflow-wrap-shaping-002.html
 css/css-text/overflow-wrap/word-wrap-001.html
 css/css-text/overflow-wrap/word-wrap-002.html
 css/css-text/overflow-wrap/word-wrap-004.html
+css/css-text/shaping/monospace-contextual-forms-incremental.html
 css/css-text/shaping/reference/shaping-000-ref.html
 css/css-text/shaping/reference/shaping-001-ref.html
 css/css-text/shaping/reference/shaping-002-ref.html
@@ -20446,6 +20482,7 @@ css/cssom-view/scrollTop-display-change.html
 css/cssom-view/scrollingElement-quirks-dynamic-001.html
 css/cssom-view/scrollingElement-quirks-dynamic-002.html
 css/cssom/style-attr-clone.html
+css/cssom/stylesheet-replacedata-dynamic.html
 css/filter-effects/animation/css-backdrop-filters-animation-blur.html
 css/filter-effects/animation/css-backdrop-filters-animation-brightness.html
 css/filter-effects/animation/css-backdrop-filters-animation-combined.html
@@ -20806,6 +20843,7 @@ css/selectors/has-style-sharing-pseudo-007.html
 css/selectors/has-style-sharing-pseudo-008.html
 css/selectors/has-visited.html
 css/selectors/historical-xmlid.xht
+css/selectors/invalidation/any-link-attribute-removal.html
 css/selectors/invalidation/class-id-attr.html
 css/selectors/invalidation/dir-pseudo-class-in-has.html
 css/selectors/invalidation/has-append-first-node.html
