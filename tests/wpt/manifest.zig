@@ -7,7 +7,6 @@
 
 const std = @import("std");
 const Document = @import("Document.zig");
-const Calls = @import("calls.zig").Calls;
 
 /// How a test that zui runs tells whether it passes.
 pub const Kind = enum {
@@ -86,8 +85,22 @@ const manual_flags = std.StaticStringMap(void).initComptime(.{
 /// The kind of test that `document` is, a page that `byName` read, or null for
 /// one that zui runs none of.
 pub fn kindOf(path: []const u8, document: *const Document) ?Kind {
-    if (Calls.isTest(document)) return .positions;
+    if (comparesPositions(document)) return .positions;
     return if (isReftest(path, document)) .pictures else null;
+}
+
+/// Whether `document` loads the harness and the script that compares positions.
+fn comparesPositions(document: *const Document) bool {
+    var has_harness = false;
+    var has_layout = false;
+    for (0..document.len()) |i| {
+        const node: Document.Index = @intCast(i);
+        if (!document.isHtml(node, "script")) continue;
+        const src = document.attribute(node, "src") orelse continue;
+        if (std.mem.endsWith(u8, src, "/resources/testharness.js")) has_harness = true;
+        if (std.mem.endsWith(u8, src, "/resources/check-layout-th.js")) has_layout = true;
+    }
+    return has_harness and has_layout;
 }
 
 fn isReftest(path: []const u8, document: *const Document) bool {
