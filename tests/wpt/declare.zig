@@ -315,7 +315,7 @@ pub const Plan = struct {
             if (now.outer == .inline_box and isFiltered(&computed)) now.is_offset = true;
             // An inline box that was declared in parts around its blocks, as an
             // element of `display: contents`, stays whole once it is positioned.
-            if (now.outer == .contents and plan.is_inline_box[i] and (position == .relative or position == .sticky or isFiltered(&computed)) and plan.hasPlainBlocks(@intCast(i)))
+            if (now.outer == .contents and plan.is_inline_box[i] and plan.isBroken(@intCast(i)) and (position == .relative or position == .sticky or isFiltered(&computed)) and plan.hasPlainBlocks(@intCast(i)))
                 now = .{ .outer = .inline_box, .is_offset = true };
             const kind: Ruby = .of(computed.display);
             if (kind != plan.rubies[i]) is_changed = true;
