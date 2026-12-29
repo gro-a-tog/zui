@@ -69,9 +69,6 @@ css/css-text/word-break/auto-phrase/word-break-auto-phrase-002.html
 # Waits for nothing zui lacks: the reference names a class that none of its elements has, so it draws no box where the test draws one. No browser passes. (FFF)
 css/css-text/word-space-transform/word-space-transform-017.html
 
-# Waits for `flex-wrap: balance` (css-flexbox-2).
-css/css-flexbox/balance/balance-percentage-size-002.html
-
 # Waits for `display: layout()` (css-layout-api-1), without which the box is a block container and its content makes columns. No browser passes. (FFF)
 css/css-multicol/with-custom-layout-on-same-element.https.html
 
