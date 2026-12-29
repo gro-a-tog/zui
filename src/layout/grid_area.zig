@@ -42,6 +42,9 @@ pub const Scratch = struct {
     /// The size of the area along the columns and along the rows of each item
     /// whose insets are a share of it. By key, which a copy of a tape keeps.
     sizes: std.hash_map.Auto(Tape.Key, [2]f32) = .empty,
+    /// Whether `sizes` has every item of every grid, for a program that reads
+    /// where the margins of an item end.
+    has_every_item: bool = false,
     /// The keys of the elements that the passes lay out.
     keys: []const Tape.Key = &.{},
     /// Whether the passes have an area to write.
@@ -85,6 +88,7 @@ pub fn gatherItems(tape: *const Tape) Allocator.Error!void {
     const scratch = &tape.layout_scratch.?.grid_areas;
     scratch.is_asked = false;
     scratch.sizes.clearRetainingCapacity();
+    if (scratch.has_every_item) try gatherEveryItem(tape);
     const positions = tape.positionScratch() orelse return;
     for (positions.records.items) |*record| {
         if (record.position != .relative or record.node == 0) continue;
@@ -96,6 +100,15 @@ pub fn gatherItems(tape: *const Tape) Allocator.Error!void {
         try scratch.sizes.put(tape.layout_scratch.?.gpa, tape.nodes.items(.key)[record.node], @splat(0));
         scratch.is_asked = true;
     }
+}
+
+noinline fn gatherEveryItem(tape: *const Tape) Allocator.Error!void {
+    const scratch = &tape.layout_scratch.?.grid_areas;
+    for (tape.nodes.items(.key)[1..], 1..) |key, n| {
+        const container = find(tape, position.boxParent(tape, @intCast(n))) orelse continue;
+        if (container.template != null) try scratch.sizes.put(tape.layout_scratch.?.gpa, key, @splat(0));
+    }
+    scratch.is_asked = scratch.sizes.count() != 0;
 }
 
 /// Writes the size of the area of each item that `gatherItems` listed among

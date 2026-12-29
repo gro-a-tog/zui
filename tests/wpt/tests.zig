@@ -559,7 +559,7 @@ test "a test of positions that asks or holds more than was compared is not run, 
         .{ "<body>" ++ held ++ "<script>checkLayout('.a:first-child')</script>", .unmeasured, "selector .a:first-child" },
         .{ "<body>" ++ held ++ "<p><b data-offset-x=8></b></p><script>checkLayout('.a')</script>", .unmeasured, "data-offset-x that no selector picks" },
         .{ "<body><div class=a data-expected-heigth=0>" ++ held ++ "</div><script>checkLayout('.a')</script>", .unmeasured, "data-expected-heigth" },
-        .{ "<body><div class=a data-expected-margin-left=0>" ++ held ++ "</div><script>checkLayout('.a')</script>", .unmeasured, "data-expected-margin-left of a used margin" },
+        .{ "<body><b class=a data-expected-margin-left=0>x</b>" ++ held ++ "<script>checkLayout('.a')</script>", .unmeasured, "data-expected-margin-left of a used margin" },
         .{ "<body>" ++ held ++ "<script>checkLayout('.b')</script>", .unmeasured, "data-expected-width that no selector picks" },
         .{ "<body><p class=a></p><script>checkLayout('.a')</script>", .unmeasured, "no number" },
     }) |case| {

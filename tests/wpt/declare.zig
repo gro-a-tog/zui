@@ -1177,6 +1177,18 @@ const PlacedRoot = struct {
     is_reversed: bool,
 };
 
+/// Has the layout note the area of each item of a grid in the tape of `ui`,
+/// which the used margins of the item are shares of.
+fn noteAreas(ui: *zui.Ui) !void {
+    const gpa = ui.core.gpa;
+    if (ui.tape.layout_scratch == null) {
+        const scratch = try gpa.create(zui.Tape.LayoutScratch);
+        scratch.* = .{ .gpa = gpa };
+        ui.tape.layout_scratch = scratch;
+    }
+    ui.tape.layout_scratch.?.grid_areas.has_every_item = true;
+}
+
 /// The root view of a test's window: the page's root element and all
 /// inside it.
 pub const Root = struct {
@@ -1184,6 +1196,7 @@ pub const Root = struct {
 
     pub fn render(_: *Root, ui: *zui.Ui, props: Props) !void {
         @memset(props.plan.tape_nodes, Plan.no_node);
+        if (props.plan.page.selectors.len != 0) try noteAreas(ui);
         var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document };
         const placed = props.plan.placed_root orelse return walk.block(0);
         const around = ui.open(if (placed.is_reversed) reversed_containing_block else initial_containing_block);
@@ -1200,6 +1213,7 @@ const Cut = struct {
     pub const Props = struct { plan: *Plan, node: Document.Index, revision: u64 };
 
     pub fn render(_: *Cut, ui: *zui.Ui, props: Props) !void {
+        if (props.plan.page.selectors.len != 0) try noteAreas(ui);
         var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document, .top = props.node };
         walk.block(props.node);
     }
