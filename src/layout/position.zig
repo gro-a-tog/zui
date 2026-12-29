@@ -495,6 +495,9 @@ pub const Sticky = struct {
     /// The nearest sticky element around it in that scroll container, as an
     /// index into the tape's `nodes`, or `none`. It takes this one along.
     outer: u32 = none,
+    /// The nearest that is its containing block or around that, which takes
+    /// `bounds` along too, or `none`.
+    block_outer: u32 = none,
     inset: style.Inset,
     /// What each `percent` inset adds, as `style.Lengths.inset` keeps a
     /// `calc()` of a length and a percentage, and what gives one in its
@@ -517,6 +520,15 @@ pub const Sticky = struct {
     pub fn offset(sticky: *const Sticky, port: Rect, scroll: Point, scale: f32) Point {
         if (sticky.calculations.isAny()) return sticky.calculatedOffset(port, scroll, scale);
         return sticky.offsetWith(sticky.offsets, port, scroll, scale);
+    }
+
+    /// The element with its bounds where they lie once the sticky elements
+    /// between it and its containing block have moved it by `moved`.
+    pub fn movedBy(sticky: *const Sticky, moved: Point) Sticky {
+        var held = sticky.*;
+        held.bounds.x -= moved.x;
+        held.bounds.y -= moved.y;
+        return held;
     }
 
     /// `offset` with a calculated inset. Out of line, as few elements have
@@ -3211,8 +3223,11 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         var clip: u32 = none;
         var padding: geometry.Edges = .{};
         var outer: u32 = none;
+        var block_outer: u32 = none;
+        var is_past = false;
         var at = parents[n];
         while (true) : (at = parents[at]) {
+            is_past = is_past or at == parent;
             if (tape.clipOf(at)) |found| {
                 if (css_anchor.isScrollContainer(tape, at)) {
                     clip = found;
@@ -3220,7 +3235,10 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
                     break;
                 }
             }
-            if (outer == none and at != 0 and scratch.positionOf(at) == .sticky) outer = at;
+            if (block_outer == none and at != 0 and scratch.positionOf(at) == .sticky) {
+                if (outer == none) outer = at;
+                if (is_past) block_outer = at;
+            }
             if (at == 0) break;
         }
         var bounds = inside(rects[parent], nodes.items(.layout)[parent].padding);
@@ -3244,6 +3262,7 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             .clip = clip,
             .padding = padding,
             .outer = outer,
+            .block_outer = block_outer,
             .inset = record.inset,
             .offsets = lengths.inset,
             .calculations = lengths.calculations.inset,
@@ -3292,8 +3311,11 @@ pub fn stickyOffset(tape: *const Tape, n: u32, scale: f32) Point {
 pub fn offsetOf(tape: *const Tape, sticky: Sticky, scale: f32) Point {
     if (sticky.follow) |follow| return follow.offset(tape, scale);
     const port, const scroll = portOf(tape, sticky, scale);
+    if (sticky.outer == none) return sticky.offset(port, scroll, scale);
     const outer = movedAround(tape, sticky.outer, scale);
-    return sticky.offset(port, .{ .x = scroll.x - outer.x, .y = scroll.y - outer.y }, scale);
+    const block = movedAround(tape, sticky.block_outer, scale);
+    const held = sticky.movedBy(.{ .x = outer.x - block.x, .y = outer.y - block.y });
+    return held.offset(port, .{ .x = scroll.x - outer.x, .y = scroll.y - outer.y }, scale);
 }
 
 /// How far sticky element `n` and those around it in its scroll container
