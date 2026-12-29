@@ -9743,6 +9743,7 @@ css/css-flexbox/align-items-baseline-column-vert-rl-flexbox-item.html # position
 css/css-flexbox/align-items-baseline-column-vert-rl-grid-item.html # positions
 css/css-flexbox/align-items-baseline-column-vert-rl-items.html # positions
 css/css-flexbox/align-items-baseline-column-vert-rl-table-item.html # positions
+css/css-flexbox/align-items-baseline-column-vert.html # positions
 css/css-flexbox/align-items-baseline-overflow-non-visible.html
 css/css-flexbox/align-items-baseline-row-horz.html # positions
 css/css-flexbox/align-items-baseline-row-vert.html # positions
@@ -9766,9 +9767,13 @@ css/css-flexbox/align-self-013.html
 css/css-flexbox/align-self-014.html # positions
 css/css-flexbox/align-self-015.html
 css/css-flexbox/align-self-baseline-with-flex-wrap.html # positions
+css/css-flexbox/alignment/flex-align-baseline-001.html # positions
 css/css-flexbox/alignment/flex-align-baseline-002.html # positions
 css/css-flexbox/alignment/flex-align-baseline-003.html # positions
+css/css-flexbox/alignment/flex-align-baseline-004.html # positions
 css/css-flexbox/alignment/flex-align-baseline-005.html # positions
+css/css-flexbox/alignment/flex-align-baseline-006.html # positions
+css/css-flexbox/alignment/flex-align-baseline-007.html # positions
 css/css-flexbox/alignment/flex-align-baseline-column-rtl-direction.html
 css/css-flexbox/alignment/flex-align-baseline-column-vert-lr-rtl-wrap-reverse.html
 css/css-flexbox/alignment/flex-align-baseline-column-vert-rl-rtl-wrap-reverse.html
@@ -11923,6 +11928,7 @@ css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-002.html # pos
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-004.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-005.html # positions
 css/css-grid/alignment/grid-container-auto-margins-scrollbars-001.html
+css/css-grid/alignment/grid-container-baseline-001.html # positions
 css/css-grid/alignment/grid-content-alignment-and-self-alignment-001.html # positions
 css/css-grid/alignment/grid-content-alignment-and-self-alignment-002.html # positions
 css/css-grid/alignment/grid-content-alignment-auto-sized-tracks-001.html # positions
@@ -12035,6 +12041,9 @@ css/css-grid/alignment/grid-item-stretch-margin-border-padding-001.html # positi
 css/css-grid/alignment/grid-item-stretch-margin-border-padding-vertical-lr-001.html # positions
 css/css-grid/alignment/grid-item-stretch-margin-border-padding-vertical-rl-001.html # positions
 css/css-grid/alignment/grid-justify-baseline-001.html
+css/css-grid/alignment/grid-justify-baseline-002.html # positions
+css/css-grid/alignment/grid-justify-baseline-003.html # positions
+css/css-grid/alignment/grid-justify-baseline-004.html # positions
 css/css-grid/alignment/grid-justify-baseline-005.html # positions
 css/css-grid/alignment/grid-justify-content-001.html # positions
 css/css-grid/alignment/grid-justify-content-distribution-001.html # positions
@@ -13771,6 +13780,7 @@ css/css-grid/subgrid/subgrid-baseline-005.html # positions
 css/css-grid/subgrid/subgrid-baseline-006.html # positions
 css/css-grid/subgrid/subgrid-baseline-007.html # positions
 css/css-grid/subgrid/subgrid-baseline-008.html # positions
+css/css-grid/subgrid/subgrid-baseline-009.html # positions
 css/css-grid/subgrid/subgrid-baseline-010.html # positions
 css/css-grid/subgrid/subgrid-baseline-011.html # positions
 css/css-grid/subgrid/subgrid-baseline-012.html

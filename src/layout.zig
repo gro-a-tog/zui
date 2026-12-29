@@ -281,14 +281,16 @@ fn heldInside(tape: *const Tape, n: u32, baseline: f32) f32 {
 
 /// The first baseline of block container `n` of laid-out `tape`, or its
 /// last, as `Pass.blockBaseline` finds it: that of the first or last child
-/// in flow that has one, or null when none has.
+/// in flow that has one, or null when none has. The lines of a paragraph give
+/// its own, and not the runs that stand in them.
 fn blockEdgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_first: bool) ?f32 {
+    if (css_position.isParagraphBox(tape, n)) return heldInside(tape, n, leafEdgeBaseline(tape, context, n + 1, is_first) orelse return null);
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
     var found: ?f32 = null;
-    var c = n + 1;
-    while (c < ends[n]) : (c = ends[c]) {
+    var children: css_baseline.Children = .declared(tape, n);
+    while (children.next()) |c| {
         const record = laidOutRecord(tape, c);
         if (record.float != .none or record.contain.layout or runsAcross(tape, c)) continue;
         const own = if (kinds[c] != .box)
@@ -4230,7 +4232,8 @@ fn Pass(
         /// those that share it stand. Its own writing mode says where that is,
         /// unless its blocks follow each other across the axis: then its border
         /// box gives one, in the mode of its container or in the one that
-        /// css-align-3 §9.1 has it assume. Out of line, as few items align so.
+        /// css-align-3 §9.1 has it assume, and in the middle where the container
+        /// has the central baseline (§9.3). Out of line, as few items align so.
         noinline fn sharedEdge(pass: *const Self, comptime axis: Axis, c: usize, extent: f32, is_first: bool) css_grid.Baseline {
             const flexbox = pass.columns.rareLayoutOf(c);
             if (!can_turn) return switch (axis) {
@@ -4258,7 +4261,8 @@ fn Pass(
                 (if (found.baselines) |baselines| (if (is_first) baselines.first else baselines.last) else null)
             else
                 pass.heldBaseline(c, is_first);
-            const from_start = held orelse underEdge(.of(mode, !around.isCentral()), extent);
+            // The items align by the dominant baseline of their container.
+            const from_start = held orelse if (around.isCentral()) extent / 2 else underEdge(.of(mode, true), extent);
             return .{
                 .is_high = startsHigh(mode, axis, frame) == is_first,
                 .reach = if (is_first) from_start else extent - from_start,
@@ -8158,9 +8162,14 @@ fn sizePartIn(
     if (std.math.isFinite(kept.part_height) and !is_turned) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
     const flows = if (has_regions) tape.layout_scratch.?.flows.? else undefined;
     const frame = if (has_regions) flows.frame else undefined;
-    if (has_regions) flows.frame = mode;
+    // The baselines of what is turned in it tell a paragraph by its text.
+    if (has_regions) {
+        flows.frame = mode;
+        part.texts = tape.texts;
+    }
     defer if (has_regions) {
         flows.frame = frame;
+        part.texts = .empty;
     };
     const around = tape.layout_scratch.?.given_floats;
     tape.layout_scratch.?.given_floats = floats;

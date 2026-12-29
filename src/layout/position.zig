@@ -4807,7 +4807,7 @@ fn hasLineBlocks(tape: *const Tape) bool {
 
 /// Whether element `n` of `tape` is a paragraph: a box whose first child is
 /// the anchor of a paragraph, as `inline_layout.floatOf` tells one.
-fn isParagraphBox(tape: *const Tape, n: u32) bool {
+pub fn isParagraphBox(tape: *const Tape, n: u32) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     if (kinds[n] != .box or n + 1 >= nodes.items(.end)[n] or kinds[n + 1] != .text) return false;

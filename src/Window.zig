@@ -5132,6 +5132,48 @@ test "a slot in a row stands on the baselines of the first and the last row of a
     try testing.expectEqual(50, rects[6].y - rects[4].y);
 }
 
+/// A row on its first or its last baselines, of a box 100 high and a view
+/// whose root is a block of two lines 40 high, and then of a text that is out
+/// of flow.
+const LinesBaselined = struct {
+    pub const Props = struct { alignment: @import("style.zig").AlignCross };
+
+    pub fn render(_: *LinesBaselined, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .align_cross = props.alignment });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 100 } }));
+        _ = ui.mount(Lines, .{}, .{ .width = .{ .fixed = 100 } });
+    }
+
+    const Lines = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Lines, ui: *Ui, _: Lines.Props) !void {
+            const page = ui.open(.{ .display = .block, .position = .relative });
+            defer ui.close(page);
+            for (0..2) |_| {
+                const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(paragraph);
+                ui.write("ab", .{ .size = 16, .line_height = 40 });
+            }
+            const out = ui.open(.{ .display = .block, .position = .absolute });
+            defer ui.close(out);
+            ui.write("cd", .{ .size = 32 });
+        }
+    };
+};
+
+test "a slot stands on the first and the last line of its view, which a box out of flow has no part in (css-align-3 §9.1)" {
+    // The baseline of a line lies 24 down.
+    for ([_]@import("style.zig").AlignCross{ .baseline, .last_baseline }, [_]f32{ 24, 64 }) |alignment, baseline| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, LinesBaselined, .{ .alignment = alignment }, .{ .size = .{ .w = 300, .h = 200 } });
+        defer window.deinit();
+        try window.frame();
+        const rects = window.core.tapeOf(0).nodes.items(.rect);
+        try testing.expectEqual(100 - baseline, rects[2].y - rects[1].y);
+    }
+}
+
 /// A grid of three columns that share 98 pixels, each holding a text of
 /// three words whose first two take 32.5 pixels at the testing stack's
 /// advance of 6.5.

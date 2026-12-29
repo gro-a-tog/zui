@@ -5320,12 +5320,15 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
 }
 
 /// The baseline of an item at `rect` that has none, for the line of the
-/// paragraph at node `paragraph`: its bottom edge, or its middle where the
-/// baseline of the line is the central one (css-align-3 §9.1).
+/// paragraph at node `paragraph`: the edge under the line, which is the top
+/// one where lines are flipped, or its middle where the baseline of the line
+/// is the central one (css-align-3 §9.1).
 fn standInBaseline(tape: *const Tape, scratch: *const Scratch, paragraph: u32, rect: geometry.Rect) f32 {
     const q = scratch.paragraphOfNode(paragraph) orelse return rect.y + rect.h;
     const run = tape.texts.items[scratch.declared.items[q].anchor];
-    return if (text_vertical.isCentral(text_element.writingOf(tape, run))) rect.y + rect.h / 2 else rect.y + rect.h;
+    const writing = text_element.writingOf(tape, run);
+    if (text_vertical.isCentral(writing)) return rect.y + rect.h / 2;
+    return if (writing.mode.hasFlippedLines()) rect.y else rect.y + rect.h;
 }
 
 /// `baseline`, in device pixels, no farther up or down than the border edges

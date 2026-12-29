@@ -94,9 +94,8 @@ fn notedItem(tape: *const Tape, record: *const Tape.Grid, is_first: bool) ?EdgeI
     if (record.edges >= edges.len) return null;
     const item = if (is_first) edges[record.edges].first else edges[record.edges].last;
     var place = item.place;
-    var children: Children = .init(tape, record.node);
     // Layout numbers them as they are declared.
-    children.is_ordered = false;
+    var children: Children = .declared(tape, record.node);
     while (children.next()) |c| : (place -= 1) {
         if (place == 0) return .{ .node = c, .takes_first = item.takes_first };
     }
@@ -214,7 +213,7 @@ fn isBack(previous: geometry.Rect, rect: geometry.Rect, is_row: bool, is_backwar
 
 /// The children of an element that are in flow, in order-modified document
 /// order (css-flexbox-1 §5.4), modelled on `std.mem.TokenIterator`.
-const Children = struct {
+pub const Children = struct {
     tape: *const Tape,
     first: u32,
     end: u32,
@@ -235,8 +234,14 @@ const Children = struct {
         };
     }
 
+    /// The children of `container` in declaration order, as a block container
+    /// lays them out.
+    pub fn declared(tape: *const Tape, container: u32) Children {
+        return .{ .tape = tape, .first = container + 1, .end = tape.nodes.items(.end)[container], .is_ordered = false };
+    }
+
     /// Returns the next child, or null after the last.
-    fn next(children: *Children) ?u32 {
+    pub fn next(children: *Children) ?u32 {
         const ends = children.tape.nodes.items(.end);
         var c = if (children.is_ordered) children.first else if (children.current) |current| ends[current] else children.first;
         var best: ?u32 = null;
