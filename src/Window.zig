@@ -1318,14 +1318,17 @@ pub fn endRender(core: *Self, index: u32) void {
     }
 }
 
-/// Marks a view whose first element declares a percent limit or margin as
-/// taking its slot's size along the axis that percent is of, so that it
-/// lays out again when its slot's size changes there. A percent margin is
-/// of the width on every side, as CSS resolves it.
-fn markFractions(dirty: *view.Dirty, first: *const Tape.RareLayout) void {
+/// Marks the view of `tape`, whose first element declares a percent limit,
+/// margin or padding, as taking its slot's size along the axis that percent is
+/// of, so that it lays out again when its slot's size changes there. A percent
+/// margin or padding is of the width on every side, as CSS resolves it.
+fn markFractions(dirty: *view.Dirty, tape: *const Tape, first: *const Tape.RareLayout) void {
     const margin = first.margin;
     if (first.min_width == .percent or first.max_width == .percent or margin.top == .percent or
         margin.right == .percent or margin.bottom == .percent or margin.left == .percent) dirty.takes_width = true;
+    if (first.has_padding_share) if (tape.lengthsOf(first)) |lengths| if (lengths.hasPaddingShare()) {
+        dirty.takes_width = true;
+    };
     if (first.min_height == .percent or first.max_height == .percent) dirty.takes_height = true;
 }
 
@@ -1644,7 +1647,7 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     if (rare_layouts[0].node == 0) {
         const dirty = &views.items(.dirty)[index];
         if (rare_layouts[0].flex.grow > 0 or rare_layouts[0].flex.shrink > 0) dirty.takes_height = true;
-        markFractions(dirty, &rare_layouts[0]);
+        markFractions(dirty, tape, &rare_layouts[0]);
     }
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
@@ -4755,11 +4758,11 @@ test "a text in a grid area cuts its rows at the area's width before its edges m
 
 /// A slot that fills the window's width, mounting a view whose root fits
 /// its content but declares a percent of its slot's width, as a minimum,
-/// a maximum or a margin.
+/// a maximum, a margin or a padding.
 const Fraction = struct {
     pub const Props = struct { root: Root };
 
-    pub const Root = enum { minimum, maximum, margin };
+    pub const Root = enum { minimum, maximum, margin, padding };
 
     pub fn render(_: *Fraction, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill });
@@ -4783,6 +4786,7 @@ const Fraction = struct {
                     box.width = .{ .fixed = 20 };
                     box.margin = .{ .left = half };
                 },
+                .padding => box.lengths = &.{ .padding = .{ .left = 0.5 } },
             }
             ui.close(ui.open(box));
         }
@@ -4790,7 +4794,7 @@ const Fraction = struct {
 };
 
 test "a view whose root takes a percent of its slot's width lays out again when that width changes" {
-    for ([_]Fraction.Root{ .minimum, .maximum, .margin }) |kind| {
+    for (std.enums.values(Fraction.Root)) |kind| {
         const gpa = testing.allocator;
         var window: TestWindow = try .init(gpa, testing.io, Fraction, .{ .root = kind }, .{ .size = .{ .w = 200, .h = 50 } });
         defer window.deinit();
@@ -4800,7 +4804,7 @@ test "a view whose root takes a percent of its slot's width lays out again when 
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
         const expected: Rect = switch (kind) {
-            .minimum, .maximum => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+            .minimum, .maximum, .padding => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
             .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
         };
         try testing.expectEqual(expected, records[0].rect);
@@ -4856,7 +4860,7 @@ test "an element placed against the slot of its view moves when the slot's width
 }
 
 test "a view that declares the same again still takes a percent of its slot's width" {
-    for ([_]Fraction.Root{ .minimum, .maximum, .margin }) |kind| {
+    for (std.enums.values(Fraction.Root)) |kind| {
         const gpa = testing.allocator;
         var window: TestWindow = try .init(gpa, testing.io, Fraction, .{ .root = kind }, .{ .size = .{ .w = 200, .h = 50 } });
         defer window.deinit();
@@ -4870,7 +4874,7 @@ test "a view that declares the same again still takes a percent of its slot's wi
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
         const expected: Rect = switch (kind) {
-            .minimum, .maximum => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+            .minimum, .maximum, .padding => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
             .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
         };
         try testing.expectEqual(expected, records[0].rect);
