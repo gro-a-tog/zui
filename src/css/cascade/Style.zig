@@ -2199,13 +2199,17 @@ fn dropUndrawn(s: *const Style, body: *const Style, drawn: *Style) bool {
 /// of every element.
 pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
     if (!std.meta.eql(s.shadow, other.shadow) or !std.meta.eql(s.gradient, other.gradient) or s.opacity != other.opacity) return false;
-    inline for (.{
-        "border_top_style", "border_right_style", "border_bottom_style", "border_left_style",
-        "border_top_color", "border_right_color", "border_bottom_color", "border_left_color",
-    }) |name| {
+    if (@reduce(.Or, s.borderStyles() != other.borderStyles())) return false;
+    inline for (.{ "border_top_color", "border_right_color", "border_bottom_color", "border_left_color" }) |name| {
         if (!eqlDeep(@field(s, name), @field(other, name))) return false;
     }
     return s.layers == other.layers or s.rare(.layers).paintsAs(other.rare(.layers));
+}
+
+/// The style of each side of the border, which stand beside each other in a
+/// `Style`, so that two styles compare all four at once.
+inline fn borderStyles(s: *const Style) @Vector(4, u8) {
+    return .{ @backingInt(s.border_top_style), @backingInt(s.border_right_style), @backingInt(s.border_bottom_style), @backingInt(s.border_left_style) };
 }
 
 /// Whether the decor `kept` paints what `next` asks for, or none, a
