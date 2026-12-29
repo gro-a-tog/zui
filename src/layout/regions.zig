@@ -181,8 +181,9 @@ pub const Level = struct {
             while (parent != 0 and displayOf(tape, parent) == .contents) parent = parents[parent];
             if (modes[n] == modes[parent] or !isGrid(tape, parent)) continue;
             if (recordOf(tape, n)) |held| if (held.contain.isIndependent()) continue;
-            if (isClosed(tape, n)) continue;
-            try level.subgrids.append(gpa, .{ .node = n, .mode = modes[n] });
+            // The layout of a paragraph joins one on its lines, with the sides
+            // that it has here.
+            if (!isClosed(tape, n)) try level.subgrids.append(gpa, .{ .node = n, .mode = modes[n] });
             modes[n] = modes[parent];
             var child = n + 1;
             while (child < ends[n]) {
