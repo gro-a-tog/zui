@@ -26,6 +26,7 @@ const ratio = @import("ratio.zig");
 const anchor = @import("../overlay/anchor.zig");
 const block_item = @import("block_item.zig");
 const css_anchor = @import("anchor.zig");
+const scroll_origin = @import("scroll_origin.zig");
 const column_anchor = @import("column_anchor.zig");
 const flows = @import("flows.zig");
 const fragments = @import("fragments.zig");
@@ -1950,12 +1951,18 @@ fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leadi
 }
 
 /// Where `justify` or `align-self` puts element `n`, out of flow between two
-/// insets, by `alignment.Between.place`. `around` is the element whose
-/// direction the axis runs by. Out of line, as few boxes out of flow are
-/// aligned.
-noinline fn alignedBetween(tape: *const Tape, between: alignment.Between, extent: f32, margins: [2]?f32, self: grid.SelfAlignment, around: u32, is_across: bool, n: u32) f32 {
+/// insets, by `alignment.Between.place`. `container` is the element that makes
+/// its containing block, or null for the space. Out of line, as few boxes out
+/// of flow are aligned.
+noinline fn alignedBetween(tape: *const Tape, between: alignment.Between, extent: f32, margins: [2]?f32, self: grid.SelfAlignment, container: ?u32, is_across: bool, position: style.Position, n: u32) f32 {
+    const around = container orelse 0;
     const way = if (is_across) wayIn(tape, around, n) else wayDown(tape, around, n);
-    return between.place(extent, margins, alignment.ofItem(self, way), way.is_reversed);
+    var aligned = between;
+    if (container != null and position == .absolute and css_anchor.isScrollContainer(tape, around)) {
+        const corner = scroll_origin.cornerIn(tape, around, if (turnedFlows(tape)) |turned| turned.frame else .horizontal_tb);
+        aligned.reach = if (if (is_across) corner.is_right else corner.is_bottom) .low else .high;
+    }
+    return aligned.place(extent, margins, alignment.ofItem(self, way), way.is_reversed);
 }
 
 /// Whether `justify-self` of element `n`, which is out of flow by `position`,
@@ -2349,13 +2356,13 @@ fn placeOut(
     const x = cb.x + if (anchored[0]) |across_by|
         across_by
     else if (!fills[0] and left != null and right != null)
-        alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, self_across, containerAround(scratch, tape, n, record.position) orelse 0, true, n)
+        alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, self_across, containerAround(scratch, tape, n, record.position), true, record.position, n)
     else
         placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position, comptime leaf_callback.isNested(@TypeOf(context))));
     const y = cb.y + if (anchored[1]) |down_by|
         down_by
     else if (!fills[1] and top != null and bottom != null)
-        alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), if (turned != null) containerAround(scratch, tape, n, record.position) orelse 0 else 0, false, n)
+        alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), containerAround(scratch, tape, n, record.position), false, record.position, n)
     else
         placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
     // A marker holds one text alone, which starts at its corner.

@@ -16,6 +16,7 @@ const layout = @import("../layout.zig");
 const position = @import("position.zig");
 const column_anchor = @import("column_anchor.zig");
 const scene = @import("../scene.zig");
+const scroll_origin = @import("scroll_origin.zig");
 const scrollable_overflow = @import("../scene/scrollable_overflow.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -391,8 +392,7 @@ pub const Follow = struct {
 
 /// The offset at which `clip` of `tape` shows the start of what it holds.
 fn startOf(tape: *const Tape, clip: *const Tape.Clip) Point {
-    const held = tape.layout_scratch.?.flows orelse return .{};
-    return held.scrolls.startOf(clip.key);
+    return scroll_origin.startOf(tape, clip.key);
 }
 
 fn movedBy(tape: *const Tape, move: Move, scale: f32) Point {
