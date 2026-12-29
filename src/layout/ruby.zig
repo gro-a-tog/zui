@@ -1056,7 +1056,7 @@ fn placesIn(shaped: *const Shaped, first: u32, end: u32) Places {
 /// Whether room goes after glyph `g` of a base, as `text-justify: auto` has it.
 fn isPlace(shaped: *const Shaped, g: usize) bool {
     const glyphs = shaped.glyphs.items;
-    return justify.opens(shaped.text.items, glyphs[g].cluster, glyphs[g + 1].cluster, @splat(.ideographs));
+    return justify.opens(shaped.text.items, glyphs[g].cluster, glyphs[g + 1].cluster, .ideographs, .ideographs);
 }
 
 /// Takes from `shaped` the places a line may end between the glyphs from `first`

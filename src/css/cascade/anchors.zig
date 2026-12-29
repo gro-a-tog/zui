@@ -141,7 +141,7 @@ fn entryOf(source: *const Source, tape: *const Tape, computed: *const Style, opt
         .key = tape.nodes.items(.key)[node],
         .takes = isTaking(computed, options.len),
         .properties = own,
-        .hash = if (options.len == 0) 0 else hashOf(computed.rare(.placement).position, try placementOf(source, computed), options),
+        .hash = if (options.len == 0) 0 else hashOf(.{ computed.rare(.placement).position, own.position_try_order, own.position_area }, try placementOf(source, computed), options),
     };
 }
 
@@ -234,11 +234,11 @@ fn placementOf(source: *const Source, computed: *const Style) Allocator.Error!an
     };
 }
 
-/// A hash of `placed` and `own`, the position an element declares, and of
-/// `options`, which says when it tries them anew (§6.5.1). It reads a calculation by what is in
-/// it, since the arena of a restyle may hold it.
-fn hashOf(placed: style.Position, own: anchor.Placement, options: []const anchor.Option) u64 {
-    var hash = hashPlacement(hashWith(0, placed), own);
+/// A hash of `declared` and `own`, the position an element declares, and of
+/// `options`, which says when it tries them anew (§6.5.1). It reads a
+/// calculation by what is in it, since the arena of a restyle may hold it.
+fn hashOf(declared: anytype, own: anchor.Placement, options: []const anchor.Option) u64 {
+    var hash = hashPlacement(hashWith(0, declared), own);
     for (options) |*option| {
         hash = hashWith(hash, .{ option.area, option.flips });
         if (option.placement) |placement| hash = hashPlacement(hash, placement);

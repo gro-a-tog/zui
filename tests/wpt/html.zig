@@ -43,6 +43,8 @@ pub const Tokenizer = struct {
     gpa: Allocator,
     source: []const u8,
     index: usize = 0,
+    /// Where the last token starts.
+    start: usize = 0,
     /// What the next text is: set by the tree builder after the start tag of
     /// an element whose text is raw (§13.2.5.2 to §13.2.5.5).
     content: Content = .data,
@@ -91,6 +93,7 @@ pub const Tokenizer = struct {
 
     pub fn next(t: *Tokenizer) Allocator.Error!Token {
         while (true) {
+            t.start = t.index;
             if (t.index >= t.source.len) return .eof;
             switch (t.content) {
                 .plaintext => {
@@ -450,9 +453,9 @@ const TreeBuilder = struct {
     body: ?Index = null,
     is_head_closed: bool = false,
     is_quirks: bool = true,
-    /// Whether the next newline of text is dropped, after `<pre>`,
-    /// `<listing>` and `<textarea>`.
-    drops_newline: bool = false,
+    /// Where a newline is dropped, right after `<pre>`, `<listing>` and
+    /// `<textarea>`. A comment there keeps it.
+    newline_at: ?usize = null,
 
     fn run(tb: *TreeBuilder) Allocator.Error!void {
         while (true) {
@@ -518,16 +521,12 @@ const TreeBuilder = struct {
             }
             try tb.ensureBody();
         }
-        if (tb.drops_newline) {
-            tb.drops_newline = false;
-            if (bytes.len != 0 and bytes[0] == '\n') bytes = bytes[1..];
-        }
+        if (tb.newline_at == tb.tokenizer.start and bytes.len != 0 and bytes[0] == '\n') bytes = bytes[1..];
         try tb.b.appendText(bytes);
     }
 
     fn startTag(tb: *TreeBuilder, tag: Tokenizer.Tag) Allocator.Error!void {
         const name = tag.name;
-        tb.drops_newline = false;
         if (std.mem.eql(u8, name, "html")) {
             // A tag after the root began adds the attributes that the root
             // lacks (HTML §13.2.6.4.7).
@@ -576,7 +575,7 @@ const TreeBuilder = struct {
         if (isOneOf(name, &.{ "pre", "listing" })) {
             try tb.closeP();
             _ = try tb.b.open(name, .html, tag.attributes);
-            tb.drops_newline = true;
+            tb.newline_at = tb.tokenizer.index;
             return;
         }
         if (std.mem.eql(u8, name, "form") or std.mem.eql(u8, name, "plaintext") or std.mem.eql(u8, name, "xmp")) {
@@ -622,7 +621,7 @@ const TreeBuilder = struct {
         if (std.mem.eql(u8, name, "textarea")) {
             _ = try tb.b.open(name, .html, tag.attributes);
             tb.rawText(.rcdata, "textarea");
-            tb.drops_newline = true;
+            tb.newline_at = tb.tokenizer.index;
             return;
         }
         if (isOneOf(name, &.{ "iframe", "noembed" })) {
@@ -843,7 +842,6 @@ const TreeBuilder = struct {
     }
 
     fn endTag(tb: *TreeBuilder, name: []const u8) Allocator.Error!void {
-        tb.drops_newline = false;
         if (tb.body == null) {
             if (std.mem.eql(u8, name, "head")) {
                 if (tb.head) |head| if (!tb.is_head_closed) {
@@ -1097,6 +1095,19 @@ test "comments go, a stray end tag of a paragraph makes one, and pre drops its f
         \\      "x\n"
         \\    <span>
         \\      "ab"
+        \\
+    );
+}
+
+test "a comment after pre keeps its first newline (HTML §13.2.6.4.7)" {
+    try expectTree("<!doctype html><pre><!-- note -->\nx</pre><textarea>\ny</textarea>",
+        \\<html>
+        \\  <head>
+        \\  <body>
+        \\    <pre>
+        \\      "\nx"
+        \\    <textarea>
+        \\      "y"
         \\
     );
 }

@@ -16,7 +16,21 @@ const utf8 = @import("../edit/utf8.zig");
 
 /// Which places take room: none, those after a word separator, those beside
 /// an ideograph too, or each between two clusters.
-pub const Reach = enum { none, separators, ideographs, all };
+pub const Reach = enum {
+    none,
+    separators,
+    ideographs,
+    all,
+
+    fn of(value: text_wrap.Justify) Reach {
+        return switch (value) {
+            .none => .none,
+            .inter_word => .separators,
+            .auto => .ideographs,
+            .inter_character => .all,
+        };
+    }
+};
 
 /// Whether `bytes` hold a character of a script written without spaces,
 /// each of which `auto` spreads.
@@ -43,9 +57,9 @@ fn isIdeographic(char: u21) bool {
     };
 }
 
-/// Notes in the lines of `kept` which places each run of its paragraph
-/// spreads by its own `text-justify`, where one differs from that of the
-/// paragraph, which is `own`.
+/// Notes in the lines of `kept` which places each unit and then each inline
+/// box of its paragraph spreads by its own `text-justify`, where one differs
+/// from that of the paragraph, which is `own`.
 pub noinline fn noteRuns(tape: *const Tape, declared: Tape.Paragraph, kept: *inline_layout.Kept, gpa: Allocator, own: text_wrap.Justify) Allocator.Error!void {
     const reaches = &kept.lines.reaches;
     reaches.clearRetainingCapacity();
@@ -54,28 +68,33 @@ pub noinline fn noteRuns(tape: *const Tape, declared: Tape.Paragraph, kept: *inl
     for (units) |unit| {
         if (spacings.get(element.spacingOfUnit(tape, declared, &kept.shaped, unit)).wrapping.justify != own) break;
     } else return;
-    for (units) |unit| {
-        try reaches.append(gpa, switch (spacings.get(element.spacingOfUnit(tape, declared, &kept.shaped, unit)).wrapping.justify) {
-            .none => .none,
-            .inter_word => .separators,
-            .auto => .ideographs,
-            .inter_character => .all,
-        });
-    }
+    const boxes = kept.shaped.boxes.items;
+    try reaches.ensureUnusedCapacity(gpa, units.len + boxes.len);
+    for (units) |unit| reaches.appendAssumeCapacity(.of(spacings.get(element.spacingOfUnit(tape, declared, &kept.shaped, unit)).wrapping.justify));
+    for (0..boxes.len) |box| reaches.appendAssumeCapacity(.of(spacings.get(element.spacingOfBox(tape, declared, &kept.shaped, @intCast(box))).wrapping.justify));
 }
 
 /// Whether room may go between the glyphs of clusters `before` and `after`
-/// of `bytes`, which stand side by side in runs that spread `reaches`.
-pub fn opens(bytes: []const u8, before: u32, after: u32, reaches: [2]Reach) bool {
-    if (before == after or reaches[0] == .none) return false;
-    if (inline_layout.startsSeparator(bytes, before)) return true;
-    return switch (reaches[1]) {
-        .none, .separators => false,
-        .ideographs => reaches[0] != .separators and
-            (isIdeographic(utf8.decodeFirst(bytes[before..]).value) or isIdeographic(utf8.decodeFirst(bytes[after..]).value)),
-        .all => reaches[0] == .all,
+/// of `bytes`, which stand side by side. The one before spreads `own`, which
+/// a word separator gives room by, and the innermost box around both spreads
+/// `common`, which two units take room between by (css-text-3 §6.4.1).
+pub fn opens(bytes: []const u8, before: u32, after: u32, own: Reach, common: Reach) bool {
+    if (before == after) return false;
+    if (own != .none and inline_layout.startsSeparator(bytes, before)) return true;
+    if (common == .none or common == .separators) return false;
+    const chars: [2]u21 = .{ utf8.decodeFirst(bytes[before..]).value, utf8.decodeFirst(bytes[after..]).value };
+    return switch (common) {
+        .none, .separators => unreachable,
+        .ideographs => isIdeographic(chars[0]) or isIdeographic(chars[1]),
+        // A cursive script opens no gap between two letters, whether they join
+        // or not (css-text-3 §6.4.4), and atomic inlines side by side are one
+        // unit, as for `letter-spacing` (§7.2).
+        .all => !(spacing.isCursive(chars[0]) and spacing.isCursive(chars[1])) and !(chars[0] == atomic and chars[1] == atomic),
     };
 }
+
+/// What stands for an atomic inline in the text of a paragraph.
+const atomic = 0xfffc;
 
 /// Spreads the room `line` leaves within `limit` over the places of `reach`
 /// between the glyphs up to `end`, where its hanging white space starts, and
@@ -187,9 +206,14 @@ const Places = struct {
             if (!isPassed(content, g)) break g;
         } else return false;
         if (!places.holds(before)) return false;
-        const own = places.lines.reaches.items;
-        const reaches: [2]Reach = if (own.len == 0) @splat(places.reach) else .{ own[content.owners[before]], own[content.owners[after]] };
-        return opens(content.text, content.glyphs[before].cluster, content.glyphs[after].cluster, reaches);
+        const clusters: [2]u32 = .{ content.glyphs[before].cluster, content.glyphs[after].cluster };
+        const reaches = places.lines.reaches.items;
+        if (reaches.len == 0) return opens(content.text, clusters[0], clusters[1], places.reach, places.reach);
+        const units = content.units;
+        const owners: [2]u32 = .{ content.owners[before], content.owners[after] };
+        const own = reaches[owners[0]];
+        const common = if (owners[0] == owners[1]) own else reaches[units.len + inline_layout.commonBox(content.boxes, units[owners[0]].box, units[owners[1]].box)];
+        return opens(content.text, clusters[0], clusters[1], own, common);
     }
 };
 

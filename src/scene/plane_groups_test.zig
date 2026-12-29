@@ -323,3 +323,53 @@ test "a group draws again when a look or a view changes in a plane inside it" {
         try testing.expectEqual(Color.rgb(0x000080), at(&window, 15, 30));
     }
 }
+
+/// A box around one that clips, which holds a faded one with a box in flow
+/// and an absolute one that the clip does not cut, then a red box.
+const Escaping = struct {
+    pub const Props = struct { around: *const style.Box, held: *const style.Box, after: *const style.Box };
+
+    pub fn render(_: *Escaping, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white });
+        defer ui.close(root);
+        {
+            const around = ui.open(props.around.*);
+            defer ui.close(around);
+            const clipped = ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 }, .clip = true });
+            defer ui.close(clipped);
+            const faded = ui.open(.{ .width = .fill, .height = .fill, .opacity = 0.5 });
+            defer ui.close(faded);
+            ui.close(ui.open(sized(props.held.*)));
+            const inset: style.Inset = .{ .left = .{ .fixed = 30 }, .top = .{ .fixed = 20 } };
+            ui.close(ui.open(.{ .position = .absolute, .inset = &inset, .width = .{ .fixed = 50 }, .height = .{ .fixed = 40 }, .background = green }));
+        }
+        var after = sized(props.after.*);
+        after.background = red;
+        ui.close(ui.open(after));
+    }
+};
+
+test "a box out of flow leaves the clip around the faded one that holds it beside, inside and around a plane (css-overflow-3 §3, css-color-4 §3.2)" {
+    const placed: style.Box = .{ .position = .relative, .z_index = 0, .inset = &shift };
+    const turned: style.Box = .{ .transform = moved };
+    var expected: Window = try .init(testing.allocator, testing.io, Escaping, .{ .around = &placed, .held = &placed, .after = &placed }, .{ .size = size });
+    defer expected.deinit();
+    expected.core.scene.background = white;
+    try expected.frame();
+    try testing.expectEqual(null, expected.core.tapeOf(0).columnScratch());
+    // The green box shows past the clip, which ends 62 pixels from the left,
+    // and over the blue one it covers, each faded once.
+    for ([_][2]usize{ .{ 80, 50 }, .{ 50, 35 } }) |spot| {
+        const found = at(&expected, spot[0], spot[1]);
+        try testing.expectEqual(255, found.g);
+        try testing.expectApproxEqAbs(128, @as(f32, @floatFromInt(found.r)), 1);
+        try testing.expectEqual(found.r, found.b);
+    }
+    for ([_][3]*const style.Box{ .{ &turned, &placed, &placed }, .{ &placed, &turned, &placed }, .{ &placed, &placed, &turned }, .{ &turned, &turned, &turned } }) |boxes| {
+        var actual: Window = try .init(testing.allocator, testing.io, Escaping, .{ .around = boxes[0], .held = boxes[1], .after = boxes[2] }, .{ .size = size });
+        defer actual.deinit();
+        actual.core.scene.background = white;
+        try actual.frame();
+        try expectSame(&expected, &actual, 1);
+    }
+}

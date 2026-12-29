@@ -641,6 +641,21 @@ const Nested = struct {
 const outer: Harness.Target = .{ .id = .named("outer") };
 const inner: Harness.Target = .{ .id = .named("inner") };
 
+test "a container of overflow: hidden snaps, and no wheel and no key moves it (css-overflow-3 §3.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Nested, .{}, .{
+        .size = .{ .w = 300, .h = 300 },
+        .sheet = ".outer { overflow: hidden !important; scroll-snap-type: y mandatory } .outer > * { scroll-snap-align: start } .inner { scroll-margin-top: -10px; overflow: hidden !important }",
+    });
+    try testing.expectEqual(Point{ .y = 10 }, try driver.scrollOffset(outer));
+    try driver.act(&.{.{ .scroll_from = .{ .position = .{ .x = 150, .y = 150 }, .delta = .{ .y = 40 }, .source = .wheel } }});
+    try driver.act(&.{.{ .scroll = .{ .position = .{ .x = 150, .y = 150 }, .delta = .{ .y = 40 } } }});
+    try driver.key("page_down");
+    _ = try rest(&harness, driver, 16);
+    try testing.expectEqual(Point{ .y = 10 }, try driver.scrollOffset(outer));
+}
+
 test "overscroll-behavior keeps a scroll that reached a container's end from the container around it" {
     for ([_]struct { []const u8, bool }{
         .{ "", true },
