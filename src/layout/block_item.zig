@@ -270,7 +270,37 @@ pub noinline fn append(
     try kept.atomics.append(own_gpa, offset);
 }
 
+/// Gives inline box `box`, which ends where the text of `kept` ends now, a
+/// glyph for an end edge that takes room where a block-level box comes right
+/// before it: the edge stands on a line below that box (CSS 2.2 §9.2.1.1).
+/// `last` is the offset of the last element in the inline box, whose unit this
+/// is too, since the units stand in the order of their elements.
+pub noinline fn holdEnd(gpa: Allocator, kept: *Kept, box: u32, last: u32) Allocator.Error!void {
+    const shaped = &kept.shaped;
+    if (!shaped.boxes.items[box].hasEndRoom() or !endsInBlock(kept)) return;
+    const start: u32 = @intCast(shaped.text.items.len);
+    try shaped.units.append(gpa, .{
+        .element = last,
+        .box = box,
+        .first = 0,
+        .end = 0,
+        .is_atomic = true,
+        .text_start = start,
+        .text_end = start + @as(u32, word_joiner.len),
+    });
+    try shaped.text.appendSlice(gpa, word_joiner);
+}
+
+/// Whether `unit` of `shaped` is one that `holdEnd` made, after which a space
+/// is the first of its line.
+pub fn isEnd(shaped: *const Shaped, unit: Unit) bool {
+    return unit.is_atomic and std.mem.eql(u8, shaped.text.items[unit.text_start..unit.text_end], word_joiner);
+}
+
 const object_replacement = "\u{fffc}";
+
+/// A character with no soft wrap opportunity on either side of it.
+const word_joiner = "\u{2060}";
 
 /// Whether `box` or a box around it starts where the text of `shaped` ends
 /// now, with an edge that takes room.

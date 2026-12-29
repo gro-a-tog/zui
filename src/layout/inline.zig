@@ -491,6 +491,14 @@ pub const Box = struct {
         return startEdgeOf(box) != 0;
     }
 
+    /// Whether its end edge takes room along its line.
+    pub fn hasEndRoom(box: Box) bool {
+        return switch (box.direction) {
+            .left_to_right => box.margin_right != 0 or box.padding.right != 0,
+            .right_to_left => box.margin_left != 0 or box.padding.left != 0,
+        };
+    }
+
     /// Whether glyph `g` is inside it.
     fn holds(box: Box, g: u32) bool {
         return g >= box.first and g < box.end;
@@ -4209,7 +4217,7 @@ pub const Kept = struct {
             var change: f32 = 0;
             while (next < extremes.len) : (next += 1) {
                 const offset = kept.atomics.items[next];
-                const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
+                const u = unitOf(units, offset) orelse continue;
                 if (units[u].first >= line.end) break;
                 change += extremes[next].get(extreme) - kept.sizes.items[offset - 1].w;
             }
@@ -4242,7 +4250,7 @@ pub const Kept = struct {
     pub fn placeAtomics(kept: *Kept, tape: *const Tape, paragraph: u32, scale: f32, at: geometry.Point) void {
         const units = kept.shaped.units.items;
         for (kept.atomics.items) |offset| {
-            const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
+            const u = unitOf(units, offset) orelse continue;
             const corner = kept.lines.unit_rects.items[u];
             if (corner.w < 0) continue;
             kept.placePart(tape, paragraph, offset, scale, .{ .x = corner.x + at.x, .y = corner.y + at.y });
@@ -4700,7 +4708,7 @@ pub const Scratch = struct {
             if (!kept.is_shaped or (!is_cut and lines.rubies.items.len == 0)) continue;
             const units = kept.shaped.units.items;
             for (kept.atomics.items) |offset| {
-                const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse {
+                const u = unitOf(units, offset) orelse {
                     if (!ruby.isShown(kept, offset)) try hide(hidden, gpa, ends, declared.node + offset);
                     continue;
                 };
@@ -5331,7 +5339,13 @@ fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
     return std.math.order(node, flexbox.node);
 }
 
-pub fn orderUnit(element: u32, unit: Unit) std.math.Order {
+/// The first of `units` that is of the element at offset `element`, or null.
+pub fn unitOf(units: []const Unit, element: u32) ?usize {
+    const at = std.sort.lowerBound(Unit, units, element, orderUnit);
+    return if (at < units.len and units[at].element == element) at else null;
+}
+
+fn orderUnit(element: u32, unit: Unit) std.math.Order {
     return std.math.order(element, unit.element);
 }
 
