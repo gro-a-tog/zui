@@ -2526,14 +2526,11 @@ const Builder = struct {
                     }
                     const start = values.index;
                     if (name != .@"column-width" and count == 0) {
-                        if (values.integer()) |found| {
-                            if (found > 0) {
-                                count = found;
-                                continue;
-                            }
-                            // The 0 of `columns` is a length.
-                            if (found < 0 or name == .@"column-count") return false;
+                        if (values.positiveInteger()) |found| {
+                            count = found;
+                            continue;
                         }
+                        // The 0 of `columns` is a length.
                         values.index = start;
                     }
                     if (name == .@"column-count" or width != null) return false;
@@ -2569,8 +2566,7 @@ const Builder = struct {
                 .{ "auto", .auto }, .{ "avoid", .avoid }, .{ "avoid-column", .avoid }, .{ "avoid-page", .other }, .{ "avoid-region", .other },
             }) orelse return false, at),
             .orphans, .widows => {
-                const count = values.integer() orelse return false;
-                if (count < 1) return false;
+                const count = values.positiveInteger() orelse return false;
                 if (name == .orphans) setLonghand(entry, .orphans, count, at) else setLonghand(entry, .widows, count, at);
             },
             .@"box-decoration-break" => setLonghand(entry, .box_decoration_break, values.keyword(style.columns.Decoration, &.{
@@ -9032,6 +9028,14 @@ const Values = struct {
         return std.math.lossyCast(i32, numeric.value);
     }
 
+    /// An integer from 1 on, which a math function under it comes to
+    /// (css-values-4 §calc-range).
+    fn positiveInteger(v: *Values) ?i32 {
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.{ .numbers = true, .integer = true, .min = 1 }, null) orelse return null;
+        return std.math.lossyCast(i32, numeric.value);
+    }
+
     /// A value of `flex-basis`: `auto`, `content`, or a length or a
     /// percentage that is not negative.
     fn flexBasis(v: *Values) ?style.Mixed(style.Basis) {
@@ -11395,14 +11399,15 @@ test "a grid's longhands wait for a class that makes a grid" {
 test "columns takes a count and a width in either order, and its 0 is a width (css-multicol-1 §3.3)" {
     const app = comptime sheet(
         \\.a { columns: 3 100px } .b { columns: 100px 3 } .c { columns: 0 } .d { columns: auto }
-        \\.e { column-count: 0 } .f { columns: -1 }
+        \\.e { columns: calc(0) } .f { column-count: 0 } .g { columns: -1 }
     );
     const Case = struct { ?f32, i32 };
-    for ([_]Case{ .{ 100, 3 }, .{ 100, 3 }, .{ 0, 0 }, .{ null, 0 } }, app.classes[0..4]) |expected, class| {
+    // A math function comes to the least count (css-values-4 §calc-range).
+    for ([_]Case{ .{ 100, 3 }, .{ 100, 3 }, .{ 0, 0 }, .{ null, 0 }, .{ null, 1 } }, app.classes[0..5]) |expected, class| {
         try std.testing.expectEqual(expected, .{ class.longhands.column_width.?, class.longhands.column_count.? });
     }
-    // The first four wait for a class that makes a block.
-    try expectReasons(app, &.{ .context, .context, .context, .context, .value, .value });
+    // The first five wait for a class that makes a block.
+    try expectReasons(app, &.{ .context, .context, .context, .context, .context, .value, .value });
 }
 
 test "transform composes its functions into the box's matrix" {
