@@ -17,6 +17,9 @@ pub const Flow = bitpack struct(u8) {
     /// that `physicalOf` gives.
     pub const initial: Flow = .{};
 
+    /// A flow in which each axis of the screen starts at its far side.
+    pub const far: Flow = .{ .mode = .vertical_rl, .is_rtl = true };
+
     /// The side on screen that `side` names in `flow`, where the top is the
     /// block's start and the left the start of its lines
     /// (css-writing-modes-4 §6.4).
@@ -48,7 +51,18 @@ pub const Flow = bitpack struct(u8) {
             },
         };
     }
+
+    /// Whether `axis` of the screen starts at its far side, the right or the
+    /// bottom, which `x-start` and `y-start` then name (css-values-5
+    /// §position).
+    pub fn startsFar(flow: Flow, axis: ScreenAxis) bool {
+        const is_block = flow.mode.isVertical() == (axis == .x);
+        return !isStart(flow.sideOf(if (is_block) .top else .left));
+    }
 };
+
+/// An axis of the screen, which every flow has.
+pub const ScreenAxis = enum { x, y };
 
 /// A side of a box.
 pub const Side = enum(u2) { top, right, bottom, left };
@@ -317,6 +331,22 @@ pub fn isFloatSide(name: []const u8) bool {
 /// which a class reads as the side it is under `ltr`.
 pub fn isInlineSide(word: []const u8) bool {
     return std.ascii.eqlIgnoreCase(word, "inline-start") or std.ascii.eqlIgnoreCase(word, "inline-end");
+}
+
+test "Flow.startsFar" {
+    const cases = [_]struct { WritingMode, bool, bool, bool }{
+        .{ .horizontal_tb, false, false, false }, .{ .horizontal_tb, true, true, false },
+        .{ .vertical_rl, false, true, false },    .{ .vertical_rl, true, true, true },
+        .{ .vertical_lr, false, false, false },   .{ .vertical_lr, true, false, true },
+        .{ .sideways_lr, false, false, true },    .{ .sideways_lr, true, false, false },
+    };
+    for (cases) |case| {
+        const mode, const is_rtl, const is_x_far, const is_y_far = case;
+        const flow: Flow = .{ .mode = mode, .is_rtl = is_rtl };
+        try std.testing.expectEqual(is_x_far, flow.startsFar(.x));
+        try std.testing.expectEqual(is_y_far, flow.startsFar(.y));
+    }
+    try std.testing.expect(Flow.far.startsFar(.x) and Flow.far.startsFar(.y));
 }
 
 test physicalOf {

@@ -7835,22 +7835,24 @@ const Values = struct {
 
     /// A place across, as `background-position-x` gives one.
     fn positionAcross(v: *Values) ?style.paint.AnyDistance {
-        return v.positionAlong("left", "right");
+        return v.positionAlong("left", "right", .x);
     }
 
     /// A place down, as `background-position-y` gives one.
     fn positionDown(v: *Values) ?style.paint.AnyDistance {
-        return v.positionAlong("top", "bottom");
+        return v.positionAlong("top", "bottom", .y);
     }
 
-    /// A place along one axis whose near edge is `near` and far edge
-    /// `far`: `center`, a distance, or an edge with a distance from it
-    /// after it, as css-backgrounds-4 §background-position-longhands reads
-    /// one.
-    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8) ?style.paint.AnyDistance {
+    /// A place along `axis`, whose near edge is `near` and far edge `far`:
+    /// `center`, a distance, or an edge, which may be where the axis starts
+    /// or ends, with a distance from it after it, as css-backgrounds-4
+    /// §background-position-longhands reads one.
+    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8, comptime axis: logical.ScreenAxis) ?style.paint.AnyDistance {
         if (v.isKeyword("center")) return .share(0.5);
-        const is_near = v.isKeyword(near);
-        const is_far = !is_near and v.isKeyword(far);
+        const is_start = v.isKeyword(@tagName(axis) ++ "-start");
+        const is_end = !is_start and v.isKeyword(@tagName(axis) ++ "-end");
+        const is_far = if (is_start or is_end) is_start == v.builder.outcome.flow.startsFar(axis) else v.isKeyword(far);
+        const is_near = !is_far and (is_start or is_end or v.isKeyword(near));
         if (!v.isAtDistance()) return if (is_far) .share(1) else if (is_near) .{} else null;
         const offset = v.anyDistance() orelse return null;
         return if (is_far) v.fromFarEdge(style.paint.AnyDistance, offset) else offset;
@@ -11811,6 +11813,17 @@ test "a math function that is no sum sizes a layer, in the shorthand too (css-va
     const sum = compiled.class("sum").box.backgrounds.?[0].size.size;
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .pixels(10) }, sum.width);
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = -30, .percent = 1 } }, sum.height);
+}
+
+test "a class places a background by where the axes of its flow start (css-backgrounds-4 §background-position-longhands)" {
+    const app = comptime sheet(".a { background-image: linear-gradient(red, blue); background-position-x: x-start 4px; background-position-y: y-end }");
+    try std.testing.expectEqual(0, app.unmapped.len);
+    const ltr = app.class("a").box.backgrounds.?[0].position;
+    try std.testing.expectEqual(style.paint.Position{ .x = .pixels(4), .y = .share(1) }, ltr);
+    const rtl = app.classIn("a", .right_to_left).box.backgrounds.?[0].position;
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = -4, .percent = 1 }, .y = .share(1) }, rtl);
+    const far = app.classFlowing("a", .far).box.backgrounds.?[0].position;
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = -4, .percent = 1 }, .y = .{} }, far);
 }
 
 test "a math function that is no sum places a layer, by how much its area is larger or smaller (css-backgrounds-3 §background-position)" {

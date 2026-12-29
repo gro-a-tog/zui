@@ -5628,7 +5628,7 @@ noinline fn turnFlow(rules: *const Rules, entries: []const u32, declared: *const
         for (rules.applicationsOf(entry)) |application| {
             const is_turned = switch (application.flow) {
                 .none => false,
-                .direction => flow != logical.Flow.initial,
+                .direction, .axis => flow != logical.Flow.initial,
                 .mode => flow.mode.isVertical(),
                 .value => own.flow.is_rtl,
             };

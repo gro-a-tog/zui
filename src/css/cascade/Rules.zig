@@ -611,6 +611,9 @@ pub const Contextual = struct {
     /// Whether the declaration's property is a shorthand, which gives the
     /// property its initial value where its value names none of it.
     is_shorthand: bool = false,
+    /// Whether it is read as in a flow in which each axis of the screen
+    /// starts at its far side (`Application.Follows.axis`).
+    is_far: bool = false,
 };
 
 /// What a contextual value needs to be computed.
@@ -870,7 +873,7 @@ pub const Application = struct {
     /// How it follows the element's flow (`css.logical`).
     flow: Follows = .none,
 
-    pub const Follows = enum(u2) {
+    pub const Follows = enum(u3) {
         /// It names a property whatever the flow.
         none,
         /// It names the side or the corner that a flow-relative property
@@ -886,6 +889,10 @@ pub const Application = struct {
         /// is `rtl`. Both are sides of a line in every writing mode
         /// (css-writing-modes-4 §7.5).
         value,
+        /// It is a contextual value that names where an axis of the screen
+        /// starts or ends, read as in the initial flow, and the contextual
+        /// value after it is the same read as `Contextual.is_far`.
+        axis,
     };
 
     /// The property and the value it applies to an element whose flow is
@@ -895,6 +902,7 @@ pub const Application = struct {
             .none => .{ application.property, application.value },
             .direction, .mode => .{ Style.flowed(application.property, own), application.value },
             .value => .{ application.property, if (outer.is_rtl) application.value + 1 else application.value },
+            .axis => .{ application.property, application.value + @intFromBool(if (application.property == .background_position_x) own.startsFar(.x) else own.startsFar(.y)) },
         };
     }
 };
@@ -1922,7 +1930,7 @@ fn noteFlow(rules: *Rules) bool {
             rules.noteModes(application.property);
             has_any = true;
         },
-        .value => has_any = true,
+        .value, .axis => has_any = true,
     };
     return has_any;
 }
@@ -3267,18 +3275,20 @@ const Builder = struct {
                     for (Style.propertiesOf(shorthand)) |property| try b.add(property, declaration.important, order, value);
                 }
             };
-            try b.markFlow(declaration, first);
+            try b.markFlow(@intCast(d), first);
         }
     }
 
     /// Marks how the applications from `first` on, all of declaration `d`,
     /// follow the element's flow (`Application.flow`): those of a
-    /// flow-relative property, and the one of a `float` or a `clear` whose
-    /// value names an inline side, after whose value goes the side it names
-    /// under `rtl`.
-    fn markFlow(b: *Builder, d: Sheet.Declaration, first: usize) Allocator.Error!void {
+    /// flow-relative property, the one of a `float` or a `clear` whose value
+    /// names an inline side, after whose value goes the side it names under
+    /// `rtl`, and the one of a side of a background's place whose value names
+    /// an end of its axis.
+    fn markFlow(b: *Builder, declaration: u32, first: usize) Allocator.Error!void {
         const added = b.applications.items[first..];
         if (added.len == 0) return;
+        const d = b.sheet.declarations[declaration];
         const name = d.property.text() orelse return;
         if (logical.followsOf(name)) |follows| {
             for (added) |*application| application.flow = switch (follows) {
@@ -3287,6 +3297,7 @@ const Builder = struct {
             };
             return;
         }
+        if (added[0].property == .background_position_x or added[0].property == .background_position_y) return b.markAxis(declaration, first);
         if (!logical.isFloatSide(name)) return;
         const value = b.sheet.tokens[d.value.start..d.value.end];
         if (value.len != 1 or value[0].tag != .ident or !logical.isInlineSide(value[0].loc.slice(b.sheet.source))) return;
@@ -3298,6 +3309,36 @@ const Builder = struct {
             else => return,
         });
         application.flow = .value;
+    }
+
+    /// Makes the application at `first`, all that `declaration` has, one that
+    /// follows its axis (`Application.Follows.axis`), where the value names an
+    /// end of one or a custom property that it reads may.
+    noinline fn markAxis(b: *Builder, declaration: u32, first: usize) Allocator.Error!void {
+        const sheet = b.sheet;
+        const value = sheet.declarations[declaration].value;
+        const tokens = sheet.tokens[value.start..value.end];
+        if (!namesAxisEnd(tokens, sheet.source)) {
+            if (!css_values.hasVar(tokens, sheet.source)) return;
+            for (sheet.declarations) |custom| {
+                if (custom.property == .custom and namesAxisEnd(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) break;
+            } else return;
+        }
+        const application = b.applications.items[first];
+        b.applications.items.len = first;
+        try b.addContextual(application.property, application.is_important, application.order, declaration, needsOf(tokens, sheet.source, application.property), false);
+        var far = b.contextual.items[b.contextual.items.len - 1];
+        far.is_far = true;
+        try b.contextual.append(b.gpa, far);
+        b.applications.items[first].flow = .axis;
+    }
+
+    fn namesAxisEnd(tokens: []const Token, source: []const u8) bool {
+        for (tokens) |token| {
+            if (token.tag != .ident) continue;
+            for ([_][]const u8{ "x-start", "x-end", "y-start", "y-end" }) |word| if (tokenizer.eqlKeyword(token.loc.slice(source), word)) return true;
+        }
+        return false;
     }
 
     /// Appends the application of `property` that `choice` plans, with a
