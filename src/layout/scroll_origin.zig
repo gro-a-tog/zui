@@ -210,7 +210,7 @@ pub fn cornerOf(tape: *const Tape, n: u32) Corner {
         .grid, .other => return .{ .is_right = is_rtl },
     };
     const is_row = tape.nodes.items(.layout)[n].direction == .row;
-    const is_cross_reversed = record.wrap == .wrap_reverse;
+    const is_cross_reversed = record.wrap.isReversed();
     return .{
         .is_right = is_rtl != if (is_row) record.reverse else is_cross_reversed,
         .is_bottom = if (is_row) is_cross_reversed else record.reverse,
@@ -247,7 +247,7 @@ const Reaching = struct {
                     .is_reversed = record.reverse,
                     .is_leftward = if (is_row) corner.is_right else if (mode.isVertical()) record.reverse != is_upward else null,
                 }).over;
-                const lines = if (record.wrap == .nowrap) 0 else alignment.ofLines(record.align_content, .{ .is_reversed = record.wrap == .wrap_reverse }).over;
+                const lines = if (record.wrap == .nowrap) 0 else alignment.ofLines(record.align_content, .{ .is_reversed = record.wrap.isReversed() }).over;
                 return .{ .across = if (is_row) main else lines, .down = if (is_row) lines else main };
             },
             .other => return .{ .down = alignment.ofScrolledBlocks(position.rareLayoutOf(tape, n).align_content).over },
