@@ -51,12 +51,16 @@ pub fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
     const found = try window.renderer.records(gpa);
     defer gpa.free(found);
     try testing.expectEqual(expected.len, found.len);
-    // A window that drew other glyphs before keeps them in its atlas, and these
-    // elsewhere.
-    for (expected, found) |a, b| {
-        try testing.expectEqual(a.kind, b.kind);
-        try testing.expectEqual(a.rect, b.rect);
-    }
+    for (expected, found) |a, b| switch (a.kind) {
+        // A window that drew other glyphs before keeps them in its atlas, and
+        // these elsewhere.
+        .glyph, .image => {
+            try testing.expectEqual(a.kind, b.kind);
+            try testing.expectEqual(a.rect, b.rect);
+            try testing.expectEqual(a.color, b.color);
+        },
+        .quad, .shadow, .gradient => try testing.expectEqual(a, b),
+    };
     try expectSameTexts(&renewed.core, &window.core, Core.root, Core.root);
     const tapes = [_]*const Tape{ &renewed.core.views.items(.tape)[0], &window.core.views.items(.tape)[0] };
     for (0..tapes[0].declaredParagraphs().len) |i| {

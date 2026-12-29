@@ -4725,8 +4725,9 @@ fn appendEffect(
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
     const boxes: layers.Boxes = if (has_layers) quad.boxesOf(rect, look) else undefined;
     // A look rewrites the quad of an element whose border goes apart in
-    // the boxes this paint drew it in, as `repaint` reads this.
-    var looked: ?EffectLook = if (always and border_apart) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
+    // the boxes this paint drew it in, and leaves out the border that an
+    // image draws in place of, as `repaint` reads this.
+    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged)) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
     if (always or shows) {
         const record = quad.record(rect, look, decor.gradient);
         records.appendAssumeCapacity(record);
@@ -5236,8 +5237,8 @@ pub const EffectQuad = struct {
     }
 };
 
-/// An element with a look whose border paint draws apart from its quad, as
-/// `Segment.effect_looks` keeps it.
+/// An element with a look whose border paint draws apart from its quad, or
+/// not at all, as `Segment.effect_looks` keeps it.
 pub const EffectLook = struct {
     /// The quad's record.
     quad: u32,

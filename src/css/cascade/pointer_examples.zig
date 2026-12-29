@@ -71,3 +71,17 @@ test "what is inside a box, a view among it, takes the zoom of a rule for the po
     try expectPointed("font-size: 0", "zoom: 1.5");
     try expectPointed("zoom: 2; font-size: 0", "zoom: 1");
 }
+
+test "a box with a border image keeps the border under it away once the pointer has left" {
+    try expectPointed("border: 10px solid red; border-image: linear-gradient(blue, blue) 10", "background-color: aqua");
+    try expectPointed("border: 10px solid red; border-image: linear-gradient(blue, blue) 10; box-shadow: 0 0 2px black", "border-color: green");
+}
+
+test "a box takes and gives back the borders and the shadows of a rule for the pointer" {
+    try expectPointed("border: 4px dashed red", "background-color: aqua");
+    try expectPointed("border: 4px solid; border-color: red green blue teal", "border-radius: 9px");
+    try expectPointed("border: 4px double red; background-image: linear-gradient(red, blue)", "background-color: aqua");
+    try expectPointed("border: 4px solid red; box-shadow: inset 0 0 2px black", "border-color: green");
+    try expectPointed("outline: 2px solid red", "outline-color: green; background-color: aqua");
+    try expectPointed("background-image: linear-gradient(red, blue); background-clip: content-box; padding: 3px", "background-color: aqua; padding: 5px");
+}
