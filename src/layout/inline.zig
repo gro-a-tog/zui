@@ -5229,14 +5229,15 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     c = ends[c];
                     continue;
                 };
-                const lines = scratch.kept.items[q].lines.lineBoxes();
+                const inside = &scratch.kept.items[q];
+                const lines = inside.lines.lineBoxes();
                 if (lines.len != 0) {
                     const line = if (takes_last) lines[lines.len - 1] else lines[0];
-                    // The anchor stands at the top of the content box, where
-                    // layout has yet to give the tape the padding it took.
+                    // The anchor stands on the device pixel of the content box,
+                    // which layout found for a box that stood `shift` from one.
                     const anchor = c - paragraph;
-                    const top = if (hasPaddingShare(tape, c) and anchor < kept.float_rects.items.len) kept.float_rects.items[anchor].y else rect.y + layouts[c].padding.top;
-                    baseline = top * scale + line.top + line.baseline;
+                    const top = if (anchor < kept.float_rects.items.len) kept.float_rects.items[anchor].y * scale + inside.corner.offset().y - inside.shift.offset().y else (rect.y + layouts[c].padding.top) * scale;
+                    baseline = top + line.top + line.baseline;
                     if (!takes_last) break;
                 }
                 c = ends[c];
@@ -5290,14 +5291,6 @@ fn standInBaseline(tape: *const Tape, scratch: *const Scratch, paragraph: u32, r
 /// of a scroll container at `rect`, as css-align-3 §9.1 keeps it.
 fn heldInside(rect: geometry.Rect, scale: f32, baseline: f32) f32 {
     return std.math.clamp(baseline, rect.y * scale, (rect.y + rect.h) * scale);
-}
-
-/// Whether layout changes the padding of element `n`: it adds to it, or gives a
-/// cell its part of the borders that a table collapses.
-fn hasPaddingShare(tape: *const Tape, n: u32) bool {
-    const rare_layouts = tape.rare_layouts.items;
-    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
-    return rare_layouts[found].has_padding_share or rare_layouts[found].display == .table_cell;
 }
 
 /// Whether element `n`, in the paragraph at element `paragraph`, has no baseline

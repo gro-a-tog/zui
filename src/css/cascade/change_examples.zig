@@ -60,8 +60,20 @@ fn expectSameRecords(renewed: *TestWindow, window: *TestWindow) !void {
     try expectSameTexts(&renewed.core, &window.core, Core.root, Core.root);
     const tapes = [_]*const Tape{ &renewed.core.views.items(.tape)[0], &window.core.views.items(.tape)[0] };
     for (0..tapes[0].declaredParagraphs().len) |i| {
-        try testing.expectEqual(tapes[0].paragraphScratch().?.kept.items[i].corner, tapes[1].paragraphScratch().?.kept.items[i].corner);
+        const places = [_]geometry.Point{ placeOf(tapes[0], i), placeOf(tapes[1], i) };
+        try testing.expectApproxEqAbs(places[0].x, places[1].x, 1e-3);
+        try testing.expectApproxEqAbs(places[0].y, places[1].y, 1e-3);
     }
+}
+
+/// Where the content of paragraph `i` of `tape` stands. Its corner counts from
+/// a device pixel on either side of it, and its anchor stands on the nearest.
+fn placeOf(tape: *const Tape, i: usize) geometry.Point {
+    const anchor = tape.nodes.items(.rect)[tape.declaredParagraphs()[i].node + 1];
+    const kept = &tape.paragraphScratch().?.kept.items[i];
+    const corner = kept.corner.offset();
+    const rounded = kept.placed.items[0];
+    return .{ .x = anchor.x - rounded.x + corner.x, .y = anchor.y - rounded.y + corner.y };
 }
 
 /// Fails unless view `row` of `core` and the views inside it show the texts
@@ -136,6 +148,35 @@ test "a paragraph stands on its pixel where one of a box on a line stood before 
             ui.write("c", .{});
         }
     }.declare);
+}
+
+test "a word stands on the baseline of a cell beside it wherever its paragraph moves (CSS 2.2 §17.5.3)" {
+    const Declare = struct {
+        fn beside(ui: *Ui, is_changed: bool) void {
+            const page = ui.open(.{ .display = .block, .width = .fill });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{"above"}) else classesOf(&.{ "above", "gone" }) }));
+            const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("a", .{});
+            const table = ui.open(.{ .classes = classesOf(&.{"table"}) });
+            defer ui.close(table);
+            const cell = ui.openParagraph(.{ .classes = classesOf(&.{"cell"}) }, .{});
+            defer ui.closeParagraph(cell);
+            ui.write("b", .{});
+        }
+    };
+    // The room over the line of the cell is whole at one height and half a
+    // pixel more at the other.
+    for ([_][]const u8{ "31px", "32px" }) |height| {
+        var buffer: [256]u8 = undefined;
+        try expectRenewed(try std.mem.print(&buffer,
+            \\.above {{ display: block; height: 20.6px }}
+            \\.gone {{ display: none }}
+            \\.table {{ display: inline-table; height: {s} }}
+            \\.cell {{ display: table-cell; vertical-align: middle }}
+        , .{height}), Declare.beside);
+    }
 }
 
 /// A list in a view of its own, which declares the same after a change around
