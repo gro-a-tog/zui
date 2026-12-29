@@ -4173,9 +4173,10 @@ test "a mounted view takes the width its boxes would take in its place, at every
                 const declared = try placedQuads(gpa, &plain);
                 defer gpa.free(declared);
 
-                // A view starts where the content box of its slot does, which
-                // may be between two pixels, where a box starts on one.
-                const tolerance: f32 = if (place == .padded_slot) 1 else 0;
+                // A view lays out from where its slot's content box starts,
+                // which may be between two pixels by its padding or, for a
+                // slot placed by its right edge, was before it moved to one.
+                const tolerance: f32 = if (place == .padded_slot or place == .absolute) 1 else 0;
                 errdefer std.debug.print("{t}, {t}, {d} wide: declared {any}, mounted {any}\n", .{ place, kind, width, declared, mounted });
                 try testing.expectEqual(declared.len, mounted.len);
                 for (declared, mounted) |expected, actual| {

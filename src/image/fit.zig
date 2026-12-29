@@ -80,6 +80,25 @@ pub fn place(fit: Fit, position: Position, size: Size, box: Rect) Rect {
     };
 }
 
+/// Moves both ends of the `length` that starts at `start` to the device pixels
+/// nearest them, as a picture or a lone tile lands, but where that would leave
+/// nothing.
+pub fn land(start: *f32, length: *f32, scale: f32) void {
+    const low = @floor(start.* * scale + 0.5) / scale;
+    const high = @floor((start.* + length.*) * scale + 0.5) / scale;
+    if (high <= low) return;
+    start.* = low;
+    length.* = high - low;
+}
+
+/// `box` with its edges where `land` moves them.
+pub fn landed(box: Rect, scale: f32) Rect {
+    var on_pixels = box;
+    land(&on_pixels.x, &on_pixels.w, scale);
+    land(&on_pixels.y, &on_pixels.h, scale);
+    return on_pixels;
+}
+
 /// The position that comes to `position` for a picture of `size` in `box`,
 /// where math functions resolve against the room that the picture leaves.
 pub fn positionIn(fit: Fit, position: *const AnyPosition, size: Size, box: Rect) Position {
@@ -142,6 +161,19 @@ test "scale-down is none for a picture that fits, and contain for one that does 
     try testing.expectEqual(Rect{ .x = 90, .y = 50, .w = 40, .h = 40 }, place(.scale_down, .center, .{ .w = 40, .h = 40 }, wide_box));
     try testing.expectEqual(Rect{ .x = 10, .y = 57.5, .w = 200, .h = 25 }, place(.scale_down, .center, .{ .w = 800, .h = 100 }, wide_box));
     try testing.expectEqual(wide_box, place(.scale_down, .center, .{ .w = 200, .h = 100 }, wide_box));
+}
+
+test land {
+    for ([_][5]f32{
+        .{ 11.5, 19.5, 1, 12, 19 },
+        .{ 15.25, 19.5, 2, 15.5, 19.5 },
+        .{ -0.5, 1, 1, 0, 1 },
+        .{ 3.6, 0.4, 1, 3.6, 0.4 },
+    }) |case| {
+        var start, var length = case[0..2].*;
+        land(&start, &length, case[2]);
+        try testing.expectEqual(case[3..5].*, .{ start, length });
+    }
 }
 
 test placeView {
