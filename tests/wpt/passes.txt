@@ -5483,6 +5483,7 @@ css/CSS2/text/text-indent-010.xht
 css/CSS2/text/text-indent-011.xht
 css/CSS2/text/text-indent-012.xht
 css/CSS2/text/text-indent-013.xht
+css/CSS2/text/text-indent-014.xht
 css/CSS2/text/text-indent-016.xht
 css/CSS2/text/text-indent-017.xht
 css/CSS2/text/text-indent-018.xht
