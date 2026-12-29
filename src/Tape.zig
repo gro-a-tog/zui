@@ -2316,6 +2316,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: `has_content_limit` or `has_height_share`, which a
     /// flex container asks in one test.
     has_late_limit: bool = false,
+    /// Written by layout: whether the root is a table or has a limit that is a
+    /// size of content, so that only the pass going up knows what holds it.
+    has_late_root: bool = false,
     /// Written by layout: whether an element measured in this layout has a
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
