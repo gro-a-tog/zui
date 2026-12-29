@@ -3318,7 +3318,7 @@ pub fn paintRun(
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target, mode, is_vertical);
         if (target.has_damage) noteOverhang(system, kept, mode);
     }
-    if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
+    if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, .{ .target = target, .atlas = &system.atlas }, out);
     const element = n - paragraphs.declared.items[p].node;
     const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];

@@ -1356,6 +1356,10 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
 /// Names for the sweep under way what the elements of `tape` have.
 fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
     for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
+    if (tape.paragraphScratch()) |paragraphs| for (paragraphs.firsts.items) |*firsts| {
+        if (firsts.line) |*line| rules.moving.name(rules, &.{ .backgrounds = line.backgrounds });
+        if (firsts.letter) |*letter| rules.moving.name(rules, &.{ .backgrounds = letter.backgrounds });
+    };
     for (tape.grids.items) |*record| {
         if (record.template) |template| rules.templates.name(template);
     }
@@ -2567,7 +2571,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (own.color != null) sources[node] = node;
         }
         if (row == Core.root and node == 0) zooming.keepRootFont(styles, core, element, groups[node]);
-        if (styles_firsts and kinds[node] == .box) try followFirsts(styles, core, tape, view, element, groups, own_customs);
+        if (styles_firsts and kinds[node] == .box) {
+            try followFirsts(styles, core, tape, view, element, groups, own_customs);
+            try firsts_cascade.readyPaint(core, row, node);
+        }
         if (kinds[node] == .slot) {
             const child = payloads[node];
             const is_handed = switch (inherit.handDown(core, child, groups[node])) {

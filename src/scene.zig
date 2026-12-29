@@ -6219,9 +6219,10 @@ noinline fn paintLinedText(
     return drawn;
 }
 
-/// Whether a text of the tape's window may have marks beside it or stand in a
-/// vertical line, which `paintLinedText` paints, so that a tape of any other
-/// window asks no text for them.
+/// Whether a text of the tape's window may have marks beside it, stand in a
+/// vertical line or start with a first line or first letter that draws lines,
+/// which `paintLinedText` paints, so that a tape of any other window asks no
+/// text for them.
 pub fn hasLinedTexts(tape: *const Tape) bool {
     return if (tape.spacings) |table| table.has_lined else false;
 }
@@ -6368,7 +6369,7 @@ noinline fn paintAnchor(
 ) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
     const room = nodes.len + tape.decors.items.len;
-    const line = try typographic.paintLine(gpa, tape, p, scene.scale, room, &segment.records);
+    const line = try typographic.paintLine(gpa, tape, p, .{ .target = scene, .atlas = &system.atlas }, room, &segment.records);
     const anchor = &tape.texts.items[nodes.items(.payload)[n]];
     anchor.first_record = @intCast(segment.records.items.len);
     anchor.end_record = anchor.first_record;

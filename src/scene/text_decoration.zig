@@ -19,6 +19,7 @@ const TextDecoration = style.TextDecoration;
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const text_element = @import("../text/element.zig");
+const typographic = @import("../text/typographic.zig");
 const vertical = @import("../text/vertical.zig");
 const writing_mode = @import("../style/writing_mode.zig");
 const Turn = writing_mode.Turn;
@@ -28,7 +29,17 @@ const Writing = writing_mode.Writing;
 /// underlines and overlines, which paint under the text's glyphs, or the
 /// lines through, which paint over them, as CSS 2.2 Appendix E (step
 /// 7.2.1.4.1.1) and css-text-decor-3 §2.6 order them.
-pub const Part = enum { under, over };
+pub const Part = enum {
+    under,
+    over,
+
+    fn isIn(part: Part, lines: decoration.Lines) bool {
+        return switch (part) {
+            .under => lines.underline or lines.overline,
+            .over => lines.line_through,
+        };
+    }
+};
 
 /// The most room an underline leaves on either side of the ink it crosses,
 /// however thick it is, in logical pixels, as Chrome and Firefox bound it.
@@ -39,7 +50,8 @@ const max_dilation = 13;
 const max_around = 16;
 
 /// Appends to `segment` the lines of `part` that the elements around text
-/// element `n` of `tape` draw across it, the outermost first, and returns a
+/// element `n` of `tape` draw across it, the outermost first, and then those of
+/// its paragraph's first line and first letter, and returns a
 /// rectangle that holds them, or null when it draws none. Paint calls it with
 /// `.under` before the text's glyphs and `.over` after. What fades the text
 /// fades its lines too. With `mask` the lines are part of a mask, in that
@@ -57,7 +69,8 @@ pub fn paintAround(
 ) @TypeOf(system.*).Error!?Rect {
     var found: [max_around]u32 = undefined;
     const around = decoratingAround(tape, n, &found);
-    if (around.len == 0) return null;
+    const has_firsts = tape.decorations != null and if (tape.paragraphScratch()) |scratch| scratch.firsts.items.len != 0 else false;
+    if (around.len == 0 and !has_firsts) return null;
     var painter: Painter = .{ .target = target, .segment = segment, .gpa = gpa, .scale = target.scale, .frame = frame, .part = part, .look = undefined };
     var paragraphs: Paragraphs = .{ .declared = tape.declaredParagraphs(), .ends = tape.nodes.items(.end) };
     const declared = tape.decorations.?;
@@ -73,6 +86,10 @@ pub fn paintAround(
             try declared.drawn.append(gpa, .{ .decor = around[i], .text = n, .first = @intCast(first), .end = @intCast(end), .color = painter.look.color });
         }
     }
+    if (has_firsts) {
+        paragraphs.next = 0;
+        try painter.paintFirsts(system, tape, &paragraphs, n, mask);
+    }
     // The walk gave each element after this one room for its records.
     if (painter.drawn != null) try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
     return painter.drawn;
@@ -84,15 +101,10 @@ pub fn paintAround(
 fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part, mask: ?Color) ?Look {
     const entry = Declared.get(tape, decor) orelse return null;
     const declared = entry.declared;
-    const lines = declared.line;
-    const draws = switch (part) {
-        .under => lines.underline or lines.overline,
-        .over => lines.line_through,
-    };
-    if (!draws) return null;
+    if (!part.isIn(declared.line)) return null;
     const color = mask orelse declared.color orelse restColor(tape, decor, n);
     if (color.a == 0) return null;
-    return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color, .follows = declared.color == null and mask == null };
+    return .{ .declared = declared, .inherited = inheritedOf(tape, tape.decors.items[decor].node, decor + 1), .color = color, .follows = declared.color == null and mask == null };
 }
 
 /// The color of the lines in `currentcolor` that the element of decor `decor`
@@ -359,17 +371,16 @@ const Look = struct {
     follows: bool,
 };
 
-/// What the element of decor `decor` inherits of a decoration, from its
-/// own and from the decors of the elements around it, which come before it
-/// in `decors`.
-fn inheritedOf(tape: *const Tape, decor: u32) Inherited {
+/// What element `node` inherits of a decoration, from its own and from the
+/// decors of the elements around it, which are among the first `count` of the
+/// tape's.
+fn inheritedOf(tape: *const Tape, node: u32, count: usize) Inherited {
     const decors = tape.decors.items;
     const ends = tape.nodes.items(.end);
-    const node = decors[decor].node;
     var offset: ?decoration.Offset = null;
     var position: ?decoration.UnderlinePosition = null;
     var skip_ink: ?decoration.SkipInk = null;
-    var d = decor + 1;
+    var d: u32 = @intCast(count);
     while (d > 0 and (offset == null or position == null or skip_ink == null)) {
         d -= 1;
         const around = decors[d];
@@ -597,6 +608,11 @@ const Painter = struct {
     /// The frame in which the spans of a vertical text stand, or null for a
     /// horizontal text.
     flow: ?vertical.Frame = null,
+    /// The units of the first line or the first letter that draws the lines, or
+    /// null for an element, which draws across the units inside it.
+    first: ?[]const inline_layout.Unit = null,
+    /// On how many lines of the paragraph it draws, from the first.
+    line_count: usize = std.math.maxInt(usize),
     drawn: ?Rect = null,
 
     /// Appends the lines that element `decorator` draws across text
@@ -666,6 +682,109 @@ const Painter = struct {
         }
     }
 
+    /// Appends the lines that the first line and the first letter of the
+    /// paragraph around text element `n` draw across it, each an inline box
+    /// around what it holds (css-pseudo-4 §2.1, §2.2). `mask` is as `paintAround`
+    /// has it.
+    noinline fn paintFirsts(painter: *Painter, system: anytype, tape: *Tape, paragraphs: *Paragraphs, n: u32, mask: ?Color) @TypeOf(system.*).Error!void {
+        const outer = paragraphs.find(n) orelse return;
+        const scratch = tape.paragraphScratch().?;
+        const p = scratch.holderOf(tape, outer, n) orelse return;
+        const declared = scratch.declared.items[p];
+        const firsts = scratch.firstsOf(declared.node) orelse return;
+        const kept = &scratch.kept.items[p];
+        if (n == declared.node + 1 or !kept.is_shaped or std.math.isNan(kept.limit)) return;
+        const units = kept.shaped.units.items;
+        const run = tape.texts.items[tape.nodes.items(.payload)[n]];
+        var u = inline_layout.unitOf(units, n - declared.node) orelse return;
+        while (u < units.len and units[u].element == n - declared.node) : (u += 1) {
+            const unit = units[u];
+            const is_letter = u == kept.typographic.letter_unit;
+            if (unit.is_atomic and !is_letter) continue;
+            const shown = typographic.runOf(tape, declared, firsts, unit);
+            const px = shown.size * painter.scale;
+            if (!(px > 0)) continue;
+            const face = try typographic.faceOf(system, painter.gpa, tape, declared, firsts, unit);
+            var span: Span = .{ .scale = painter.scale, .x = 0, .width = 0, .baseline = 0, .size = px, .ascent = 0, .descent = 0 };
+            defer painter.first = null;
+            defer painter.line_count = std.math.maxInt(usize);
+            if (firsts.line) |line| if (painter.startFirst(tape, declared.node, line.decoration, mask orelse typographic.colorOf(tape, scratch, p, null, run))) {
+                painter.first = units;
+                painter.line_count = 1;
+                const drop = painter.measureSpan(&span, system, tape, face, shown);
+                if (!unit.is_atomic) try painter.paintUnit(system, tape, kept, unit, declared.node, declared.node, run, span, drop);
+            };
+            const letter = firsts.letter orelse continue;
+            if (!is_letter or !painter.startFirst(tape, declared.node, letter.decoration, mask orelse typographic.colorOf(tape, scratch, p, letter, run))) continue;
+            painter.look.color = typographic.faded(painter.look.color, letter.opacity);
+            painter.first = units[u..][0..1];
+            painter.line_count = std.math.maxInt(usize);
+            const drop = painter.measureSpan(&span, system, tape, face, shown);
+            if (unit.is_atomic)
+                try painter.paintFloating(system, tape, kept, declared.node, run, span, drop)
+            else
+                try painter.paintUnit(system, tape, kept, unit, declared.node, n, run, span, drop);
+        }
+    }
+
+    /// Sets the look of the lines that a first line or a first letter of the
+    /// paragraph at `paragraph` declares as `declared`, in `color` where it
+    /// names none, and returns whether it draws some of `part`.
+    fn startFirst(painter: *Painter, tape: *const Tape, paragraph: u32, declared: ?TextDecoration, color: Color) bool {
+        const own = declared orelse return false;
+        if (!painter.part.isIn(own.line)) return false;
+        const around = inheritedOf(tape, paragraph, tape.decors.items.len);
+        painter.look = .{
+            .declared = own,
+            .inherited = .{
+                .underline_offset = own.underline_offset orelse around.underline_offset,
+                .underline_position = own.underline_position orelse around.underline_position,
+                .skip_ink = own.skip_ink orelse around.skip_ink,
+            },
+            .color = own.color orelse color,
+            .follows = false,
+        };
+        return painter.look.color.a != 0;
+    }
+
+    /// Appends the lines of the floating first letter of the paragraph at
+    /// `paragraph`, of text `run`, whose glyphs `kept` has apart from its lines.
+    fn paintFloating(painter: *Painter, system: anytype, tape: *Tape, kept: *const inline_layout.Kept, paragraph: u32, run: Tape.Text, measured: Span, drop: f32) @TypeOf(system.*).Error!void {
+        const glyphs = kept.typographic.letter_glyphs.items;
+        const pens = kept.typographic.letter_pens.items;
+        if (glyphs.len == 0 or pens.len != glyphs.len) return;
+        const origin = painter.originIn(tape, kept, paragraph, run);
+        const at = kept.corner.offset();
+        var left = std.math.inf(f32);
+        var right = -std.math.inf(f32);
+        for (pens, glyphs) |pen, glyph| {
+            left = @min(left, pen.x);
+            right = @max(right, pen.x + glyph.advance);
+        }
+        var span = measured;
+        span.x = origin.x + at.x + left;
+        span.width = right - left;
+        span.baseline = origin.y + painter.baselineOf(pens[0].y + painter.underOf(drop) + at.y);
+        try painter.paintSpan(system, span, .{
+            .shaped = glyphs,
+            .positions = pens,
+            .origin = origin,
+            .shift = -at.x,
+            .rise = -drop,
+            .size = kept.typographic.letter_size,
+        });
+    }
+
+    /// Where the content box of the paragraph at `paragraph`, of text `run`,
+    /// starts in device pixels, and makes the frame of a vertical one `flow`.
+    fn originIn(painter: *Painter, tape: *const Tape, kept: *const inline_layout.Kept, paragraph: u32, run: Tape.Text) geometry.Point {
+        const box = tape.nodes.items(.rect)[paragraph];
+        const mode = text_element.writingOf(tape, run).mode;
+        painter.flow = if (mode.isVertical()) .of(mode, box, painter.scale) else null;
+        if (painter.flow) |flow| return .{ .x = kept.inset.x * painter.scale, .y = flow.underOf(kept.inset.y * painter.scale) };
+        return .{ .x = (box.x + kept.inset.x) * painter.scale, .y = (box.y + kept.inset.y) * painter.scale };
+    }
+
     /// Appends the lines that element `decorator` draws across `unit`, which is
     /// of text `run` in the paragraph at `paragraph`, whose lines are `kept`.
     /// `own_span` and `own_drop` are what `measureSpan` found for `run`.
@@ -683,30 +802,25 @@ const Painter = struct {
         if (boxes[unit.box].element != outer and unit.box != 0) {
             if (inline_layout.shiftWithin(boxes, unit.box, outer, painter.scale)) |below| {
                 shift = below;
-                const of = if (outer == 0) tape.texts.items[nodes.items(.payload)[paragraph + 1]] else text_element.boxRun(tape, decorator) orelse run;
+                // The span of a first line has its font already.
+                const of = if (painter.first != null) run else if (outer == 0) tape.texts.items[nodes.items(.payload)[paragraph + 1]] else text_element.boxRun(tape, decorator) orelse run;
                 const size = of.size * painter.scale;
-                if (size > 0) {
+                if (size > 0 and painter.first == null) {
                     const outer_face = try text_element.faceOf(system, painter.gpa, tape, of);
                     span.size = size;
                     drop = painter.measureSpan(&span, system, tape, outer_face, of);
                 }
             }
         }
-        const box = nodes.items(.rect)[paragraph];
-        const mode = text_element.writingOf(tape, run).mode;
-        painter.flow = if (mode.isVertical()) .of(mode, box, painter.scale) else null;
-        const origin: geometry.Point = if (painter.flow) |flow|
-            .{ .x = kept.inset.x * painter.scale, .y = flow.underOf(kept.inset.y * painter.scale) }
-        else
-            .{ .x = (box.x + kept.inset.x) * painter.scale, .y = (box.y + kept.inset.y) * painter.scale };
+        const origin = painter.originIn(tape, kept, paragraph, run);
         // The lines stand where the glyphs do, which round from where
         // the paragraph stood before layout put it on a device pixel.
         const at = kept.corner.offset();
         const glyphs = kept.shaped.glyphs.items;
         const positions = kept.lines.positions.items;
-        const inside = unitsInside(units, outer, nodes.items(.end)[decorator] - paragraph);
+        const inside = painter.first orelse unitsInside(units, outer, nodes.items(.end)[decorator] - paragraph);
         var insets = painter.insetsOf(tape, kept, inside, paragraph, decorator, run);
-        for (kept.lines.lines.items) |line| {
+        for (kept.lines.lines.items[0..@min(kept.lines.lines.items.len, painter.line_count)]) |line| {
             const edges: ?[2]decoration_inset.Extent = if (insets) |*fragments| edges: {
                 const extent = decoration_inset.extentOn(kept, inside, line) orelse continue;
                 break :edges .{ extent, fragments.next(extent) };
@@ -1337,6 +1451,29 @@ test "the underline of a paragraph runs under its first letter and both parts of
         .{ .x = 8, .y = 13, .w = 8, .h = 1 },
         .{ .x = 0, .y = 29, .w = 16, .h = 1 },
     }, rects.items);
+}
+
+test "a first line and a first letter draw lines across what each holds, in its color (css-pseudo-4 §2.1.2, §2.2.3)" {
+    const sheet =
+        \\.lead { font-size: 16px; color: #ff0000; text-decoration-skip-ink: none }
+        \\.lead::first-line { color: #00ff00; text-decoration: underline }
+        \\.lead::first-letter { color: #0000ff; text-decoration: line-through }
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Lettered, .{}, .{ .size = .{ .w = 20, .h = 60 }, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const Line = struct { rect: Rect, color: Color };
+    var lines: std.ArrayList(Line) = .empty;
+    defer lines.deinit(testing.allocator);
+    for (records) |record| if (record.kind == .quad) try lines.append(testing.allocator, .{ .rect = record.rect, .color = record.color });
+    // "ab" is the first line and "cd" the second, which no line crosses.
+    try testing.expectEqualSlices(Line, &.{
+        .{ .rect = .{ .x = 0, .y = 13, .w = 8, .h = 1 }, .color = .rgb(0x00ff00) },
+        .{ .rect = .{ .x = 8, .y = 13, .w = 8, .h = 1 }, .color = .rgb(0x00ff00) },
+        .{ .rect = .{ .x = 0, .y = 8, .w = 8, .h = 1 }, .color = .rgb(0x0000ff) },
+    }, lines.items);
 }
 
 test "an underline raised into the glyphs skips their ink" {

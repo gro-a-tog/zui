@@ -256,6 +256,15 @@ pub const FirstLine = struct {
     /// Painted behind the content of the line, as tall as the paragraph's
     /// font, as WebKit paints the root inline box of a first line.
     background: geometry.Color = .transparent,
+    /// Over that color, the top one first. The sheet keeps them.
+    backgrounds: []const style.Background = &.{},
+    /// The lines it draws across its text, or null for none.
+    decoration: ?style.TextDecoration = null,
+
+    /// Whether it paints anything behind its line.
+    pub fn hasBackground(line: *const FirstLine) bool {
+        return line.background.a != 0 or line.backgrounds.len != 0;
+    }
 };
 
 /// What a sheet gives the first letter of a paragraph with
@@ -266,6 +275,10 @@ pub const FirstLine = struct {
 pub const FirstLetter = struct {
     look: FirstLook = .{},
     background: geometry.Color = .transparent,
+    /// Over that color, the top one first. The sheet keeps them.
+    backgrounds: []const style.Background = &.{},
+    /// The lines it draws across the letter, or null for none.
+    decoration: ?style.TextDecoration = null,
     border_color: geometry.Color = .transparent,
     border_widths: geometry.Edges = .{},
     radius: geometry.Corners = .{},
@@ -284,7 +297,7 @@ pub const FirstLetter = struct {
     pub fn hasBox(letter: FirstLetter) bool {
         const widths = letter.border_widths;
         const has_border = letter.border_color.a != 0 and (widths.top > 0 or widths.right > 0 or widths.bottom > 0 or widths.left > 0);
-        return letter.background.a != 0 or has_border;
+        return letter.background.a != 0 or letter.backgrounds.len != 0 or has_border;
     }
 };
 
