@@ -417,6 +417,7 @@ inline fn runWith(
             @branchHint(.unlikely);
             return runScratch(positioned, false, Error, tape, space, context, leafSize);
         }
+        if (positioned) try forgetPositions(tape, scratch);
     }
     // A tape with no text keeps no corner, and runs passes that never look
     // for one. A part that `position.run` lays out has no texts of its own
@@ -590,6 +591,14 @@ fn forgetLast(tape: *Tape) Allocator.Error!void {
     }
     if (scratch.floats) |floats| floats.forgetTexts();
     if (scratch.clamp) |clamp| clamp.start();
+    try forgetPositions(tape, scratch);
+}
+
+/// Forgets which elements of `tape`, which keeps `scratch`, the last layout
+/// found positioned, where the tape positions none now.
+inline fn forgetPositions(tape: *const Tape, scratch: *const Tape.LayoutScratch) Allocator.Error!void {
+    const positions = scratch.position orelse return;
+    if (positions.records.items.len == 0 and positions.hasNotes(tape.nodes.len)) try css_position.forgetRecords(positions, tape.nodes.len);
 }
 
 /// `run` for a tape with a flexbox or a grid. An element whose `display`

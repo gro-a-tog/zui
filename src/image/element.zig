@@ -45,7 +45,7 @@ pub fn paint(
         .h = @max(rect.h - insets.top - insets.bottom, 0),
     };
     const size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
-    const placed, const cut = if (look) |images| placeAs(images, entry, size, content) else .{ fit.place(entry.fit, entry.position, size, content), content };
+    const placed, const cut = placeIn(look, entry, size, content, target.scale);
     const shown = scene.intersect(placed, cut);
     if (!(shown.w > 0 and shown.h > 0)) return null;
     const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target, &segment.records) orelse return null;
@@ -73,10 +73,17 @@ pub fn paint(
 
 /// The rectangle that the whole picture of `entry`, of `size` logical pixels,
 /// covers in `content` as `look` places it, and the part of `content` where it
-/// shows. Out of line, as few pictures have one.
-pub noinline fn placeAs(look: *const style.Images, entry: Tape.Image, size: geometry.Size, content: Rect) struct { Rect, Rect } {
+/// shows. Its edges go to device pixels, as those of a lone background tile do.
+pub inline fn placeIn(look: ?*const style.Images, entry: Tape.Image, size: geometry.Size, content: Rect, scale: f32) struct { Rect, Rect } {
+    if (look) |images| return placeAs(images, entry, size, content, scale);
+    const placed = fit.place(entry.fit, entry.position, size, content);
+    return .{ if (entry.fit == .fill) placed else fit.landed(placed, scale), content };
+}
+
+/// `placeIn` for a picture with a `look`. Out of line, as few have one.
+noinline fn placeAs(look: *const style.Images, entry: Tape.Image, size: geometry.Size, content: Rect, scale: f32) struct { Rect, Rect } {
     const position = if (look.object_position) |at| fit.positionIn(entry.fit, at, look.viewSize(size), content) else entry.position;
-    const shape = look.view_box orelse return .{ fit.place(entry.fit, position, size, content), content };
+    const shape = look.view_box orelse return .{ fit.landed(fit.place(entry.fit, position, size, content), scale), content };
     const viewed = fit.placeView(entry.fit, position, size, shape.viewOf(size), content);
     return .{ viewed.whole, scene.intersect(viewed.view, content) };
 }
@@ -132,4 +139,20 @@ test span {
     try std.testing.expectEqual(null, span(10, 40, 2, 0, 20, 60, 10));
     const second = span(0, 3000, 1, 1, 3000, 0, 3000).?;
     try std.testing.expectEqual(Span{ .start = Store.tile_size, .length = 3000 - Store.tile_size, .first = 0, .texels = 3000 - Store.tile_size }, second);
+}
+
+test placeIn {
+    var entry: Tape.Image = .{ .picture = 0, .fit = .contain, .position = .center, .tint = .rgb(0xffffff) };
+    const size: geometry.Size = .{ .w = 16, .h = 9 };
+    const content: Rect = .{ .x = 0.5, .w = 10, .h = 10 };
+    // From 0.5 to 10.5 across, and from 2.1875 to 7.8125 down.
+    const contained, _ = placeIn(null, entry, size, content, 1);
+    try std.testing.expectEqual(Rect{ .x = 1, .y = 2, .w = 10, .h = 6 }, contained);
+    const doubled, _ = placeIn(null, entry, size, content, 2);
+    try std.testing.expectEqual(Rect{ .x = 0.5, .y = 2, .w = 10, .h = 6 }, doubled);
+    const moved, _ = placeIn(&.{ .object_position = &.{ .x = .{ .distance = .{} }, .y = .{ .distance = .{ .px = 1.5 } } } }, entry, size, content, 1);
+    try std.testing.expectEqual(Rect{ .x = 1, .y = 2, .w = 10, .h = 5 }, moved);
+    entry.fit = .fill;
+    const filling, _ = placeIn(null, entry, size, content, 1);
+    try std.testing.expectEqual(content, filling);
 }

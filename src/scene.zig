@@ -4714,7 +4714,7 @@ fn appendEffect(
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
     quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
     if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
-    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .images = effect.images };
+    const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .decor = decor, .tape = tape };
     if (effect.images) |images| if (images.border) |*border| {
         quad.is_imaged = border_image.isReady(pictures, border.*);
     };
@@ -5653,7 +5653,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
         limit = if (limit) |cut| intersect(cut, reached) else reached;
     }
     try records.ensureTotalCapacity(gpa, records.items.len + 2 + nodes.len - n + tape.decors.items.len);
-    if (mask) |images| try appendMask(scene, gpa, system, tape, segment, group, n, has_runs, images, bounds);
+    if (mask) |images| try appendMask(scene, gpa, system, tape, segment, group, decor, has_runs, images, bounds);
     records.appendAssumeCapacity(.group(group, rect, .close));
     records.items[open].rect = bounds;
     const closed = &scene.effects.items[index].groups.items[group];
@@ -5697,13 +5697,15 @@ fn boundsOfGroup(tape: *const Tape, segment: *const Segment, open: u32, n: usize
     return bounds;
 }
 
-/// Appends the layers of the mask of an effect group, `group` of element
-/// `n`, each after the mask record that begins it, from the last layer up
-/// to the first and the border of the mask over them, as css-masking-1
-/// §the-mask composites them, and leaves room for the close. `bounds` is
-/// what the group draws, where a layer of `no-clip` paints.
-noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, group: u32, n: u32, has_runs: bool, images: *const style.Images, bounds: Rect) Allocator.Error!void {
+/// Appends the layers of the mask of an effect group, `group` of the element
+/// of `decor`, each after the mask record that begins it, from the last layer
+/// up to the first and the border of the mask over them, as css-masking-1
+/// §the-mask composites them, and leaves room for the close. `images` is the
+/// group of `decor` that holds the mask, and `bounds` what the effect group
+/// draws, where a layer of `no-clip` paints.
+noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, group: u32, decor: *const Tape.Decor, has_runs: bool, images: *const style.Images, bounds: Rect) Allocator.Error!void {
     const nodes = tape.nodes.slice();
+    const n = decor.node;
     const rect = nodes.items(.rect)[n];
     const records = &segment.records;
     var is_folded = images.mask.len + @intFromBool(images.mask_border != null) > 1;
@@ -5711,7 +5713,7 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     if (images.mask_border) |border| is_folded = is_folded or border.mode == .luminance;
     const room = 1 + nodes.len - n + tape.decors.items.len;
     const pieces = inline_fragments.iterate(tape, n, scene.scale);
-    var painter: MaskPainter = .{ .gpa = gpa, .tape = tape, .records = records, .n = n, .pictures = .{ .target = scene, .atlas = &system.atlas, .images = images }, .bounds = bounds, .image = undefined };
+    var painter: MaskPainter = .{ .gpa = gpa, .tape = tape, .records = records, .n = n, .pictures = .{ .target = scene, .atlas = &system.atlas, .decor = decor, .tape = tape }, .bounds = bounds, .image = undefined };
     var i = images.mask.len;
     while (i > 0) {
         i -= 1;

@@ -69,7 +69,7 @@ pub fn extentOf(core: *Core, row: u32, image: style.paint.Image, orientation: ?p
     const look: style.Images = .{ .turn = orientation orelse .from_image };
     try layers.waitForPicture(&core.scene, core.gpa, core.io, core.wake, &views.items(.tape)[row], image, look.turn, views.items(.key)[row]);
     // Finding an image reads no atlas.
-    _, const found = composed_image.find(.{ .target = &core.scene, .atlas = undefined, .images = &look }, image) orelse return null;
+    _, const found = composed_image.find(.{ .target = &core.scene, .atlas = undefined, .decor = &.{ .node = 0, .shadow = null, .gradient = null, .opacity = 1, .effect = .{ .images = &look } } }, image) orelse return null;
     return if (found.size()) |size| .{ .natural = size } else .open;
 }
 

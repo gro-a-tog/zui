@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="400x660">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Boxes out of flow that stand between device pixels. Each edge goes to the
+   pixel nearest it, whatever holds the box and whatever it holds: with nothing
+   inside, with a box inside, from the right and the bottom, between four
+   insets, as large as its content, around another box out of flow, and moved by
+   keyframes. A picture that does not repeat is placed from where the box stands,
+   and its own edges go to pixels too. */
+@keyframes hold { from, to { inset: 4px 12.25px 8px 6.5px; } }
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; gap: 4px; padding: 10px; width: 400px; }
+.cell { position: relative; width: 60px; height: 60px; }
+.box { position: absolute; background-color: #2563eb; }
+.dot { width: 10.5px; height: 10.5px; margin: 5.25px; background-color: #f97316; }
+.a { left: 4.25px; top: 4.25px; }
+.b { left: 4.5px; top: 4.5px; }
+.c { left: 4.75px; top: 4.75px; }
+.s { width: 33.5px; height: 33.5px; }
+.t { width: 40.25px; height: 40.25px; }
+.end { left: auto; top: auto; }
+.end.a { right: 4.25px; bottom: 4.25px; }
+.end.b { right: 4.5px; bottom: 4.5px; }
+.end.c { right: 4.75px; bottom: 4.75px; }
+.all { width: auto; height: auto; }
+.all.a { inset: 4.25px 22.25px 22.5px 4.25px; }
+.all.b { inset: 4.5px 15.25px 15.5px 4.5px; }
+.all.c { inset: 4.75px 15.5px 22.25px 4.75px; }
+.fits { width: auto; height: auto; }
+.fits.s .dot { width: 23px; height: 23px; }
+.fits.t .dot { width: 29.75px; height: 29.75px; }
+.nest .dot { position: absolute; left: 5.25px; top: 5.25px; margin: 0; }
+.low .dot { position: absolute; right: 5.25px; bottom: 5.5px; margin: 0; }
+.moved { width: auto; height: auto; animation: hold 2s paused; }
+.middle { background: linear-gradient(#16a34a, #16a34a) center / 19.5px 18px no-repeat #dbeafe; }
+.last { background: linear-gradient(#16a34a, #16a34a) 100% 100% / 19.5px 18px no-repeat #dbeafe; }
+</style>
+<div class="page">
+  <div class="cell"><div class="box bare a s"></div></div><div class="cell"><div class="box bare b s"></div></div><div class="cell"><div class="box bare c s"></div></div><div class="cell"><div class="box bare a t"></div></div><div class="cell"><div class="box bare b t"></div></div><div class="cell"><div class="box bare c t"></div></div>
+  <div class="cell"><div class="box held a s"><div class="dot"></div></div></div><div class="cell"><div class="box held b s"><div class="dot"></div></div></div><div class="cell"><div class="box held c s"><div class="dot"></div></div></div><div class="cell"><div class="box held a t"><div class="dot"></div></div></div><div class="cell"><div class="box held b t"><div class="dot"></div></div></div><div class="cell"><div class="box held c t"><div class="dot"></div></div></div>
+  <div class="cell"><div class="box end a s"><div class="dot"></div></div></div><div class="cell"><div class="box end b s"><div class="dot"></div></div></div><div class="cell"><div class="box end c s"><div class="dot"></div></div></div><div class="cell"><div class="box end a t"><div class="dot"></div></div></div><div class="cell"><div class="box end b t"><div class="dot"></div></div></div><div class="cell"><div class="box end c t"><div class="dot"></div></div></div>
+  <div class="cell"><div class="box all a s"><div class="dot"></div></div></div><div class="cell"><div class="box all b s"><div class="dot"></div></div></div><div class="cell"><div class="box all c s"><div class="dot"></div></div></div><div class="cell"><div class="box all a t"><div class="dot"></div></div></div><div class="cell"><div class="box all b t"><div class="dot"></div></div></div><div class="cell"><div class="box all c t"><div class="dot"></div></div></div>
+  <div class="cell"><div class="box fits a s"><div class="dot"></div></div></div><div class="cell"><div class="box fits b s"><div class="dot"></div></div></div><div class="cell"><div class="box fits c s"><div class="dot"></div></div></div><div class="cell"><div class="box fits a t"><div class="dot"></div></div></div><div class="cell"><div class="box fits b t"><div class="dot"></div></div></div><div class="cell"><div class="box fits c t"><div class="dot"></div></div></div>
+  <div class="cell"><div class="box nest a s"><div class="dot"></div></div></div><div class="cell"><div class="box nest b s"><div class="dot"></div></div></div><div class="cell"><div class="box nest c s"><div class="dot"></div></div></div><div class="cell"><div class="box nest a t"><div class="dot"></div></div></div><div class="cell"><div class="box nest b t"><div class="dot"></div></div></div><div class="cell"><div class="box nest c t"><div class="dot"></div></div></div>
+  <div class="cell"><div class="box low a s"><div class="dot"></div></div></div><div class="cell"><div class="box low b s"><div class="dot"></div></div></div><div class="cell"><div class="box low c s"><div class="dot"></div></div></div><div class="cell"><div class="box low a t"><div class="dot"></div></div></div><div class="cell"><div class="box low b t"><div class="dot"></div></div></div><div class="cell"><div class="box low c t"><div class="dot"></div></div></div>
+  <div class="cell"><div class="box middle a s"></div></div><div class="cell"><div class="box middle b s"></div></div><div class="cell"><div class="box middle c s"></div></div><div class="cell"><div class="box middle a t"></div></div><div class="cell"><div class="box middle b t"></div></div><div class="cell"><div class="box middle c t"></div></div>
+  <div class="cell"><div class="box last a s"><div class="dot"></div></div></div><div class="cell"><div class="box last b s"><div class="dot"></div></div></div><div class="cell"><div class="box last c s"><div class="dot"></div></div></div><div class="cell"><div class="box last a t"><div class="dot"></div></div></div><div class="cell"><div class="box last b t"><div class="dot"></div></div></div><div class="cell"><div class="box last c t"><div class="dot"></div></div></div>
+  <div class="cell"><div class="box moved"></div></div><div class="cell"><div class="box moved"><div class="dot"></div></div></div>
+</div>

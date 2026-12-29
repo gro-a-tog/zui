@@ -3815,12 +3815,12 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
             try tape.appendPosition(gpa, record.*);
             const positions = tape.positionScratch().?;
             moveIntoPlace(Tape.Position, positions.records.items);
-            try positions.followRecord(gpa, tape, node);
+            try positions.followRecord(tape, node);
         }
     } else if (current.position != null) {
         const positions = tape.positionScratch().?;
         _ = positions.records.orderedRemove(find(Tape.Position, positions.records.items, node).?);
-        try positions.followRecord(gpa, tape, node);
+        try positions.followRecord(tape, node);
     }
 
     if (next.text_align) |text_align| {
