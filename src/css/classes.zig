@@ -3148,7 +3148,7 @@ const Builder = struct {
     fn applyScrolling(entry: *Entry, property: []const u8, values: *Values) ?bool {
         const at = values.declaration;
         const name = std.meta.stringToEnum(Scrolling, property) orelse return null;
-        const overscroll = [_]struct { []const u8, scrolling.Overscroll }{ .{ "auto", .auto }, .{ "contain", .contain }, .{ "none", .none } };
+        const overscroll = [_]struct { []const u8, scrolling.Overscroll }{ .{ "auto", .auto }, .{ "contain", .contain }, .{ "none", .none }, .{ "chain", .chain } };
         switch (name) {
             .@"scroll-behavior" => setLonghand(entry, .scroll_behavior, values.keyword(scrolling.Behavior, &.{
                 .{ "auto", .auto }, .{ "smooth", .smooth },
@@ -3514,8 +3514,13 @@ const Builder = struct {
         }
         values.index = families_at;
         values.end = end;
-        const family = values.fontFamily() orelse return false;
-        if (!values.isEnd()) return false;
+        const read_family = values.fontFamily();
+        if (read_family == null or !values.isEnd()) {
+            // No element makes a value of it, whatever its size waits for.
+            values.context = false;
+            return false;
+        }
+        const family = read_family.?;
         const weight: ?text.Font.Weight = switch (parts.weight) {
             .weight => |weight| weight,
             .bolder, .lighter => null,
@@ -3662,7 +3667,13 @@ const Builder = struct {
             },
             .@"place-content" => {
                 const first = values.alignment() orelse return false;
-                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const second = if (!values.isEnd())
+                    values.alignment() orelse return false
+                else if (first.keyword == .baseline or first.keyword == .last_baseline)
+                    // `justify-content` has no baseline (css-align-3 §place-content).
+                    Alignment{ .keyword = .start }
+                else
+                    first;
                 const block = alignContent(first) orelse return false;
                 const inline_axis = justifyContent(second) orelse return false;
                 box.align_content = block.flex;
@@ -5425,13 +5436,38 @@ const CalcSize = struct {
     fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
         if (size.calculation) |found| return .calculatedOf(size.keyword.?, found);
         if (size.keyword != null and size.scale != 0) {
-            const is_size = std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
-            if (is_size) return .{ .length = size.keyword.? };
+            if (size.isKeyword()) return .{ .length = size.keyword.? };
             const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
                 .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
             })) orelse return null;
             return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, .{ .of_content = nodes }) orelse return null);
         }
+        return size.known(style.Sizing);
+    }
+
+    /// The basis of a flex item it gives, or null for a calculation over the
+    /// item's own size, which layout takes for no basis.
+    fn basis(size: CalcSize) ?style.Mixed(style.Basis) {
+        const keyword = size.keyword orelse return size.known(style.Basis);
+        if (size.calculation != null) return null;
+        if (size.scale == 0) return size.known(style.Basis);
+        if (!size.isKeyword()) return null;
+        return .{ .length = switch (keyword) {
+            .fit => .auto,
+            .min_content => .min_content,
+            .max_content => .max_content,
+            .fit_content => |limit| if (limit.px == std.math.inf(f32)) .fit_content else return null,
+            .grow, .fixed, .percent => return null,
+        } };
+    }
+
+    /// Whether it is the size that `keyword` lays out at, and no more.
+    fn isKeyword(size: CalcSize) bool {
+        return std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
+    }
+
+    /// `sum` as a `Length`.
+    fn known(size: CalcSize, comptime Length: type) style.Mixed(Length) {
         if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
         return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
     }
@@ -5566,6 +5602,19 @@ const Values = struct {
                 if (option.image != .url) break false;
             } else true;
         }
+        return false;
+    }
+
+    /// Whether the next token starts a `light-dark()` of urls alone, which it
+    /// then reads past (css-color-5 §light-dark).
+    fn isUrlPair(v: *Values) bool {
+        const start = v.index;
+        if (v.opens("light-dark(")) {
+            v.index += 1;
+            const has_light = v.isUrl() or v.isUrlSet();
+            if (has_light and v.isComma() and (v.isUrl() or v.isUrlSet()) and v.isClose()) return true;
+        }
+        v.index = start;
         return false;
     }
 
@@ -6207,7 +6256,10 @@ const Values = struct {
         var nodes: [css_values.max_nodes]css_values.Node = undefined;
         var table: css_values.Table = .{ .nodes = &nodes };
         const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
-        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse return null;
+        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse {
+            v.context = v.context or v.font == null;
+            return null;
+        };
         v.index = @intCast(reader.index);
         return v.builder.keepOne(style.Calculation, .{ .of_content = lasting });
     }
@@ -6260,14 +6312,16 @@ const Values = struct {
         var nodes: [css_values.max_nodes]css_values.Node = undefined;
         var table: css_values.Table = .{ .nodes = &nodes };
         const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
-        const sum: css_values.LengthPercentage = switch (value) {
+        const sum: ?css_values.LengthPercentage = switch (value) {
             .numeric => |numeric| if (numeric.unit == .percent)
                 .{ .length = 0, .fraction = numeric.value / 100 }
+            else if (value.resolve(&.{}, .{ .font = v.font }, .length_percentage)) |known|
+                .{ .length = known.value, .fraction = 0 }
             else
-                .{ .length = (value.resolve(&.{}, .{ .font = v.font }, .length_percentage) orelse return null).value, .fraction = 0 },
-            .calc => value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null,
+                null,
+            .calc => value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }),
         };
-        v.index = @intCast(reader.index);
+        if (sum == null) v.context = v.context or v.font == null else v.index = @intCast(reader.index);
         return sum;
     }
 
@@ -6497,7 +6551,7 @@ const Values = struct {
     /// The shape that a value of `cursor` ends with, to which each image
     /// before it falls, since no platform of zui's shows one (css-ui-4 §cursor).
     fn cursor(v: *Values) ?style.Cursor {
-        while (v.isUrl() or v.isUrlSet()) {
+        while (v.isUrl() or v.isUrlSet() or v.isUrlPair()) {
             if (!v.isAt(.comma)) for (0..2) |_| {
                 _ = v.next() orelse return null;
                 _ = v.numericOf(.number, null) orelse return null;
@@ -6886,11 +6940,12 @@ const Values = struct {
         if (v.isKeyword("auto")) return .{};
         const over = v.maybeKeyword(Over, &.{
             .{ "text", .text }, .{ "ideographic", .text }, .{ "ideographic-ink", .text }, .{ "cap", .cap }, .{ "ex", .ex },
-        }) orelse return null;
+        });
         const under = v.maybeKeyword(Under, &.{
             .{ "text", .text }, .{ "ideographic", .text }, .{ "ideographic-ink", .text }, .{ "alphabetic", .alphabetic },
-        }) orelse return if (over == .text) .{} else null;
-        return .{ .over = over, .under = under };
+        });
+        if (over == null and under == null) return null;
+        return .{ .over = over orelse .text, .under = under orelse .text };
     }
 
     /// A value of `white-space`: one of its five keywords as css-text-4 §4.2
@@ -9159,6 +9214,11 @@ const Values = struct {
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
         const token = v.peek() orelse return null;
         if (token.tag == .function and css_anchor.holdsFunction(v.all()[v.index..v.end], v.sheet.source)) return null;
+        if (v.opens("calc-size(")) {
+            v.index += 1;
+            const size = v.calcSize() orelse return null;
+            return size.basis();
+        }
         return v.resolvedSize(style.Basis);
     }
 
