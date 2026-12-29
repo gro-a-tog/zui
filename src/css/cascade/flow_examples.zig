@@ -148,6 +148,26 @@ test "a limit that is a size of content holds an absolute box that its insets st
     }
 }
 
+test "two auto margins of a box too large for its insets are never negative along the lines of its containing block, whichever way its own run (CSS 2.2 §10.3.7, css-writing-modes-4 §7.1)" {
+    const root = comptime box("root", &.{ box("around", &.{box("down", &.{})}), box("turned", &.{box("level", &.{})}), box("mirrored", &.{box("far", &.{})}) });
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.root > * { display: block; position: relative; width: 40px; height: 40px }
+        \\.root > * > * { position: absolute; inset: 10px; width: 30px; height: 30px; margin: auto }
+        \\.down { writing-mode: vertical-lr }
+        \\.turned { writing-mode: vertical-rl }
+        \\.level { writing-mode: horizontal-tb }
+        \\.mirrored { direction: rtl }
+        \\.far { writing-mode: vertical-rl }
+    );
+    defer window.deinit();
+    inline for (.{ "down", "level", "far" }, .{ "around", "turned", "mirrored" }, .{ .{ 10, 5 }, .{ 5, 10 }, .{ 0, 5 } }) |name, container, corner| {
+        const rect = examples.rect(&window, .named(name));
+        const around = examples.rect(&window, .named(container));
+        try testing.expectEqual(corner, .{ rect.x - around.x, rect.y - around.y });
+    }
+}
+
 test "a percent height of a float and of an atomic inline is of the paragraph's height, where that is definite (CSS 2.2 §10.5)" {
     const Page = struct {
         pub const Props = struct {};

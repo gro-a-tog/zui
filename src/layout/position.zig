@@ -1928,8 +1928,9 @@ noinline fn growStretched(root: *Tape.Layout, calculations: *const style.Calcula
 /// null for `auto`. With both insets, `auto` margins share the room left, and
 /// where nothing is `auto` the side the containing block starts on holds,
 /// which is the right one across when it `is_reversed`. Two `auto` margins
-/// across are never negative.
-fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leading: ?f32, margin_trailing: ?f32, static: f32, is_across: bool, is_reversed: bool) f32 {
+/// along the lines of the containing block, as `is_along` has them, are never
+/// negative.
+fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leading: ?f32, margin_trailing: ?f32, static: f32, is_along: bool, is_reversed: bool) f32 {
     const before = margin_leading orelse 0;
     const after = margin_trailing orelse 0;
     if (leading) |lead| {
@@ -1938,7 +1939,7 @@ fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leadi
             if (margin_leading == null) {
                 if (margin_trailing != null) return lead + free - after;
                 const half = free / 2;
-                if (!is_across or half >= 0) return lead + half;
+                if (!is_along or half >= 0) return lead + half;
                 return if (is_reversed) lead + free else lead;
             }
             if (is_reversed and margin_trailing != null) return lead + free - after;
@@ -2367,13 +2368,13 @@ fn placeOut(
     else if (!fills[0] and left != null and right != null)
         alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, self_across, containerAround(scratch, tape, n, record.position) orelse 0, true, n)
     else
-        placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position, comptime leaf_callback.isNested(@TypeOf(context))));
+        placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, !is_swapped[0], left != null and right != null and isContainerReversed(scratch, tape, n, record.position, comptime leaf_callback.isNested(@TypeOf(context))));
     const y = cb.y + if (anchored[1]) |down_by|
         down_by
     else if (!fills[1] and top != null and bottom != null)
         alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), if (turned != null) containerAround(scratch, tape, n, record.position) orelse 0 else 0, false, n)
     else
-        placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
+        placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, is_swapped[1], turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
     // A marker holds one text alone, which starts at its corner.
     const corner = offPixels(.{ .x = x - (margin_left orelse 0), .y = y - (margin_top orelse 0) }, space.scale);
     if (is_marker) {
