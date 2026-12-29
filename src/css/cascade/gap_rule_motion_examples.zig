@@ -10,7 +10,6 @@ const Dial = @import("font_size_examples.zig").Dial;
 const Color = geometry.Color;
 const Rules = style.gap_rules.Rules;
 
-const red: Color = .rgb(0xff0000);
 const blue: Color = .rgb(0x0000ff);
 
 /// The lines that the card of `dial` shows in its gaps.
