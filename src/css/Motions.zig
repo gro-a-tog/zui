@@ -1829,11 +1829,13 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
     }
     const known = (properties.lookup(name) orelse return .empty).text() orelse return .empty;
     // One that names sides or corners, such as `margin-inline`, moves the
-    // property that has them.
-    return for (Style.propertiesOf(known)) |property| {
+    // properties that have them.
+    var moved: style.Animatable.Set = .empty;
+    for (Style.propertiesOf(known)) |property| {
         var sides = sidesOf(property).iterator();
-        if (sides.next()) |side| break .initOne(side.whole());
-    } else .empty;
+        if (sides.next()) |side| moved.insert(side.whole());
+    }
+    return moved;
 }
 
 /// Reads tokens of one value: its items, split at the commas outside any
@@ -2493,9 +2495,17 @@ const Builder = struct {
             var each = target.properties.iterator();
             while (each.next()) |property_set| switch (property_set) {
                 .background => frame.background = box.background,
-                // `border` resets the color that it names none of to
-                // `currentcolor`.
-                .border_color => frame.border_color = box.border.color orelse if (is_valid and target.word == null) b.current else null,
+                .border_color => {
+                    // `border` and a side of it reset the color that they name none
+                    // of to `currentcolor`.
+                    const own = box.border.color orelse if (is_valid and target.word == null) b.current else null;
+                    const named = [4]?geometry.Color{ (longhands.border_top_color orelse null) orelse own, (longhands.border_right_color orelse null) orelse own, (longhands.border_bottom_color orelse null) orelse own, (longhands.border_left_color orelse null) orelse own };
+                    const first = for (Side.of(.border_color).?, named) |side, color| {
+                        if (target.sides.contains(side)) break color;
+                    } else null;
+                    frame.border_color = first orelse continue;
+                    lengths.border_colors = classes.sideColors(first.?, named);
+                },
                 .border_widths => frame.border_widths = box.border.widths,
                 .radius => {
                     frame.radius = box.radius orelse continue;
@@ -3180,7 +3190,7 @@ const Merging = struct {
         }
         const lengths = from.lengthsOf();
         switch (property) {
-            .padding, .margin, .inset, .border_widths, .radius => unreachable,
+            .padding, .margin, .inset, .border_widths, .radius, .border_color => unreachable,
             inline .width, .height, .min_width, .max_width, .min_height, .max_height => |size| {
                 const name = @tagName(size);
                 @field(merging.into, name) = @field(from, name);
@@ -3223,6 +3233,15 @@ const Merging = struct {
                 move(geometry.Corners, &corner_names, &into.radius.?, at, &from.radius.?, source_at);
                 merging.radii[at] = if (lengths.radii) |radii| radii[source_at] else .box;
             },
+            .border_color => {
+                const own = from.border_color.?;
+                if (into.border_color == null) {
+                    into.border_color = own;
+                    into.unset.setUnion(.initMany(&sides));
+                }
+                if (merging.lengths.border_colors == null) merging.lengths.border_colors = .all(into.border_color.?);
+                move(style.BorderColors, &side_names, &merging.lengths.border_colors.?, at, &(lengths.border_colors orelse .all(own)), source_at);
+            },
             else => unreachable,
         }
         into.unset.remove(side);
@@ -3251,6 +3270,17 @@ const Merging = struct {
             const radii = try arena.create([4]style.paint.Contour.AnyRadius);
             radii.* = merging.radii;
             merging.lengths.radii = radii;
+        }
+        if (merging.lengths.border_colors) |*colors| {
+            // What a side that the keyframe leaves out holds is no color of it.
+            const first = for (Side.of(.border_color).?, colors.sides()) |side, color| {
+                if (!merging.into.unset.contains(side)) break color;
+            } else unreachable;
+            inline for (side_names) |name| {
+                if (merging.into.unset.contains(@field(Side, "border_" ++ name ++ "_color"))) @field(colors, name) = first;
+            }
+            merging.into.border_color = first;
+            if (colors.isUniform()) merging.lengths.border_colors = null;
         }
         merging.into.lengths = null;
         if (std.meta.eql(merging.lengths, style.Keyframe.Lengths{})) return;

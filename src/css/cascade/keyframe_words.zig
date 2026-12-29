@@ -101,6 +101,10 @@ pub const Given = struct {
             .color = s.color,
             .longhands = .{
                 .corner_radii = radii,
+                .border_top_color = s.border_top_color,
+                .border_right_color = s.border_right_color,
+                .border_bottom_color = s.border_bottom_color,
+                .border_left_color = s.border_left_color,
                 .row_gap = s.gapOf(.row_gap),
                 .column_gap = s.gapOf(.column_gap),
                 .border_shape = more_layers.border_shape,
@@ -170,7 +174,12 @@ pub const Element = struct {
                 if ((takes_own and held != .inherit) != is_own) continue;
                 try given.set(up.arena, property, if (is_own) held else element.valueOf(property, if (takes_own) .inherit else word.value, word));
             }
-            if (is_own and element.zoom != 1) try zooming.scaleStyle(up, &given, 1 / element.zoom);
+            if (!is_own) continue;
+            // A side with no color of its own has that of the whole border.
+            inline for (.{ "border_top_color", "border_right_color", "border_bottom_color", "border_left_color" }) |name| {
+                if (@field(given, name) == null) @field(given, name) = element.own.border_color;
+            }
+            if (element.zoom != 1) try zooming.scaleStyle(up, &given, 1 / element.zoom);
         }
         if (up.failure) |err| return err;
         return .of(up.arena, &element.styles.rules, &given, element.ink());

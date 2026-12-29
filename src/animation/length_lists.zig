@@ -8,7 +8,8 @@ const Calculation = @import("../style.zig").Calculation;
 const AnyDistance = @import("../style.zig").paint.AnyDistance;
 const deep = @import("../style/deep.zig");
 
-/// The lengths of one value, in the order that `animation.Shown` numbers them.
+/// The lengths of one value, in the order that `animation.Shown` numbers them, or
+/// the colors of the sides of a border, two items to a side.
 pub const List = struct {
     items: [max]AnyDistance = @splat(.{}),
     /// Of a margin or an inset, the sides that are `auto`, top first.

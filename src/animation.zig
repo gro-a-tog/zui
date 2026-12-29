@@ -296,8 +296,9 @@ pub const Shown = struct {
         shape,
         /// A border shape, which moves so too.
         border,
-        /// Lengths of which a math function gives one or more, which `lengths`
-        /// alone holds. They move to and from the numbers of the same property.
+        /// Lengths of which a math function gives one or more, or the colors of a
+        /// border in more than one, which `lengths` alone holds. They move to and
+        /// from the numbers of the same property.
         lengths,
     };
 
@@ -406,8 +407,8 @@ pub const Shown = struct {
     }
 
     /// `lengthList` of a value of `property`, whose numbers are otherwise where
-    /// it is a radius, as `radiiShown` has them, or widths of a border, and which
-    /// may be a keyword where it is a size.
+    /// it is a radius, as `radiiShown` has them, or widths or a color of a border,
+    /// and which may be a keyword where it is a size.
     fn lengthsAs(shown: Shown, property: Property) length_lists.List {
         if (shown.class == .discrete and size_properties.contains(property)) {
             const basis = shown.basisOf(property).?;
@@ -416,9 +417,13 @@ pub const Shown = struct {
             return list;
         }
         if (layer_properties.contains(property)) return shown.layerList();
-        if ((property != .radius and property != .border_widths) or shown.class == .lengths) return shown.lengthList();
+        if ((property != .radius and property != .border_widths and property != .border_color) or shown.class == .lengths) return shown.lengthList();
         const values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
         var list: length_lists.List = .{};
+        if (property == .border_color) {
+            for (0..4) |side| list.items[2 * side ..][0..2].* = colorPair(values[0..4].*);
+            return list;
+        }
         if (property == .border_widths) {
             for (list.items[0..4], values[0..4]) |*of, px| of.* = .pixels(px);
             return list;
@@ -937,7 +942,7 @@ pub const Table = struct {
             .images => |own| if (own) |images| rules.moving.name(rules, &.{ .images = images }),
             .template => |own| if (own) |template| rules.templates.name(template),
             .layers => |own| rules.moving.name(rules, &.{ .backgrounds = own.list }),
-            .filters, .clip => {},
+            .filters, .clip, .border => {},
         };
     }
 
@@ -1144,6 +1149,7 @@ pub const Stored = struct {
         offset: ?*const style.Offset,
         template: ?*const grid.Template,
         layers: struct { gradient: ?style.Gradient = null, list: []const style.Background = &.{} },
+        border: struct { color: Color, by_side: ?style.BorderColors },
     };
 
     /// Keeps what element `node` of `tape` declares of `property`, which reads
@@ -1157,6 +1163,7 @@ pub const Stored = struct {
             .clip_path => .{ .clip = effect.clip_path },
             .border_shape, .radius => .{ .images = effect.images },
             .offset_rotate => .{ .offset = individualOf(tape, node).offset },
+            .border_color => .{ .border = .{ .color = tape.nodes.items(.paint)[node].border_color, .by_side = effect.border_colors } },
             else => unreachable,
         };
     }
@@ -1641,7 +1648,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         var rest = own;
         var rest_functions = functions;
         if (!table.entries.contains(.{ .element = key, .property = .transform })) {
-            const before = beforeOf(core, row, key, .transform);
+            var none: length_lists.List = undefined;
+            const before = beforeOf(core, row, key, .transform, &none);
             if (before != null and before.? == .transform) {
                 rest = before.?.transform.matrix;
                 rest_functions = before.?.transform.functions;
@@ -1662,7 +1670,10 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     }
     if (wanted.intersectWith(gap_properties).count() != 0) try keepGaps(core, row, key, node, wanted, &fresh);
     if (animated != null and wanted.intersectWith(length_properties).count() != 0) try reserveLengths(table, tape, gpa, key, node, wanted, animated, &fresh, sizes);
-    if (wanted.contains(.radius) and table.stored.count() != 0) try keepCorners(table, tape, gpa, key, node, fresh[@backingInt(Property.radius)]);
+    if (table.stored.count() != 0) {
+        if (wanted.contains(.radius)) try keepCorners(table, tape, gpa, key, node, fresh[@backingInt(Property.radius)]);
+        if (wanted.contains(.border_color)) try keepSideColors(table, tape, gpa, key, node, fresh[@backingInt(Property.border_color)]);
+    }
     if (wanted.intersectWith(size_properties).count() != 0) if (mixesSizes(animated, &fresh, sizes)) try ensureOffsets(tape, gpa, node);
     if (animated != null and wanted.intersectWith(share_properties).count() != 0) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
     if (wanted.intersectWith(shadow_properties).count() != 0) try keepShadows(table, tape, gpa, key, node, wanted, animated, &fresh);
@@ -2011,8 +2022,9 @@ const picture_properties: Property.Set = layer_properties.unionWith(.initOne(.ob
 /// The properties that a calculation may stand in for.
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
 
-/// The properties whose lengths a math function may give.
-const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin })).unionWith(layer_properties);
+/// The properties whose lengths a math function may give, and the color of a
+/// border, which a list holds where its sides are in more than one.
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .border_color, .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin })).unionWith(layer_properties);
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -2059,6 +2071,15 @@ noinline fn reserveCorners(table: *Table, tape: *Tape, gpa: Allocator, key: Tape
     try keepCorners(table, tape, gpa, key, moving.node, after);
 }
 
+/// Has the `Stored` of the border of element `node` of `tape`, where there is
+/// one, keep what the element declares of its color, which reads as `declared`,
+/// and gives the element the decor that a motion writes the sides into.
+noinline fn keepSideColors(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Key, node: u32, declared: Shown) Allocator.Error!void {
+    const stored = table.stored.get(.{ .element = key, .property = .border_color }) orelse return;
+    try ensureDecor(tape, gpa, node);
+    stored.keepOwn(tape, node, .border_color, declared);
+}
+
 fn heldLengths(shown: Shown) ?*const length_lists.List {
     return if (shown.class == .lengths) shown.held.lengths else null;
 }
@@ -2086,7 +2107,7 @@ noinline fn reserveLengths(table: *Table, tape: *const Tape, gpa: Allocator, key
                 most = @max(most, countParts(shown, property));
             }
             const is_split = item.keyframes.split().contains(property);
-            is_held = is_held or (is_split and own.class == .discrete);
+            is_held = is_held or (is_split and (own.class == .discrete or property == .border_color));
             // A step is between two of them, or two for each side.
             parts += (if (is_split) @as(usize, 8) else 2) * most;
         }
@@ -2161,7 +2182,8 @@ noinline fn wasBare(core: *const Core, row: u32, key: Tape.Key, moved: Property.
     var each = moved.intersectWith(outline_properties).iterator();
     while (each.next()) |property| {
         if (core.scene.animations.entries.contains(.{ .element = key, .property = property })) return false;
-        const before = beforeOf(core, row, key, property) orelse continue;
+        var none: length_lists.List = undefined;
+        const before = beforeOf(core, row, key, property, &none) orelse continue;
         if (before == .shown and !before.shown.eql(outlineShown(null, property))) return false;
     }
     return true;
@@ -2308,7 +2330,8 @@ fn startOfShadows(core: *Core, row: u32, key: Tape.Key, node: u32, property: Pro
     const table = &core.scene.animations;
     const tape = &core.views.items(.tape)[row];
     const start = start: {
-        if (beforeOf(core, row, key, property)) |before| switch (before) {
+        var none: length_lists.List = undefined;
+        if (beforeOf(core, row, key, property, &none)) |before| switch (before) {
             .shown => |shown| {
                 if (shown.isShadow()) break :start shown;
                 const old = keptTape(core, row).?;
@@ -2471,7 +2494,7 @@ fn declareFunctions(core: *Core, row: u32, key: Tape.Key, own: Mat4, functions: 
 /// `starting`.
 fn startOf(core: *const Core, row: u32, key: Tape.Key, node: u32, property: Property, starting: ?*const Starting, declared: Shown, is_hidden: bool, list: *length_lists.List) ?Shown {
     if (is_hidden) return null;
-    if (beforeOf(core, row, key, property)) |before| switch (before) {
+    if (beforeOf(core, row, key, property, list)) |before| switch (before) {
         .shown => |shown| return shown,
         .transform => return null,
         .none => {},
@@ -2494,7 +2517,7 @@ fn startingOf(starting: ?*const Starting, property: Property, tape: *const Tape,
 noinline fn startingSides(values: *const style.Keyframe, property: Property, shown: Shown, declared: Shown, list: *length_lists.List) Shown {
     var sides = shown.lengthsAs(property);
     const own = declared.lengthsAs(property);
-    const width: usize = if (property == .radius) 2 else 1;
+    const width = sideWidth(property);
     for (Property.Side.of(property).?, 0..) |side, i| {
         if (values.setsSide(side)) continue;
         const bit = @as(u4, 1) << @intCast(i);
@@ -2508,11 +2531,12 @@ noinline fn startingSides(values: *const style.Keyframe, property: Property, sho
 /// What element `key` of the view at row `row` showed of `property` before
 /// the change: what `keepBefore` kept, or what the tape the window kept
 /// while an event pass ran the view's body held. Null when nothing kept it.
-fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Before.Showed {
+/// `list` is as `read` has it.
+fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property, list: *length_lists.List) ?Before.Showed {
     for (core.scene.animations.before.items) |before| {
         if (before.element == key and before.property == property) return before.value;
     }
-    if (spareBefore(core, row, key, property)) |value| return value;
+    if (spareBefore(core, row, key, property, list)) |value| return value;
     if (core.views.items(.renders)[row] == 1) return .none;
     return null;
 }
@@ -2521,7 +2545,7 @@ fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Bef
 /// `Window.allowKeep` let the window keep while the view's body ran: none
 /// when the element was not there or not displayed, and null with no kept
 /// tape. A text color is read from the view's tape, which holds the texts.
-fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Before.Showed {
+fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property, list: *length_lists.List) ?Before.Showed {
     const old = keptTape(core, row) orelse return null;
     const node = nodeOf(old, key) orelse return .none;
     if (isHidden(old, node)) return .none;
@@ -2531,10 +2555,9 @@ fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?
         // `startOfShadows` reads those of a text.
         .text_shadow => .{ .shown = .{ .class = .discrete } },
         else => {
-            var list: length_lists.List = undefined;
-            const shown = readIn(core, row, old, node, property, &list);
+            const shown = readIn(core, row, old, node, property, list);
             // What holds its functions may have gone.
-            return .{ .shown = if (shown.class == .lengths) calculated else shown };
+            return .{ .shown = if (shown.class == .lengths and list.countParts() != 0) calculated else shown };
         },
     };
 }
@@ -2689,6 +2712,7 @@ const Allows = struct {
 /// `allows` is as `allowsBetween` has it.
 inline fn send(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Key, property: Property, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows) Allocator.Error!void {
     if (property == .radius) try reserveCorners(table, tape, gpa, key, moving, after);
+    if (property == .border_color and moving.target.class == .lengths) try keepSideColors(table, tape, gpa, key, moving.node, moving.declared);
     if (allows.keywords or holdsShape(property) or Shown.movesByLength(property, moving.target, after) or moving.stored != null) return sendHeld(table, gpa, key, property, moving, after, now, allows);
     sendOn(moving, after, now, allows);
 }
@@ -3122,7 +3146,7 @@ noinline fn keyframeSides(keyframed: *const Keyframed, stored: ?*Stored, tape: *
     var local: length_lists.Lists.Shown = .{};
     const lists = if (stored) |found| found.lengths else null;
     const shown = if (lists) |found| found.start(0) else &local;
-    const width: usize = if (property == .radius) 2 else 1;
+    const width = sideWidth(property);
     for (Property.Side.of(property).?, 0..) |side, i| {
         const bit = @as(u4, 1) << @intCast(i);
         var stops: Stops = undefined;
@@ -3154,6 +3178,12 @@ noinline fn keyframeSides(keyframed: *const Keyframed, stored: ?*Stored, tape: *
     return if (lists == null) shownIn(&shown.list, property) else .ofLengths(&shown.list);
 }
 
+/// How many items of a list hold one side or one corner of `property`: the two
+/// radii of a corner, or the four numbers of a color.
+fn sideWidth(property: Property) usize {
+    return if (property == .radius or property == .border_color) 2 else 1;
+}
+
 /// `list`, the lengths of the sides or the corners of `property`, as the numbers
 /// that move among themselves where there are such, as `Shown.lengthsAs` reads
 /// them.
@@ -3166,6 +3196,7 @@ fn shownIn(list: *const length_lists.List, property: Property) Shown {
     }
     switch (property) {
         .border_widths => return numbers(4, pixels[0..4].*),
+        .border_color => return .ofLengths(list),
         .radius => {
             const has_share = !css.eql(shares, @splat(0));
             if (has_share) return if (css.eql(pixels, @splat(0))) .{ .vector = shares, .class = .percent } else .ofLengths(list);
@@ -4531,7 +4562,10 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
             has_color = has_color or property == .color;
             const after = lookOver(table, tape, node, target.*, state, property, moving.declared);
             if (moving.target.eql(after)) continue;
-            restart(moving, after, table.now);
+            if (moving.stored == null) restart(moving, after, table.now) else sendHeld(table, core.gpa, key, property, moving, after, table.now, .{}) catch |err| switch (err) {
+                // Colors hold no function, and the lists of theirs have room.
+                error.OutOfMemory => unreachable,
+            };
             _ = write(table, tape, node, property, moving.at(table.now));
             entry.is_restored = false;
             table.follow(index);
@@ -4585,6 +4619,8 @@ fn lookOver(table: *const Table, tape: *const Tape, node: u32, target: Tape.Targ
             return colorShown(looks.resolve(paint, target, state).background);
         },
         .border_color => {
+            // Sides in colors of their own keep them under a look.
+            if (declared.class == .lengths) return declared;
             paint.border_color = colorOf(declared.vector, 0);
             return colorShown(looks.resolve(paint, target, state).border_color);
         },
@@ -5286,7 +5322,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
     return switch (property) {
         .transform => unreachable,
         .background => colorShown(paint.background),
-        .border_color => colorShown(paint.border_color),
+        .border_color => borderColorsShown(paint.border_color, if (decor) |*found| (if (found.effect.border_colors) |*colors| colors else null) else null, list),
         .radius => cornersShown(paint.radius, decor, list),
         // `keepShown` and `keepShadows` read more than one.
         .shadow => if (decor) |found| (if (found.effect.more_shadows_len == 0) shadowShown(found.shadow) else .{ .class = .discrete }) else shadowShown(null),
@@ -6341,12 +6377,37 @@ noinline fn writeRadii(table: *const Table, tape: *Tape, node: u32, shown: Shown
     return true;
 }
 
+/// Writes `shown`, the color of a border or the colors of its sides, into element
+/// `node` of `tape` where the element has a `Stored` of it, and returns whether a
+/// side is drawn apart now or was. Null for an element with none. Out of line, as
+/// few borders have more than one color.
+noinline fn writeSideColors(table: *const Table, tape: *Tape, node: u32, shown: Shown) ?bool {
+    const nodes = tape.nodes.slice();
+    const stored = table.stored.get(.{ .element = nodes.items(.key)[node], .property = .border_color }) orelse return null;
+    const index = tape.decorOf(node) orelse return null;
+    const color = &nodes.items(.paint)[node].border_color;
+    const by_side = &tape.decors.items[index].effect.border_colors;
+    const was_apart = by_side.* != null;
+    if (shown.eql(stored.declared)) {
+        color.* = stored.own.border.color;
+        by_side.* = stored.own.border.by_side;
+    } else if (shown.class == .lengths) {
+        const items = &shown.held.lengths.items;
+        by_side.* = .{ .top = colorIn(items[0..2]), .right = colorIn(items[2..4]), .bottom = colorIn(items[4..6]), .left = colorIn(items[6..8]) };
+    } else {
+        color.* = colorOf(shown.vector, 0);
+        by_side.* = null;
+    }
+    return was_apart or by_side.* != null;
+}
+
 /// Writes `shown` as `property` into the columns of element `node` of
 /// `tape`, and returns whether the element's own records no longer show it:
 /// a shadow came or went, or a row paints under the corners it rounds.
 fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) bool {
     if (shown.class == .lengths) {
         if (property == .radius) return writeRadii(table, tape, node, shown) orelse false;
+        if (property == .border_color) return writeSideColors(table, tape, node, shown) orelse false;
         if (layer_properties.contains(property)) return writeLayers(table, tape, node, property, shown);
         writeLengths(table, tape, node, property, shown.held.lengths);
         return false;
@@ -6358,7 +6419,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
     switch (property) {
         .transform => unreachable,
         .background => paint.background = colorOf(v, 0),
-        .border_color => paint.border_color = colorOf(v, 0),
+        .border_color => {
+            if (table.stored.count() != 0) if (writeSideColors(table, tape, node, shown)) |is_reshaped| return is_reshaped;
+            paint.border_color = colorOf(v, 0);
+        },
         .radius => {
             if (table.stored.count() != 0 or shown.class != .number) if (writeRadii(table, tape, node, shown)) |is_reshaped| return is_reshaped;
             paint.radius = .{ .top_left = @max(v[0], 0), .top_right = @max(v[1], 0), .bottom_right = @max(v[2], 0), .bottom_left = @max(v[3], 0) };
@@ -6568,6 +6632,29 @@ fn colorShown(color: Color) Shown {
     var vector: Vector = @splat(0);
     writeColor(&vector, 0, color);
     return .{ .vector = vector };
+}
+
+/// The color of a border, or the colors of its sides in `list`, each of which
+/// two of its items hold.
+fn borderColorsShown(color: Color, by_side: ?*const style.BorderColors, list: *length_lists.List) Shown {
+    const colors = by_side orelse return colorShown(color);
+    list.* = .{};
+    for (colors.sides(), 0..) |side, i| {
+        const values: [@typeInfo(Vector).vector.len]f32 = colorShown(side).vector;
+        list.items[2 * i ..][0..2].* = colorPair(values[0..4].*);
+    }
+    return .ofLengths(list);
+}
+
+/// The four numbers of a color as two items of a list, whose parts move each on
+/// its own as they do.
+fn colorPair(values: [4]f32) [2]style.paint.AnyDistance {
+    return .{ .{ .distance = .{ .px = values[0], .percent = values[1] } }, .{ .distance = .{ .px = values[2], .percent = values[3] } } };
+}
+
+/// The color that `colorPair` gives `pair` of.
+fn colorIn(pair: *const [2]style.paint.AnyDistance) Color {
+    return colorOf(numbers(4, .{ pair[0].distance.px, pair[0].distance.percent, pair[1].distance.px, pair[1].distance.percent }).vector, 0);
 }
 
 /// Writes `color` from `at` on, for `colorOf` to read, in gamma-encoded sRGB
@@ -6855,7 +6942,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
     return switch (property) {
         .transform => unreachable,
         .background => colorShown(keyframe.background.?),
-        .border_color => colorShown(keyframe.border_color.?),
+        .border_color => borderColorsShown(keyframe.border_color.?, if (keyframe.lengthsOf().border_colors) |*colors| colors else null, list),
         .radius => radiiShown(keyframe.radius.?, keyframe.lengthsOf().radii orelse &@splat(.box), list),
         .shadow => shadowShown(if (keyframe.shadow.?.len == 0) null else keyframe.shadow.?[0]),
         .opacity => numbers(1, .{keyframe.opacity.?}),
