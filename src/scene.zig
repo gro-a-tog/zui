@@ -3088,7 +3088,7 @@ fn paintStacked(
                 if (curves) try curveRun(scene, gpa, tape, out, out_index, step.index);
                 out.stacking.sources.appendAssumeCapacity(step.index);
                 // What it holds shows inside it, wherever layout put that.
-                break :drawn rect;
+                break :drawn if (movesWhatItHolds(scratch, tape, step.index)) rect else null;
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];
@@ -6988,6 +6988,16 @@ pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     } else if (!clip.edge.isPlain() or tape.columnScratch() != null) moveEdge(tape, clip);
     clip.offset = clip.clamp(clip.offset);
     return clip.rect;
+}
+
+/// Whether clip `index` of `tape`, measured, may show what it holds elsewhere
+/// than layout put it: by a scroll, or by the inset of a sticky element.
+fn movesWhatItHolds(scratch: *const position.Scratch, tape: *const Tape, index: u32) bool {
+    const limit = tape.clips.items[index].limit();
+    if (limit.x != 0 or limit.y != 0) return true;
+    return for (scratch.stickies.items) |*sticky| {
+        if (sticky.clip == index) break true;
+    } else false;
 }
 
 /// The rectangle that clip `index` of `tape` cuts at after the last layout,
