@@ -735,3 +735,21 @@ test "a block inside an inline box is as wide as a change makes it, and as far f
         \\.narrow {
     ++ narrow ++ "}", heldInLine);
 }
+
+test "lanes that their items size repeat as often as they fit once a change makes one item wider, and as before without it (css-grid-3 §intrinsic-repeat)" {
+    try expectRenewed(
+        \\.lanes { display: grid-lanes; grid-template-columns: repeat(auto-fill, max-content); width: 300px; height: 300px }
+        \\.lane { display: block; height: 100px; background: silver }
+        \\.wide { grid-column: span 2 }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const lanes = ui.open(.{ .classes = classesOf(&.{"lanes"}) });
+            defer ui.close(lanes);
+            for (0..4) |i| {
+                const lane = ui.open(.{ .id = .index(i), .classes = if (i == 3) classesOf(&.{ "lane", "wide" }) else classesOf(&.{"lane"}) });
+                defer ui.close(lane);
+                ui.write(if (is_changed and i == 1) "a much wider item in a lane" else "an item", .{});
+            }
+        }
+    }.declare);
+}
