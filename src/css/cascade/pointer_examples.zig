@@ -162,3 +162,45 @@ test "a view that a click runs again or a rule for the pointer colors keeps how 
         try window.frame();
     }
 }
+
+/// A box of the class `list` around two texts of the class `held` until the
+/// first click on the box before it, and of `free` from then on.
+const LetGo = struct {
+    clicks: u8 = 0,
+
+    pub const Props = struct {};
+
+    pub fn render(page: *LetGo, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const button = ui.open(.{ .clickable = true, .width = .fill, .height = .{ .fixed = 50 } });
+        page.clicks += @intFromBool(ui.wasClicked(button));
+        ui.close(button);
+        const list = ui.open(.{ .display = .block, .width = .fill, .height = .{ .fixed = 50 + @as(f32, @floatFromInt(page.clicks)) }, .classes = classesOf(&.{"list"}) });
+        defer ui.close(list);
+        for (0..2) |_| {
+            const row = ui.open(.{ .clickable = true, .width = .fill, .height = .{ .fixed = 20 }, .classes = if (page.clicks == 0) classesOf(&.{"held"}) else classesOf(&.{"free"}) });
+            defer ui.close(row);
+            ui.write("some words", .{});
+        }
+    }
+};
+
+test "a rule for the pointer that positions an element of a view with no other finds no note of an older layout" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, LetGo, .{}, .{ .sheet = ".held { position: relative } .list:hover { position: relative }" });
+    defer window.deinit();
+    try window.frame();
+    // The second click lays out the tape that the first frame did.
+    for ([_]bool{ true, false, true, false }) |is_pressed| {
+        try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 25 }, .button = .left, .pressed = is_pressed } });
+        try window.frame();
+    }
+    try testing.expectEqual(0, window.core.tapeOf(0).declaredPositions().len);
+    // The rule is in force and no layout has followed it yet.
+    try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 80 } });
+    const tape = window.core.tapeOf(0);
+    try testing.expectEqual(1, tape.declaredPositions().len);
+    for (0..tape.nodes.len) |n| try testing.expectEqual(.static, tape.positionScratch().?.positionOf(@intCast(n)));
+    try window.frame();
+    try testing.expectEqual(.relative, tape.positionScratch().?.positionOf(2));
+}
