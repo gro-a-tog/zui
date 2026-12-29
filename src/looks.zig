@@ -157,9 +157,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     // A tape with a paragraph has a list of transforms, so another pays one
     // test for an inline box.
     if (tape.transforms != null) {
-        if (recolorInlineBox(tape, segment, target, paint)) |changed| return changed or tinted;
-        if (scene.tablePieces(tape, target.node)) |count| return recolorTablePart(segment, target.record, paint, count, target.alpha) or tinted;
-        if (scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha)) |changed| return changed or tinted;
+        if (repaintParts(tape, segment, target, target.record, paint, decor)) |changed| return changed or tinted;
     }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
 }
@@ -186,17 +184,30 @@ noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     const base = if (tape.decorOf(target.node)) |found| tape.decors.items[found] else none;
     const decor = resolveDecor(base, target, state);
     const segment = &core.scene.segments.items[held];
-    const broken = scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha);
-    const is_changed = broken orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
-    if (is_changed) scene.damageHeld(&core.scene, index, held, if (broken == null) record else null);
+    const parts = repaintParts(tape, segment, target, record, paint, decor);
+    const is_changed = parts orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
+    if (is_changed) scene.damageHeld(&core.scene, index, held, if (parts == null) record else null);
     return is_changed;
+}
+
+/// Rewrites the records of the element of `target`, which start at `record`
+/// of `segment`, where lines, cells or columns part it, and returns whether
+/// that changed one. Null for an element that is whole. Out of line, so that
+/// `apply` pays one test for it.
+pub noinline fn repaintParts(tape: *const Tape, segment: *scene.Segment, target: Tape.Target, record: u32, paint: Tape.Paint, decor: Tape.Decor) ?bool {
+    if (tape.transforms != null) {
+        var held = target;
+        held.record = record;
+        if (recolorInlineBox(tape, segment, held, paint)) |changed| return changed;
+        if (scene.tablePieces(tape, target.node)) |count| return recolorTablePart(segment, record, paint, count, target.alpha);
+    }
+    return scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha);
 }
 
 /// `recolorFragments` for the element of `target` when it is an inline box
 /// of a paragraph with no decor, which paints a quad for each line it
-/// reaches, and null for any other element. Out of line, so that `apply`
-/// pays one test for it.
-noinline fn recolorInlineBox(tape: *const Tape, segment: *scene.Segment, target: Tape.Target, paint: Tape.Paint) ?bool {
+/// reaches, and null for any other element.
+fn recolorInlineBox(tape: *const Tape, segment: *scene.Segment, target: Tape.Target, paint: Tape.Paint) ?bool {
     if (tape.decorOf(target.node) != null) return null;
     const paragraphs = tape.paragraphScratch() orelse return null;
     const fragments = paragraphs.fragmentsOf(tape, target.node) orelse return null;

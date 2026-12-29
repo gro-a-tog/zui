@@ -541,3 +541,67 @@ test "a box hides what is inside it for as long as the pointer is over it, where
         }
     }
 }
+
+/// A box of the class `box` in a view of its own, around what `has_table`
+/// chooses: a row of two cells, or words that break over lines. Each has the
+/// class `part`, and `held` where a rule for the pointer is to hold without it.
+const InParts = struct {
+    pub const Props = struct { is_held: bool, has_table: bool };
+
+    pub fn render(_: *InParts, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        _ = ui.mount(Placed, props, .{ .id = .named("placed") });
+    }
+
+    const Placed = struct {
+        pub const Props = InParts.Props;
+
+        pub fn render(_: *@This(), ui: *Ui, props: InParts.Props) !void {
+            const classes = if (props.is_held) classesOf(&.{ "part", "held" }) else classesOf(&.{"part"});
+            const root = ui.open(.{ .display = .block });
+            defer ui.close(root);
+            const box = ui.open(.{ .display = .block, .classes = classesOf(&.{"box"}) });
+            defer ui.close(box);
+            if (props.has_table) {
+                const table = ui.open(.{ .display = .table });
+                defer ui.close(table);
+                const row = ui.open(.{ .display = .table_row, .classes = classes });
+                defer ui.close(row);
+                for (0..2) |_| ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 } }));
+                return;
+            }
+            const lines = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(lines);
+            const link = ui.open(.{ .display = .@"inline", .classes = classes });
+            defer ui.close(link);
+            ui.write("some words", .{ .size = 20, .line_height = 30, .wrap = .words });
+        }
+    };
+};
+
+test "each part of a row and of an inline box takes the look of a rule for the pointer, at once and over time, whatever holds the box around it" {
+    const gpa = testing.allocator;
+    for ([_][]const u8{ "", "position: absolute", "transform: translateX(0)" }) |box| for ([_][]const u8{ "", "transition: background-color 1s linear", "box-shadow: 1px 1px red", "transition: background-color 1s linear; box-shadow: 1px 1px red" }) |part| for ([_]bool{ false, true }) |has_table| {
+        errdefer std.debug.print("{s}; {s}; {s}\n", .{ box, part, if (has_table) "a row" else "words" });
+        const sheet = try gpa.print(
+            \\.box {{ width: 80px; {s} }}
+            \\.part {{ border: 2px solid red; background-color: white; {s} }}
+            \\.part:hover, .part.held {{ background-color: blue }}
+        , .{ box, part });
+        defer gpa.free(sheet);
+        var window: TestWindow = try .init(gpa, testing.io, InParts, .{ .is_held = false, .has_table = has_table }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for ([_]bool{ true, false }, [_]i96{ 0, 2000 }) |is_over, start| {
+            errdefer std.debug.print("{s} the part\n", .{if (is_over) "over" else "past"});
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = 15, .y = 15 } } else .pointer_leave);
+            try window.frame();
+            for ([_]i96{ 500, 1000, 1500 }) |ms| try stepTo(&window, start + ms);
+            var renewed: TestWindow = try .init(gpa, testing.io, InParts, .{ .is_held = is_over, .has_table = has_table }, .{ .sheet = sheet });
+            defer renewed.deinit();
+            try renewed.frame();
+            try change_examples.expectSameRecords(&renewed, &window);
+        }
+    };
+}
