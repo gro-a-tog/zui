@@ -5762,13 +5762,17 @@ fn grownBy(rect: Rect, reach: [2]Point) Rect {
 
 /// Notes how far the runs of sticky elements in the view whose segment is
 /// `index` may move each of its contexts, for `sortContexts`.
-noinline fn noteStuckContexts(scene: *Scene, tape: *const Tape, index: u32) void {
+noinline fn noteStuckContexts(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32) Allocator.Error!void {
     const view = &scene.segments.items[index];
-    for (scene.spatial.items[index].contexts.items) |*context| for (view.stacking.stickyRuns()) |*stuck| {
+    const spatial = &scene.spatial.items[index];
+    try spatial.stuck.appendNTimes(gpa, @splat(.{}), spatial.contexts.items.len);
+    for (spatial.contexts.items, spatial.stuck.items) |context, *reach| for (view.stacking.stickyRuns()) |*stuck| {
         const run = view.clips.items[stuck.run];
         if (context.record < run.first or context.record >= run.end) continue;
         const ends = stuck.extremes(tape) orelse continue;
-        for (&context.reach, ends) |*sum, end| sum.* = .{ .x = sum.x + end.x, .y = sum.y + end.y };
+        for (reach, ends) |*sum, end| sum.* = .{ .x = sum.x + end.x, .y = sum.y + end.y };
+        spatial.may_reach_out = true;
+        spatial.reaches_out = true;
     };
 }
 
@@ -8192,9 +8196,6 @@ pub const Context = struct {
     end_piece: u32 = 0,
     /// A rectangle that holds what it draws, in the view's coordinates.
     box: Rect = .{},
-    /// How far the runs of sticky elements around its record may move it from
-    /// there, up and to the left and down and to the right.
-    reach: [2]Point = @splat(.{}),
     /// Moves on with each sort.
     stamp: u32 = 0,
     /// Written by `plane_views.measure`: whether a view in its planes changed
@@ -8254,6 +8255,9 @@ pub const Spatial = struct {
     /// For a tape with columns, what fragment each plane draws, by the index
     /// of the plane.
     fragments: std.ArrayList(PlaneFragment) = .empty,
+    /// How far the runs of sticky elements may move each context, up and to the
+    /// left and down and to the right. Empty where the view has no such run.
+    stuck: std.ArrayList([2]Point) = .empty,
     /// The bounds of the view's segment less its contexts.
     flat_bounds: Rect = .{},
     order: space.Order = .empty,
@@ -8265,8 +8269,10 @@ pub const Spatial = struct {
     pass: u32 = 0,
     is_changed: bool = false,
     reaches_out: bool = false,
-    /// Whether the last paint made a plane drawn flat in another.
-    has_flattened: bool = false,
+    /// Whether the last paint made a plane drawn flat in another, or a context
+    /// that a sticky element moves, so that `reaches_out` holds whatever a pass
+    /// finds.
+    may_reach_out: bool = false,
     /// Whether a paint found an element that a transform moves over one after
     /// it.
     is_covering: bool = false,
@@ -8283,6 +8289,7 @@ pub const Spatial = struct {
         spatial.clip_runs.deinit(gpa);
         spatial.looks.deinit(gpa);
         spatial.fragments.deinit(gpa);
+        spatial.stuck.deinit(gpa);
         spatial.order.deinit(gpa);
         spatial.* = undefined;
     }
@@ -8476,22 +8483,25 @@ noinline fn paintSpatial(
     try spatial.contexts.ensureTotalCapacity(gpa, declared.len);
     try spatial.clip_runs.resize(gpa, clips);
     spatial.planes.clearRetainingCapacity();
-    spatial.has_flattened = false;
+    spatial.may_reach_out = false;
     spatial.runs.clearRetainingCapacity();
     spatial.contexts.clearRetainingCapacity();
     spatial.fragments.clearRetainingCapacity();
+    spatial.stuck.clearRetainingCapacity();
     @memset(spatial.clip_runs.items, Plane.none);
     if (broken) {
         const positions = try readyPositions(tape);
         try paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
         positions.is_planned = true;
         scene_fragments.endPlanes(tape, spatial);
+        if (scene.segments.items[index].stacking.stickyRuns().len != 0) try noteStuckContexts(scene, gpa, tape, index);
     } else if (is_stacked) {
         const positions = tape.positionScratch().?;
         if (is_covering) spatial.is_covering = true;
         try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
         // As `paintRounded` says.
         if (positions.cuts_pointer or is_covering) positions.is_planned = true;
+        if (scene.segments.items[index].stacking.stickyRuns().len != 0) try noteStuckContexts(scene, gpa, tape, index);
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
     } else {
@@ -8504,7 +8514,6 @@ noinline fn paintSpatial(
     try animation.takeIn(scene, gpa, tape, index);
     const held = scene.spatial.items[index].segment;
     if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasMarks(scene, held)) scene.extras.plane_groups = true;
-    if (scene.segments.items[index].stacking.stickyRuns().len != 0) noteStuckContexts(scene, tape, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
 }
@@ -9062,7 +9071,7 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         },
         .participant => context = spatial.planes.items[outer].context,
         .flattened => {
-            spatial.has_flattened = true;
+            spatial.may_reach_out = true;
             spatial.reaches_out = true;
         },
         .none => {},
@@ -9220,7 +9229,6 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
             plane.step().scaled(s);
     }
     const view = &scene.segments.items[index];
-    const is_stuck = view.stacking.stickyRuns().len != 0;
     var bounds = spatial.flat_bounds;
     for (spatial.contexts.items, 0..) |*context, which| {
         const order = &spatial.order;
@@ -9260,12 +9268,9 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
             .{ .x = low[0] / s - 1, .y = low[1] / s - 1, .w = (high[0] - low[0]) / s + 2, .h = (high[1] - low[1]) / s + 2 }
         else
             .{};
-        if (spatial.reaches_out) context.box = withInner(planes, @intCast(which), context.box, s);
+        if (spatial.reaches_out) context.box = withInner(spatial, @intCast(which), context.box, s);
         view.records.items[context.record] = .context(@intCast(which), context.box, context.stamp);
-        if (context.box.w > 0) {
-            const box = if (is_stuck) grownBy(context.box, context.reach) else context.box;
-            bounds = if (bounds.w > 0 or bounds.h > 0) hull(bounds, box) else box;
-        }
+        if (context.box.w > 0) bounds = if (bounds.w > 0 or bounds.h > 0) hull(bounds, context.box) else context.box;
     }
     if (index < scene.effects.items.len and spatial.contexts.items.len != 0) {
         if (growGroups(scene, index)) |grown| bounds = hull(bounds, grown);
@@ -9277,8 +9282,9 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
 /// `box`, which holds the outlines of the planes that context `which` of
 /// `planes` sorts, grown to hold what the planes drawn flat inside those draw,
 /// each where its transform puts it, and what the views in its planes draw
-/// past the outlines.
-noinline fn withInner(planes: []const Plane, which: u32, box: Rect, scale: f32) Rect {
+/// past the outlines, wherever the runs of sticky elements move it.
+noinline fn withInner(spatial: *const Spatial, which: u32, box: Rect, scale: f32) Rect {
+    const planes = spatial.planes.items;
     var result = box;
     for (planes) |*plane| {
         const flat: Rect = if (plane.context == Plane.none) plane.outline else .{};
@@ -9294,7 +9300,7 @@ noinline fn withInner(planes: []const Plane, which: u32, box: Rect, scale: f32) 
             result = if (result.w > 0 and result.h > 0) hull(result, drawn) else drawn;
         }
     }
-    return result;
+    return if (which < spatial.stuck.items.len and result.w > 0) grownBy(result, spatial.stuck.items[which]) else result;
 }
 
 /// Gives the open record of each effect group of the view whose segment is
