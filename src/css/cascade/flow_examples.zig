@@ -565,3 +565,20 @@ test "a float around inline blocks takes the width that their content comes to, 
         try testing.expectEqual(13, examples.rect(&window, .named("outer")).h);
     }
 }
+
+test "the line height of the box around an element of `display: contents` holds for its text (css-display-3 §2.5)" {
+    const root: Element = .{ .box = .{ .id = .named("p"), .classes = examples.classes(&.{"p"}) }, .is_paragraph = true, .children = &.{
+        .{ .box = .{ .classes = examples.classes(&.{"span"}) }, .text = "a" },
+        .{ .box = .{ .classes = examples.classes(&.{ "span", "tall" }) }, .text = "b" },
+    }, .text = "c" };
+    const p = ".p { display: block; font-size: 10px; line-height: 30px } ";
+    const Case = struct { sheet: []const u8, height: f32 };
+    for ([_]Case{
+        .{ .sheet = p ++ ".span { display: contents } .tall { line-height: 80px; font-size: 20px }", .height = 30 },
+        .{ .sheet = p ++ ".span { display: inline } .tall { line-height: 80px }", .height = 80 },
+    }) |case| {
+        var window = try examples.open(&root, case.sheet);
+        defer window.deinit();
+        try testing.expectEqual(case.height, examples.rect(&window, .named("p")).h);
+    }
+}

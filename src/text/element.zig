@@ -1731,6 +1731,7 @@ fn buildParagraph(
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
     const payloads = nodes.items(.payload);
+    const parents = nodes.items(.parent);
     const layouts = nodes.items(.layout);
     const first = declared.node;
 
@@ -1763,7 +1764,15 @@ fn buildParagraph(
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                const metrics = try boxMetrics(system, gpa, tape, run, scale);
+                var metrics = try boxMetrics(system, gpa, tape, run, scale);
+                // The parent of a text makes no box where that around the text is
+                // another element's. The text then stretches no line past the
+                // height that box gives it (css-display-3 §2.5).
+                const around = &shaped.boxes.items[box];
+                if (parents[n] != first + around.element and !run.own.line_height and !around.is_normal) {
+                    metrics.line_height = 0;
+                    metrics.is_normal = false;
+                }
                 try shaped.units.append(own_gpa, .{
                     .element = n - first,
                     .box = box,
