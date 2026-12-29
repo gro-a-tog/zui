@@ -1909,7 +1909,8 @@ test "a turn of a warm loop allocates nothing" {
     const cold = failing;
     try wake(&app, &.{resized(0, 400, 300)});
     try testing.expect(failing.allocations > cold.allocations);
-    try wake(&app, &.{frameReady(0)});
+    // The first move makes room for the elements under the pointer.
+    try wake(&app, &.{ pointerMoved(0, 1, 1), frameReady(0) });
 
     const before = failing;
     for (0..3) |_| {
