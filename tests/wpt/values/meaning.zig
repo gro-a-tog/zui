@@ -4,7 +4,9 @@
 
 const std = @import("std");
 const Writer = std.Io.Writer;
-const Color = @import("zui").geometry.Color;
+const zui = @import("zui");
+const Color = zui.geometry.Color;
+const Forms = zui.style.shape.Forms;
 
 /// How far two numbers of one value may be apart.
 pub const Tolerance = struct {
@@ -25,6 +27,7 @@ pub const Tolerance = struct {
 pub fn isNear(a: anytype, b: @TypeOf(a), tolerance: Tolerance) bool {
     const T = @TypeOf(a);
     if (T == Color) return isNearColor(a, b, tolerance);
+    if (T == Forms) return a.areAlike(b);
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             if (info.layout == .@"bitpack") return a == b;

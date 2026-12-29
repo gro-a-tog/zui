@@ -24,7 +24,8 @@ const meaning = @import("meaning.zig");
 const plain = @import("plain.zig");
 const texts = @import("texts.zig");
 const used = @import("used.zig");
-const Contour = zui.style.paint.Contour;
+const paint = zui.style.paint;
+const Contour = paint.Contour;
 const Tolerance = meaning.Tolerance;
 
 /// Where a page is read from.
@@ -124,6 +125,8 @@ pub fn Stage(comptime Backend: type) type {
         /// copies of the page's template.
         loose: ?Dom.Index = null,
         moving: ?Dom.Index = null,
+        /// A rule that every other one goes over.
+        layer_rule: []const u8 = "",
         /// Rules beside the page's own.
         rules_added: std.ArrayList(u8) = .empty,
         /// What `isKnown` found, by the property.
@@ -239,18 +242,20 @@ pub fn Stage(comptime Backend: type) type {
 
         /// The copy of the page's `#target-template` whose `.target` declares
         /// `first`, and then `then` where it is given, as
-        /// `createTargetContainer` of `interpolation-testcommon.js` has it.
-        pub fn movingOf(stage: *Self, first: []const u8, then: ?[]const u8) CopyError!u32 {
+        /// `createTargetContainer` of `interpolation-testcommon.js` has it. A page
+        /// without a template has an element named `name`.
+        pub fn movingOf(stage: *Self, name: []const u8, first: []const u8, then: ?[]const u8) CopyError!u32 {
             const arena = stage.arena;
-            const key = try arena.print("\x02{s}\x00{s}", .{ first, then orelse "\x01" });
+            const key = try arena.print("\x02{s}\x00{s}\x00{s}", .{ name, first, then orelse "\x01" });
             const entry = try stage.by_key.getOrPut(arena, key);
             if (entry.found_existing) return @intCast(entry.index);
             errdefer _ = stage.by_key.pop();
             const dom = &stage.dom;
             const around = try stage.boxIn(&stage.moving);
-            const container = try dom.createElement("div");
+            const found = withAttribute(dom, "id", "target-template");
+            const container = try dom.createElement(if (found == null) name else "div");
             try dom.setAttribute(container, "class", "container");
-            if (withAttribute(dom, "id", "target-template")) |template| {
+            if (found) |template| {
                 var child = dom.firstChild(template);
                 while (child) |node| : (child = dom.next(node)) dom.insert(try dom.clone(node, true), container, null) catch return error.NoCopy;
             }
@@ -340,7 +345,7 @@ pub fn Stage(comptime Backend: type) type {
             errdefer window.deinit();
             window.core.scene.images.dir = source.root;
             const agent = if (page.has_namespaces) namespaces.html_ua_sheet else run.ua_sheet;
-            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.rules_added.items }), null);
+            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.layer_rule, stage.rules_added.items }), null);
             try stage.settle();
             if (has_moves) {
                 stage.plan = try .init(arena, page);
@@ -405,6 +410,7 @@ pub fn Stage(comptime Backend: type) type {
                 const element: css.tree.Element = .{ .view = 0, .node = node };
                 copy.computed = try compute(arena, styles, core, element);
                 copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
+                if (tape.decorOf(node)) |decor| try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 // What `currentcolor` is.
                 copy.computed.color = copy.computed.color orelse copy.handed.color;
@@ -431,6 +437,33 @@ pub fn Stage(comptime Backend: type) type {
                     .font_size = copy.handed.size,
                 };
             }
+        }
+
+        /// Has `shown` say where the background layers and the picture that
+        /// `decor` holds stand, which a style read from it keeps in the layers.
+        fn showPlaces(arena: Allocator, shown: *Style, decor: *const zui.Tape.Decor) Allocator.Error!void {
+            const layers = decor.effect.backgrounds;
+            const positions = try arena.alloc(paint.AnyPosition, layers.len);
+            const across = try arena.alloc(paint.AnyDistance, layers.len);
+            const down = try arena.alloc(paint.AnyDistance, layers.len);
+            const sizes = try arena.alloc(paint.LayerSize, layers.len);
+            for (layers, positions, across, down, sizes) |*layer, *position, *x, *y, *size| {
+                position.* = layer.place();
+                x.* = position.x;
+                y.* = position.y;
+                size.* = layer.size;
+            }
+            try shown.set(arena, .background_position, .{ .positions = positions });
+            try shown.set(arena, .background_position_x, .{ .layer_offsets = across });
+            try shown.set(arena, .background_position_y, .{ .layer_offsets = down });
+            try shown.set(arena, .background_size, .{ .layer_sizes = sizes });
+            const picture = decor.image orelse return;
+            const at: paint.Position = .{
+                .x = .{ .px = picture.position.x.fixed, .percent = picture.position.x.percent },
+                .y = .{ .px = picture.position.y.fixed, .percent = picture.position.y.percent },
+            };
+            const given = if (decor.effect.images) |images| images.object_position else null;
+            try shown.set(arena, .object_position, .{ .place = if (given) |place| place.* else .of(at) });
         }
 
         /// The two radii of each corner of element `node`, in the order of
