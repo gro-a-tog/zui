@@ -12301,6 +12301,8 @@ css/css-grid/grid-definition/grid-repeat-integer-004.html
 css/css-grid/grid-definition/grid-repeat-integer-005.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-002.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-003.html
+css/css-grid/grid-definition/grid-template-columns-fit-content-001.html
+css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 css/css-grid/grid-flex-spanning-items-001.html
 css/css-grid/grid-flexible-track-fractional-flex-factor.html
 css/css-grid/grid-flexible-track-free-space-distribution.html
@@ -13459,6 +13461,7 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-026.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-027.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-028.html
 css/css-grid/grid-lanes/track-sizing/column-track-sizing-001.html
+css/css-grid/grid-lanes/track-sizing/column-track-sizing-002.html
 css/css-grid/grid-lanes/track-sizing/column-track-sizing-003.html
 css/css-grid/grid-lanes/track-sizing/column-track-sizing-004.html
 css/css-grid/grid-lanes/track-sizing/column-track-sizing-005.html
@@ -13631,6 +13634,7 @@ css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-l
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-rl.html # positions
 css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim.html # positions
 css/css-grid/layout-algorithm/grid-minmax-content-tracks-multiple-items-001.html # positions
+css/css-grid/layout-algorithm/grid-minmax-spanning-items-columns-001.html # positions
 css/css-grid/layout-algorithm/grid-minmax-spanning-items-rows-001.html # positions
 css/css-grid/layout-algorithm/grid-percent-cols-filled-shrinkwrap-001.html
 css/css-grid/layout-algorithm/grid-percent-cols-spanned-shrinkwrap-001.html

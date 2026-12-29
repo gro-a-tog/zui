@@ -24,9 +24,6 @@ css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 # Waits for the reference, which has no mask, to break its inline box around the block as the layout breaks the box of the test, so that both count the block as a line for `orphans` and `widows`. The test draws its box where Chrome does. (FPP)
 css/css-masking/mask-image/mask-image-ib-split.html
 
-# Contradicts css-grid-2 §12.5.1, step 3 of distributing extra space: the room of an item that spans a `fit-content()` track and another goes to the first of them up to the length that it names, where the reference and the browsers give it all to the other. (PPP)
-css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
-
 # Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
 css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
 css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
