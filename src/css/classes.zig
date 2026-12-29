@@ -6065,6 +6065,8 @@ const Values = struct {
     /// Whether the next token is `stretch`, by its own name or WebKit's older
     /// one, which it reads.
     fn isStretch(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .ident) return false;
         return v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available");
     }
 

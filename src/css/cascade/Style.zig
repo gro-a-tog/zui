@@ -3495,12 +3495,14 @@ pub fn nextRecords(
     const placement = s.rare(.placement);
     const clamp = s.clampOf();
     var gaps = s.flexGaps();
-    // A gap between lines that the sheet left as the body declared it is
-    // the body's own, which a gap declared alone reads as across too. A gap
-    // written as zero is no gap of `normal`.
-    const declared_gap = declared_style.flexGapsAlong(s.direction).line_gap;
-    if (!s.display.isGrid() and @as(u32, @bitCast(gaps.line_gap.percent)) == @as(u32, @bitCast(declared_gap.percent)) and @as(u32, @bitCast(gaps.line_gap.px)) == @as(u32, @bitCast(declared_gap.px))) {
-        gaps.line_gap = if (declared_records.flexbox) |*own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
+    if (!s.display.isGrid()) {
+        // A gap between lines that the sheet left as the body declared it is
+        // the body's own, which a gap declared alone reads as across too. The
+        // bits tell a gap written as zero from `normal`.
+        const declared_gap = declared_style.flexGapsAlong(s.direction).line_gap;
+        if (@as(u32, @bitCast(gaps.line_gap.px)) == @as(u32, @bitCast(declared_gap.px)) and @as(u32, @bitCast(gaps.line_gap.percent)) == @as(u32, @bitCast(declared_gap.percent))) {
+            gaps.line_gap = if (declared_records.flexbox) |*own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
+        }
     }
     var flexbox: Tape.RareLayout = .{
         .node = node,
