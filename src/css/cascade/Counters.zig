@@ -679,7 +679,7 @@ fn noteLanguages(counters: *Counters, gpa: Allocator, row: u32, tape: *const Tap
 fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!Step {
     if (!noted.has_box) return .{ .node = noted.node };
     const tape = &subject.core.views.items(.tape)[subject.element.view];
-    const flow = flowOf(&styles.generated, tape, noted.node, noted.use);
+    const flow = flowOf(&styles.generated, tape, noted.node, noted.use, styles.views.items[subject.element.view].handed_flow);
     const has_quotes = styles.generated.has_quotes;
     const rules = &styles.rules;
     var found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
@@ -721,8 +721,10 @@ fn markingHash(found: *const Found) u64 {
 }
 
 /// The flow of the element that the generated box `node` of `tape` belongs
-/// to, or the initial one where what `use` writes follows none.
-fn flowOf(generated: *const Generated, tape: *const Tape, node: u32, use: Use) logical.Flow {
+/// to, or the initial one where what `use` writes follows none. `handed` is
+/// what the slot hands the view, whose direction the tape has only once the
+/// view is restyled.
+fn flowOf(generated: *const Generated, tape: *const Tape, node: u32, use: Use, handed: logical.Flow) logical.Flow {
     const follows = switch (use) {
         .none => false,
         .parts => |range| generated.followsFlow(range),
@@ -733,7 +735,8 @@ fn flowOf(generated: *const Generated, tape: *const Tape, node: u32, use: Use) l
     };
     if (!follows) return .initial;
     const element = tape.nodes.items(.parent)[node];
-    return .{ .mode = tape.modeOf(element), .is_rtl = tape.isRightToLeft(element) };
+    const is_rtl = if (tape.directionAround(element)) |direction| direction == .right_to_left else handed.is_rtl;
+    return .{ .mode = tape.modeOf(element), .is_rtl = is_rtl };
 }
 
 /// Ends the restyle of view `row` of `core`, whose texts' rooms are `rooms`.
@@ -1573,6 +1576,53 @@ const Hovered = struct {
         }
     };
 };
+
+/// A list item in a view of its own, inside an element of the class `around`.
+const Pointing = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pointing, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .direction = .column, .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .width = .fill, .height = .{ .fixed = 60 }, .classes = examples.classes(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Item, .{}, .{});
+    }
+
+    const Item = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Item, ui: *Ui, _: Item.Props) !void {
+            const item = ui.open(.{ .classes = examples.classes(&.{"item"}) });
+            defer ui.close(item);
+            ui.write("item", .{});
+        }
+    };
+};
+
+test "a disclosure triangle points where the lines of its item end, though the item is a view that takes its direction from the slot (css-counter-styles-3 §6.1)" {
+    for ([_]struct { []const u8, [2][]const u8 }{
+        .{ ".around { direction: rtl } .around:hover { direction: ltr }", .{ "\u{25C2}", "\u{25B8}" } },
+        .{ ".around:hover { direction: rtl }", .{ "\u{25B8}", "\u{25C2}" } },
+        .{ ".around { writing-mode: vertical-rl } .around:hover { direction: rtl }", .{ "\u{25BE}", "\u{25B4}" } },
+        .{ ".around { direction: rtl } .around:hover .item { direction: ltr }", .{ "\u{25C2}", "\u{25B8}" } },
+    }) |case| {
+        const rules, const expected = case;
+        errdefer std.debug.print("{s}\n", .{rules});
+        const sheet = try testing.allocator.print("@counter-style way {{ system: extends disclosure-closed }} .item {{ display: list-item; list-style-type: way }} {s}", .{rules});
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Pointing, .{}, .{ .size = .{ .w = 300, .h = 200 }, .sheet = sheet });
+        const core = &driver.window.core;
+        const inner = core.views.items(.children)[Core.root].items[0];
+        var texts: [8][]const u8 = undefined;
+        try testing.expectStringStartsWith(markersIn(core, inner, &texts)[0], expected[0]);
+        try driver.moveTo(.{ .x = 150, .y = 50 });
+        try harness.advance(.zero);
+        try testing.expectStringStartsWith(markersIn(core, inner, &texts)[0], expected[1]);
+    }
+}
 
 test "a state rule's list style reaches the markers in the views mounted inside its element, and a hidden element's counters stop (css-lists-3 §4.5)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});

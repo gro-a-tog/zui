@@ -7846,7 +7846,8 @@ fn partHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, found
 /// cell, or null.
 fn lateHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n: u32) Allocator.Error!?f32 {
     const copy = &paragraphs.copy;
-    const kept = &tape.layout_scratch.?.block;
+    const scratch = tape.layout_scratch.?;
+    const kept = &scratch.block;
     var at = paragraphs.before.items[n];
     const height = copy.nodes.items(.rect)[at].h;
     if (try needsCopy(copy)) {
@@ -7855,12 +7856,14 @@ fn lateHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n: u3
         if (past == kept.before.items[at]) return null;
         at = past - 1;
     }
-    if (at >= kept.entries.items.len) return null;
-    const entry = &kept.entries.items[at];
+    // The passes of rows and columns alone leave the entries of a part's layout.
+    const has_entry = copy.rare_layouts.items.len != 0 and scratch.has_block_entries and at < kept.entries.items.len;
+    const entry: block.Entry = if (has_entry) kept.entries.items[at] else .{};
     const is_definite = if (laidOutRecord(tape, n).display == .table_cell) entry.has_definite_height else switch (tape.nodes.items(.layout)[n].height) {
         .fixed => true,
-        .fit, .percent => entry.has_definite_height,
-        .grow => if (at == 0) entry.has_definite_height else !entry.is_in_flow,
+        .fit => entry.has_definite_height,
+        .percent => entry.has_definite_height or isShareOfFixed(tape, n),
+        .grow => if (at == 0) entry.has_definite_height else has_entry and !entry.is_in_flow,
         .min_content, .max_content, .fit_content => false,
     };
     if (!is_definite) return null;
@@ -7870,15 +7873,51 @@ fn lateHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n: u3
 
 /// The height of the content box of element `n` of `tape`, which the copy's
 /// layout placed, where a percent height inside it is of one (CSS 2.2 §10.5):
-/// a fixed height, or a percent of one. Null where its content sets it.
+/// a fixed height, or a percent of one. Null where its content sets it or has
+/// a say in it, for `lateHeight` to find.
 fn definiteHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n: u32) ?f32 {
-    const layouts = tape.nodes.items(.layout);
-    const parents = tape.nodes.items(.parent);
-    var at = n;
-    while (layouts[at].height != .fixed) : (at = parents[at]) if (layouts[at].height != .percent or at == 0) return null;
+    if (!isShareOfFixed(tape, n) or isRoomShared(tape, n)) return null;
     const copied = paragraphs.before.items[n];
     const padding = paragraphs.copy.nodes.items(.layout)[copied].padding;
     return @max(paragraphs.copy.nodes.items(.rect)[copied].h - padding.top - padding.bottom, 0);
+}
+
+/// Whether element `n` declares a height that is fixed, or a percent of one
+/// that is.
+fn isShareOfFixed(tape: *const Tape, n: u32) bool {
+    const layouts = tape.nodes.items(.layout);
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (layouts[at].height != .fixed) : (at = parents[at]) if (layouts[at].height != .percent or at == 0) return false;
+    return true;
+}
+
+/// Whether an element between element `n`, of which `isShareOfFixed` holds,
+/// and the fixed height is in a grid, a flex column or a table cell. What is
+/// in such an item may leave it another height than it declares
+/// (css-grid-2 §12.5, css-flexbox-1 §4.5, css-tables-3 §3.10).
+fn isRoomShared(tape: *const Tape, n: u32) bool {
+    const layouts = tape.nodes.items(.layout);
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (at != 0) : (at = parents[at]) {
+        const around = parents[at];
+        const is_fixed = layouts[at].height == .fixed;
+        switch (laidOutRecord(tape, around).display) {
+            .flex, .inline_flex => if (layouts[around].direction == .column or (!is_fixed and isGridAt(tape, around))) return true,
+            .table_cell => if (!is_fixed) return true,
+            else => {},
+        }
+        if (is_fixed) return false;
+    }
+    return false;
+}
+
+/// Whether element `n` of `tape` lays its children out in a grid.
+fn isGridAt(tape: *const Tape, n: u32) bool {
+    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return false;
+    const grid = &tape.grids.items[found];
+    return grid.template != null or grid.subgrid.isAny();
 }
 
 /// Gives element `n` of `part`, its root or the one element in it, whose

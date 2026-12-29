@@ -1435,22 +1435,61 @@ noinline fn cutOut(scratch: *Scratch, tape: *Tape, n: u32, own_space: layout.Spa
     try moveRelative(true, scratch, tape, n, tape.nodes.items(.end)[n], space);
 }
 
-/// Notes the elements whose `display` is `none` and that are inside no
-/// other such element.
+/// Notes the elements that paint passes over, as `gatherHidden` finds them.
 fn findHidden(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     return gatherHidden(&scratch.hidden, scratch.gpa, tape);
 }
 
-/// `findHidden` into `hidden`.
+/// Gathers into `hidden` the elements whose `display` is `none` and those that
+/// a column drops, each inside no other.
 pub fn gatherHidden(hidden: *std.ArrayList(u32), gpa: Allocator, tape: *const Tape) Allocator.Error!void {
     const ends = tape.nodes.items(.end);
     hidden.clearRetainingCapacity();
     var hidden_end: u32 = 0;
-    for (tape.rare_layouts.items) |flexbox| {
-        if (flexbox.node < hidden_end or flexbox.display != .none) continue;
-        try hidden.append(gpa, flexbox.node);
+    for (tape.rare_layouts.items) |*flexbox| {
+        if (flexbox.node < hidden_end) continue;
+        switch (flexbox.display) {
+            .none => try hidden.append(gpa, flexbox.node),
+            .table_column, .table_column_group => {
+                if (isBlockified(tape, flexbox)) continue;
+                try hideInColumn(hidden, gpa, tape, flexbox);
+            },
+            else => continue,
+        }
         hidden_end = ends[flexbox.node];
     }
+}
+
+/// Appends to `hidden` the children of `column`, a column or a group of
+/// columns, that make no box: a column holds none, and a group columns alone
+/// (css-tables-3 §2.1).
+noinline fn hideInColumn(hidden: *std.ArrayList(u32), gpa: Allocator, tape: *const Tape, column: *const Tape.RareLayout) Allocator.Error!void {
+    const ends = tape.nodes.items(.end);
+    var c = column.node + 1;
+    while (c < ends[column.node]) : (c = ends[c]) {
+        const inner = rareLayoutOf(tape, c);
+        if (column.display == .table_column_group and inner.display == .table_column) {
+            try hideInColumn(hidden, gpa, tape, &inner);
+        } else {
+            try hidden.append(gpa, c);
+        }
+    }
+}
+
+/// Whether the element of `record` is a block whatever its `display` is: the
+/// first, one out of flow, a float, or an item of a flex or a grid container
+/// (css-display-3 §2.7).
+noinline fn isBlockified(tape: *const Tape, record: *const Tape.RareLayout) bool {
+    const n = record.node;
+    if (n == 0 or record.float != .none) return true;
+    for (tape.declaredPositions()) |position| {
+        if (position.node == n and position.position.isOutOfFlow()) return true;
+    }
+    const parents = tape.nodes.items(.parent);
+    var parent = parents[n];
+    while (parent != 0 and rareLayoutOf(tape, parent).display == .contents) parent = parents[parent];
+    const display = rareLayoutOf(tape, parent).display;
+    return display == .flex or display == .inline_flex;
 }
 
 /// Gathers into `scratch.part` the elements of the subtree of `root` that

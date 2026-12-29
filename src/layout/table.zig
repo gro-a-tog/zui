@@ -4838,16 +4838,18 @@ test "a block of a percent width counts in the width of its cell as an auto one 
 }
 
 /// A table whose column and group of columns hold text, and one whose column
-/// is a paragraph.
+/// is a paragraph, beside an element that has `position`.
+/// With `is_item` each column is an item of a flex container instead.
 const TextInColumns = struct {
-    pub const Props = struct {};
+    pub const Props = struct { position: style.Position, is_item: bool };
 
-    pub fn render(_: *TextInColumns, ui: *Ui, _: Props) !void {
+    pub fn render(_: *TextInColumns, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
         defer ui.close(root);
+        ui.close(ui.open(.{ .position = props.position }));
         for ([_]style.Display{ .table_column, .table_column_group }) |display| {
             for ([_]bool{ false, true }) |is_paragraph| {
-                const table = ui.open(.{ .display = .table });
+                const table = ui.open(.{ .display = if (props.is_item) .flex else .table });
                 defer ui.close(table);
                 const column = if (is_paragraph) ui.openParagraph(.{ .display = display }, .{}) else ui.open(.{ .display = display });
                 defer if (is_paragraph) ui.closeParagraph(column) else ui.close(column);
@@ -4862,10 +4864,15 @@ const TextInColumns = struct {
 test "a column shows nothing of what it holds (css-tables-3 §2.1)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
-    const driver = try harness.openWindow(TextInColumns, .{}, .{ .size = .{ .w = 300, .h = 100 } });
-    const records = try driver.records(testing.allocator);
-    defer testing.allocator.free(records);
-    for (records) |record| try testing.expect(record.kind != .glyph);
+    for ([_]style.Position{ .static, .relative }) |position| for ([_]bool{ false, true }) |is_item| {
+        errdefer std.debug.print("{t}, {s}\n", .{ position, if (is_item) "an item" else "a column" });
+        const driver = try harness.openWindow(TextInColumns, .{ .position = position, .is_item = is_item }, .{ .size = .{ .w = 300, .h = 100 } });
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var glyphs: usize = 0;
+        for (records) |record| glyphs += @intFromBool(record.kind == .glyph);
+        try testing.expectEqual(if (is_item) 4 * "text".len else 0, glyphs);
+    };
 }
 
 test "a table with no cell takes its border and padding, and no spacing (css-tables-3 §3.7)" {
