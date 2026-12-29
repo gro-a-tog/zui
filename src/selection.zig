@@ -444,8 +444,9 @@ pub fn clear(core: *Core) void {
 pub fn isOnText(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!bool {
     const state = made(core);
     if (state.pointed) |last| {
-        // A window that waits for its layout shows what it showed before.
-        if (last.frame == core.frame and (std.meta.eql(last.at, point) or hit.isBlind(core))) return last.is_on_text;
+        // What waits for the next frame may move the texts, and an app asks
+        // again after it.
+        if (last.frame == core.frame and (std.meta.eql(last.at, point) or core.hasWork())) return last.is_on_text;
     }
     const is_on_text = try pointed.isOnLine(core, system, point);
     state.pointed = .{ .at = point, .frame = core.frame, .is_on_text = is_on_text };

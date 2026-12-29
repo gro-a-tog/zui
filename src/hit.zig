@@ -1450,15 +1450,14 @@ const All = struct {
             for (kinds[n..run_end], rects[n..run_end], n..) |kind, rect, i| {
                 const node: u32 = @intCast(i);
                 if (contains(rect, seen) and shownAmongRects(&search.views, search.drawn, index, node, at) != null) try search.out.append(search.gpa, .{ .view = index, .node = node });
-                if (kind == .slot and payloads[node] < search.views.tape.len) try search.addMounted(index, node, payloads[node], at);
+                if (kind == .slot and payloads[node] < search.views.tape.len) try search.addMounted(index, node, payloads[node], at, seen);
             }
         }
     }
 
     /// Adds the elements at `at` of view `child`, which element `slot` of view
-    /// `index` mounts.
-    fn addMounted(search: *const All, index: u32, slot: u32, child: u32, at: Point) Allocator.Error!void {
-        const seen = pointAmongRects(&search.views, search.drawn, index, slot, at) orelse return;
+    /// `index` mounts. `seen` is where `at` falls among the rectangles there.
+    fn addMounted(search: *const All, index: u32, slot: u32, child: u32, at: Point, seen: Point) Allocator.Error!void {
         const nodes = search.views.tape[index].nodes.slice();
         const rect = nodes.items(.rect)[slot];
         const padding = nodes.items(.layout)[slot].padding;
@@ -1469,7 +1468,10 @@ const All = struct {
         if (shownInSlot(&search.views, search.drawn, index, slot, at) == null) return;
         if (is_seen) return search.addNodes(child, 0, @intCast(search.views.tape[child].nodes.len), inside);
         // A view mounted in it may reach past what it painted.
-        for (search.views.children[child].items) |inner| try search.addMounted(child, search.views.slot[inner], inner, inside);
+        for (search.views.children[child].items) |inner| {
+            const within = search.views.slot[inner];
+            try search.addMounted(child, within, inner, inside, pointAmongRects(&search.views, search.drawn, child, within, inside) orelse continue);
+        }
     }
 };
 
