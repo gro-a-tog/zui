@@ -73,6 +73,7 @@ test {
     _ = @import("cascade/typographic_examples.zig");
     _ = @import("cascade/side_examples.zig");
     _ = @import("cascade/size_examples.zig");
+    _ = @import("cascade/table_examples.zig");
     _ = @import("cascade/values_examples.zig");
     _ = @import("cascade/substitution_examples.zig");
     _ = @import("cascade/variables_examples.zig");

@@ -4201,6 +4201,8 @@ pub const Kept = struct {
     part_height: f32 = std.math.inf(f32),
     /// Whether one of them has a height, or a limit of it, that is a percent.
     has_height_share: bool = false,
+    /// Whether one with such a height is no picture.
+    has_box_share: bool = false,
     /// How high the lines were with each of those percents as `auto`, where
     /// `part_height` is of a box whose height only layout made definite, or
     /// null.

@@ -2822,13 +2822,29 @@ fn Pass(
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             const padding = columns.layout[c].padding;
-            const height = if (pass.stretchesDown(c))
+            const height = if (flexible and pass.tables != null and pass.isTableBox(c))
+                pass.heldTableHeight(c, inner)
+            else if (pass.stretchesDown(c))
                 pass.stretchedDown(c, inner, columns.rect[c].h)
             else
                 columns.clampLimits(.vertical, flexbox, padding.top + padding.bottom, inner, columns.rect[c].h);
             if (height == columns.rect[c].h) return;
             columns.rect[c].h = height;
             pass.scratch.block.entries.items[c].margins.bottom = .empty;
+        }
+
+        /// The height of table `c` within the shares of `inner` that its
+        /// limits are, which hold a declared height without the captions.
+        noinline fn heldTableHeight(pass: *const Self, c: usize, inner: f32) f32 {
+            const columns = pass.columns;
+            const padding = columns.layout[c].padding;
+            const captions = if (columns.layout[c].height == .fixed) pass.captionsHeight(pass.tables.?.tableOf(c)) else 0;
+            const declared = columns.rect[c].h - captions;
+            const height = if (pass.stretchesDown(c))
+                pass.stretchedDown(c, inner, declared)
+            else
+                columns.clampLimits(.vertical, columns.rareLayoutOf(c), padding.top + padding.bottom, inner, declared);
+            return pass.tableExtent(.vertical, c, height);
         }
 
         /// Whether the height of box `c`, or a limit of it, is `stretch`.
@@ -2882,7 +2898,8 @@ fn Pass(
                 padding
             else
                 try pass.automaticHeight(c);
-            return columns.clampLimits(.vertical, flexbox, padding, definite, height);
+            const given = columns.clampLimits(.vertical, flexbox, padding, definite, height);
+            return if (flexible and pass.tables != null) pass.tableExtent(.vertical, c, given) else given;
         }
 
         /// Whether `n` is a cell of a table. A percent of its height is `auto`
@@ -3770,7 +3787,15 @@ fn Pass(
                     const start = @max(band.left, left + before);
                     const end = @min(band.right, right - after);
                     if (is_shrunk) _ = try pass.measure(.horizontal, c, pass.columns.end[c], pass.context);
-                    var inside = if (is_shrunk) try pass.declaredAcross(c, @max(end - start, 0), is_table) else declared;
+                    var inside = declared;
+                    if (is_shrunk) {
+                        inside = try pass.declaredAcross(c, @max(end - start, 0), is_table);
+                        // A share is of the containing block, whatever the
+                        // floats leave of it.
+                        const record = pass.columns.rareLayoutOf(c);
+                        if (record.max_width == .percent) inside.most = declared.most;
+                        if (record.min_width == .percent) inside.least = @max(inside.least, declared.least);
+                    }
                     if (inside.margin_left != null) inside.margin_left = 0;
                     if (inside.margin_right != null) inside.margin_right = 0;
                     // No `auto` width is less than what its negative margins
@@ -4657,6 +4682,7 @@ fn Pass(
                 return;
             }
             const flexbox = columns.rareLayoutOf(0);
+            const going_up = axis.extent(root).*;
             var edges = width;
             var around = available;
             if (pass.scratch.containing) |containing| {
@@ -4698,6 +4724,15 @@ fn Pass(
                 return;
             }
             axis.extent(root).* = columns.clampResolved(axis, flexbox, padding, bound, extent);
+            // The pass going up held a table of a set size to its grid.
+            if (flexible and pass.tables != null and pass.isTableBox(0)) {
+                @branchHint(.unlikely);
+                if (axis == .vertical and layout.height == .fixed) {
+                    // Its height counts its captions, which no limit does.
+                    root.h = going_up;
+                    if (bound) |inner| root.h = pass.heldTableHeight(0, inner);
+                } else axis.extent(root).* = pass.tableExtent(axis, 0, axis.extent(root).*);
+            }
             if (axis == .horizontal) pass.scratch.root_width = root.w;
         }
 
@@ -5132,7 +5167,10 @@ fn Pass(
                 layout.padding = addEdges(layout.padding, added);
                 flexbox.padding_added = addEdges(flexbox.padding_added, added);
                 switch (layout.width) {
-                    .fit, .grow, .min_content, .max_content, .fit_content => columns.rect[c].w += added.left + added.right,
+                    // The columns give a cell its width.
+                    .fit, .grow, .min_content, .max_content, .fit_content => if (!pass.isCell(c)) {
+                        columns.rect[c].w += added.left + added.right;
+                    },
                     .fixed, .percent => {},
                 }
             }
@@ -6492,7 +6530,8 @@ fn Pass(
             declared.least = @max(declared.least, least);
             if (pass.columns.layout[c].width != .fit) return;
             const around = (declared.margin_left orelse 0) + (declared.margin_right orelse 0);
-            declared.width = @max(@min(inner - around, table.measured_width), least);
+            const most = @max(table.measured_width, table.shared_max + pass.insetsAcross(c));
+            declared.width = @max(@min(inner - around, most), least);
         }
 
         /// Fills in the least and the largest width of each cell of
@@ -7671,6 +7710,7 @@ fn sizeFloats(
             kept.atomic_extremes.clearRetainingCapacity();
             kept.is_float_met = true;
             kept.has_height_share = false;
+            kept.has_box_share = false;
             if (kept.is_widest_held) freeWidth(kept);
             met = 0;
             met_atomics = 0;
@@ -7697,7 +7737,10 @@ fn sizeFloats(
         if (record.display == .ruby_text) paragraphs.noteRuby();
         const has_extremes = !is_float and kept.is_least_asked;
         const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, at, kept, scale, context, leafSize) else null;
-        if (nodes.items(.layout)[n].height == .percent or record.min_height == .percent or record.max_height == .percent) kept.has_height_share = true;
+        if (nodes.items(.layout)[n].height == .percent or record.min_height == .percent or record.max_height == .percent) {
+            kept.has_height_share = true;
+            if (!record.isReplaced()) kept.has_box_share = true;
+        }
         if (css_flows.hasRegions(tape.layout_scratch.?) and record.writingMode().isOrthogonal(tape.modeOf(at))) kept.has_height_share = true;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         const extent = kept.float_extents.items[offset - 1];
@@ -7899,10 +7942,13 @@ fn blockAround(paragraphs: *const inline_layout.Scratch, tape: *const Tape, foun
 
 /// The height that a percent height of a float or an atomic inline of paragraph
 /// `found` is of: that of a table cell, which `cellHeight` gives, or what
-/// `definiteHeight` finds. Null where only layout may make one definite.
+/// `definiteHeight` finds. Null where only layout may make one definite, and
+/// for a cell with a box that is no picture, whose percent is `auto` until the
+/// rows have their heights (css-tables-3 §computing-the-table-height).
 fn partHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, found: inline_layout.Found) ?f32 {
     const around = blockAround(paragraphs, tape, found);
-    if (around != found.node or found.is_table_part) if (cellHeight(&tape.nodes.items(.layout)[around], laidOutRecord(tape, around))) |height| return height;
+    const is_late = paragraphs.kept.items[found.paragraph].has_box_share;
+    if (!is_late and (around != found.node or found.is_table_part)) if (cellHeight(&tape.nodes.items(.layout)[around], laidOutRecord(tape, around))) |height| return height;
     return if (found.is_table_part) null else definiteHeight(paragraphs, tape, around);
 }
 

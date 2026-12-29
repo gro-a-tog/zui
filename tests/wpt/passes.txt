@@ -16797,6 +16797,7 @@ css/css-sizing/stretch/stretch-inline-size-002.html # positions
 css/css-sizing/stretch/stretch-inline-size-003.html # positions
 css/css-sizing/stretch/stretch-table-001.html # positions
 css/css-sizing/table-child-percentage-height-with-border-box.html
+css/css-sizing/table-percentage-max-width-beside-float.html # positions
 css/css-sizing/table-percentage-min-width-below-float.html # positions
 css/css-sizing/table-percentage-min-width-beside-float.html # positions
 css/css-sizing/thin-element-render.html
@@ -16835,6 +16836,7 @@ css/css-tables/absolute-tables-014.html
 css/css-tables/absolute-tables-015.html
 css/css-tables/absolute-tables-016.html
 css/css-tables/absolute-tables-height-001.html # positions
+css/css-tables/absolute-tables-height-quirks-001.html # positions
 css/css-tables/abspos-container-change-dynamic-001.html
 css/css-tables/anonymous-table-cell-margin-collapsing.html
 css/css-tables/anonymous-table-ws-001.html
@@ -16883,6 +16885,7 @@ css/css-tables/dynamic-table-cell-block-size-vertical-rl.html
 css/css-tables/dynamic-table-cell-height.html
 css/css-tables/empty-table-height.html
 css/css-tables/fixed-layout-calc-width-001.html # positions
+css/css-tables/fixed-layout-excess-width-distribution-001.html # positions
 css/css-tables/fixed-table-layout-collapsed-border-rtl-001.html
 css/css-tables/fixed-table-layout-collapsed-border-rtl-002.html
 css/css-tables/fixup-dynamic-anonymous-inline-table-001.html
@@ -16927,7 +16930,9 @@ css/css-tables/percent-height-replaced-in-percent-cell-004.html
 css/css-tables/percent-height-replaced-in-percent-cell.tentative.html
 css/css-tables/percent-height-table-cell-child.html
 css/css-tables/percent-width-cell-dynamic.html
+css/css-tables/percent-width-ignored-001.tentative.html # positions
 css/css-tables/percent-width-ignored-002.tentative.html # positions
+css/css-tables/percent-width-ignored-003.tentative.html # positions
 css/css-tables/percentages-grandchildren-quirks-mode-001.html
 css/css-tables/percentages-grandchildren-quirks-mode-002.html
 css/css-tables/remove-caption-from-anon-table.html
@@ -16976,6 +16981,7 @@ css/css-tables/tentative/border-collapse-spanning-cells-002.html
 css/css-tables/tentative/border-collapse-spanning-cells-003.html
 css/css-tables/tentative/border-collapse-spanning-cells-004.html
 css/css-tables/tentative/caption.html # positions
+css/css-tables/tentative/colgroup-col.html # positions
 css/css-tables/tentative/collapsed-borders-painting-order-001.html
 css/css-tables/tentative/collapsed-borders-painting-order-002.html
 css/css-tables/tentative/collapsed-borders-painting-order-003.html
@@ -16989,6 +16995,8 @@ css/css-tables/tentative/collapsed-borders-painting-order-010.html
 css/css-tables/tentative/collapsed-borders-painting-order-011.html
 css/css-tables/tentative/collapsed-borders-painting-order-012.html
 css/css-tables/tentative/collapsed-borders-painting-order-013.html
+css/css-tables/tentative/column-widths.html # positions
+css/css-tables/tentative/element-sizing.html # positions
 css/css-tables/tentative/padding-percentage.html
 css/css-tables/tentative/paint/background-image-column-collapsed.html
 css/css-tables/tentative/paint/background-image-column.html
@@ -16998,8 +17006,11 @@ css/css-tables/tentative/paint/collapsed-border-large-cell.html
 css/css-tables/tentative/rowspan-height-redistribution.html # positions
 css/css-tables/tentative/section-no-tbody-fixed-distribution.html
 css/css-tables/tentative/section-no-tbody-percent-distribution.html
+css/css-tables/tentative/table-minmax.html # positions
+css/css-tables/tentative/table-rows-with-zero-columns.html # positions
 css/css-tables/tentative/td-box-sizing-001.html # positions
 css/css-tables/tentative/td-box-sizing-002.html # positions
+css/css-tables/tentative/td-box-sizing-003.html # positions
 css/css-tables/th-text-align.html
 css/css-tables/toggle-row-display-property-001.html
 css/css-tables/visibility-collapse-border-spacing-001.html
