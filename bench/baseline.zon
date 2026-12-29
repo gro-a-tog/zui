@@ -25,7 +25,7 @@
         .{ .name = "sheet class", .instructions_per_frame = 1185390 },
         .{ .name = "sheet hover", .instructions_per_frame = 9151 },
         .{ .name = "gradients radius", .instructions_per_frame = 355879 },
-        .{ .name = "boxes resize", .instructions_per_frame = 1056889 },
+        .{ .name = "boxes resize", .instructions_per_frame = 853746 },
         .{ .name = "pictures advance", .instructions_per_frame = 78304 },
         .{ .name = "seek glide 1", .instructions_per_frame = 80626 },
         .{ .name = "seek glide 6", .instructions_per_frame = 128247 },
