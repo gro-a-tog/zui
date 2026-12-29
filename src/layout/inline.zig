@@ -4492,6 +4492,8 @@ pub const Kept = struct {
     /// The least and the most width of each of `atomics`, for a paragraph that
     /// layout asks for its least width, which `is_least_asked` tells, or none.
     atomic_extremes: std.ArrayList(Extremes) = .empty,
+    /// The least width that holds each of `floats` there, or null.
+    floats_least: ?f32 = null,
     is_least_asked: bool = false,
     /// Whether layout asked the paragraph for its widest line while one of its
     /// parts was held to `part_limit`, which that width is not of.
@@ -4507,6 +4509,8 @@ pub const Kept = struct {
     part_height: f32 = std.math.inf(f32),
     /// Whether one of them has a height, or a limit of it, that is a percent.
     has_height_share: bool = false,
+    /// Whether one with such a height is no picture.
+    has_box_share: bool = false,
     /// How high the lines were with each of those percents as `auto`, where
     /// `part_height` is of a box whose height only layout made definite, or
     /// null.
@@ -4520,9 +4524,23 @@ pub const Kept = struct {
     pub const LinePaint = enum(u8) { none, done };
 
     /// Whether the paragraph was asked for its least width and does not know
-    /// that of its atomic inlines.
+    /// that of its atomic inlines and its floats.
     pub fn lacksExtremes(kept: *const Kept) bool {
-        return kept.is_least_asked and kept.atomic_extremes.items.len != kept.atomics.items.len;
+        if (!kept.is_least_asked) return false;
+        return kept.atomic_extremes.items.len != kept.atomics.items.len or (kept.floats.items.len != 0 and kept.floats_least == null);
+    }
+
+    /// Drops what `noteExtremes` keeps.
+    pub fn forgetExtremes(kept: *Kept) void {
+        kept.atomic_extremes.clearRetainingCapacity();
+        kept.floats_least = null;
+    }
+
+    /// Keeps the least and the most width of the next of `atomics`, or of one
+    /// of `floats`.
+    pub fn noteExtremes(kept: *Kept, gpa: std.mem.Allocator, is_float: bool, extremes: Extremes) std.mem.Allocator.Error!void {
+        if (!is_float) return kept.atomic_extremes.append(gpa, extremes);
+        kept.floats_least = @max(kept.floats_least orelse 0, extremes.get(.least));
     }
 
     /// Whether the width of a float or an atomic inline of the paragraph is what
@@ -4536,10 +4554,12 @@ pub const Kept = struct {
 
     /// The width of the lines, in logical pixels, with each atomic inline on
     /// them as wide as `extreme` has it, or null where the paragraph does not
-    /// have `atomic_extremes`.
+    /// have `atomic_extremes`. The least is no narrower than `floats_least`,
+    /// which it needs too.
     pub fn extremeWidth(kept: *const Kept, extreme: Extreme) ?f32 {
         const extremes = kept.atomic_extremes.items;
         if (extremes.len != kept.atomics.items.len) return null;
+        const floats = if (extreme == .least and kept.floats.items.len != 0) kept.floats_least orelse return null else 0;
         const scale = kept.shaped.scale;
         const units = kept.shaped.units.items;
         var widest: f32 = 0;
@@ -4556,7 +4576,7 @@ pub const Kept = struct {
             widest = @max(widest, line.width);
             widest_changed = @max(widest_changed, line.width + change * scale);
         }
-        return (kept.lines.size.w + widest_changed - widest) / scale;
+        return @max(floats, (kept.lines.size.w + widest_changed - widest) / scale);
     }
 
     /// The width to cut the lines at for a content box `width` wide, in
@@ -5626,12 +5646,15 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
 }
 
 /// The baseline of an item at `rect` that has none, for the line of the
-/// paragraph at node `paragraph`: its bottom edge, or its middle where the
-/// baseline of the line is the central one (css-align-3 §9.1).
+/// paragraph at node `paragraph`: the edge under the line, which is the top
+/// one where lines are flipped, or its middle where the baseline of the line
+/// is the central one (css-align-3 §9.1).
 fn standInBaseline(tape: *const Tape, scratch: *const Scratch, paragraph: u32, rect: geometry.Rect) f32 {
     const q = scratch.paragraphOfNode(paragraph) orelse return rect.y + rect.h;
     const run = tape.texts.items[scratch.declared.items[q].anchor];
-    return if (text_vertical.isCentral(text_element.writingOf(tape, run))) rect.y + rect.h / 2 else rect.y + rect.h;
+    const writing = text_element.writingOf(tape, run);
+    if (text_vertical.isCentral(writing)) return rect.y + rect.h / 2;
+    return if (writing.mode.hasFlippedLines()) rect.y else rect.y + rect.h;
 }
 
 /// `baseline`, in device pixels, no farther up or down than the border edges

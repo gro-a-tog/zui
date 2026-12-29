@@ -1374,10 +1374,14 @@ pub const Animatable = enum(u6) {
         radius_top_right,
         radius_bottom_right,
         radius_bottom_left,
+        border_top_color,
+        border_right_color,
+        border_bottom_color,
+        border_left_color,
 
         pub const Set = std.EnumSet(Side);
 
-        const groups = [_]Animatable{ .padding, .margin, .inset, .border_widths, .radius };
+        const groups = [_]Animatable{ .padding, .margin, .inset, .border_widths, .radius, .border_color };
 
         /// The property that it is a side or a corner of.
         pub fn whole(side: Side) Animatable {
@@ -1864,6 +1868,9 @@ pub const Keyframe = struct {
         padding_share: geometry.Edges = .{},
         /// What gives a corner more than the one length of `radius`, or null.
         radii: ?*const [4]paint.Contour.AnyRadius = null,
+        /// The colors of the sides of a border in more than one, in place of
+        /// `border_color`.
+        border_colors: ?paint.BorderColors = null,
         /// The gaps hold their own.
         calculations: Calculations = .{},
     };

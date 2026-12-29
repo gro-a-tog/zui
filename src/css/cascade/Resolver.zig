@@ -377,10 +377,7 @@ pub fn substitute(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, cust
         const run = try attributes.substitute(gpa, resolver.scratch.?.allocator(), customs, sheet, resolver.declared, tokens) orelse return null;
         read_tokens = customs.tokensOf(run);
     }
-    return switch (try customs.substitute(gpa, sheet.source, map, read_tokens)) {
-        .tokens => |found| found,
-        .invalid, .context => null,
-    };
+    return customs.substitute(gpa, sheet.source, map, read_tokens);
 }
 
 /// Writes the declaration of `contextual` to `out` with what `resolve` would

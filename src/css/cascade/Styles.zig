@@ -912,7 +912,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         animation.restoreDeclared(core);
         styles.restoreAll(core);
         text_shadows.forgetAll(core);
-        core.scene.animations.keepLists(gpa);
+        core.scene.animations.keepLists(core);
         anchors.forgetAll(core);
         timelines.forgetNamed(core);
         styles.counters.forgetBullets(core);
@@ -989,7 +989,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.environment = null;
     styles.flipped = 0;
     animation.restoreDeclared(core);
-    core.scene.animations.keepLists(gpa);
+    core.scene.animations.keepLists(core);
     var last_motions = styles.motions;
     styles.motions = next_motions;
     var last_rules = styles.rules;
@@ -1195,7 +1195,7 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.resolver.forget(core.gpa);
     styles.own_keyframes.forget(core.gpa);
     styles.own_motions.reset();
-    core.scene.animations.keepLists(core.gpa);
+    core.scene.animations.keepLists(core);
     styles.motions.forgetOwn(core.gpa);
     styles.generated.forget();
     styles.counters.forgetSubstituted();
@@ -2545,8 +2545,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (tracks_flow) subject.flow = view.flowOf(tape, node, computed);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
-                if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list, .whole);
-                if (moves.transition != null or moves.animation != null) {
+                if (moves.transition != null or moves.animation != null or moves.transform != null) {
+                    if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list, .whole);
                     const animated, const starting = if (features.contains(.waiting_motions))
                         try styles.readMoves(core, element, outer, own, own_customs, subject.flow, computed, shared.applicable.items, moves.animation, moves.starting)
                     else
@@ -2649,6 +2649,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     }
     // A target the sheet changed has a record only once paint reaches it.
     if (change == .none and !has_run and styles.settleTargets(extended, tape, view)) change = .paint;
+    if (change != .none and styles.rules.sets.contains(.shadow)) forgetRecords(tape.targets.items);
     if (counts) try styles.counters.endView(styles, core, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.noteStyled(core, row, view.motions.items);
@@ -3506,6 +3507,13 @@ fn settleTargets(styles: *const Styles, comptime extended: bool, tape: *Tape, vi
     return false;
 }
 
+/// Takes the record of each of `targets`, which a restyle changed and a paint
+/// draws again, until that paint: a look would rewrite the record from the
+/// restyled columns, and the damage of the paint would miss where a shadow was.
+fn forgetRecords(targets: []Tape.Target) void {
+    for (targets) |*target| target.record = Tape.Target.no_record;
+}
+
 fn orderSavedTarget(node: u32, saved: SavedTarget) std.math.Order {
     return std.math.order(node, saved.node);
 }
@@ -4066,17 +4074,17 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
     if (styles.motions.sets_sizes) try setSizes(gpa, view, node, moves.sizes);
     if (moves.transition) |transition| try animation.keepBefore(core, row, node, transition, .alone);
     const has_new_motion = !was or list.items[at].transition != moves.transition or list.items[at].animation != moves.animation;
-    if (moves.transition == null and moves.animation == null) {
+    if (moves.transition == null and moves.animation == null and moves.transform == null) {
         if (!was) return;
         _ = list.orderedRemove(at);
+        return animation.noteElement(core, row, node, true);
+    }
+    const sizes: style.InterpolateSize = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only;
+    const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting, .sizes = sizes };
+    if (was) {
+        list.items[at] = declared;
     } else {
-        const sizes: style.InterpolateSize = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only;
-        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting, .sizes = sizes };
-        if (was) {
-            list.items[at] = declared;
-        } else {
-            try list.insert(gpa, at, declared);
-        }
+        try list.insert(gpa, at, declared);
     }
     if (has_new_motion or list.items[at].isTakenIn()) try animation.noteElement(core, row, node, has_new_motion);
 }
@@ -4111,7 +4119,10 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
     var needed = styles.neededFlags(core, tape, element);
     if (styles.rules.features.contains(.pointer_events)) needed.restores = tape.pointerEventsOf(node) == .auto;
     if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
-    if (change != .none) return change;
+    if (change != .none) {
+        if (held != null and styles.rules.sets.contains(.shadow)) if (tape.targetOf(node)) |i| forgetRecords(tape.targets.items[i..][0..1]);
+        return change;
+    }
     const found = tape.targetOf(node) orelse return if (held == null) .none else .paint;
     if (before) |*was| if (was.settle(&tape.targets.items[found])) return .none;
     return .paint;

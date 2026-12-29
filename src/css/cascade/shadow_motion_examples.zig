@@ -1164,7 +1164,7 @@ const Arriving = struct {
 /// Opens `window` with `sheet` and turns its class on in a frame whose body
 /// offers a look, as a click does, so that the tape from before it stays for
 /// what the transitions start from.
-fn arrive(window: *TestWindow, is_on: *bool, sheet: []const u8) !void {
+pub fn arrive(window: *TestWindow, is_on: *bool, sheet: []const u8) !void {
     window.* = try .init(testing.allocator, testing.io, Arriving, .{ .is_on = is_on }, .{ .sheet = sheet });
     errdefer window.deinit();
     try window.frame();
