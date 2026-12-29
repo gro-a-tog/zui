@@ -663,7 +663,7 @@ pub const Longhands = struct {
     /// field of the box holds them, since `Ui.image` takes its picture's
     /// look apart from its box, so the cascade composes them.
     object_fit: ?pictures.Fit = null,
-    object_position: ?pictures.Position = null,
+    object_position: ?style.paint.AnyPosition = null,
     object_view_box: ??*const style.Shape = null,
     image_rendering: ?style.paint.Rendering = null,
     /// `clip`, null within for `auto`, which applies to an absolutely
@@ -705,8 +705,8 @@ pub const Longhands = struct {
     /// (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1). No field of
     /// the box holds them, and `style.TextSpacing` holds them whole, so the
     /// cascade composes them, as it composes a decoration.
-    letter_spacing: ?style.Distance = null,
-    word_spacing: ?style.Distance = null,
+    letter_spacing: ?style.paint.AnyDistance = null,
+    word_spacing: ?style.paint.AnyDistance = null,
     /// css-text-4's `text-autospace` (§8.4) and `text-autospace-size` (§8.5).
     text_autospace: ?text.autospace.Autospace = null,
     text_autospace_size: ?f32 = null,
@@ -804,9 +804,9 @@ pub const Longhands = struct {
     view_transition_name: ?style.WillChange = null,
     zoom: ?f32 = null,
     offset_path: ??*const style.Offset.Path = null,
-    offset_distance: ?style.Distance = null,
+    offset_distance: ?style.paint.AnyDistance = null,
     offset_rotate: ?style.Offset.Rotation = null,
-    offset_anchor: ??style.paint.Position = null,
+    offset_anchor: ??style.paint.AnyPosition = null,
     offset_position: ?style.Offset.Start = null,
     /// The properties of css-anchor-position-1, and what `align-self` and
     /// `justify-self` say word for word, which `align_self` and
@@ -889,7 +889,7 @@ pub const Longhands = struct {
     /// null for `none`. No field of the box holds them alone: the cascade
     /// writes them beside the element's lengths.
     shape_outside: ??*const style.FloatShape.Outside = null,
-    shape_margin: ?style.Distance = null,
+    shape_margin: ?style.paint.AnyDistance = null,
     shape_image_threshold: ?f32 = null,
     /// The longhands of css-gaps-1, null where the class sets none. Behind a
     /// pointer, as few classes set one.
@@ -1142,12 +1142,18 @@ pub fn layersOf(out: []style.Background, placed: []style.paint.ComposedImage, li
     return withoutBlankLayers(made);
 }
 
-/// Gives `layer`, the one of index `i` that `lists` make, its place, in
-/// `placed` where a math function gives it.
+/// Gives `layer`, the one of index `i` that `lists` make, its place, as `placeAt`
+/// does.
 fn placeLayer(layer: *style.Background, placed: *style.paint.ComposedImage, lists: LayerLists, i: usize) void {
     var position: style.paint.AnyPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
     if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
     if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
+    placeAt(layer, placed, position);
+}
+
+/// Gives `layer` the place `position`, in `placed` where a math function gives
+/// it.
+pub fn placeAt(layer: *style.Background, placed: *style.paint.ComposedImage, position: style.paint.AnyPosition) void {
     if (!position.isCalculated() or layer.image == .none) {
         layer.position = position.distances();
         return;
@@ -3008,8 +3014,8 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_thickness, values.decorationThickness() orelse return false, at);
         } else if (eql(u8, property, "text-decoration-inset")) {
             const inset: style.text_decoration.Inset = if (values.isKeyword("auto")) .auto else inset: {
-                const start = values.lengthPercentage() orelse return false;
-                const end = if (values.isEnd()) start else values.lengthPercentage() orelse return false;
+                const start = values.anyDistance() orelse return false;
+                const end = if (values.isEnd()) start else values.anyDistance() orelse return false;
                 break :inset .{ .ends = .{ .start = start, .end = end } };
             };
             setLonghand(entry, .text_decoration_inset, inset, at);
@@ -3060,11 +3066,11 @@ const Builder = struct {
         } else if (eql(u8, property, "offset-path")) {
             setLonghand(entry, .offset_path, if (values.isKeyword("none")) null else values.offsetPath() orelse return false, at);
         } else if (eql(u8, property, "offset-distance")) {
-            setLonghand(entry, .offset_distance, values.lengthPercentage() orelse return false, at);
+            setLonghand(entry, .offset_distance, values.anyDistance() orelse return false, at);
         } else if (eql(u8, property, "offset-rotate")) {
             setLonghand(entry, .offset_rotate, values.offsetRotate() orelse return false, at);
         } else if (eql(u8, property, "offset-anchor")) {
-            setLonghand(entry, .offset_anchor, if (values.isKeyword("auto")) null else values.position() orelse return false, at);
+            setLonghand(entry, .offset_anchor, if (values.isKeyword("auto")) null else values.anyPosition() orelse return false, at);
         } else if (eql(u8, property, "offset-position")) {
             setLonghand(entry, .offset_position, values.offsetPosition() orelse return false, at);
         } else return null;
@@ -3079,7 +3085,7 @@ const Builder = struct {
         if (eql(u8, property, "shape-outside")) {
             setLonghand(entry, .shape_outside, values.shapeOutside() orelse return false, at);
         } else if (eql(u8, property, "shape-margin")) {
-            setLonghand(entry, .shape_margin, values.padding() orelse return false, at);
+            setLonghand(entry, .shape_margin, values.paddingSide() orelse return false, at);
         } else if (eql(u8, property, "shape-image-threshold")) {
             setLonghand(entry, .shape_image_threshold, values.fraction() orelse return false, at);
         } else return null;
@@ -3215,9 +3221,9 @@ const Builder = struct {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "letter-spacing")) {
-            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
+            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.anyDistance() orelse return false, at);
         } else if (eql(u8, property, "word-spacing")) {
-            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
+            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.anyDistance() orelse return false, at);
         } else if (eql(u8, property, "text-autospace")) {
             setLonghand(entry, .text_autospace, values.textAutospace() orelse return false, at);
         } else if (eql(u8, property, "text-autospace-size")) {
@@ -3781,14 +3787,14 @@ const Builder = struct {
                 }
             },
             .@"transform-origin" => {
-                const pivot = values.pivot() orelse return false;
-                box.transform_origin = pivot.shares();
-                entry.lengths.transform_origin = pivot.offset();
+                var origin: style.Origin = .{};
+                entry.lengths.transform_origin = values.origin(&origin) orelse return false;
+                box.transform_origin = origin;
             },
             .@"perspective-origin" => {
-                const pivot: style.Pivot = .{ .at = values.position() orelse return false };
-                box.perspective_origin = pivot.shares();
-                entry.lengths.perspective_origin = pivot.offset();
+                var origin: style.Origin = .{};
+                entry.lengths.perspective_origin = values.originAt(values.anyPosition() orelse return false, &origin) orelse return false;
+                box.perspective_origin = origin;
             },
             .@"transform-style" => box.transform_style = values.keyword(style.TransformStyle, &.{ .{ "flat", .flat }, .{ "preserve-3d", .preserve_3d } }) orelse return false,
             .@"backface-visibility" => box.backface_visibility = values.keyword(style.BackfaceVisibility, &.{ .{ "visible", .visible }, .{ "hidden", .hidden } }) orelse return false,
@@ -4143,7 +4149,7 @@ const Builder = struct {
             } else if (eql(u8, property, "object-fit")) {
                 setLonghand(entry, .object_fit, values.maybeKeyword(pictures.Fit, &.{ .{ "fill", .fill }, .{ "contain", .contain }, .{ "cover", .cover }, .{ "none", .none }, .{ "scale-down", .scale_down } }) orelse return false, at);
             } else if (eql(u8, property, "object-position")) {
-                setLonghand(entry, .object_position, values.objectPosition() orelse return false, at);
+                setLonghand(entry, .object_position, values.anyPosition() orelse return false, at);
             } else if (eql(u8, property, "object-view-box")) {
                 setLonghand(entry, .object_view_box, values.viewBox() orelse return false, at);
             } else if (eql(u8, property, "image-rendering")) {
@@ -5663,7 +5669,7 @@ const Values = struct {
     /// An `<inset-value>` of css-gaps-1 §3.3.
     fn ruleInset(v: *Values) ?style.gap_rules.Inset {
         if (v.isKeyword("overlap-join")) return .overlap_join;
-        return .{ .distance = v.signedDistance(.any) orelse return null };
+        return .{ .distance = v.anyDistance() orelse return null };
     }
 
     /// The inset of a start and that of an end, which is the same where only
@@ -5731,26 +5737,26 @@ const Values = struct {
 
     /// A `vertical-align` (CSS 2.2 §10.8.1): one of its keywords, a length
     /// of either sign in pixels, a percentage of the element's line height,
-    /// which layout resolves, or a sum of the two.
+    /// which layout resolves, or a math function of the two.
     fn verticalAlign(v: *Values) ?inline_layout.VerticalAlign {
         const token = v.peek() orelse return null;
         if (token.tag == .ident) return v.keyword(inline_layout.VerticalAlign, &.{
             .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },           .{ "bottom", .bottom },
             .{ "sub", .sub },           .{ "super", .super },   .{ "text-top", .text_top }, .{ "text-bottom", .text_bottom },
         });
-        _ = v.next() orelse return null;
+        const is_function = (v.next() orelse return null).tag == .function;
+        // `VerticalAlign` has room for one of the two, so the class or
+        // the cascade gives the line height that the percentage is of.
+        const line_height = if (v.font) |font| font.line_height else null;
         if (v.calcSum()) |sum| {
             if (sum.length == 0) return .percent(@floatCast(sum.fraction * 100));
             if (sum.fraction == 0) return .length(@floatCast(sum.length));
-            // `VerticalAlign` has room for one of the two, so the class or
-            // the cascade gives the line height that the percentage is of.
-            const line_height = if (v.font) |font| font.line_height else null;
             return .length(@floatCast(sum.length + sum.fraction * (line_height orelse {
                 v.context = true;
                 return null;
             })));
         }
-        const numeric = v.numericOf(.length_percentage, null) orelse return null;
+        const numeric = v.numericOf(.length_percentage, if (is_function) line_height else null) orelse return null;
         return switch (numeric.unit) {
             .percent => .percent(@floatCast(numeric.value)),
             else => .length(@floatCast(numeric.value)),
@@ -5907,8 +5913,8 @@ const Values = struct {
         };
     }
 
-    /// One side of the padding, as `padding` reads it, or a calculation of
-    /// which only layout knows the length.
+    /// One side of the padding or a `shape-margin`, as `padding` reads it, or a
+    /// calculation of which only layout knows the length.
     fn paddingSide(v: *Values) ?style.paint.AnyDistance {
         if (v.calculation()) |found| return .{ .distance = found.standIn(), .calculation = found };
         return .{ .distance = v.padding() orelse return null };
@@ -6393,10 +6399,11 @@ const Values = struct {
     }
 
     /// A side of `scroll-padding`: `auto`, or a length or a percentage
-    /// that is not negative, or a calculation of both (css-scroll-snap-1
+    /// that is not negative, or a function of both (css-scroll-snap-1
     /// §4.2).
     fn scrollPadding(v: *Values) ?style.Mixed(style.Length) {
         if (v.isKeyword("auto")) return .{ .length = .auto };
+        if (v.calculation()) |found| return .calculated(found);
         return v.mixed(style.Length, .non_negative);
     }
 
@@ -6516,6 +6523,7 @@ const Values = struct {
     fn decorationThickness(v: *Values) ?style.text_decoration.Thickness {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("from-font")) return .from_font;
+        if (v.calculation()) |found| return .{ .calculation = found };
         return decorationLength(style.text_decoration.Thickness, v.signedDistance(.non_negative) orelse return null);
     }
 
@@ -6523,6 +6531,7 @@ const Values = struct {
     /// font size (css-text-decor-4 §2.8).
     fn underlineOffset(v: *Values) ?style.text_decoration.Offset {
         if (v.isKeyword("auto")) return .auto;
+        if (v.calculation()) |found| return .{ .calculation = found };
         return decorationLength(style.text_decoration.Offset, v.lengthPercentage() orelse return null);
     }
 
@@ -6797,7 +6806,7 @@ const Values = struct {
                 indent.each_line = true;
             } else {
                 if (has_length) return null;
-                indent.length = v.lengthPercentage() orelse return null;
+                indent.length = v.anyDistance() orelse return null;
                 has_length = true;
             }
         }
@@ -7744,15 +7753,6 @@ const Values = struct {
         return v.sumIn(Length, .{ .share(1), offset }, .{ 1, -1 });
     }
 
-    /// A place of a picture in its box, as `object-position` gives one.
-    fn objectPosition(v: *Values) ?pictures.Position {
-        const place = v.position() orelse return null;
-        return .{
-            .x = .{ .percent = place.x.percent, .fixed = place.x.px },
-            .y = .{ .percent = place.y.percent, .fixed = place.y.px },
-        };
-    }
-
     /// The image of `border-image-source` or `mask-border-source`, `none`
     /// or one image.
     fn borderSource(v: *Values) ?style.paint.Image {
@@ -7791,6 +7791,11 @@ const Values = struct {
         while (len < 4) : (len += 1) {
             if (allows_auto and v.isKeyword("auto")) {
                 read[len] = .auto;
+                continue;
+            }
+            if (v.calculation()) |found| {
+                if (!allows_auto) return null;
+                read[len] = .{ .calculated = found };
                 continue;
             }
             const token = v.peek() orelse break;
@@ -8417,9 +8422,9 @@ const Values = struct {
     const Motion = struct {
         position: style.Offset.Start = .normal,
         path: ?*const style.Offset.Path = null,
-        distance: style.Distance = .{},
+        distance: style.paint.AnyDistance = .{},
         rotate: style.Offset.Rotation = .{},
-        anchor: ?style.paint.Position = null,
+        anchor: ?style.paint.AnyPosition = null,
     };
 
     /// A value of `offset`: a position, a path with a distance and a
@@ -8438,19 +8443,19 @@ const Values = struct {
                     read.rotate = v.offsetRotate() orelse return null;
                     has_rotation = true;
                 } else if (!has_distance) {
-                    read.distance = v.lengthPercentage() orelse return null;
+                    read.distance = v.anyDistance() orelse return null;
                     has_distance = true;
                 } else return null;
             }
         }
-        if (v.isDelim('/') and !v.isKeyword("auto")) read.anchor = v.position() orelse return null;
+        if (v.isDelim('/') and !v.isKeyword("auto")) read.anchor = v.anyPosition() orelse return null;
         return if (v.isEnd()) read else null;
     }
 
     fn offsetPosition(v: *Values) ?style.Offset.Start {
         if (v.isKeyword("normal")) return .normal;
         if (v.isKeyword("auto")) return .auto;
-        return .{ .at = v.position() orelse return null };
+        return .{ .at = v.anyPosition() orelse return null };
     }
 
     /// Whether a value of `offset-path` comes next.
@@ -8520,7 +8525,7 @@ const Values = struct {
         var angle_read: ?f32 = null;
         var size: ?style.Offset.Ray.Size = null;
         var is_contained = false;
-        var at: ?style.paint.Position = null;
+        var at: ?style.paint.AnyPosition = null;
         while (!v.isClose()) {
             if (angle_read == null) if (v.angle()) |found| {
                 angle_read = found;
@@ -8529,7 +8534,7 @@ const Values = struct {
             if (!is_contained and v.isKeyword("contain")) {
                 is_contained = true;
             } else if (at == null and v.isKeyword("at")) {
-                at = v.position() orelse return null;
+                at = v.anyPosition() orelse return null;
             } else if (size == null) {
                 size = v.keyword(style.Offset.Ray.Size, &.{
                     .{ "closest-side", .closest_side },       .{ "closest-corner", .closest_corner }, .{ "farthest-side", .farthest_side },
@@ -9697,25 +9702,36 @@ const Values = struct {
 
     /// A value of `transform-origin`: one or two parts of a position, and a
     /// length toward the viewer after two (css-transforms-1
-    /// §transform-origin-property).
-    fn pivot(v: *Values) ?style.Pivot {
-        const first = v.positionPart(false) orelse return null;
-        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart(false) orelse return null else null;
-        return .{
-            .at = (placeOf(first, second) orelse return null).distances(),
-            .z = if (second == null or v.isEnd()) 0 else v.signedLength() orelse return null,
-        };
+    /// §transform-origin-property). Its shares and its length go into
+    /// `shares`, and the result is what `style.Lengths` holds for it.
+    fn origin(v: *Values, shares: *style.Origin) ??*const style.paint.AnyPosition {
+        const first = v.positionPart(true) orelse return null;
+        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart(true) orelse return null else null;
+        const placed = v.originAt(placeOf(first, second) orelse return null, shares) orelse return null;
+        if (second != null and !v.isEnd()) shares.z = v.signedLength() orelse return null;
+        return placed;
+    }
+
+    /// `at` as an origin holds it: its shares in `shares`, and the whole of it
+    /// as the result where a length or a function is part of it.
+    fn originAt(v: *Values, at: style.paint.AnyPosition, shares: *style.Origin) ??*const style.paint.AnyPosition {
+        shares.* = .{ .x = at.x.distance.percent, .y = at.y.distance.percent };
+        if (!at.isCalculated() and at.x.distance.px == 0 and at.y.distance.px == 0) return @as(?*const style.paint.AnyPosition, null);
+        return v.builder.keepOne(style.paint.AnyPosition, at) orelse return null;
     }
 
     /// A value of `translate` but `none`: a length or a percentage along x,
     /// then along y, then a length along z (css-transforms-2 §propdef-translate).
     fn translate(v: *Values) ?style.Translate {
-        var result: style.Translate = .{ .x = v.lengthPercentage() orelse return null };
-        if (v.isEnd()) return result;
-        result.y = v.lengthPercentage() orelse return null;
-        if (v.isEnd()) return result;
-        result.z = v.signedLength() orelse return null;
-        return result;
+        const x = v.anyDistance() orelse return null;
+        const y: style.paint.AnyDistance = if (v.isEnd()) .{} else v.anyDistance() orelse return null;
+        const z = if (v.isEnd()) 0 else v.signedLength() orelse return null;
+        return v.translationOf(.{ .x = x, .y = y }, z);
+    }
+
+    /// The translation by `by` and by `z` toward the viewer.
+    fn translationOf(v: *Values, by: style.paint.AnyPosition, z: f32) ?style.Translate {
+        return .init(if (by.isCalculated()) v.builder.keepOne(style.paint.AnyPosition, by) orelse return null else &by, z);
     }
 
     /// A value of `will-change`: `auto`, or a list of properties with
@@ -9829,11 +9845,11 @@ const Values = struct {
             if (token.tag != .function) return null;
             const raw = v.textOf(token);
             const function = keywordEnum(TransformFunction, raw[0 .. raw.len - 1]) orelse return null;
-            var share: geometry.Point = .{};
-            const made = v.transformFunction(function, &share) orelse return null;
-            if (share.x != 0 or share.y != 0) {
+            var by: style.paint.AnyPosition = .top_left;
+            const made = v.transformFunction(function, &by) orelse return null;
+            if (!by.x.isNothing() or !by.y.isNothing()) {
                 if (len == steps.len) return null;
-                steps[len] = .{ .x = share.x, .y = share.y, .next = .identity };
+                steps[len] = .{ .by = by, .next = .identity };
                 len += 1;
             }
             const into = if (len == 0) &first else &steps[len - 1].next;
@@ -9848,9 +9864,9 @@ const Values = struct {
     const TransformFunction = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
 
     /// The matrix of one transform function whose name was just read, with
-    /// its arguments and its `)`. The percentages of a translation, which
-    /// comes first in it, go into `share`.
-    fn transformFunction(v: *Values, function: TransformFunction, share: *geometry.Point) ?space.Mat4 {
+    /// its arguments and its `)`. What a translation takes of the box, which
+    /// comes first in it, goes into `by`.
+    fn transformFunction(v: *Values, function: TransformFunction, by: *style.paint.AnyPosition) ?space.Mat4 {
         const radians = std.math.pi / 180.0;
         const Mat4 = space.Mat4;
         const result: Mat4 = switch (function) {
@@ -9874,16 +9890,16 @@ const Values = struct {
                 };
             },
             .translate => translate: {
-                const x = v.distanceArgument(0, &share.x) orelse return null;
-                const y = if (v.isAt(.comma)) v.distanceArgument(1, &share.y) orelse return null else 0;
+                const x = v.distanceArgument(0, &by.x) orelse return null;
+                const y = if (v.isAt(.comma)) v.distanceArgument(1, &by.y) orelse return null else 0;
                 break :translate .translation(.{ .x = x, .y = y, .z = 0 });
             },
-            .translatex => .translation(.{ .x = v.distanceArgument(0, &share.x) orelse return null, .y = 0, .z = 0 }),
-            .translatey => .translation(.{ .x = 0, .y = v.distanceArgument(0, &share.y) orelse return null, .z = 0 }),
+            .translatex => .translation(.{ .x = v.distanceArgument(0, &by.x) orelse return null, .y = 0, .z = 0 }),
+            .translatey => .translation(.{ .x = 0, .y = v.distanceArgument(0, &by.y) orelse return null, .z = 0 }),
             .translatez => .translation(.{ .x = 0, .y = 0, .z = v.argument(0, .length) orelse return null }),
             .translate3d => .translation(.{
-                .x = v.distanceArgument(0, &share.x) orelse return null,
-                .y = v.distanceArgument(1, &share.y) orelse return null,
+                .x = v.distanceArgument(0, &by.x) orelse return null,
+                .y = v.distanceArgument(1, &by.y) orelse return null,
                 .z = v.argument(2, .length) orelse return null,
             }),
             .scale => scale: {
@@ -9928,12 +9944,12 @@ const Values = struct {
     }
 
     /// The length in the argument at `index` of a translation, after its
-    /// comma, with its percentage as a fraction in `share`.
-    fn distanceArgument(v: *Values, index: usize, share: *f32) ?f32 {
+    /// comma, with its percentage, or the function that gives it, in `rest`.
+    fn distanceArgument(v: *Values, index: usize, rest: *style.paint.AnyDistance) ?f32 {
         if (index > 0 and !v.isDelim(',')) return null;
-        const distance = v.lengthPercentage() orelse return null;
-        share.* = distance.percent;
-        return distance.px;
+        const any = v.anyDistance() orelse return null;
+        rest.* = .{ .distance = .{ .percent = any.distance.percent }, .calculation = any.calculation };
+        return any.distance.px;
     }
 
     /// The argument at `index` of a transform function, after its comma,
@@ -11126,7 +11142,7 @@ test "vertical-align takes every keyword, a length of either sign and a percenta
         \\.a { vertical-align: sub } .b { vertical-align: super } .c { vertical-align: text-top }
         \\.d { vertical-align: -2.5px } .e { vertical-align: 40% } .f { vertical-align: -0.5em; font-size: 20px }
         \\.g { vertical-align: calc(25px + 50%); font-size: 20px; line-height: 100px } .h { vertical-align: calc(40px + 10% - 20% / 2) }
-        \\.i { vertical-align: calc(0px + 30%) } .j { vertical-align: calc(25px + 50%) }
+        \\.i { vertical-align: calc(0px + 30%) } .j { vertical-align: calc(25px + 50%) } .k { vertical-align: min(25px, 50%); font: 20px/40px serif }
     );
     try std.testing.expectEqual(inline_layout.VerticalAlign.sub, app.class("a").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.super, app.class("b").line.vertical_align.?);
@@ -11137,6 +11153,7 @@ test "vertical-align takes every keyword, a length of either sign and a percenta
     try std.testing.expectEqual(inline_layout.VerticalAlign.length(75), app.class("g").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.length(40), app.class("h").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.percent(30), app.class("i").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.length(20), app.class("k").line.vertical_align.?);
     // A class that does not say its line height cannot sum the two.
     try std.testing.expectEqual(null, app.class("j").line.vertical_align);
     // A cell puts its content at its top only for `top`.
@@ -11451,15 +11468,15 @@ test "the origins, the perspective, the transform style and the back face" {
     // read, as a length on the axis of `top`, leaves the one before it.
     const d = app.class("d").box;
     try expectSome(style.Origin, .{ .x = 0, .y = 0 }, d.transform_origin);
-    try std.testing.expectEqual(geometry.Point{ .x = 10, .y = 20 }, lengthsOf(d).transform_origin);
+    try std.testing.expectEqual(style.paint.AnyPosition{ .x = .pixels(10), .y = .pixels(20) }, lengthsOf(d).transform_origin.?.*);
     try expectSome(style.Origin, .{ .x = 1, .y = 0.2 }, d.perspective_origin);
-    try std.testing.expectEqual(geometry.Point{ .x = -10 }, lengthsOf(d).perspective_origin);
+    try std.testing.expectEqual(style.paint.Distance{ .px = -10, .percent = 1 }, lengthsOf(d).perspective_origin.?.x.distance);
     const e = app.class("e").box;
     try expectSome(style.Origin, .{ .x = 0.5, .y = 1 }, e.transform_origin);
-    try std.testing.expectEqual(geometry.Point{ .x = 4 }, lengthsOf(e).transform_origin);
+    try std.testing.expectEqual(style.paint.Distance{ .px = 4, .percent = 0.5 }, lengthsOf(e).transform_origin.?.x.distance);
     const merged = comptime lengthsOf(app.class("d").with(app.class("f")).box);
-    try std.testing.expectEqual(geometry.Point{}, merged.transform_origin);
-    try std.testing.expectEqual(geometry.Point{ .x = -10 }, merged.perspective_origin);
+    try std.testing.expectEqual(null, merged.transform_origin);
+    try std.testing.expectEqual(-10, merged.perspective_origin.?.x.distance.px);
     try expectReasons(app, &.{.value});
 }
 
@@ -11943,18 +11960,18 @@ test "offset gives each longhand of a motion path its value or its initial one (
     try std.testing.expectEqual(style.Offset.Start{ .at = .{ .x = .pixels(10), .y = .share(0.2) } }, all.offset_position.?);
     try std.testing.expectEqual(.content_box, all.offset_path.?.?.box);
     try std.testing.expectEqual(style.Offset.Ray{ .angle = 45, .size = .sides, .is_contained = true, .at = .top_left }, all.offset_path.?.?.line.ray);
-    try std.testing.expectEqual(style.Distance.pixels(30), all.offset_distance.?);
+    try std.testing.expectEqual(style.paint.AnyDistance.pixels(30), all.offset_distance.?);
     try std.testing.expectEqual(style.Offset.Rotation{ .follows = .reverse, .angle = 10 }, all.offset_rotate.?);
-    try std.testing.expectEqual(style.paint.Position{ .x = .{}, .y = .share(1) }, all.offset_anchor.?.?);
+    try std.testing.expectEqual(style.paint.AnyPosition{ .x = .{}, .y = .share(1) }, all.offset_anchor.?.?);
     const place = compiled.classes[1].longhands;
     try std.testing.expectEqual(.auto, place.offset_position.?);
     try std.testing.expectEqual(null, place.offset_path.?);
-    try std.testing.expectEqual(style.Distance{}, place.offset_distance.?);
+    try std.testing.expectEqual(style.paint.AnyDistance{}, place.offset_distance.?);
     try std.testing.expectEqual(null, place.offset_anchor.?);
     const path = compiled.classes[2].longhands;
     try std.testing.expectEqual(2, path.offset_path.?.?.line.path.commands.len);
     try std.testing.expectEqual(style.Offset.Rotation{ .follows = .fixed, .angle = 90 }, path.offset_rotate.?);
-    try std.testing.expectEqual(style.Distance.share(0.5), path.offset_distance.?);
+    try std.testing.expectEqual(style.paint.AnyDistance.share(0.5), path.offset_distance.?);
     const box = compiled.classes[3].longhands.offset_path.?.?;
     try std.testing.expect(box.line == .edge and box.box == .padding_box);
     try std.testing.expectEqual(null, compiled.classes[4].longhands.offset_path.?);

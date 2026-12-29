@@ -777,6 +777,7 @@ fn chooseAlong(boxes: []const Box, comptime axis: AxisName, port: snap.Port, str
 /// A length of `scroll-padding` in logical pixels, for a container
 /// `length` long along the side's axis.
 pub fn resolve(padding: style.Mixed(style.Length), along: f32) f32 {
+    if (padding.calculation) |calculation| return @max(calculation.resolve(along, 0), 0);
     return switch (padding.length) {
         .fixed => |pixels| @max(pixels, 0),
         .percent => |share| @max(share * along + padding.offset, 0),

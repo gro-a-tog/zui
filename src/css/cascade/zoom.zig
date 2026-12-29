@@ -10,6 +10,7 @@ const geometry = @import("../../geometry.zig");
 const inherit = @import("../../inherit.zig");
 const space = @import("../../space.zig");
 const style = @import("../../style.zig");
+const deep = @import("../../style/deep.zig");
 const grid = @import("../../layout/grid.zig");
 const VerticalAlign = @import("../../layout/inline.zig").VerticalAlign;
 const classes = @import("../classes.zig");
@@ -81,7 +82,7 @@ pub noinline fn apply(rules: *const Rules, parent: *Styles.Parent, computed: *St
         if (computed.font_size == null) computed.font_size = parent.around.size;
         if (computed.line_height == null) computed.line_height = parent.around.line_height;
         const spacing = parent.core.groups.spacingOf(parent.around.spacing);
-        if (computed.get(.letter_spacing) == .inherit) try computed.set(parent.arena, .letter_spacing, .of(?style.Distance, try scale(style.Distance, parent.arena, spacing.letterSpacing(), 1 / around)));
+        if (computed.get(.letter_spacing) == .inherit) try computed.set(parent.arena, .letter_spacing, .of(?style.paint.AnyDistance, try scale(style.paint.AnyDistance, parent.arena, spacing.letterSpacing(), 1 / around)));
         inline for (.{ .word_spacing, .text_indent, .tab_size }) |property| {
             if (computed.get(property) == .inherit) {
                 const held = @field(spacing, @tagName(property));
@@ -106,31 +107,13 @@ fn keepLists(kept: *Kept, parent: *Styles.Parent, computed: *Style) Allocator.Er
     for (std.enums.values(Style.Property)) |property| {
         if (line_snap.isList(property) and !computed.hasRare(.gap_rules)) continue;
         const value = computed.get(property);
-        const holds_list = value.isCalculated() or switch (value) {
-            inline else => |held| if (comptime holdsLength(@TypeOf(held)) and hasPointer(@TypeOf(held))) switch (@typeInfo(@TypeOf(held))) {
-                .pointer => |pointer| pointer.size == .one or held.len != 0,
-                .optional => held != null,
-                else => true,
-            } else false,
+        const is_scaled = switch (value) {
+            inline else => |held| comptime holdsLength(@TypeOf(held)),
         };
-        if (!holds_list) continue;
+        if (!is_scaled or !deep.isPointing(value)) continue;
         const is_initial = computed.eqlProperty(&Style.initial, property);
         try computed.set(parent.arena, property, if (is_initial) Style.initial.get(property) else try kept.intern(parent.core.gpa, value));
     }
-}
-
-/// Whether a value of type `T` points at what it holds, but for the
-/// calculation of a size or a side.
-fn hasPointer(comptime T: type) bool {
-    if (T == *const style.Calculation or T == *const style.CalculatedSides) return false;
-    return switch (@typeInfo(T)) {
-        .pointer => true,
-        .optional => |optional| hasPointer(optional.child),
-        inline .@"struct", .@"union" => |info| for (info.field_types) |Field| {
-            if (hasPointer(Field)) break true;
-        } else false,
-        else => false,
-    };
 }
 
 /// Starts the restyle of view `row`, which has `count` nodes, with the
@@ -449,14 +432,17 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             scaled.x.px *= factor;
             scaled.y.px *= factor;
             scaled.z *= factor;
+            scaled.calculated = try scale(?*const style.paint.AnyPosition, arena, value.calculated, factor);
         },
         style.Pivot => {
             scaled.at = try scale(style.paint.Position, arena, value.at, factor);
             scaled.z *= factor;
+            scaled.calculated = try scale(?*const style.paint.AnyPosition, arena, value.calculated, factor);
         },
         style.text_decoration.Thickness, style.text_decoration.Offset => switch (scaled) {
             .length => |*length| length.* *= factor,
             .sum => |*sum| sum.px *= factor,
+            .calculation => |*calculation| calculation.* = try scale(*const style.Calculation, arena, calculation.*, factor),
             else => {},
         },
         style.Sizing, style.Length, style.Basis, grid.Breadth, grid.Length => switch (scaled) {

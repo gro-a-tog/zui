@@ -82,7 +82,7 @@ test "an element that an effect draws as a group flattens what is inside it, wha
 test "a transform turns about an origin of a share of the box and a length" {
     // A half turn about (40, 20), which is 50% and 10px across the box and
     // its top edge.
-    const lengths: style.Lengths = .{ .transform_origin = .{ .x = 10 } };
+    const lengths: style.Lengths = .{ .transform_origin = &.{ .x = .{ .distance = .{ .px = 10, .percent = 0.5 } }, .y = .{} } };
     const outer: style.Box = sized(.{ .transform = .rotationZ(std.math.pi), .transform_origin = .{ .x = 0.5, .y = 0 }, .lengths = &lengths });
     var window = try open(Nested, .{ .outer = &outer, .inner = &.{} });
     defer window.deinit();
@@ -95,7 +95,7 @@ test "a transform turns about an origin of a share of the box and a length" {
 test "a perspective is seen from an origin of a length" {
     // Twice as far from the viewer as the plane it is seen through, so half
     // as large, about (30, 20).
-    const lengths: style.Lengths = .{ .perspective_origin = .{ .x = 10 } };
+    const lengths: style.Lengths = .{ .perspective_origin = &.{ .x = .pixels(10), .y = .{} } };
     const outer: style.Box = .{ .width = .fill, .height = .fill, .perspective = 100, .perspective_origin = .{ .x = 0, .y = 0 }, .lengths = &lengths };
     const inner: style.Box = sized(.{ .transform = .translation(.{ .x = 0, .y = 0, .z = -100 }) });
     var window = try open(Nested, .{ .outer = &outer, .inner = &inner });

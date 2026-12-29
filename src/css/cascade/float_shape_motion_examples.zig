@@ -143,15 +143,41 @@ test "a transition moves the margin of a shape and the threshold of an image" {
     try dial.step(500);
     try testing.expectEqual(0, dial.window.core.stats.views_rendered);
     const shown = shapeOf(&dial.window, "card").?;
-    try testing.expectApproxEqAbs(20, shown.margin.px, 0.001);
-    try testing.expectApproxEqAbs(0.05, shown.margin.percent, 0.001);
+    try testing.expectApproxEqAbs(20, shown.margin.distance.px, 0.001);
+    try testing.expectApproxEqAbs(0.05, shown.margin.distance.percent, 0.001);
     try testing.expectApproxEqAbs(0.4, shown.threshold, 0.001);
     try dial.step(1500);
-    try testing.expectEqual(Distance{ .px = 30, .percent = 0.1 }, shapeOf(&dial.window, "card").?.margin);
+    try testing.expectEqual(Distance{ .px = 30, .percent = 0.1 }, shapeOf(&dial.window, "card").?.margin.distance);
     try testing.expectApproxEqAbs(0.8, shapeOf(&dial.window, "card").?.threshold, 0.001);
     try dial.step(2001);
     try testing.expectEqual(1, shapeOf(&dial.window, "card").?.threshold);
     try testing.expect(!isMoving(&dial));
+}
+
+test "a margin of a shape moves between functions as between what they come to (css-values-4 §combine-math)" {
+    for ([_][]const u8{
+        ".card { transition: shape-margin 1s linear } .on { shape-margin: max(10%, 1em) }",
+        "@keyframes grow { to { shape-margin: max(10%, 1em) } } .on { animation: grow 1s linear infinite alternate }",
+    }) |moves| {
+        errdefer std.debug.print("{s}\n", .{moves});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ font-size: 20px; float: left; shape-outside: circle(20px); shape-margin: min(50%, 30px) }} {s}", .{moves}));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        for ([_]i96{ 0, 250, 750 }, [_]f32{ 0, 0.25, 0.75 }) |milliseconds, t| {
+            try dial.step(milliseconds);
+            try testing.expectEqual(0, dial.window.core.stats.views_rendered);
+            const margin = shapeOf(&dial.window, "card").?.margin;
+            for ([_][3]f32{ .{ 40, 20, 20 }, .{ 400, 30, 40 } }) |against| {
+                try testing.expectApproxEqAbs(std.math.lerp(against[1], against[2], t), margin.resolve(against[0]), 0.01);
+            }
+        }
+        try dial.turn(false);
+        try dial.step(1500);
+        try testing.expectApproxEqAbs(30, shapeOf(&dial.window, "card").?.margin.resolve(400), 0.01);
+        try testing.expect(!isMoving(&dial));
+    }
 }
 
 test "keyframes move a shape through what each needs, over the element's own (css-animations-1 §3)" {
@@ -171,11 +197,11 @@ test "keyframes move a shape through what each needs, over the element's own (cs
     for ([_]struct { i96, f32, f32 }{ .{ 500, 30, 2 }, .{ 1000, 20, 4 }, .{ 1500, 40, 6 }, .{ 2400, 60, 6.4 }, .{ 3600, 40, 1.6 } }) |moment| {
         try dial.step(moment[0]);
         try testing.expectApproxEqAbs(moment[1], try radiusOf(&dial), 0.01);
-        try testing.expectApproxEqAbs(moment[2], shapeOf(&dial.window, "card").?.margin.px, 0.01);
+        try testing.expectApproxEqAbs(moment[2], shapeOf(&dial.window, "card").?.margin.distance.px, 0.01);
     }
     try dial.step(4001);
     try testing.expectEqual(40, try radiusOf(&dial));
-    try testing.expectEqual(Distance{}, shapeOf(&dial.window, "card").?.margin);
+    try testing.expectEqual(Distance{}, shapeOf(&dial.window, "card").?.margin.distance);
     try testing.expect(!isMoving(&dial));
 }
 
@@ -188,7 +214,7 @@ test "an important shape holds against an animation, and the other properties of
     );
     defer dial.window.deinit();
     try testing.expectEqual(10, try radiusOf(&dial));
-    try testing.expectEqual(7, shapeOf(&dial.window, "card").?.margin.px);
+    try testing.expectEqual(7, shapeOf(&dial.window, "card").?.margin.distance.px);
     try dial.turn(true);
     try dial.step(500);
     try testing.expectApproxEqAbs(20, try radiusOf(&dial), 0.01);
@@ -224,7 +250,7 @@ test "a shape that moves in a zoomed float shows the lengths that the zoom multi
     try dial.turn(true);
     try dial.step(500);
     try testing.expectApproxEqAbs(30, try radiusOf(&dial), 0.01);
-    try testing.expectApproxEqAbs(10, shapeOf(&dial.window, "card").?.margin.px, 0.01);
+    try testing.expectApproxEqAbs(10, shapeOf(&dial.window, "card").?.margin.distance.px, 0.01);
 }
 
 test "an element that asks for the shape of a float under way follows it, and what no element shows any more is freed" {

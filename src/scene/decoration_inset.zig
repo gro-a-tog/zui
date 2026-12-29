@@ -4,7 +4,8 @@
 
 const std = @import("std");
 const inline_layout = @import("../layout/inline.zig");
-const decoration = @import("../style.zig").text_decoration;
+const style = @import("../style.zig");
+const decoration = style.text_decoration;
 
 /// The left and the right edge of a stretch of a line, in device pixels.
 pub const Extent = struct {
@@ -49,22 +50,37 @@ pub const Fragments = struct {
     index: usize = 0,
     count: usize,
 
-    /// The shares of a fragment's width that its ends move by past `start` and
-    /// `end`, and what the box's edges add to that width.
-    const Clone = struct { start: f32, end: f32, edges: f32 };
+    /// The insets that each fragment takes of its own width, and what the
+    /// box's edges add to that width.
+    const Clone = struct { start: style.paint.AnyDistance, end: style.paint.AnyDistance, edges: f32, scale: f32 };
 
     /// The fragments of a box whose lines take `inset`: `count` of them,
     /// which hold `after` of text and are `size` wide in all.
     pub fn init(inset: decoration.Inset, box: Box, count: usize, after: f32, size: f32) Fragments {
-        const whole = if (box.is_cloned) 0 else size;
-        const shares: [2]f32 = if (inset == .ends) .{ inset.ends.start.percent, inset.ends.end.percent } else .{ 0, 0 };
-        const start: f32, const end: f32 = switch (inset) {
+        const start, const end = switch (inset) {
             // Between the lines of two boxes side by side stays twice what
             // an `auto` line is thick.
-            .auto => .{ @max(1, box.size / 16), @max(1, box.size / 16) },
-            .ends => |ends| .{ ends.start.px * box.scale + ends.start.percent * whole, ends.end.px * box.scale + ends.end.percent * whole },
+            .auto => auto: {
+                const by: style.paint.AnyDistance = .pixels(@max(1, box.size / 16) / box.scale);
+                break :auto .{ by, by };
+            },
+            .ends => |ends| .{ ends.start, ends.end },
         };
-        return .{ .start = start, .end = end, .is_right_to_left = box.is_right_to_left, .clone = if (box.is_cloned) .{ .start = shares[0], .end = shares[1], .edges = box.edges } else null, .after = after, .count = count };
+        return .{
+            .start = lengthOf(start, size, box.scale),
+            .end = lengthOf(end, size, box.scale),
+            .is_right_to_left = box.is_right_to_left,
+            .clone = if (box.is_cloned) .{ .start = start, .end = end, .edges = box.edges, .scale = box.scale } else null,
+            .after = after,
+            .count = count,
+        };
+    }
+
+    /// `length` in device pixels, of which `scale` make a logical one, against
+    /// a width of `size` of them.
+    fn lengthOf(length: style.paint.AnyDistance, size: f32, scale: f32) f32 {
+        const calculation = length.calculation orelse return length.distance.px * scale + length.distance.percent * size;
+        return calculation.resolve(size / scale, 0) * scale;
     }
 
     /// Where the lines across the next fragment, whose text is at `extent`,
@@ -73,7 +89,7 @@ pub const Fragments = struct {
     pub fn next(fragments: *Fragments, extent: Extent) Extent {
         if (fragments.clone) |clone| {
             const size = extent.width() + clone.edges;
-            return fragments.moved(extent, fragments.start + clone.start * size, fragments.end + clone.end * size);
+            return fragments.moved(extent, lengthOf(clone.start, size, clone.scale), lengthOf(clone.end, size, clone.scale));
         }
         fragments.after -= extent.width();
         const start = if (fragments.index == 0) fragments.start else @max(0, fragments.start - fragments.before);

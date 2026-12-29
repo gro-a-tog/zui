@@ -548,6 +548,7 @@ test "scroll-snap-align, scroll-padding and scroll-margin each say where a card 
     try testing.expectEqual(380, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-inline: 20px 0 } .card { scroll-snap-align: start }"));
     try testing.expectEqual(370, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-left: 10% } .card { scroll-snap-align: start }"));
     try testing.expectEqual(365, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-left: calc(10% + 5px) } .card { scroll-snap-align: start }"));
+    try testing.expectEqual(380, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-left: min(10%, 20px) } .card { scroll-snap-align: start }"));
     // Ends rest 20 inside the right edge: at 320 and at 520.
     try testing.expectEqual(320, try restAfterFlick(".cards { scroll-snap-type: x mandatory; scroll-padding-right: 20px } .card { scroll-snap-align: end }"));
     try testing.expectEqual(390, try restAfterFlick(".cards { scroll-snap-type: x mandatory } .card { scroll-snap-align: start; scroll-margin-left: 10px }"));

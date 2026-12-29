@@ -28,8 +28,8 @@ pub const TransformFunction = union(enum) {
     pub const Skew = struct { along_x: f32 = 0, along_y: f32 = 0 };
 
     /// The matrix of the function for a reference box of `size`.
-    pub fn matrixIn(function: TransformFunction, size: geometry.Size) Mat4 {
-        switch (function) {
+    pub fn matrixIn(function: *const TransformFunction, size: geometry.Size) Mat4 {
+        switch (function.*) {
             .translate => |translate| return .translation(translate.vector(size)),
             .rotate => |rotate| return rotate.matrix(),
             .scale => |scale| return .scaling(.{ .x = scale.x, .y = scale.y, .z = scale.z }),
@@ -60,18 +60,30 @@ pub const TransformFunction = union(enum) {
         };
     }
 
-    /// The function with its shares at what they come to in a reference box
-    /// of `size`.
-    pub fn resolvedIn(function: TransformFunction, size: geometry.Size) TransformFunction {
-        if (function != .translate) return function;
+    /// Sets its shares to what they come to in a reference box of `size`.
+    pub fn resolve(function: *TransformFunction, size: geometry.Size) void {
+        if (function.* != .translate) return;
         const vector = function.translate.vector(size);
-        return .{ .translate = .{ .x = .pixels(vector.x), .y = .pixels(vector.y), .z = vector.z } };
+        function.translate = .{ .x = .pixels(vector.x), .y = .pixels(vector.y), .z = vector.z };
     }
 
-    /// The function `t` of the way from `a` to `b`, which are of one kind
-    /// (css-transforms-2 §interpolation-of-transform-functions).
-    fn mix(a: TransformFunction, b: TransformFunction, t: f32) TransformFunction {
+    /// The function `t` of the way from `a` to `b`, which are of one kind, for
+    /// a reference box of `size` (css-transforms-2
+    /// §interpolation-of-transform-functions).
+    fn mix(a: TransformFunction, b: TransformFunction, t: f32, size: geometry.Size) TransformFunction {
         switch (a) {
+            .translate => |from| {
+                const to = b.translate;
+                if (from.calculated != null or to.calculated != null) {
+                    @branchHint(.cold);
+                    return .{ .translate = calculatedBetween(from, to, t, size) };
+                }
+                return .{ .translate = .{
+                    .x = lerp(style.Distance, from.x, to.x, t),
+                    .y = lerp(style.Distance, from.y, to.y, t),
+                    .z = lerp(f32, from.z, to.z, t),
+                } };
+            },
             .rotate => |from| {
                 const to = b.rotate;
                 if (from.angle == 0 or to.angle == 0 or from.axis.normalized().innerProd(to.axis.normalized()) > 1 - 1e-6) {
@@ -86,6 +98,14 @@ pub const TransformFunction = union(enum) {
         }
     }
 
+    /// The translation `t` of the way between two of which a function gives one,
+    /// in a reference box of `size`.
+    noinline fn calculatedBetween(from: style.Translate, to: style.Translate, t: f32, size: geometry.Size) style.Translate {
+        const a = from.vector(size);
+        const b = to.vector(size);
+        return .{ .x = .pixels(lerp(f32, a.x, b.x, t)), .y = .pixels(lerp(f32, a.y, b.y, t)), .z = lerp(f32, a.z, b.z, t) };
+    }
+
     fn quaternionOf(rotate: style.Rotate) motion.matrix.Quaternion {
         return .exp(rotate.axis.normalized().scaled(std.math.degreesToRadians(rotate.angle) / 2));
     }
@@ -95,7 +115,7 @@ pub const TransformFunction = union(enum) {
 /// applied last.
 pub fn matrixOf(list: []const TransformFunction, size: geometry.Size) Mat4 {
     var result: Mat4 = .identity;
-    for (list) |function| result = result.times(function.matrixIn(size));
+    for (list) |*function| result = result.times(function.matrixIn(size));
     return result;
 }
 
@@ -113,7 +133,10 @@ pub const Between = struct {
     pub noinline fn at(between: Between, t: f32) Mat4 {
         var result: Mat4 = .identity;
         var pairs: Pairs = .{ .between = between };
-        while (pairs.next()) |pair| result = result.times(pair[0].mix(pair[1], t).matrixIn(between.size));
+        while (pairs.next()) |pair| {
+            const function = pair[0].mix(pair[1], t, between.size);
+            result = result.times(function.matrixIn(between.size));
+        }
         return result;
     }
 
@@ -122,7 +145,7 @@ pub const Between = struct {
     pub fn functionsAt(between: Between, t: f32, buffer: []TransformFunction) []TransformFunction {
         var pairs: Pairs = .{ .between = between };
         var len: usize = 0;
-        while (pairs.next()) |pair| : (len += 1) buffer[len] = pair[0].mix(pair[1], t);
+        while (pairs.next()) |pair| : (len += 1) buffer[len] = pair[0].mix(pair[1], t, between.size);
         return buffer[0..len];
     }
 

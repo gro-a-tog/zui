@@ -25,6 +25,7 @@ const geometry = @import("../geometry.zig");
 const motion = @import("../motion.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
+const deep = @import("../style/deep.zig");
 const tree = @import("tree.zig");
 const Token = tokenizer.Token;
 const Attachment = animation.timelines.Attachment;
@@ -1644,13 +1645,14 @@ const Cursor = struct {
     }
 
     /// The arguments of a transform function, in order, at most
-    /// `buffer.len`, each a number in its unit or a math function.
-    fn amounts(cursor: Cursor, part: Part, buffer: []Amount) ?[]Amount {
+    /// `buffer.len`, each a number in its unit or a math function, whose tree
+    /// goes into `arena` where only the box resolves it.
+    fn amounts(cursor: Cursor, arena: Allocator, part: Part, buffer: []Amount) Allocator.Error!?[]Amount {
         var reader: values.Reader = .{ .tokens = cursor.sheet.tokens[part.start + 1 .. part.end], .source = cursor.sheet.source };
         var len: usize = 0;
         while (!reader.isClose()) : (len += 1) {
             if (len == buffer.len or (len != 0 and !reader.isComma())) return null;
-            buffer[len] = Amount.read(&reader) orelse return null;
+            buffer[len] = try Amount.read(arena, &reader) orelse return null;
         }
         return buffer[0..len];
     }
@@ -1661,8 +1663,11 @@ const Amount = struct {
     numeric: values.Numeric,
     /// What `calc()` adds to a length, as a fraction of the border box.
     fraction: f64 = 0,
+    /// The function of a percentage that gives the length, in place of
+    /// `numeric`, which is then a percentage of nothing.
+    calculation: ?*const style.Calculation = null,
 
-    fn read(reader: *values.Reader) ?Amount {
+    fn read(arena: Allocator, reader: *values.Reader) Allocator.Error!?Amount {
         const token = reader.peek() orelse return null;
         if (token.tag != .function) {
             _ = reader.next();
@@ -1677,8 +1682,12 @@ const Amount = struct {
             switch (values.parse(reader, accepts, &table) orelse continue) {
                 .numeric => |numeric| return .{ .numeric = numeric },
                 .calc => |calc| {
-                    const sum = (values.Value{ .calc = calc }).lengthPercentage(&nodes, .{}) orelse return null;
-                    return .{ .numeric = .init(sum.length, .px), .fraction = sum.fraction };
+                    const value: values.Value = .{ .calc = calc };
+                    if (value.lengthPercentage(&nodes, .{})) |sum| return .{ .numeric = .init(sum.length, .px), .fraction = sum.fraction };
+                    var kept: [values.max_nodes]values.Node = undefined;
+                    var room: values.Table = .{ .nodes = &kept };
+                    const before = values.beforeLayout(value, &nodes, .{}, &room) orelse return null;
+                    return .{ .numeric = .init(0, .percent), .calculation = try deep.dupe(arena, &style.Calculation{ .nodes = before.nodes(&kept) }) };
                 },
             }
         }
@@ -2128,7 +2137,7 @@ const Builder = struct {
         if (std.ascii.eqlIgnoreCase(name, "transform")) {
             var functions: std.ArrayList(style.TransformFunction) = .empty;
             defer functions.deinit(b.gpa);
-            if (!try readFunctions(b.gpa, &cursor, &functions)) return;
+            if (!try readFunctions(b.gpa, b.arena.allocator(), &cursor, &functions)) return;
             frame.transform = if (Sum.of(functions.items)) |sum| sum.transforms else .identity;
             frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
             return;
@@ -2208,7 +2217,7 @@ const Builder = struct {
                 // does: no move, no turn about an axis of no length, and a
                 // scale of 1.
                 .translate => if (longhands.translate) |found| {
-                    frame.translate = found orelse .{};
+                    frame.translate = try deep.dupe(arena, found orelse style.Translate{});
                 },
                 .rotate => if (longhands.rotate) |found| {
                     frame.rotate = found orelse .{ .axis = .zero };
@@ -2242,7 +2251,9 @@ const Builder = struct {
                         break :kept kept;
                     } else @as(?*const style.paint.BorderShape, null);
                 },
-                .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
+                .offset_distance => if (longhands.offset_distance) |found| {
+                    frame.offset_distance = try deep.dupe(arena, found);
+                },
                 .offset_rotate => frame.offset_rotate = longhands.offset_rotate orelse frame.offset_rotate,
                 .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
                 .outline_color => if (longhands.outline_color) |color| {
@@ -2276,11 +2287,7 @@ const Builder = struct {
         if (calculation == null and @field(frame.lengthsOf().calculations, name) == null) return;
         const lengths = try arena.create(style.Keyframe.Lengths);
         lengths.* = frame.lengthsOf().*;
-        @field(lengths.calculations, name) = if (calculation) |found| kept: {
-            const kept = try arena.create(style.Calculation);
-            kept.* = .{ .nodes = try arena.dupe(values.Node, found.nodes) };
-            break :kept kept;
-        } else null;
+        @field(lengths.calculations, name) = try deep.dupe(arena, calculation);
         frame.lengths = lengths;
     }
 
@@ -2584,7 +2591,7 @@ const Builder = struct {
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         var functions: std.ArrayList(style.TransformFunction) = .empty;
         defer functions.deinit(b.gpa);
-        if (try readFunctions(b.gpa, &cursor, &functions)) {
+        if (try readFunctions(b.gpa, b.arena.allocator(), &cursor, &functions)) {
             const kept = try b.arena.allocator().create(style.TransformList);
             kept.* = .{ .functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items) };
             list = kept;
@@ -2805,6 +2812,7 @@ const Sum = struct {
         const transforms = &sum.transforms;
         switch (function) {
             .translate => |by| {
+                if (by.calculated != null) return null;
                 transforms.translate = transforms.translate.plus(.{ .x = by.x.px, .y = by.y.px, .z = by.z });
                 transforms.translate_fraction.x += by.x.percent;
                 transforms.translate_fraction.y += by.y.percent;
@@ -2831,19 +2839,21 @@ const Sum = struct {
 };
 
 /// Reads the functions of a transform into `functions`, in order, none for
-/// `none`. Returns whether the value is one.
-fn readFunctions(gpa: Allocator, cursor: *Cursor, functions: *std.ArrayList(style.TransformFunction)) Allocator.Error!bool {
+/// `none`. Returns whether the value is one. What they point at goes into
+/// `arena`.
+fn readFunctions(gpa: Allocator, arena: Allocator, cursor: *Cursor, functions: *std.ArrayList(style.TransformFunction)) Allocator.Error!bool {
     while (cursor.next()) |part| {
         if (cursor.isIdent(part, "none")) return functions.items.len == 0 and cursor.next() == null;
         if (cursor.tag(part.start) != .function) return false;
-        try functions.append(gpa, functionOf(cursor.*, part) orelse return false);
+        try functions.append(gpa, try functionOf(arena, cursor.*, part) orelse return false);
     }
     return functions.items.len != 0;
 }
 
 /// The transform function of `part` (css-transforms-1 §transform-functions,
 /// css-transforms-2 §transform-functions), or null for a value that is none.
-fn functionOf(cursor: Cursor, part: Cursor.Part) ?style.TransformFunction {
+/// What it points at goes into `arena`.
+fn functionOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error!?style.TransformFunction {
     const Name = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
     const raw = cursor.text(part.start);
     const name = classes.keywordEnum(Name, raw[0 .. raw.len - 1]) orelse return null;
@@ -2851,7 +2861,7 @@ fn functionOf(cursor: Cursor, part: Cursor.Part) ?style.TransformFunction {
         return if (std.ascii.eqlIgnoreCase(cursor.text(part.start + 1), "none")) .{ .perspective = 0 } else null;
     }
     var buffer: [16]Amount = undefined;
-    const args = cursor.amounts(part, &buffer) orelse return null;
+    const args = try cursor.amounts(arena, part, &buffer) orelse return null;
     const most: usize, const least: usize = switch (name) {
         .matrix => .{ 6, 6 },
         .matrix3d => .{ 16, 16 },
@@ -2880,13 +2890,12 @@ fn functionOf(cursor: Cursor, part: Cursor.Part) ?style.TransformFunction {
                 .r3 = .{ .x = n[3], .y = n[7], .z = n[11], .w = n[15] },
             } };
         },
-        .translate, .translate3d => return .{ .translate = .{
+        .translate, .translate3d => return .{ .translate = try deep.dupe(arena, style.Translate.init(&.{
             .x = distance(args[0]) orelse return null,
             .y = if (args.len > 1) distance(args[1]) orelse return null else .{},
-            .z = if (args.len > 2) pixels(args[2]) orelse return null else 0,
-        } },
-        .translatex => return .{ .translate = .{ .x = distance(args[0]) orelse return null } },
-        .translatey => return .{ .translate = .{ .y = distance(args[0]) orelse return null } },
+        }, if (args.len > 2) pixels(args[2]) orelse return null else 0)) },
+        .translatex => return .{ .translate = try deep.dupe(arena, style.Translate.init(&.{ .x = distance(args[0]) orelse return null, .y = .{} }, 0)) },
+        .translatey => return .{ .translate = try deep.dupe(arena, style.Translate.init(&.{ .x = .{}, .y = distance(args[0]) orelse return null }, 0)) },
         .translatez => return .{ .translate = .{ .z = pixels(args[0]) orelse return null } },
         .scale => {
             const x = fraction(args[0]) orelse return null;
@@ -2918,10 +2927,11 @@ fn plainNumber(amount: Amount) ?f32 {
     return if (amount.numeric.unit == .number) @floatCast(amount.numeric.value) else null;
 }
 
-/// A length, a percentage of the border box, or a sum of both.
-fn distance(amount: Amount) ?style.Distance {
+/// A length, a percentage of the border box, or a function of both.
+fn distance(amount: Amount) ?style.paint.AnyDistance {
+    if (amount.calculation) |calculation| return .{ .calculation = calculation };
     if (amount.numeric.unit == .percent) return .share(@floatCast(amount.numeric.value / 100));
-    return .{ .px = pixels(amount) orelse return null, .percent = @floatCast(amount.fraction) };
+    return .{ .distance = .{ .px = pixels(amount) orelse return null, .percent = @floatCast(amount.fraction) } };
 }
 
 fn pixels(amount: Amount) ?f32 {
@@ -2941,6 +2951,7 @@ fn degrees(amount: Amount) ?f32 {
 }
 
 fn fraction(amount: Amount) ?f32 {
+    if (amount.calculation != null) return null;
     const numeric = amount.numeric;
     return switch (numeric.unit) {
         .number => @floatCast(numeric.value),

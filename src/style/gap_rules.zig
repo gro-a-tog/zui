@@ -103,15 +103,6 @@ pub fn List(comptime T: type) type {
             return list.auto[(index - list.leading.len) % list.auto.len];
         }
 
-        /// A copy of the list, whose values `arena` holds.
-        pub fn clone(list: *const Self, arena: Allocator) Allocator.Error!Self {
-            return .{
-                .leading = try arena.dupe(T, list.leading),
-                .auto = try arena.dupe(T, list.auto),
-                .trailing = try arena.dupe(T, list.trailing),
-            };
-        }
-
         /// Whether a motion between `a` and `b` goes through lists of their
         /// kind, and not from one to the other half way (§4.7).
         pub fn isMovable(a: *const Self, b: *const Self) bool {
@@ -206,7 +197,7 @@ pub const Insets = struct {
 
 pub const Inset = union(enum) {
     /// A share is of the width of the gap that crosses the line's there.
-    distance: paint.Distance,
+    distance: paint.AnyDistance,
     /// Far enough into a junction that the line joins those that meet it.
     overlap_join,
 
@@ -282,7 +273,7 @@ test "a line joins those it meets at a junction and not at a cap, css-gaps-1 §3
     const join: Inset = .overlap_join;
     try testing.expectEqual(-7.5, join.resolve(10, 5));
     try testing.expectEqual(0, join.resolve(10, null));
-    const half: Inset = .{ .distance = .{ .px = 1, .percent = 0.5 } };
+    const half: Inset = .{ .distance = .{ .distance = .{ .px = 1, .percent = 0.5 } } };
     try testing.expectEqual(6, half.resolve(10, 5));
     try testing.expectEqual(1, half.resolve(0, null));
 }

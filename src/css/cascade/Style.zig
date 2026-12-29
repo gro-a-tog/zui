@@ -213,9 +213,9 @@ pub const Transforms = struct {
     /// `style.Individual.distance` hold: null for `none`, `auto` and
     /// `normal`.
     offset_path: ?*const style.Offset.Path = null,
-    offset_distance: style.Distance = .{},
+    offset_distance: style.paint.AnyDistance = .{},
     offset_rotate: style.Offset.Rotation = .{},
-    offset_anchor: ?style.paint.Position = null,
+    offset_anchor: ?style.paint.AnyPosition = null,
     offset_position: style.Offset.Start = .normal,
 };
 
@@ -247,7 +247,7 @@ pub const MoreLayers = struct {
     /// A picture's look, each null where no sheet sets it and the picture
     /// keeps the look its body declared.
     object_fit: ?pictures.Fit = null,
-    object_position: ?pictures.Position = null,
+    object_position: ?style.paint.AnyPosition = null,
     object_view_box: ?*const style.Shape = null,
     image_rendering: ?style.paint.Rendering = null,
     /// `clip`, or null for `auto`.
@@ -443,7 +443,7 @@ pub const Table = struct {
 /// null for `none`.
 pub const FloatShape = struct {
     shape_outside: ?*const style.FloatShape.Outside = null,
-    shape_margin: style.Distance = .{},
+    shape_margin: style.paint.AnyDistance = .{},
     shape_image_threshold: f32 = 0,
 
     /// What a tape keeps of them for an element of the style `s`, or null for
@@ -1496,7 +1496,6 @@ pub const Value = union(enum) {
     image_repeats: classes.ImageRepeats,
     mask_mode: style.paint.MaskMode,
     fit: ?pictures.Fit,
-    object_position: ?pictures.Position,
     rendering: ?style.paint.Rendering,
     turn: ?pictures.Store.Turn,
     blend: style.Blend,
@@ -1535,7 +1534,7 @@ pub const Value = union(enum) {
     skip_ink: ?style.text_decoration.SkipInk,
     /// A list of text shadows, which a parse never leaves null.
     text_shadows: ?[]const text_shadow.Shadow,
-    word_spacing: ?style.Distance,
+    word_spacing: ?style.paint.AnyDistance,
     text_autospace: ?text.autospace.Autospace,
     hanging_punctuation: ?style.text_spacing.Hanging,
     ruby_position: ?style.text_spacing.Ruby.Position,
@@ -1594,7 +1593,8 @@ pub const Value = union(enum) {
     will_change: style.WillChange,
     offset_path: ?*const style.Offset.Path,
     offset_rotate: style.Offset.Rotation,
-    offset_anchor: ?style.paint.Position,
+    any_distance: style.paint.AnyDistance,
+    place: ?style.paint.AnyPosition,
     offset_position: style.Offset.Start,
     visibility: ?style.Visibility,
     pointer_events: ?style.PointerEvents,
@@ -1702,6 +1702,20 @@ pub const Value = union(enum) {
         return value.calculation() != null or (value == .padding and value.padding.calculations != null);
     }
 
+    /// Whether this value of an alignment, a size or the padding needs a record,
+    /// since no column holds all of it.
+    pub fn needsRecord(value: Value) bool {
+        return switch (value) {
+            .align_main => |alignment| alignment.isRare(),
+            .align_cross => |alignment| alignment.isRare(),
+            .extent => |size| size.sizing.isIntrinsic() or size.offset != 0 or size.calculation != null,
+            .gap => |side| side.percent != 0,
+            .padding => |sides| sides.calculations != null or !std.meta.eql(sides.share, geometry.Edges{}),
+            .calc_size, .mixed, .inherit => true,
+            else => false,
+        };
+    }
+
     /// The calculation that gives this value of a size or of a side, or null.
     pub fn calculation(value: Value) ?*const style.Calculation {
         return switch (value) {
@@ -1754,7 +1768,7 @@ pub const Value = union(enum) {
             .{ []const style.paint.Composite, .composites },                    .{ style.paint.Image, .image },
             .{ classes.Slice, .slice },                                         .{ classes.ImageWidths, .image_widths },
             .{ classes.ImageRepeats, .image_repeats },                          .{ style.paint.MaskMode, .mask_mode },
-            .{ ?pictures.Fit, .fit },                                           .{ ?pictures.Position, .object_position },
+            .{ ?pictures.Fit, .fit },                                           .{ ?style.paint.AnyPosition, .place },
             .{ ?style.paint.Rendering, .rendering },                            .{ style.Float, .float },
             .{ ?pictures.Store.Turn, .turn },                                   .{ style.Clear, .clear },
             .{ style.Cursor, .cursor },                                         .{ inline_layout.TextAlign, .text_align },
@@ -1766,7 +1780,7 @@ pub const Value = union(enum) {
             .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
             .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
             .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
-            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.Distance, .word_spacing },
+            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.paint.AnyDistance, .word_spacing },
             .{ ?style.text_spacing.Indent, .text_indent },                      .{ ?style.text_spacing.TabSize, .tab_size },
             .{ ?style.text_spacing.Transform, .text_transform },                .{ ?text.Family, .font_family },
             .{ ?fonts.Slant, .font_style },                                     .{ ?text.Stretch, .font_stretch },
@@ -1783,7 +1797,7 @@ pub const Value = union(enum) {
             .{ ?text_wrap.Overflow, .text_overflow },                           .{ ?text_wrap.Clamp, .line_clamp },
             .{ ?style.Rotate, .rotate },                                        .{ ?style.Scale, .scale },
             .{ style.TransformBox, .transform_box },                            .{ ?*const style.Offset.Path, .offset_path },
-            .{ style.Offset.Rotation, .offset_rotate },                         .{ ?style.paint.Position, .offset_anchor },
+            .{ style.Offset.Rotation, .offset_rotate },                         .{ style.paint.AnyDistance, .any_distance },
             .{ style.Offset.Start, .offset_position },                          .{ ?style.Visibility, .visibility },
             .{ style.Mixed(style.Length), .mixed },                             .{ style.Mixed(style.Basis), .mixed_basis },
             .{ Padding, .padding },                                             .{ Ratio, .ratio },
@@ -2013,7 +2027,10 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     try composeImages(l, p, gpa, rules, &decor, painting, computed, has_radii);
     if (decor.image) |*picture| {
         if (p.object_fit) |fit| picture.fit = fit;
-        if (p.object_position) |place| picture.position = place;
+        if (p.object_position) |place| if (!place.isCalculated()) {
+            const at = place.distances();
+            picture.position = .{ .x = .{ .percent = at.x.percent, .fixed = at.x.px }, .y = .{ .percent = at.y.percent, .fixed = at.y.px } };
+        };
         if (p.image_rendering) |rendering| picture.rendering = rendering;
     }
     // An element of no box has no edge to paint around (css-display-3 §2.5).
@@ -2097,7 +2114,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     const given = contourOf(p, rules, if (has_radii) computed.radius else .{});
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
     const view_box = if (decor.image != null) p.object_view_box else null;
-    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null and view_box == null) return;
+    const object_position = if (p.object_position) |*at| (if (decor.image != null and at.isCalculated()) at else null) else null;
+    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null and view_box == null and object_position == null) return;
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
         var layers: [16]style.Background = undefined;
@@ -2121,6 +2139,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
     if (contour) |held| group.contour = held;
     if (view_box) |shape| group.view_box = shape;
+    if (object_position) |at| group.object_position = at;
     if (p.image_rendering) |rendering| group.rendering = rendering;
     if (p.image_orientation) |turn| group.turn = turn;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
@@ -2470,7 +2489,7 @@ pub const Records = struct {
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
         const y = b orelse return a == null;
-        const empty: Tape.Transform = .init(0, .{});
+        const empty: Tape.Transform = comptime .init(0, .{});
         const x = a orelse &empty;
         return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
@@ -3200,7 +3219,7 @@ const agent_values: [Property.count]Value = values: {
 pub fn eqlDeep(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
     // Two sheets, and an element and its parent, keep calculations apart.
-    if (T == *const style.Calculation or T == *const style.CalculatedSides or T == *const style.paint.Contour.CalculatedRadius) return a == b or eqlDeep(a.*, b.*);
+    if (T == *const style.Calculation or T == *const style.CalculatedSides or T == *const style.paint.Contour.CalculatedRadius or T == *const style.paint.AnyPosition) return a == b or eqlDeep(a.*, b.*);
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             inline for (info.field_names) |name| {

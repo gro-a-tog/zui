@@ -70,6 +70,26 @@ pub fn eql(a: anytype, b: @TypeOf(a)) bool {
     }
 }
 
+/// Whether `value` points at anything but an empty list.
+pub fn isPointing(value: anytype) bool {
+    const T = @TypeOf(value);
+    if (comptime !hasPointer(T)) return false;
+    return switch (@typeInfo(T)) {
+        .@"struct" => |info| inline for (info.field_names) |name| {
+            if (isPointing(@field(value, name))) break true;
+        } else false,
+        .@"union" => switch (value) {
+            inline else => |held| isPointing(held),
+        },
+        .array => for (value) |held| {
+            if (isPointing(held)) break true;
+        } else false,
+        .optional => isPointing(value orelse return false),
+        .pointer => |info| info.size == .one or value.len != 0,
+        else => comptime unreachable,
+    };
+}
+
 fn hasPointer(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .pointer => true,
@@ -90,6 +110,8 @@ test "a copy holds what the value points at, and equals it until something there
     const held: Held = .{ .list = &numbers, .one = &.{ .number = 3 } };
     const copy = try dupe(arena.allocator(), held);
     try std.testing.expect(eql(held, copy) and copy.list.ptr != held.list.ptr and copy.one != held.one);
+    try std.testing.expect(isPointing(held) and isPointing(Held{ .list = &numbers, .one = null }) and isPointing(Held{ .list = &.{}, .one = held.one }));
+    try std.testing.expect(!isPointing(Held{ .list = &.{}, .one = null }));
     numbers[1] = 4;
     try std.testing.expect(!eql(held, copy) and copy.list[1] == 2);
     try std.testing.expect(!eql(copy, Held{ .list = copy.list, .one = null }) and !eql(copy, Held{ .list = copy.list[0..1], .one = copy.one }));

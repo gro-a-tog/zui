@@ -15,6 +15,7 @@ const composed_image = @import("../../scene/composed_image.zig");
 const layers = @import("../../scene/layers.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const pictures = @import("../../image.zig");
+const classes = @import("../classes.zig");
 const position = @import("../../layout/position.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -73,8 +74,9 @@ pub fn extentOf(core: *Core, row: u32, image: style.paint.Image, orientation: ?p
 }
 
 /// `picture`, which stands in place of an element, as `look` fits and places it
-/// in the element's content box (css-images-3 §5.5). `scale-down` contains it.
-pub fn fitted(picture: *const style.Background, look: *const Style.MoreLayers) style.Background {
+/// in the element's content box (css-images-3 §5.5), in `placed` where a math
+/// function places it. `scale-down` contains it.
+pub fn fitted(picture: *const style.Background, look: *const Style.MoreLayers, placed: *style.paint.ComposedImage) style.Background {
     var layer = picture.*;
     if (look.object_fit) |fit| switch (fit) {
         .fill => {},
@@ -82,11 +84,7 @@ pub fn fitted(picture: *const style.Background, look: *const Style.MoreLayers) s
         .cover => layer.size = .cover,
         .none => layer.size = .auto,
     };
-    const place = look.object_position orelse pictures.Position.center;
-    layer.position = .{
-        .x = .{ .px = place.x.fixed, .percent = place.x.percent },
-        .y = .{ .px = place.y.fixed, .percent = place.y.percent },
-    };
+    classes.placeAt(&layer, placed, look.object_position orelse .center);
     return layer;
 }
 

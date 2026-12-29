@@ -33,6 +33,7 @@ const line_snap = @import("line_snap.zig");
 const attributes = @import("attributes.zig");
 const grid = @import("../../layout/grid.zig");
 const style = @import("../../style.zig");
+const deep = @import("../../style/deep.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
 const tree = @import("../tree.zig");
@@ -265,8 +266,8 @@ offsets: Interned(style.Offset) = .{},
 /// longhands, each once, kept until a sweep of `moving` finds that no
 /// element paints them.
 painted: std.ArrayList(MovingLayers.List) = .empty,
-/// The groups of images that styles composed, each once, which point at
-/// lists of `painted` and `moving` and are kept as long.
+/// The groups of images that styles composed, each once, whose masks are
+/// lists of `painted` and `moving`, and which are kept as long.
 images: std.ArrayList(Images) = .empty,
 /// The radii of the corners that are more than one length, which a corner
 /// of `Style.radius` names by a number below zero (`internRadius`).
@@ -1887,7 +1888,7 @@ inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.offsets.deinit(gpa);
     for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
-    for (rules.images.items) |kept| gpa.destroy(kept.group);
+    for (rules.images.items) |kept| kept.deinit(gpa);
     rules.images.deinit(gpa);
     rules.corner_radii.deinit(gpa);
     rules.moving.deinit(gpa);
@@ -1925,9 +1926,18 @@ pub fn freeText(gpa: Allocator, kept: Diagnostics) void {
     gpa.free(kept.source);
 }
 
-/// A group of `images`, and whether the sweep under way found an element
-/// that paints it.
-pub const Images = struct { group: *const style.Images, is_named: bool = false };
+/// A group of `images`, which `arena` holds with all that it points at but its
+/// mask.
+pub const Images = struct {
+    group: *const style.Images,
+    arena: std.heap.ArenaAllocator.State,
+    /// Whether the sweep under way found an element that paints it.
+    is_named: bool = false,
+
+    pub fn deinit(kept: Images, gpa: Allocator) void {
+        kept.arena.promote(gpa).deinit();
+    }
+};
 
 /// `group` as one that lives while an element paints it, which the same
 /// group asked for again shares: one whose mask is the same list, at the same
@@ -1937,18 +1947,23 @@ pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocato
         // A motion writes its next layers over the last in one list, so
         // equal lists apart are two.
         const held = kept.group;
-        if (held.mask.ptr == group.mask.ptr and held.mask.len == group.mask.len and Style.eqlDeep(held.*, group)) return held;
+        if (held.mask.ptr == group.mask.ptr and held.mask.len == group.mask.len and deep.eql(held.*, group)) return held;
     }
     try rules.images.ensureUnusedCapacity(gpa, 1);
-    const made = try gpa.create(style.Images);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    errdefer arena.deinit();
+    const made = try arena.allocator().create(style.Images);
     made.* = group;
-    rules.images.appendAssumeCapacity(.{ .group = made });
+    made.mask = &.{};
+    made.* = try deep.dupe(arena.allocator(), made.*);
+    made.mask = group.mask;
+    rules.images.appendAssumeCapacity(.{ .group = made, .arena = arena.state });
     return made;
 }
 
 /// `value`, which `named` gives `property`, with each corner of a radius
 /// that is more than one length as the number of its radii in `radii`.
-pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, named: classes.Compiled.Named, value: Style.Value) Allocator.Error!Style.Value {
+pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, named: *const classes.Compiled.Named, value: Style.Value) Allocator.Error!Style.Value {
     const given = named.longhands.corner_radii orelse return value;
     const corner: usize = switch (property) {
         .radius => {
@@ -2768,7 +2783,7 @@ const Builder = struct {
                 }
                 if (b.scaled.items.len != scaled_start) b.scaled_rules.set(r);
                 for (b.applications.items[start..]) |application| {
-                    if (isRecordProperty(application.property)) b.record_rules.set(r);
+                    if (isRecordProperty(application.property) or b.needsRecord(application)) b.record_rules.set(r);
                     if (application.value & scaled_value != 0 or application.value & contextual_value == 0) continue;
                     const needs = b.contextual.items[application.value & ~contextual_value].needs;
                     if (needs.contains(.viewport) or (needs.contains(.customs) and b.has_viewport_customs)) b.viewport_rules.set(r);
@@ -3004,7 +3019,7 @@ const Builder = struct {
                     // same. A value that waits for what only the element
                     // knows applies as a contextual value.
                     const name = properties.mapping(declaration.property).?.property;
-                    const read = if (compiled) |c| c.classes[class] else null;
+                    const read = if (compiled) |*c| &c.classes[class] else null;
                     const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
                     var applied = false;
                     const longhands = Style.propertiesOf(name);
@@ -3150,15 +3165,32 @@ const Builder = struct {
     /// as a value no blend can scale.
     fn readScaled(compiled: classes.Compiled, reasons: []const ?Skipped.Reason, plan_of: ScaledPlan, property: Style.Property) ?query.Units.Scaled {
         if (reasons[plan_of.base] != null) return null;
-        const base = valueOf(property, compiled.classes[plan_of.base]) orelse return null;
+        const base = valueOf(property, &compiled.classes[plan_of.base]) orelse return null;
         if (compiled.classes[plan_of.base].longhands.corner_radii != null) return null;
         var probes: [4]?Style.Value = @splat(null);
         for (plan_of.probes, &probes) |probe, *slot| {
             const class = probe orelse continue;
             if (reasons[class] != null) return null;
-            slot.* = valueOf(property, compiled.classes[class]) orelse return null;
+            slot.* = valueOf(property, &compiled.classes[class]) orelse return null;
         }
         return .init(base, probes);
+    }
+
+    /// Whether the value of `application`, of a property that no record holds,
+    /// may still need one, for a size of content or for what a percentage or a
+    /// function of a size or of the padding adds.
+    fn needsRecord(b: *const Builder, application: Application) bool {
+        const may_measure = switch (application.property) {
+            .width, .height, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left => true,
+            else => false,
+        };
+        if (application.value & scaled_value != 0) return may_measure;
+        if (application.value & contextual_value == 0) return b.values.items[application.value].needsRecord();
+        if (!may_measure) return false;
+        const range = b.sheet.declarations[b.contextual.items[application.value & ~contextual_value].declaration].value;
+        return for (b.sheet.tokens[range.start..range.end]) |token| {
+            if (token.tag == .function or token.tag == .percentage) break true;
+        } else false;
     }
 
     fn add(b: *Builder, property: Style.Property, is_important: bool, order: u22, value: Style.Value) Allocator.Error!void {
@@ -3583,7 +3615,7 @@ const SupportsDecider = struct {
 /// when it sets none, as `background-color` sets no gradient. A property
 /// that is a longhand of `css.Longhands` takes the class's longhand, and
 /// one that is a field of the box the class's field.
-pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.Value {
+pub fn valueOf(property: Style.Property, named: *const classes.Compiled.Named) ?Style.Value {
     const box = named.class.box;
     const text = named.class.text;
     return switch (property) {

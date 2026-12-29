@@ -17,7 +17,7 @@ path: Path,
 rotate: Rotation = .{},
 /// The point of the element's border box that goes on the path, or null for
 /// `auto`, its transform origin.
-anchor: ?paint.Position = null,
+anchor: ?paint.AnyPosition = null,
 /// Where a ray or an oval with no center of its own starts.
 position: Start = .normal,
 
@@ -45,7 +45,7 @@ pub const Ray = struct {
     size: Size = .closest_side,
     /// Whether it ends where the element still lies within that length.
     is_contained: bool = false,
-    at: ?paint.Position = null,
+    at: ?paint.AnyPosition = null,
 
     /// How far a ray goes: to the nearest or the farthest side or corner of
     /// the box, or to where it leaves the box (motion-1 §ray-function).
@@ -90,7 +90,7 @@ pub const Start = union(enum) {
     normal,
     /// The element's own corner.
     auto,
-    at: paint.Position,
+    at: paint.AnyPosition,
 };
 
 /// CSS's `offset-rotate`: along the path's direction, `auto`, or the other
@@ -105,20 +105,21 @@ pub const Rotation = struct {
 /// The place `distance` along the path, a share of which is of its length,
 /// for an element that layout put at `own`, in a containing block of `block`
 /// (motion-1 §calculating-the-offset-transform).
-pub fn placeAt(offset: *const Offset, distance: paint.Distance, own: Rect, block: shapes.Boxes) Figure.Place {
+pub fn placeAt(offset: *const Offset, distance: paint.AnyDistance, own: Rect, block: shapes.Boxes) Figure.Place {
     const box = block.rectOf(offset.path.box);
+    const box_size: geometry.Size = .{ .w = box.w, .h = box.h };
     const start: ?paint.Position = switch (offset.position) {
         .normal => null,
         .auto => .{ .x = .pixels(own.x - box.x), .y = .pixels(own.y - box.y) },
-        .at => |at| at,
+        .at => |at| at.in(box_size),
     };
     var started: Shape.Calculated = undefined;
     const figure: Figure = switch (offset.path.line) {
         .ray => |ray| {
-            const at = ray.at orelse start orelse paint.Position.center;
+            const at = if (ray.at) |own_start| own_start.in(box_size) else start orelse paint.Position.center;
             const from: Point = .{ .x = at.x.resolve(box.w), .y = at.y.resolve(box.h) };
             const way = ray.direction();
-            const length = ray.lengthFrom(from, .{ .w = box.w, .h = box.h }, .{ .w = own.w, .h = own.h });
+            const length = ray.lengthFrom(from, box_size, .{ .w = own.w, .h = own.h });
             const along = distance.resolve(length);
             return .{ .point = .{ .x = box.x + from.x + along * way.x, .y = box.y + from.y + along * way.y }, .direction = ray.angle - 90 };
         },
@@ -170,7 +171,7 @@ test "a ray starts where it says, else where offset-position says, else in the m
 }
 
 test "a ray is as long as its size says, and contain takes half the element off it (motion-1 §ray-function)" {
-    const at: paint.Position = .{ .x = .pixels(40), .y = .pixels(30) };
+    const at: paint.AnyPosition = .{ .x = .pixels(40), .y = .pixels(30) };
     const cases = [_]struct { Ray, f32 }{
         .{ .{ .angle = 90, .at = at }, 30 },
         .{ .{ .angle = 90, .at = at, .size = .closest_corner }, 50 },

@@ -23,6 +23,10 @@ pub const Element = struct {
     children: []const Element = &.{},
     /// A text declared inside it, after its children.
     text: ?[]const u8 = null,
+    /// The bytes of the picture that it is, if any.
+    picture: ?[]const u8 = null,
+    /// Whether its text and its children flow in lines.
+    is_paragraph: bool = false,
     /// The color the text sets itself, if any.
     text_color: ?Color = null,
     /// The color the element hands down with `Ui.styleText`, if any.
@@ -38,8 +42,21 @@ pub const Page = struct {
 };
 
 fn declare(ui: *Ui, element: *const Element) void {
+    if (element.picture) |bytes| {
+        _ = ui.image(.{ .bytes = bytes }, element.box, .{});
+        return;
+    }
+    if (element.is_paragraph) {
+        const paragraph = ui.openParagraph(element.box, .{});
+        defer ui.closeParagraph(paragraph);
+        return declareInside(ui, element);
+    }
     const node = ui.open(element.box);
     defer ui.close(node);
+    declareInside(ui, element);
+}
+
+fn declareInside(ui: *Ui, element: *const Element) void {
     if (element.text_style) |color| ui.styleText(.{ .color = color });
     for (element.children) |*child| declare(ui, child);
     if (element.text) |words| ui.write(words, .{ .color = element.text_color });

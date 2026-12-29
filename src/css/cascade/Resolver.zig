@@ -15,6 +15,7 @@ const css_values = @import("../values.zig");
 const query = @import("../query.zig");
 const fonts = @import("../fonts.zig");
 const geometry = @import("../../geometry.zig");
+const deep = @import("../../style/deep.zig");
 const Weight = @import("../../text.zig").Font.Weight;
 const registered = @import("../registered.zig");
 const tree = @import("../tree.zig");
@@ -520,16 +521,16 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         },
         else => {},
     };
-    const value = valueOf(compiled, contextual.property) orelse {
+    const value = valueOf(&compiled, contextual.property) orelse {
         if (compiled.unmapped.len == 0) return if (contextual.is_shorthand) .{ .value = .initial } else .skip;
         const is_unmapped_value = for (compiled.unmapped) |unmapped| {
             if (unmapped.reason == .value) break true;
         } else false;
         return if (is_unmapped_value) invalid else .skip;
     };
-    if (!holdsLists(value)) return .{ .value = try Rules.internRadius(radii, gpa, contextual.property, compiled.classes[0], value) };
-    // The tape will point into the class's lists, which stay while the
-    // sheet does.
+    if (!deep.isPointing(value)) return .{ .value = try Rules.internRadius(radii, gpa, contextual.property, &compiled.classes[0], value) };
+    // The tape will point into the class's lists and functions, which stay
+    // while the sheet does.
     try resolver.kept.ensureUnusedCapacity(gpa, 1);
     const copy = try gpa.dupeSentinel(u8, one_class, 0);
     errdefer gpa.free(copy);
@@ -540,7 +541,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     errdefer kept_sheet.deinit(gpa);
     const kept_compiled = try classes.compile(gpa, &kept_sheet);
     resolver.kept.appendAssumeCapacity(.{ .sheet = kept_sheet, .compiled = kept_compiled });
-    return .{ .value = valueOf(kept_compiled, contextual.property).? };
+    return .{ .value = valueOf(&kept_compiled, contextual.property).? };
 }
 
 /// Writes a sheet of one class that declares `tokens`, which point into
@@ -703,26 +704,13 @@ fn lightDarkArguments(tokens: []const Token, open: usize) ?struct { light: Sheet
 /// declaration, or the longhand it read when it could not compose the rest.
 /// A declaration that only waits for context gives what it read: the size
 /// of `font`, or its weight while its `larger` waits.
-pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Value {
+pub fn valueOf(compiled: *const classes.Compiled, property: Style.Property) ?Style.Value {
     if (compiled.classes.len != 1) return null;
     const is_read = for (compiled.unmapped) |unmapped| {
         if (unmapped.reason != .context) break false;
     } else true;
     if (!is_read and !Rules.isLonghand(property)) return null;
-    return Rules.valueOf(property, compiled.classes[0]);
-}
-
-/// Whether `value` points into the class it was read from: a kind whose
-/// type holds a pointer, such as a grid's lists, the layers of a background
-/// or a mask, an image's stops, a clip path or a list of filters, or a size
-/// that a calculation gives. Such a value keeps its class, since the tape
-/// points into it.
-fn holdsLists(value: Style.Value) bool {
-    if (value.isCalculated()) return true;
-    @setEvalBranchQuota(10_000);
-    return switch (value) {
-        inline else => |_, tag| comptime Holes.holdsPointer(@FieldType(Style.Value, @tagName(tag))),
-    };
+    return Rules.valueOf(property, &compiled.classes[0]);
 }
 
 test "a value in ex, cap or ch is kept apart for fonts of one size and line height whose glyphs differ" {
