@@ -80,6 +80,9 @@ keyframe_rules: []u32 = &.{},
 has_transitions: bool = false,
 /// Whether an animation may show the functions of an element's own transform.
 shows_transforms: bool = false,
+/// Whether a transition may move `transform`, which starts from the functions
+/// an element had before its transition came.
+moves_transforms: bool = false,
 /// Whether an item of `transition-property` names a custom property, or
 /// one of `transition-behavior` allows discrete motion, which may move
 /// custom properties where the sheet registers none, or a keyframe declares
@@ -580,6 +583,10 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
     motions.has_stated = for (rules.index.entries, 0..) |entry, i| {
         if (entry.requires.count() != 0 and motions.isMotion(rules, @intCast(i))) break true;
     } else false;
+    // A delay alone moves every property too.
+    motions.moves_transforms = motions.mayTransition(.initOne(.transform)) or for (reads) |read| {
+        if (read.sets.contains(.transition_delay) and !read.sets.contains(.transition_property)) break true;
+    } else false;
     return motions;
 }
 
@@ -667,10 +674,11 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         }
     }
     if (motions.asks_element) try motions.settleWinners(gpa, rules, winners, subject);
-    // Only a transition or an animation moves the functions of a transform, so
-    // an element with none builds what its other winners make.
+    // An animation of the element moves the functions of its transform, and so
+    // may a transition that comes later. An element in a sheet with neither
+    // builds what its other winners make.
     const transform = &winners[@backingInt(Longhand.transform)];
-    if (transform.* != none and !hasTransition(winners.*) and !(motions.shows_transforms and winners[@backingInt(Longhand.animation_name)] != none)) transform.* = none;
+    if (transform.* != none and !motions.moves_transforms and !(motions.shows_transforms and winners[@backingInt(Longhand.animation_name)] != none)) transform.* = none;
     if (motions.rare_parts != Parts{}) key.rare = try motions.rareOf(gpa, rules, entries, subject, winners);
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
@@ -965,6 +973,11 @@ pub fn mayMove(motions: *const Motions, moved: style.Animatable.Set) bool {
     for (motions.keyframes) |*keyframes| {
         if (keyframes.properties().intersectWith(moved).count() != 0) return true;
     }
+    return motions.mayTransition(moved);
+}
+
+/// `mayMove` for the transitions alone.
+fn mayTransition(motions: *const Motions, moved: style.Animatable.Set) bool {
     for (motions.reads.items) |read| {
         if (!read.sets.contains(.transition_property)) {
             if (read.sets.contains(.transition_duration)) return true;
@@ -1213,6 +1226,8 @@ fn flowedSide(side: Side, flow: logical.Flow) Side {
 /// The sides or the corners that a property of the cascade sets of one of
 /// `Side`, or none.
 fn sidesOf(property: Style.Property) Side.Set {
+    // One set for each property.
+    @setEvalBranchQuota(100 * @typeInfo(Style.Property).@"enum".field_names.len);
     switch (property) {
         inline else => |tag| {
             const name = @tagName(tag);
@@ -1351,10 +1366,6 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             }
         }
         if (list.len != 0) built.transition = &list[0];
-        const moves_transform = for (list) |item| {
-            if (item.properties.contains(.transform)) break true;
-        } else false;
-        if (moves_transform) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
         built.customs = try customTransitions(arena, names, list, behaviors);
         if (motions.stepping.len != 0) built.steps = try motions.addStepTransitions(gpa, names, list);
     }
@@ -1419,8 +1430,8 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         }
         built.animation = first;
         built.custom_animations = custom_animations.items;
-        if (motions.shows_transforms) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
     }
+    built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
     return built;
 }
 
@@ -1828,11 +1839,13 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
     }
     const known = (properties.lookup(name) orelse return .empty).text() orelse return .empty;
     // One that names sides or corners, such as `margin-inline`, moves the
-    // property that has them.
-    return for (Style.propertiesOf(known)) |property| {
+    // properties that have them.
+    var moved: style.Animatable.Set = .empty;
+    for (Style.propertiesOf(known)) |property| {
         var sides = sidesOf(property).iterator();
-        if (sides.next()) |side| break .initOne(side.whole());
-    } else .empty;
+        if (sides.next()) |side| moved.insert(side.whole());
+    }
+    return moved;
 }
 
 /// Reads tokens of one value: its items, split at the commas outside any
@@ -2492,9 +2505,17 @@ const Builder = struct {
             var each = target.properties.iterator();
             while (each.next()) |property_set| switch (property_set) {
                 .background => frame.background = box.background,
-                // `border` resets the color that it names none of to
-                // `currentcolor`.
-                .border_color => frame.border_color = box.border.color orelse if (is_valid and target.word == null) b.current else null,
+                .border_color => {
+                    // `border` and a side of it reset the color that they name none
+                    // of to `currentcolor`.
+                    const own = box.border.color orelse if (is_valid and target.word == null) b.current else null;
+                    const named = [4]?geometry.Color{ (longhands.border_top_color orelse null) orelse own, (longhands.border_right_color orelse null) orelse own, (longhands.border_bottom_color orelse null) orelse own, (longhands.border_left_color orelse null) orelse own };
+                    const first = for (Side.of(.border_color).?, named) |side, color| {
+                        if (target.sides.contains(side)) break color;
+                    } else null;
+                    frame.border_color = first orelse continue;
+                    lengths.border_colors = classes.sideColors(first.?, named);
+                },
                 .border_widths => frame.border_widths = box.border.widths,
                 .radius => {
                     frame.radius = box.radius orelse continue;
@@ -3179,7 +3200,7 @@ const Merging = struct {
         }
         const lengths = from.lengthsOf();
         switch (property) {
-            .padding, .margin, .inset, .border_widths, .radius => unreachable,
+            .padding, .margin, .inset, .border_widths, .radius, .border_color => unreachable,
             inline .width, .height, .min_width, .max_width, .min_height, .max_height => |size| {
                 const name = @tagName(size);
                 @field(merging.into, name) = @field(from, name);
@@ -3222,6 +3243,15 @@ const Merging = struct {
                 move(geometry.Corners, &corner_names, &into.radius.?, at, &from.radius.?, source_at);
                 merging.radii[at] = if (lengths.radii) |radii| radii[source_at] else .box;
             },
+            .border_color => {
+                const own = from.border_color.?;
+                if (into.border_color == null) {
+                    into.border_color = own;
+                    into.unset.setUnion(.initMany(&sides));
+                }
+                if (merging.lengths.border_colors == null) merging.lengths.border_colors = .all(into.border_color.?);
+                move(style.BorderColors, &side_names, &merging.lengths.border_colors.?, at, &(lengths.border_colors orelse .all(own)), source_at);
+            },
             else => unreachable,
         }
         into.unset.remove(side);
@@ -3250,6 +3280,17 @@ const Merging = struct {
             const radii = try arena.create([4]style.paint.Contour.AnyRadius);
             radii.* = merging.radii;
             merging.lengths.radii = radii;
+        }
+        if (merging.lengths.border_colors) |*colors| {
+            // What a side that the keyframe leaves out holds is no color of it.
+            const first = for (Side.of(.border_color).?, colors.sides()) |side, color| {
+                if (!merging.into.unset.contains(side)) break color;
+            } else unreachable;
+            inline for (side_names) |name| {
+                if (merging.into.unset.contains(@field(Side, "border_" ++ name ++ "_color"))) @field(colors, name) = first;
+            }
+            merging.into.border_color = first;
+            if (colors.isUniform()) merging.lengths.border_colors = null;
         }
         merging.into.lengths = null;
         if (std.meta.eql(merging.lengths, style.Keyframe.Lengths{})) return;
@@ -3929,8 +3970,20 @@ test "a transform is read as its functions only in a sheet that declares a trans
     try testing.expectEqualDeep(&[_]style.TransformFunction{ .{ .translate = .{ .x = .pixels(5) } }, .{ .rotate = .{ .angle = 360 } } }, list.functions);
     // A length in `em` wins over the rule below it, and gives no list.
     try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2], null)).transform);
-    // A transition that does not move the transform hands no list.
-    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[2..3], null)).transform);
+    // Where a transition of the sheet may move the transform later, an element
+    // hands the list it would start from.
+    const c = try motions.resolve(testing.allocator, &rules, of_rule[2..3], null);
+    try testing.expectEqualDeep(&[_]style.TransformFunction{.{ .rotate = .{ .angle = 90 } }}, c.transform.?.functions);
+}
+
+test "a sheet whose transitions move no transform hands no list of its functions" {
+    var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf(".a { transition: opacity 1s; transform: rotate(90deg); }", &rules, &points);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, &.{0}, null)).transform);
 }
 
 test "@starting-style gives a value where its declaration wins the cascade among the rules that match, css-transitions-2 §defining-before-change-style" {

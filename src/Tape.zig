@@ -1295,6 +1295,9 @@ pub const Transform = struct {
     /// The animations it runs through keyframes, which `animation` reads as
     /// it reads `transition`.
     animation: ?*const style.Animation,
+    /// Written by the take-in of the motions: the functions of the transform,
+    /// where a transition of the sheet may start from them.
+    functions: ?*const style.TransformList = null,
     /// What a sheet's individual transform properties give it, which
     /// css-transforms-2 §ctm applies before `matrix`.
     individual: style.Individual = .none,
