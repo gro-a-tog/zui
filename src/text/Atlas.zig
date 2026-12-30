@@ -81,7 +81,7 @@ fn recentSet(atlas: *Atlas, tag: u64) *[2]Recent {
 }
 
 /// The rows of a glyph's bitmap from `first` up to `end`, whose numbers may lie
-/// outside it.
+/// outside it. `font` says how the glyph is turned too.
 pub const Crossing = bitpack struct(u128) {
     glyph: u32,
     size: u32,
