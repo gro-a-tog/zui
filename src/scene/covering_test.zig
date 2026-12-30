@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const covering = @import("covering.zig");
 const geometry = @import("../geometry.zig");
+const Harness = @import("../testing.zig").Harness;
 const PixelRect = @import("../scene.zig").PixelRect;
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -983,5 +984,53 @@ test "a view with a level past the last line that a clamp shows is ordered nowhe
         try window.frame();
         try testing.expect(!window.needsFrame());
         try testing.expectEqual(null, std.mem.find(u8, window.renderer.pixels(), &.{ 255, 0, 0, 255 }));
+    }
+}
+
+test "a view paints anew once as the level of a view in it comes and once as it goes, and not between" {
+    const fades = ".card { transition: opacity 400ms linear } .card:hover { opacity: 0.5 } ";
+    const in_flow = ".mark { position: static; display: none } ";
+    const Case = struct {
+        sheet: []const u8,
+        /// The paints of the first frame, one for each card and one for what is
+        /// around them.
+        first: u32 = 4,
+        /// The paints from the pointer that comes, or goes, to the end of the fade. Two
+        /// are of the card, in the frame of the pointer and in the one where the
+        /// level comes or goes.
+        paints: u32 = 3,
+    };
+    for ([_]Case{
+        .{ .sheet = fades },
+        .{ .sheet = fades ++ in_flow },
+        // Nothing lies over another, so the order is the same.
+        .{ .sheet = fades ++ in_flow ++ ".b, .c { margin: 0 } .inner { width: 40px }", .paints = 2 },
+        // The card always has a level, which only its first paint tells of, after that
+        // of what is around it.
+        .{ .sheet = fades ++ ".a { position: relative; z-index: 0 }", .first = 5, .paints = 2 },
+        .{ .sheet = fades ++ ".a { transform: translateX(0) }", .first = 5, .paints = 2 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case.sheet});
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ Cards.sheet, case.sheet });
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Cards, .{ .is_mounted = true }, .{ .size = .{ .w = 120, .h = 90 }, .sheet = sheet });
+        try testing.expectEqual(case.first, driver.lastFrame().stats.segments_painted);
+        for (0..2) |_| for ([_]bool{ true, false }) |is_in| {
+            try driver.act(&.{if (is_in) .{ .pointer_move = .{ .x = 26, .y = 24 } } else .pointer_leave});
+            var paints = driver.lastFrame().stats.segments_painted;
+            var most = paints;
+            for (0..10) |_| {
+                try harness.advance(.fromMilliseconds(50));
+                paints += driver.lastFrame().stats.segments_painted;
+                most = @max(most, driver.lastFrame().stats.segments_painted);
+            }
+            try testing.expectEqual(case.paints, paints);
+            try testing.expectEqual(case.paints - 1, most);
+        };
+        driver.window.invalidate();
+        try driver.settle();
+        try testing.expectEqual(1, driver.lastFrame().stats.segments_painted);
     }
 }
