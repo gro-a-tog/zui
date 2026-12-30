@@ -10,6 +10,7 @@ const assert = std.safety.assert;
 const Io = std.Io;
 const animation = @import("animation.zig");
 const event_pass = @import("event_pass.zig");
+const scroll = @import("scroll.zig");
 const Tape = @import("Tape.zig");
 const view_transition = @import("view_transition.zig");
 const Core = @import("Window.zig");
@@ -68,6 +69,13 @@ const own = std.math.maxInt(u32);
 pub fn declareOwn(core: *Core, id: Tape.Id) Allocator.Error!void {
     if (find(core, own, id) != null) return;
     try core.timers.push(core.gpa, .{ .deadline = frame_deadline, .period = .zero, .view = own, .id = id, .seen = 0, .kind = .frame });
+}
+
+/// Has `fireOwn` run once the window's clock is `delay` on, with no frame. Asking
+/// again before then changes nothing.
+pub fn declareOwnAfter(core: *Core, id: Tape.Id, delay: Io.Duration) Allocator.Error!void {
+    if (find(core, own, id) != null) return;
+    try core.timers.push(core.gpa, .{ .deadline = core.now.addDuration(delay), .period = .zero, .view = own, .id = id, .seen = 0, .kind = .once });
 }
 
 /// Declares timer `id` of view `index`, whose body is rendering. A timer the
@@ -171,6 +179,7 @@ fn fire(core: *Core, due: Timer) Allocator.Error!void {
 /// off the path that fires a view's timer.
 noinline fn fireOwn(core: *Core, id: Tape.Id) Allocator.Error!void {
     if (id == view_transition.timer_id) return view_transition.step(core);
+    if (id == scroll.timer_id) return scroll.endStill(core);
     return animation.tell(core);
 }
 

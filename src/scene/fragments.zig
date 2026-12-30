@@ -10,6 +10,7 @@ const css_fragments = @import("../layout/fragments.zig");
 const geometry = @import("../geometry.zig");
 const css_table = @import("../layout/table.zig");
 const inline_layout = @import("../layout/inline.zig");
+const layout = @import("../layout.zig");
 const looks = @import("../looks.zig");
 const logical = @import("../css/logical.zig");
 const position = @import("../layout/position.zig");
@@ -804,6 +805,7 @@ pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, n: u32, 
     const top = box.y + kept.inset.y + mode.flowRect(.{ .x = moved.x, .y = moved.y }, .{}).y;
     const lines = kept.lines.lines.items;
     const corner = kept.corner.offset().y;
+    const half = layout.halvesOf(mode)[0];
     var drawn: ?Rect = null;
     for (segment.records.items[first..]) |*record| {
         const rect = mode.flowRect(record.rect, .{});
@@ -817,7 +819,7 @@ pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, n: u32, 
         // Each line goes on the device pixel nearest to its own place.
         const baseline = lines[line].top + lines[line].baseline + corner;
         const by = mode.rectOf(.{
-            .x = @round(piece.by.x * scale) / scale,
+            .x = @floor(piece.by.x * scale + half) / scale,
             .y = (@round(baseline + piece.by.y * scale) - @round(baseline)) / scale,
         }, .{});
         record.rect.x += by.x;

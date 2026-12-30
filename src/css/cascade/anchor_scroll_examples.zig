@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
+const scrolling = @import("../../scroll.zig");
 const Harness = @import("../../testing/Harness.zig");
 const examples = @import("examples.zig");
 const Element = examples.Element;
@@ -33,6 +34,22 @@ fn pageOf(comptime children: []const Element) Element {
     return holding("page", &.{"page"}, &([_]Element{holding("list", &.{"list"}, &.{holding("long", &.{"long"}, &.{leaf("anchor", &.{"anchor"})})})} ++ children[0..children.len].*));
 }
 
+/// Fails unless the last paint draws the element named `name` at `at`, as high
+/// as `h`.
+fn expectHigh(driver: *const Harness.Driver, comptime name: []const u8, at: [2]f32, h: f32) !void {
+    try expectAt(driver, name, at);
+    try testing.expectApproxEqAbs(h, (try driver.find(.{ .id = .named(name) })).rect.h, 1e-2);
+}
+
+/// Fails unless the frames since the last action or step of the clock ran as
+/// many layouts as `layouts` and no body.
+fn expectWork(driver: *const Harness.Driver, layouts: u32) !void {
+    const frame = driver.lastFrame();
+    try testing.expectEqual(0, frame.stats.views_rendered);
+    try testing.expectEqual(layouts, frame.stats.layouts);
+    try testing.expect(frame.frames <= 1);
+}
+
 /// Fails unless the last paint draws the element named `name` at `at`.
 fn expectAt(driver: *const Harness.Driver, comptime name: []const u8, at: [2]f32) !void {
     const rect = (try driver.find(.{ .id = .named(name) })).rect;
@@ -49,6 +66,16 @@ fn scroll(driver: *Harness.Driver, comptime name: []const u8, by: [2]f32, layout
     try testing.expectEqual(0, stats.views_rendered);
     try testing.expectEqual(layouts, stats.layouts);
     if (layouts == 0) try testing.expectEqual(0, stats.segments_painted);
+}
+
+/// Scrolls the element named `name` to `x` and `y`, as a program does.
+fn jump(driver: *Harness.Driver, comptime name: []const u8, to: [2]f32, behavior: scrolling.Behavior) !void {
+    const core = &driver.window.core;
+    const found = try driver.find(.{ .id = .named(name) });
+    const view = core.by_key.get(found.view).?;
+    const clip = core.views.items(.tape)[view].clipByKey(found.key).?;
+    _ = scrolling.to(core, view, clip, .{ .x = to[0], .y = to[1] }, behavior);
+    try driver.settle();
 }
 
 test "a box outside the scroll container of its anchor follows that with no body, layout or paint (css-anchor-position-1 §3.3)" {
@@ -302,5 +329,253 @@ test "a warm frame and a scroll of a page with a box that follows its anchor all
         driver.window.invalidate();
         try driver.settle();
         if (i == 2) try testing.expectEqual(0, driver.lastFrame().allocations);
+        try harness.advance(.fromMilliseconds(160));
+        try expectWork(driver, 1);
+        if (i == 2) try testing.expectEqual(0, driver.lastFrame().allocations);
     }
+}
+
+/// The sheet of `pageOf` with a box that is as high as what its anchor leaves
+/// free under it.
+const filling = sheet ++
+    \\.fill { position-area: bottom; align-self: stretch; height: auto }
+    \\
+;
+
+test "a scroll moves a box with no body or layout, and once nothing scrolls for a while a layout measures it where it stands (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{leaf("menu", &.{ "box", "fill" })});
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = filling ++ ".list { scrollbar-width: none }" });
+    try expectHigh(driver, "menu", .{ 70, 80 }, 220);
+    // A wheel tells no end, and each notch puts it off.
+    for ([_]f32{ 70, 60, 50 }) |y| {
+        try scroll(driver, "list", .{ 0, 10 }, 0);
+        try expectHigh(driver, "menu", .{ 70, y }, 220);
+        try harness.advance(.fromMilliseconds(100));
+        try expectWork(driver, 0);
+        try expectHigh(driver, "menu", .{ 70, y }, 220);
+    }
+    // A layout in between leaves it as it is.
+    driver.window.core.invalidate(0);
+    try driver.settle();
+    try expectHigh(driver, "menu", .{ 70, 50 }, 220);
+    try harness.advance(.fromMilliseconds(60));
+    try expectWork(driver, 1);
+    try expectHigh(driver, "menu", .{ 70, 50 }, 250);
+    for (0..3) |_| {
+        try harness.advance(.fromSeconds(1));
+        try testing.expectEqual(0, driver.lastFrame().frames);
+    }
+    // Where it did not move, nothing is left to do.
+    try scroll(driver, "list", .{ 0, 10 }, 0);
+    try scroll(driver, "list", .{ 0, -10 }, 0);
+    try harness.advance(.fromSeconds(1));
+    try testing.expectEqual(0, driver.lastFrame().frames);
+}
+
+test "a scroll that tells its end has a box measured anew at once (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{leaf("menu", &.{ "box", "fill" })});
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = filling });
+    const over: geometry.Point = .{ .x = 100, .y = 50 };
+
+    // Fingers that rest have not lifted.
+    try driver.act(&.{.{ .scroll_from = .{ .position = over, .delta = .{ .y = 20 }, .source = .finger, .time = 1000 } }});
+    try expectWork(driver, 0);
+    try harness.advance(.fromSeconds(1));
+    try expectWork(driver, 0);
+    try expectHigh(driver, "menu", .{ 70, 60 }, 220);
+    try driver.act(&.{.{ .scroll_from = .{ .position = over, .source = .finger, .has_ended = true, .time = 2000 } }});
+    try expectWork(driver, 1);
+    try expectHigh(driver, "menu", .{ 70, 60 }, 240);
+
+    // Those that lift while they move leave the list coasting.
+    for (0..4) |i| try driver.act(&.{.{ .scroll_from = .{ .position = over, .delta = .{ .y = 1 }, .source = .finger, .time = 3000 + (@as(u32, @intCast(i)) * 10) } }});
+    try driver.act(&.{.{ .scroll_from = .{ .position = over, .source = .finger, .has_ended = true, .time = 3035 } }});
+    try expectWork(driver, 0);
+    try expectCoast(&harness, driver);
+
+    // A program goes there at once or glides.
+    try jump(driver, "list", .{ 0, 0 }, .instant);
+    try expectWork(driver, 1);
+    try expectHigh(driver, "menu", .{ 70, 80 }, 220);
+    try jump(driver, "list", .{ 0, 30 }, .smooth);
+    try expectWork(driver, 0);
+    try expectCoast(&harness, driver);
+    try expectHigh(driver, "menu", .{ 70, 50 }, 250);
+
+    // The thumb is held until the button goes up.
+    const thumb: geometry.Point = .{ .x = 196, .y = 10 };
+    try driver.act(&.{ .{ .pointer_move = thumb }, .{ .pointer_button = .{ .position = thumb, .button = .left, .pressed = true } } });
+    try driver.moveTo(.{ .x = 196, .y = 7 });
+    try testing.expect(driver.window.core.scrollbars.drag != null);
+    try expectWork(driver, 0);
+    const y = (try driver.find(.{ .id = .named("menu") })).rect.y;
+    try testing.expect(y > 50);
+    try harness.advance(.fromSeconds(1));
+    try expectHigh(driver, "menu", .{ 70, y }, 250);
+    try driver.release();
+    try expectWork(driver, 1);
+    try expectHigh(driver, "menu", .{ 70, y }, 300 - y);
+}
+
+test "a box waits while a drag past an edge scrolls its anchor, and is measured once that rests (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = holding("page", &.{"page"}, &.{
+        holding("list", &.{"list"}, &.{holding("long", &.{"long"}, &.{
+            leaf("anchor", &.{"anchor"}),
+            .{ .box = .{ .id = .named("grip"), .classes = classes(&.{"grip"}), .draggable = true } },
+        })}),
+        leaf("menu", &.{ "box", "fill" }),
+    });
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = filling ++
+        \\.grip { display: block; width: 20px; height: 10px }
+    });
+    const from: geometry.Point = .{ .x = 60, .y = 85 };
+    try driver.act(&.{ .{ .pointer_move = from }, .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } } });
+    try driver.moveTo(.{ .x = 60, .y = 79 });
+    for (0..12) |_| try harness.advance(.fromMilliseconds(16));
+    const y = (try driver.find(.{ .id = .named("menu") })).rect.y;
+    try testing.expect(y < 75 and y > 40);
+    try expectHigh(driver, "menu", .{ 70, y }, 220);
+    try driver.release();
+    try expectHigh(driver, "menu", .{ 70, y }, 220);
+    try harness.advance(.fromMilliseconds(160));
+    try testing.expectEqual(1, driver.lastFrame().stats.layouts);
+    try expectHigh(driver, "menu", .{ 70, y }, 300 - y);
+}
+
+test "a box is measured in the frame in which a program scrolls a box of overflow: hidden around its anchor (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{ leaf("menu", &.{ "box", "fill" }), leaf("chained", &.{ "box", "chained" }) });
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = filling ++
+        \\.list { overflow: hidden }
+        \\.fill { anchor-name: --m }
+        \\.chained { position-anchor: --m; position-area: right span-bottom; align-self: stretch; height: auto }
+    });
+    for ([_]f32{ 20, 35, 0 }) |y| {
+        try jump(driver, "list", .{ 0, y }, .instant);
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        try testing.expectEqual(1, driver.lastFrame().frames);
+        try expectHigh(driver, "menu", .{ 70, 80 - y }, 220 + y);
+        try expectHigh(driver, "chained", .{ 90, 80 - y }, 220 + y);
+        try harness.advance(.fromSeconds(1));
+        try testing.expectEqual(0, driver.lastFrame().frames);
+    }
+}
+
+/// Steps the clock until the list rests, and fails unless the box moved with no
+/// layout until then and fills the page after.
+fn expectCoast(harness: *Harness, driver: *Harness.Driver) !void {
+    const h = (try driver.find(.{ .id = .named("menu") })).rect.h;
+    var y = (try driver.find(.{ .id = .named("menu") })).rect.y;
+    var steps: u32 = 0;
+    while (true) : (steps += 1) {
+        try harness.advance(.fromMilliseconds(16));
+        const rect = (try driver.find(.{ .id = .named("menu") })).rect;
+        try testing.expect(rect.y <= y);
+        y = rect.y;
+        if (!scrolling.isMoving(&driver.window.core)) break;
+        try expectWork(driver, 0);
+        try testing.expectApproxEqAbs(h, rect.h, 1e-2);
+    }
+    try testing.expect(steps > 5);
+    try expectWork(driver, 1);
+    try expectHigh(driver, "menu", .{ 70, y }, 300 - y);
+}
+
+test "only a scroll that moves its anchor keeps a box waiting (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{
+        holding("other", &.{"other"}, &.{leaf("tall", &.{"tall"})}),
+        leaf("menu", &.{ "box", "fill" }),
+        leaf("chained", &.{ "box", "chained" }),
+    });
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = filling ++
+        \\.other { display: block; position: absolute; left: 250px; top: 0; width: 100px; height: 100px; overflow: scroll }
+        \\.tall { display: block; height: 2000px }
+        \\.fill { anchor-name: --m }
+        \\.chained { position-anchor: --m; position-area: right span-bottom; align-self: stretch; height: auto }
+    });
+    try expectHigh(driver, "chained", .{ 90, 80 }, 220);
+    try scroll(driver, "list", .{ 0, 20 }, 0);
+    try jump(driver, "other", .{ 0, 1500 }, .smooth);
+    try expectWork(driver, 0);
+    try expectHigh(driver, "menu", .{ 70, 60 }, 220);
+    try expectHigh(driver, "chained", .{ 90, 60 }, 220);
+    try harness.advance(.fromMilliseconds(160));
+    try testing.expect(scrolling.isMoving(&driver.window.core));
+    try expectWork(driver, 1);
+    try expectHigh(driver, "menu", .{ 70, 60 }, 240);
+    try expectHigh(driver, "chained", .{ 90, 60 }, 240);
+}
+
+test "a box takes its place anew along the axes that it follows, and keeps it along the others (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{
+        holding("other", &.{"other"}, &.{ leaf("beside", &.{"beside"}), leaf("tall", &.{"tall"}) }),
+        leaf("across", &.{ "box", "across" }),
+    });
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = sheet ++
+        \\.other { display: block; position: absolute; left: 250px; top: 0; width: 100px; height: 100px; overflow: scroll }
+        \\.beside { display: block; width: 60px; height: 70px; anchor-name: --b }
+        \\.tall { display: block; height: 2000px }
+        \\.across { left: anchor(left); right: 0; width: auto; top: anchor(--b bottom); bottom: 0; height: auto }
+    });
+    const across: Harness.Target = .{ .id = .named("across") };
+    try testing.expectEqual(geometry.Rect{ .x = 50, .y = 70, .w = 350, .h = 230 }, (try driver.find(across)).rect);
+    // The other list moves nothing that the box follows.
+    try scroll(driver, "other", .{ 0, 25 }, 0);
+    try harness.advance(.fromMilliseconds(160));
+    try expectWork(driver, 0);
+    try scroll(driver, "list", .{ 10, 25 }, 0);
+    try testing.expectEqual(geometry.Rect{ .x = 40, .y = 70, .w = 350, .h = 230 }, (try driver.find(across)).rect);
+    try harness.advance(.fromMilliseconds(160));
+    try expectWork(driver, 1);
+    try testing.expectEqual(geometry.Rect{ .x = 40, .y = 70, .w = 360, .h = 230 }, (try driver.find(across)).rect);
+    try harness.advance(.fromSeconds(1));
+    try expectWork(driver, 0);
+}
+
+test "a box that turned to its next position stays there once the scroll is over, while it fits (css-anchor-position-1 §6.5.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{leaf("tip", &.{ "box", "above" })});
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = sheet ++
+        \\.above { position-area: top; height: 25px; position-try: flip-block }
+    });
+    try scroll(driver, "list", .{ 0, 20 }, 1);
+    try expectAt(driver, "tip", .{ 70, 60 });
+    try harness.advance(.fromMilliseconds(160));
+    try scroll(driver, "list", .{ 0, -20 }, 0);
+    try expectAt(driver, "tip", .{ 70, 80 });
+    try harness.advance(.fromMilliseconds(160));
+    try expectAt(driver, "tip", .{ 70, 80 });
+}
+
+test "a scroll of a page with no anchor starts no timer (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{leaf("plain", &.{"plain"})});
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.page { display: block; position: relative; width: 400px; height: 300px }
+        \\.list { display: block; width: 200px; height: 100px; overflow: scroll; scrollbar-width: none }
+        \\.long { display: block; width: 900px; height: 700px }
+        \\.plain { display: block; position: absolute; left: 10px; top: 120px; width: 20px; height: 10px; background: red }
+    });
+    for (0..3) |_| {
+        try scroll(driver, "list", .{ 0, 10 }, 0);
+        try testing.expectEqual(null, driver.window.core.scrolling.moved);
+        try testing.expectEqual(null, driver.window.nextDeadline());
+        try harness.advance(.fromMilliseconds(100));
+        try testing.expectEqual(0, driver.lastFrame().frames);
+    }
+    try harness.advance(.fromSeconds(1));
+    try testing.expectEqual(0, driver.lastFrame().frames);
 }

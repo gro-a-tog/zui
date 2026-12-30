@@ -353,7 +353,7 @@ pub const Breaks = struct {
             .flow = place.flow,
             .first = place.first,
             .last = place.last,
-            .moved = mode.flowRect(fragments[0].rect, .{}).y - snapped(place.top + by.y, scale),
+            .moved = mode.flowRect(fragments[0].rect, .{}).y - snapped(place.top + by.y, scale, layout.halvesOf(mode)[1]),
             .scale = scale,
             .mode = mode,
         };
@@ -366,8 +366,14 @@ pub const Breaks = struct {
         const rect = if (fragments.len != 0) breaks.mode.flowRect(fragments[0].rect, .{}) else breaks.rects[n];
         if (!place.isSet() or place.flow != breaks.flow) return rect;
         const by = breaks.all()[place.first].by.x;
-        const exact = exactAcross(rect, &breaks.columns.all()[breaks.flow], by, breaks.scale);
+        const exact = exactAcross(rect, &breaks.columns.all()[breaks.flow], by, breaks.scale, breaks.mode);
         return .{ .x = exact.x - by, .y = place.top, .w = exact.w, .h = place.bottom - place.top };
+    }
+
+    /// `at`, a corner in the flow, on the device pixels that layout gives its edges.
+    fn cornerOf(breaks: *const Breaks, at: geometry.Point) geometry.Point {
+        const halves = layout.halvesOf(breaks.mode);
+        return .{ .x = snapped(at.x, breaks.scale, halves[0]), .y = snapped(at.y, breaks.scale, halves[1]) };
     }
 
     /// Whether a column ends between what ends at `end` and what starts at
@@ -387,7 +393,8 @@ pub const Breaks = struct {
         const by = for (breaks.all()[breaks.first .. breaks.last + 1]) |column| {
             if (holds(.{ .x = column.at.x, .y = column.at.y, .w = width, .h = column.height }, center)) break column.by;
         } else return rect;
-        return .{ .x = snapped(rect.x + by.x, breaks.scale), .y = snapped(rect.y + by.y, breaks.scale) + breaks.moved, .w = rect.w, .h = rect.h };
+        const corner = breaks.cornerOf(.{ .x = rect.x + by.x, .y = rect.y + by.y });
+        return .{ .x = corner.x, .y = corner.y + breaks.moved, .w = rect.w, .h = rect.h };
     }
 
     /// `rect`, which holds what stands from `top` to `bottom` in the flow,
@@ -426,14 +433,9 @@ pub const Breaks = struct {
                 const top = if (k == breaks.first) rect.y else @max(rect.y, column.start + over);
                 const bottom = if (k == breaks.last) rect.y + rect.h else @min(rect.y + rect.h, column.start + column.height - under);
                 if (bottom - top <= tolerance) continue;
-                const x = snapped(rect.x + column.by.x, breaks.scale);
-                const y = snapped(top + column.by.y, breaks.scale);
-                return .{
-                    .x = x,
-                    .y = y + breaks.moved,
-                    .w = snapped(rect.x + rect.w + column.by.x, breaks.scale) - x,
-                    .h = snapped(bottom + column.by.y, breaks.scale) - y,
-                };
+                const low = breaks.cornerOf(.{ .x = rect.x + column.by.x, .y = top + column.by.y });
+                const high = breaks.cornerOf(.{ .x = rect.x + rect.w + column.by.x, .y = bottom + column.by.y });
+                return .{ .x = low.x, .y = low.y + breaks.moved, .w = high.x - low.x, .h = high.y - low.y };
             }
             return null;
         }
@@ -4986,6 +4988,7 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
     const ends = nodes.items(.end);
+    const halves: [2]f32 = if (can_turn) layout.halvesOf(tape.layout_scratch.?.flows.?.frame) else .{ 0.5, 0.5 };
     for (cut.places.items, 0..) |place, i| {
         const n: u32 = @intCast(i);
         const rect = &rects[n];
@@ -4995,7 +4998,7 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
             if (modeOf(scratch, place.flow, own) != flows.frame) {
                 // Its height in its own flow keeps the fractions of a device
                 // pixel that a column of another flow rounds only across.
-                if (own == flows.frame) rect.* = snappedDown(rect.*, 0, scale);
+                if (own == flows.frame) rect.* = snappedDown(rect.*, 0, scale, halves[1]);
                 continue;
             }
         }
@@ -5008,12 +5011,12 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
             if (!place.isSet()) finishLines(tape, scale, n, from);
         }
         if (!place.isSet() or place.flow == none) {
-            rect.* = snappedDown(rect.*, 0, scale);
+            rect.* = snappedDown(rect.*, 0, scale, halves[1]);
             if (can_turn) {
                 // The box around may have another mode, whose blocks kept the
                 // fractions that this one has along its lines.
-                const right = snapped(rect.x + rect.w, scale);
-                rect.x = snapped(rect.x, scale);
+                const right = snapped(rect.x + rect.w, scale, halves[0]);
+                rect.x = snapped(rect.x, scale, halves[0]);
                 rect.w = right - rect.x;
             }
             continue;
@@ -5021,8 +5024,8 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
         const columns = scratch.all()[place.flow].columns.items;
         if (place.first == place.last) {
             const by = columns[place.first].by;
-            moveAcross(rect, &scratch.all()[place.flow], by.x, scale);
-            rect.* = snappedDown(rect.*, by.y, scale);
+            moveAcross(rect, &scratch.all()[place.flow], by.x, scale, halves[0]);
+            rect.* = snappedDown(rect.*, by.y, scale, halves[1]);
         } else {
             const moved = rect.y - place.top;
             const least = if (isCloned(tape, n)) layouts[n].padding.top + layouts[n].padding.bottom + least_height else 0;
@@ -5035,8 +5038,8 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
                 const limit = column.start + column.heightFor(n, ends) - if (k < place.until) place.under else 0;
                 const end = if (k == place.last) place.bottom else @max(@min(@max(limit, start + least), place.stop), start);
                 var part: Rect = .{ .x = natural.x, .y = start + moved + column.by.y, .w = natural.w, .h = @max(end - start, 0) };
-                moveAcross(&part, &scratch.all()[place.flow], column.by.x, scale);
-                part = snappedDown(part, 0, scale);
+                moveAcross(&part, &scratch.all()[place.flow], column.by.x, scale, halves[0]);
+                part = snappedDown(part, 0, scale, halves[1]);
                 try cut.broken.append(gpa, .{
                     .node = n,
                     .flow = place.flow,
@@ -5078,37 +5081,41 @@ fn lowOf(tape: *const Tape, n: u32, k: u32) ?Low {
 
 /// Moves `rect` across by `by`, from the first column of `container`. An
 /// edge that layout put on the device pixel nearest to an edge of the column
-/// goes on the one nearest to where that edge goes.
-fn moveAcross(rect: *Rect, container: *const Container, by: f32, scale: f32) void {
+/// goes on the one nearest to where that edge goes. `half` is what
+/// `layout.halvesOf` adds to an edge across.
+fn moveAcross(rect: *Rect, container: *const Container, by: f32, scale: f32, half: f32) void {
     const left = container.left;
     const right = left + container.width;
-    const from = if (rect.x == snapped(left, scale)) left else rect.x;
-    const to = if (rect.x + rect.w == snapped(right, scale)) right else rect.x + rect.w;
-    rect.x = snapped(from + by, scale);
-    rect.w = snapped(to + by, scale) - rect.x;
+    const from = if (rect.x == snapped(left, scale, half)) left else rect.x;
+    const to = if (rect.x + rect.w == snapped(right, scale, half)) right else rect.x + rect.w;
+    rect.x = snapped(from + by, scale, half);
+    rect.w = snapped(to + by, scale, half) - rect.x;
 }
 
 /// `rect`, which `moveAcross` put in the column that stands `by` from the first
 /// of `container`, with each edge that is one of the column's where that is. It
 /// rounds down to 1/64 of a pixel, as browsers do, so that an edge that a third
 /// of a width puts at half a pixel does not round away from the boxes beside it.
-pub fn exactAcross(rect: Rect, container: *const Container, by: f32, scale: f32) Rect {
+pub fn exactAcross(rect: Rect, container: *const Container, by: f32, scale: f32, mode: style.WritingMode) Rect {
     const left = @floor((container.left + by) * 64) / 64;
     const right = left + container.width;
-    const from = if (rect.x == snapped(left, scale)) left else rect.x;
-    const to = if (rect.x + rect.w == snapped(right, scale)) right else rect.x + rect.w;
+    const half = layout.halvesOf(mode)[0];
+    const from = if (rect.x == snapped(left, scale, half)) left else rect.x;
+    const to = if (rect.x + rect.w == snapped(right, scale, half)) right else rect.x + rect.w;
     return .{ .x = from, .y = rect.y, .w = to - from, .h = rect.h };
 }
 
-/// `rect` moved down by `by`, with its edges on the nearest device pixels.
-fn snappedDown(rect: Rect, by: f32, scale: f32) Rect {
-    const top = snapped(rect.y + by, scale);
-    return .{ .x = rect.x, .y = top, .w = rect.w, .h = snapped(rect.y + by + rect.h, scale) - top };
+/// `rect` moved down by `by`, with its edges on the nearest device pixels. `half`
+/// is what `layout.halvesOf` adds to an edge down.
+fn snappedDown(rect: Rect, by: f32, scale: f32, half: f32) Rect {
+    const top = snapped(rect.y + by, scale, half);
+    return .{ .x = rect.x, .y = top, .w = rect.w, .h = snapped(rect.y + by + rect.h, scale, half) - top };
 }
 
-/// `value` at the nearest device pixel, as layout rounds an edge.
-fn snapped(value: f32, scale: f32) f32 {
-    return @floor(value * scale + 0.5) / scale;
+/// `value` at the nearest device pixel, as layout rounds an edge along an axis to
+/// which `layout.halvesOf` adds `half`.
+fn snapped(value: f32, scale: f32, half: f32) f32 {
+    return @floor(value * scale + half) / scale;
 }
 
 /// Whether section `n` of a table, `height` high, stands in each column that

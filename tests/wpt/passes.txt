@@ -6595,6 +6595,7 @@ css/css-anchor-position/anchor-scroll-chained-fallback.html
 css/css-anchor-position/anchor-scroll-composited-scrolling-paint-001.html
 css/css-anchor-position/anchor-scroll-overflow-hidden.html
 css/css-anchor-position/anchor-scroll-position-try-012.html
+css/css-anchor-position/anchor-scroll-position-try-015.tentative.html
 css/css-anchor-position/anchor-scroll-scrollable-anchor.html
 css/css-anchor-position/anchor-scroll-to-sticky-001.html
 css/css-anchor-position/anchor-scroll-to-sticky-002.html
@@ -6622,6 +6623,7 @@ css/css-anchor-position/anchor-size-replaced-001.html # positions
 css/css-anchor-position/anchor-size-writing-modes-001.html # positions
 css/css-anchor-position/anchored-c-v-hidden.html
 css/css-anchor-position/auto-margins-position-area.html
+css/css-anchor-position/chained-anchor-through-ancestor-scrolled.html
 css/css-anchor-position/grid-lanes-position-area-basic.html
 css/css-anchor-position/grid-position-area-basic.html
 css/css-anchor-position/mixed-dependency-chain.html # positions
@@ -6731,6 +6733,7 @@ css/css-anchor-position/transform-005.html
 css/css-anchor-position/transform-007.html
 css/css-anchor-position/transform-008.html
 css/css-anchor-position/transform-009.html
+css/css-anchor-position/transform-024.html
 css/css-anchor-position/under-invalidation.html
 css/css-anchor-position/vertical-aligned-table-cell.html
 css/css-animations/animate-font-size-with-margin-override.html

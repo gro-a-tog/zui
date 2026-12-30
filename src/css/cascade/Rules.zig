@@ -1337,6 +1337,9 @@ pub const Feature = enum {
     /// may move, one of `animation.handed_down`. `Styles` adds it, as it adds
     /// `font_sizes`.
     moved_inherited,
+    /// A `content`, a counter or a time of a motion holds a length that its
+    /// element decides, as `Rules.measured` says.
+    measures,
     /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
     /// their elements' color.
     text_fill,
@@ -1386,9 +1389,6 @@ pub const Feature = enum {
     /// A keyframe or a starting style holds a value that waits for its element,
     /// as `Motions.waits` says. `Styles` adds it, as it adds `font_sizes`.
     waiting_motions,
-    /// A `content`, a counter or a time of a motion holds a length that its
-    /// element decides, as `Rules.measured` says.
-    measures,
     /// A rule sets `scrollbar-gutter`, whose room a scroll container's layout
     /// keeps.
     gutters,

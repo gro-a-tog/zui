@@ -31,10 +31,12 @@ text: std.ArrayList(u8) = .empty,
 pub const At = struct {
     element: tree.Element,
     shown: Shown,
-    /// Whether its whole view is restyled, whose groups before it are in
-    /// `Window.restyles`.
-    is_whole: bool,
+    extent: Extent,
 };
+
+/// What a restyle takes: an element by itself, or its whole view, whose groups
+/// up to the element are in `Window.restyles`.
+pub const Extent = enum { element, view };
 
 /// What an element inherits, and what it sets of its font over that.
 pub const Shown = struct {
@@ -244,7 +246,7 @@ pub fn write(writer: *Writer, styles: *Styles, core: *const Core, element: tree.
 fn shownBy(styles: *const Styles, core: *const Core, element: tree.Element) Shown {
     if (styles.measured.at) |*at| if (at.element.view == element.view) {
         if (at.element.node == element.node) return at.shown;
-        if (at.is_whole and element.node < at.element.node) return .init(core, core.groups.get(core.restyles.groups.items[element.node]), .{});
+        if (at.extent == .view and element.node < at.element.node) return .init(core, core.groups.get(core.restyles.groups.items[element.node]), .{});
     };
     if (styles.groupAt(element.view, element.node)) |group| return .init(core, core.groups.get(group), .{});
     return if (tree.parent(core, element)) |up| shownBy(styles, core, up) else .init(core, .{}, .{});

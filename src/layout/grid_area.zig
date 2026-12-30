@@ -193,20 +193,20 @@ pub fn markEmpty(positions: *const position.Scratch, tape: *Tape, n: u32) Alloca
 /// container with these boxes may make: its area, or `padding_box` when it
 /// has none. `areas` is sorted by element. Its edges are on the device pixels
 /// of `scale`, as those of an item in flow are, so that a box as large as its
-/// area meets the next.
-pub fn containingBlock(areas: []const Area, n: u32, padding_box: Rect, content_box: Rect, scale: f32) Rect {
+/// area meets the next. `halves` is `layout.halvesOf` its flow.
+pub fn containingBlock(areas: []const Area, n: u32, padding_box: Rect, content_box: Rect, scale: f32, halves: [2]f32) Rect {
     const found = std.sort.binarySearch(Area, areas, n, order) orelse return padding_box;
     const edges = areas[found].edges;
     const down: [2]?f32 = .{ areas[found].broken[0] orelse edges[1][0], areas[found].broken[1] orelse edges[1][1] };
-    const left = if (edges[0][0]) |x| snapped(content_box.x + x, scale) else padding_box.x;
-    const right = if (edges[0][1]) |x| snapped(content_box.x + x, scale) else padding_box.x + padding_box.w;
-    const top = if (down[0]) |y| snapped(content_box.y + y, scale) else padding_box.y;
-    const bottom = if (down[1]) |y| snapped(content_box.y + y, scale) else padding_box.y + padding_box.h;
+    const left = if (edges[0][0]) |x| snapped(content_box.x + x, scale, halves[0]) else padding_box.x;
+    const right = if (edges[0][1]) |x| snapped(content_box.x + x, scale, halves[0]) else padding_box.x + padding_box.w;
+    const top = if (down[0]) |y| snapped(content_box.y + y, scale, halves[1]) else padding_box.y;
+    const bottom = if (down[1]) |y| snapped(content_box.y + y, scale, halves[1]) else padding_box.y + padding_box.h;
     return .{ .x = left, .y = top, .w = @max(right - left, 0), .h = @max(bottom - top, 0) };
 }
 
-fn snapped(edge: f32, scale: f32) f32 {
-    return @floor(edge * scale + 0.5) / scale;
+fn snapped(edge: f32, scale: f32, half: f32) f32 {
+    return @floor(edge * scale + half) / scale;
 }
 
 fn order(n: u32, area: Area) std.math.Order {
