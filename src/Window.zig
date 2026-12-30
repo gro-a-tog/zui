@@ -2001,7 +2001,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         return;
     }
     if (core.lists.states.count() != 0) measured_list.followScrolls(core);
-    const views = core.views.slice();
+    const views = &core.columns;
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
         const marks = &views.items(.dirty)[index];
@@ -2014,7 +2014,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (core.scene.has_damage) {
             try core.notePainted(system, tape, segment);
             const hidden = hiddenOf(tape);
-            if (hidden.len != 0) core.damageHidden(&views, index, hidden);
+            if (hidden.len != 0) core.damageHidden(views, index, hidden);
         }
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
