@@ -265,14 +265,15 @@ pub const Slot = struct {
 /// run since and they name other elements.
 pub noinline fn keptSlots(tape: *const Tape) []const Slot {
     @branchHint(.unlikely);
-    const kept = &(tape.layout_scratch orelse return &.{}).passed_slots;
+    const scratch = tape.layout_scratch orelse return &.{};
     const kinds = tape.nodes.items(.kind);
-    for (kept.items) |*slot| {
+    for (scratch.passed_slots.items) |*slot| {
         if (slot.node < kinds.len and kinds[slot.node] == .slot) continue;
-        kept.clearRetainingCapacity();
+        scratch.passed_slots.clearRetainingCapacity();
+        scratch.has_lost_slots = true;
         break;
     }
-    return kept.items;
+    return scratch.passed_slots.items;
 }
 
 /// What the elements of a tape draw past their boxes, by the last layout.

@@ -2456,6 +2456,9 @@ pub const LayoutScratch = struct {
     passed_slots: std.ArrayList(covering.Slot) = .empty,
     /// Those that it found the last time, for it to compare.
     last_passed_slots: std.ArrayList(covering.Slot) = .empty,
+    /// Whether `passed_slots` was emptied since its slots named other elements, and
+    /// those of the tape have yet to be found.
+    has_lost_slots: bool = false,
     /// Written by paint: whether the tape was painted in the order of its elements
     /// though one makes a stacking context, which a view in it may draw over.
     awaits_views: bool = false,

@@ -747,14 +747,17 @@ test "a view that takes the place of a closed one looks at what the views in it 
 /// in a slot, in a view of its own or in a view inside one that positions an element,
 /// or in a plain box in place of each slot.
 const Cards = struct {
-    pub const Props = struct { depth: usize = 1, is_mounted: bool, lifted: *const u2 = &0 };
+    pub const Props = struct { depth: usize = 1, is_mounted: bool, lifted: *const u2 = &0, closed: *const u2 = &0 };
 
     const names = named("a") ++ named("b") ++ named("c");
 
     pub fn render(_: *Cards, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(20), .classes = named("root") });
         defer ui.close(root);
-        for (0..names.len) |index| hold(ui, .{ .index = index, .depth = props.depth, .is_mounted = props.is_mounted, .is_lifted = props.lifted.* == index + 1 });
+        for (0..names.len) |index| {
+            if (props.closed.* == index + 1) continue;
+            hold(ui, .{ .index = index, .depth = props.depth, .is_mounted = props.is_mounted, .is_lifted = props.lifted.* == index + 1 });
+        }
         ui.close(ui.open(.{ .classes = named("mark") }));
     }
 
@@ -882,6 +885,28 @@ test "a view goes to the level that its first element gets, and back once it has
             }
             errdefer std.log.err("card {d}", .{next});
             try Cards.expectSame(&plain, &mounted);
+        }
+    };
+}
+
+test "a view keeps its level where views before it in the same view close and come back" {
+    for ([_][]const u8{ "opacity: 0.9", "position: relative; z-index: 1", "position: relative; z-index: -1" }) |declared| for ([_]usize{ 1, 2 }) |depth| {
+        errdefer std.log.err("{s}, {d} deep", .{ declared, depth });
+        const more = try std.mem.concat(testing.allocator, u8, &.{ ".mark { visibility: visible } .c { ", declared, " }" });
+        defer testing.allocator.free(more);
+        var closed: u2 = 0;
+        var plain = try Cards.start(.{ .depth = depth, .is_mounted = false, .closed = &closed }, more);
+        defer plain.deinit();
+        var mounted = try Cards.start(.{ .depth = depth, .is_mounted = true, .closed = &closed }, more);
+        defer mounted.deinit();
+        for ([_]u2{ 2, 0, 1, 2, 0 }) |next| {
+            closed = next;
+            for ([_]*Window{ &plain, &mounted }) |window| {
+                window.invalidate();
+                try window.frame();
+            }
+            errdefer std.log.err("without {d}", .{next});
+            try testing.expectEqualSlices(u8, plain.renderer.pixels(), mounted.renderer.pixels());
         }
     };
 }

@@ -154,7 +154,7 @@ fn list(core: *Core, row: u32) Allocator.Error!void {
 /// Whether the order that `tape` was painted in went by what the views in it draw.
 fn goesByViews(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
-    return scratch.awaits_views or scratch.passed_slots.items.len != 0;
+    return scratch.awaits_views or scratch.has_lost_slots or scratch.passed_slots.items.len != 0;
 }
 
 /// `covering.mayReorder` for element `node` of view `row`, also over what the views
@@ -261,6 +261,7 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
     std.mem.swap(std.ArrayList(Slot), &scratch.passed_slots, &scratch.last_passed_slots);
     const noted = &scratch.passed_slots;
     noted.clearRetainingCapacity();
+    scratch.has_lost_slots = false;
     const with = if (wanted == .with) wanted.with else null;
     const segments = views.items(.segment);
     const slots = views.items(.slot);
