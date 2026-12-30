@@ -2305,7 +2305,7 @@ pub fn restyleMeasured(styles: *Styles, core: *Core) Allocator.Error!void {
 pub fn forgetFonts(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.fonts.list.clearRetainingCapacity();
     try styles.restyleAll(core);
-    styles.fonts.limit = @max(Fonts.least_limit, 2 * styles.fonts.list.items.len);
+    styles.fonts.limit = @intCast(@max(Fonts.least_limit, 2 * styles.fonts.list.items.len));
 }
 
 /// Restyles every view from the root with the rules `matched` keeps, after
@@ -4510,7 +4510,7 @@ pub const Fonts = struct {
     is_wanting: bool = false,
     /// How many `list` holds before `forgetFonts` drops those no element has any
     /// more.
-    limit: usize = least_limit,
+    limit: u32 = least_limit,
 
     const least_limit = 256;
 
