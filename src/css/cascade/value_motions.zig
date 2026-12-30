@@ -240,18 +240,37 @@ fn valuesOf(arena: Allocator, properties: Stepped.Set, computed: *const Style, a
 
 /// Whether `declared`, what a body declared of an element, sets one of
 /// `properties`.
-pub fn isDeclared(properties: Stepped.Set, declared: *const Style) bool {
+fn isDeclared(properties: Stepped.Set, declared: *const Style) bool {
     var each = properties.iterator();
     return while (each.next()) |property| {
         if (!declared.hasAgentValue(property)) break true;
     } else false;
 }
 
+/// What the rules of an element do to its values.
+pub const Need = struct {
+    stepping: Motions.Stepping,
+    /// Whether a change that a transition moves may come.
+    changes: bool,
+};
+
+/// Whether something moves a property of `Motions.Stepped` of the element of `up`,
+/// whose style `computed` the cascade just made of the entries `entries` over
+/// `declared`. Sets `need`. Out of line, as few sheets move a value.
+pub noinline fn isMoved(styles: *Styles, entries: []const u32, declared: *const Style, up: *const Styles.Parent, computed: *const Style, need: *Need) Allocator.Error!bool {
+    const motions = &styles.motions;
+    const stepping = motions.steppingBy(&styles.rules, entries);
+    need.* = .{ .stepping = stepping, .changes = stepping.changes_value or (stepping.values and isDeclared(motions.value_steps, declared)) };
+    if (motions.asks_element) return true;
+    if (!stepping.movesValuesAlone()) return stepping.moves();
+    return !try isStill(styles, up, computed, need.changes);
+}
+
 /// Whether nothing moves a value of the element of `up`, and its declarations
 /// make of each in `computed` what they made last, so that it shows them as
 /// they are. Keeps them for its next change where `changes` says that one may
-/// come. Out of line, as few sheets move one.
-pub noinline fn isStill(styles: *Styles, up: *const Styles.Parent, computed: *const Style, changes: bool) Allocator.Error!bool {
+/// come.
+fn isStill(styles: *Styles, up: *const Styles.Parent, computed: *const Style, changes: bool) Allocator.Error!bool {
     return isStillIn(styles, up.core, up.element, &.ofParent(up), computed, changes);
 }
 
@@ -313,17 +332,16 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
 
 /// Steps by `step` what moves the values of the element of `up`, whose style
 /// `styled` the cascade just made of the entries `entries`, and gives the style
-/// what it shows now. `stepping` is what these do to the element, and `changes`
-/// says whether a change that a transition moves may come. Out of line, as few
-/// sheets move them.
-pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles.Parent, styled: *state_looks.Styled, step: *const CustomMotions.Step, stepping: Motions.Stepping, changes: bool) Allocator.Error!void {
+/// what it shows now, where `need` is what these do to the element. Out of line,
+/// as few sheets move them.
+pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles.Parent, styled: *state_looks.Styled, step: *const CustomMotions.Step, need: *const Need) Allocator.Error!void {
     // The font size may have failed to compute.
     if (up.failure != null) return;
     const computed = &styled.computed;
     // Most elements move another property here, and no value.
-    if (!styles.motions.asks_element and !stepping.value_frames) {
-        if (!stepping.values) return styles.custom_motions.dropValues(core.gpa, step.place.element);
-        if (try isStill(styles, up, computed, changes)) return;
+    if (!styles.motions.asks_element and !need.stepping.value_frames) {
+        if (!need.stepping.values) return styles.custom_motions.dropValues(core.gpa, step.place.element);
+        if (try isStill(styles, up, computed, need.changes)) return;
     }
     const properties = styles.motions.value_steps;
     const around: Around = .ofParent(up);
@@ -343,7 +361,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         // Neither does an element that is not drawn start a transition
         // (css-transitions-1 §3).
         if (computed.display == .none) held = Stepped.plain;
-        try transit(styles, core, up, step, own, &around, computed, held, shown, changes);
+        try transit(styles, core, up, step, own, &around, computed, held, shown, need.changes);
     } else styles.custom_motions.dropValues(core.gpa, step.place.element);
     var each = properties.iterator();
     for (own, shown) |value, moved| {
