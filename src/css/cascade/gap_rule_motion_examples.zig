@@ -227,7 +227,7 @@ test "a container that is not drawn, one that goes and a sheet that moves none e
     try dial.init(sheet);
     defer dial.window.deinit();
     const motions = &dial.window.core.styles.?.custom_motions;
-    try testing.expectEqual(1, motions.gap_rules.count());
+    try testing.expectEqual(1, motions.values.count());
     try dial.turn(true);
     try dial.step(500);
     try testing.expectEqual(1, motions.under_way);
@@ -242,7 +242,7 @@ test "a container that is not drawn, one that goes and a sheet that moves none e
     try dial.window.setSheet(".card { display: grid; rule: 10px solid }", null);
     try dial.window.frame();
     try expectWidths(&dial, &.{10});
-    try testing.expectEqual(0, motions.gap_rules.count());
+    try testing.expectEqual(0, motions.values.count());
     try testing.expectEqual(0, motions.under_way);
 }
 
@@ -259,6 +259,6 @@ test "a sheet that moves no line asks nothing of an element" {
         var dial: Dial = .{};
         try dial.init(case[0]);
         defer dial.window.deinit();
-        try testing.expectEqual(case[1], dial.window.core.styles.?.rules.features.contains(.gap_rule_motions));
+        try testing.expectEqual(case[1], dial.window.core.styles.?.rules.features.contains(.value_motions));
     }
 }

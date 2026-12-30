@@ -40,11 +40,11 @@ const LiveReaders = @import("LiveReaders.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const value_motions = @import("value_motions.zig");
 const zooming = @import("zoom.zig");
 const line_snap = @import("line_snap.zig");
 const logical = @import("../logical.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
-const gap_rule_motions = @import("gap_rule_motions.zig");
 const keyframe_words = @import("keyframe_words.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
@@ -519,6 +519,9 @@ const Sharing = struct {
         /// Whether the picture of its `content` stands in place of the element,
         /// in a sheet of `Rules.Feature.replaced`.
         is_replaced: bool = false,
+        /// Whether a transition may move a value of it that the next restyle
+        /// changes, in a sheet of `Rules.Feature.value_motions`.
+        changes_value: bool = false,
 
         const never = std.math.maxInt(u64);
 
@@ -1228,13 +1231,12 @@ fn noteMotions(styles: *Styles) void {
 /// restyle. Out of line, as few sheets have one.
 noinline fn noteStepping(styles: *Styles) void {
     const rules = &styles.rules;
-    for (styles.motions.stepping, 0..) |stepped, r| {
-        if (stepped.contains(.font_size)) rules.features.insert(.font_sizes);
-        const moves_shape = stepped.intersectWith(Motions.Stepped.float_shape).count() != 0;
-        const moves_lines = stepped.intersectWith(Motions.Stepped.gap_rules).count() != 0;
-        if (!moves_shape and !moves_lines) continue;
-        if (moves_shape) rules.features.insert(.float_shape_motions);
-        if (moves_lines) rules.features.insert(.gap_rule_motions);
+    for (styles.motions.stepping, 0..) |stepping, r| {
+        const moves_value = stepping.values or stepping.value_frames;
+        if (stepping.font_size) rules.features.insert(.font_sizes);
+        if (stepping.float_shape) rules.features.insert(.float_shape_motions);
+        if (moves_value) rules.features.insert(.value_motions);
+        if (!stepping.float_shape and !moves_value) continue;
         // What it moves is in a record of the element.
         rules.record_rules.set(r);
         rules.has_records = true;
@@ -1244,19 +1246,19 @@ noinline fn noteStepping(styles: *Styles) void {
 /// Whether a sheet of `features` may move a property of `Motions.Stepped`, one
 /// test for them all.
 fn stepsProperties(features: std.EnumSet(Rules.Feature)) bool {
-    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .gap_rule_motions })).count() != 0;
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .value_motions })).count() != 0;
 }
 
 /// `stepsProperties`, or whether a value of the sheet measures an element that
 /// `endCascade` then notes.
 fn endsGenerated(features: std.EnumSet(Rules.Feature)) bool {
-    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .gap_rule_motions, .measures })).count() != 0;
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .value_motions, .measures })).count() != 0;
 }
 
 /// Whether a sheet that uses `features` has work left for `endCascade`, which
 /// one test keeps out of every other.
 fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
-    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .gap_rule_motions, .floats, .replaced, .measures })).count() != 0;
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .value_motions, .floats, .replaced, .measures })).count() != 0;
 }
 
 /// Does to `styled`, which the cascade just made of the entries `entries` over
@@ -1277,15 +1279,18 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
     // properties move.
     const steps_animations = !styles.steps_customs or !styles.moves_customs;
     const now = core.scene.animations.now;
+    const stepping = styles.motions.steppingBy(&styles.rules, entries);
+    const changes_value = stepping.changes_value or (stepping.values and value_motions.isDeclared(styles.motions.value_steps, declared));
     // An element that moves none ends what moved it before.
-    if (!styles.motions.asks_element and !styles.motions.movesStepped(&styles.rules, entries)) {
+    if (!styles.motions.asks_element and (!stepping.moves() or (stepping.movesValuesAlone() and try value_motions.isStill(styles, up, computed, changes_value)))) {
         const has_animated = steps_animations and motions.animated.items.len != 0;
-        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0 and motions.gap_rules.count() == 0) return;
+        const drops_values = !stepping.values and motions.values.count() != 0;
+        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0 and !drops_values) return;
         const place = styles.placeOf(core, up.element);
         if (has_animated) try motions.stepAnimations(gpa, &styles.customs, place, &.{}, now);
         if (motions.sizes.count() != 0) motions.dropSize(place.element);
         if (motions.shapes.count() != 0) motions.dropShape(gpa, place.element);
-        if (motions.gap_rules.count() != 0) motions.dropGapRules(gpa, place.element);
+        if (drops_values) motions.dropValues(gpa, place.element);
         return;
     }
     const place = styles.placeOf(core, up.element);
@@ -1296,7 +1301,7 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
         .place = place,
         .now = now,
         .animations = animations,
-        .transitions = styles.motions.stepTransitionsOf(&built),
+        .transitions = built.steps orelse &.{},
         .transition = built.transition,
     };
     if (styles.rules.features.contains(.font_sizes)) {
@@ -1304,9 +1309,9 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
         // What `content` measures is the size as it moves.
         if (measures) styles.measureAt(up, computed);
     }
-    // A shape and a line may be in `em` of the size that moves.
+    // A shape and a value may be in `em` of the size that moves.
     if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
-    if (styles.rules.features.contains(.gap_rule_motions)) try gap_rule_motions.apply(styles, core, entries, up, styled, &step);
+    if (styles.rules.features.contains(.value_motions)) try value_motions.apply(styles, core, entries, up, styled, &step, changes_value);
 }
 
 /// Whether the sheet's transitions may move custom properties.
@@ -1346,7 +1351,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (motions.animated.items.len != 0) try styles.followAnimated(core);
     if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
     if (motions.shapes.count() != 0) try float_shape_motions.reach(styles, core);
-    if (motions.gap_rules.count() != 0) try gap_rule_motions.reach(styles, core);
+    if (motions.values.count() != 0) try value_motions.reach(styles, core);
     // The live values that `followLive` moved wrote no text, which a
     // restyle may read.
     if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
@@ -2962,11 +2967,14 @@ fn shareOrCascade(
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .auto;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesStepped(&styles.rules, entries)));
+    const stepping: Motions.Stepping = if (extended) styles.motions.steppingBy(&styles.rules, entries) else .{};
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and (!stepping.moves() or stepping.movesValuesAlone())));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
-    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, is_look_short)) {
+    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, is_look_short) and
+        (!extended or !stepping.values or try value_motions.isStillBeside(styles, core, element, &core.groups.get(outer), &slot.styled.computed, slot.changes_value)))
+    {
         styles.stats.shared += 1;
         return slot;
     }
@@ -3015,8 +3023,20 @@ fn shareOrCascade(
         slot.parent = parent;
         slot.hash = hash;
         slot.generation = sharing.generation;
+        if (extended and stepping.values) styles.shareValues(core, element, slot);
     }
     return slot;
+}
+
+/// Notes in `slot`, which holds the style of `element`, whether a transition may
+/// move a value of a sibling that takes it, and keeps it from them where one moves
+/// the element's. Out of line, as few sheets move one.
+noinline fn shareValues(styles: *const Styles, core: *const Core, element: tree.Element, slot: *Sharing.Shared) void {
+    const kept = styles.custom_motions.values.getPtr(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]);
+    slot.changes_value = kept != null;
+    if (kept) |moving| if (moving.isMoving()) {
+        slot.generation = Sharing.Shared.never;
+    };
 }
 
 /// What an element of a tape is made of: an element that a body declares, a
@@ -4558,6 +4578,9 @@ pub const Parent = struct {
     /// The effective zoom of the element's parent, once `zooming.enter` found
     /// it, by which what the element takes from it is divided.
     zoom: ?f32 = null,
+    /// The line height it hands down, before `zooming.enter` divided it.
+    /// Undefined until `zoom` is known.
+    outer_line_height: f32 = undefined,
     /// The element's used color scheme, once a contextual value asked for
     /// it.
     scheme: ?css_color.Scheme = null,

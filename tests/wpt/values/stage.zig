@@ -94,7 +94,7 @@ const moved_properties: std.EnumSet(Style.Property) = found: {
     var set: std.EnumSet(Style.Property) = .empty;
     for (std.enums.values(Style.Property)) |property| {
         const name = @tagName(property);
-        const is_named = @hasField(zui.style.Animatable, name) or @hasField(css.Motions.Stepped, name);
+        const is_named = @hasField(zui.style.Animatable, name) or css.Motions.Stepped.all.contains(property);
         if (is_named or css.Motions.isMoved(property)) set.insert(property);
     }
     break :found set;

@@ -1,0 +1,413 @@
+//! Tests of the motions of the values that the layout and the paint read where
+//! the cascade puts them.
+
+const std = @import("std");
+const testing = std.testing;
+const style = @import("../../style.zig");
+const Tape = @import("../../Tape.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const Ui = @import("../../Ui.zig");
+const examples = @import("examples.zig");
+const font_size_examples = @import("font_size_examples.zig");
+const Dial = font_size_examples.Dial;
+const stepTo = font_size_examples.stepTo;
+const Style = @import("Style.zig");
+const Value = Style.Value;
+
+/// A line of boxes, each with the classes the props give it.
+const Bars = struct {
+    pub const Props = struct { names: *const []const []const u8 };
+
+    pub fn render(_: *Bars, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = examples.classes(&.{"page"}) });
+        defer ui.close(page);
+        for (props.names.*, 0..) |names, i| {
+            var each = std.mem.tokenizeScalar(u8, names, ' ');
+            var classes: [4]Tape.Class = undefined;
+            var len: usize = 0;
+            while (each.next()) |name| : (len += 1) classes[len] = .fromName(name);
+            ui.close(ui.open(.{ .id = .index(i), .classes = classes[0..len] }));
+        }
+    }
+
+    fn open(names: *const []const []const u8, sheet: []const u8) !TestWindow {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Bars, .{ .names = names }, .{ .sheet = sheet });
+        errdefer window.deinit();
+        try window.frame();
+        return window;
+    }
+
+    fn show(window: *TestWindow, names: *[]const []const u8, next: []const []const u8) !void {
+        names.* = next;
+        // As an event pass does before a body that it runs.
+        window.core.allowKeep(0);
+        window.invalidate();
+        try window.frame();
+    }
+};
+
+/// What the element named `id` shows of `property`.
+fn shownOf(window: *const TestWindow, id: Tape.Id, property: Style.Property) Value {
+    const group = examples.inherited(window, id);
+    switch (property) {
+        .line_height => return .{ .length = group.line_height },
+        .font_size_adjust => return .{ .font_size_adjust = window.core.groups.spacingOf(group.spacing).variant.size_adjust },
+        else => {},
+    }
+    return examples.computed(window, id).get(property);
+}
+
+fn expectShown(window: *const TestWindow, id: Tape.Id, property: Style.Property, expected: Value) !void {
+    const shown = shownOf(window, id, property);
+    errdefer std.debug.print("{t}: {any}\n", .{ property, shown });
+    switch (expected) {
+        .length => |length| try testing.expectApproxEqAbs(length, shown.length, 0.001),
+        .font_size_adjust => |adjust| {
+            try testing.expectEqual(adjust.?.metric, shown.font_size_adjust.?.metric);
+            try testing.expectApproxEqAbs(adjust.?.aspect(), shown.font_size_adjust.?.aspect(), 0.001);
+        },
+        else => try testing.expectEqual(expected, shown),
+    }
+}
+
+fn isMoving(window: *const TestWindow) bool {
+    return window.core.styles.?.isMovingCustoms();
+}
+
+/// A value on its way from `from` to `to`, a quarter and half way there.
+const Way = struct {
+    css: []const u8,
+    property: Style.Property,
+    from: []const u8,
+    to: []const u8,
+    quarter: Value,
+    half: Value,
+    end: Value,
+};
+
+fn number(value: f32) Value {
+    return .{ .length = style.line_height.times(value) };
+}
+
+fn adjusted(share: f32) Value {
+    return .{ .font_size_adjust = .of(.ex_height, share) };
+}
+
+const ways = [_]Way{
+    .{ .css = "line-height", .property = .line_height, .from = "10px", .to = "30px", .quarter = .{ .length = 15 }, .half = .{ .length = 20 }, .end = .{ .length = 30 } },
+    .{ .css = "line-height", .property = .line_height, .from = "1", .to = "2", .quarter = number(1.25), .half = number(1.5), .end = number(2) },
+    .{ .css = "font-size-adjust", .property = .font_size_adjust, .from = "0.4", .to = "0.8", .quarter = adjusted(0.5), .half = adjusted(0.6), .end = adjusted(0.8) },
+    .{ .css = "flex-grow", .property = .flex_grow, .from = "1", .to = "3", .quarter = .{ .length = 1.5 }, .half = .{ .length = 2 }, .end = .{ .length = 3 } },
+    .{ .css = "flex-shrink", .property = .flex_shrink, .from = "3", .to = "1", .quarter = .{ .length = 2.5 }, .half = .{ .length = 2 }, .end = .{ .length = 1 } },
+    .{ .css = "order", .property = .order, .from = "-2", .to = "3", .quarter = .{ .integer = -1 }, .half = .{ .integer = 1 }, .end = .{ .integer = 3 } },
+    .{ .css = "z-index", .property = .z_index, .from = "2", .to = "6", .quarter = .{ .level = 3 }, .half = .{ .level = 4 }, .end = .{ .level = 6 } },
+};
+
+test "a transition moves each value with no body run, and lays out only in a frame that shows another (css-transitions-1 §3)" {
+    for (ways) |way| for ([_][]const u8{ way.css, "all", "opacity 9s, all" }) |name| {
+        errdefer std.debug.print("{s} of {s}\n", .{ name, way.css });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ position: relative; {s}: {s}; transition: {s} 1s linear }} .on {{ {s}: {s} }}", .{ way.css, way.from, name, way.css, way.to }));
+        defer dial.window.deinit();
+        const core = &dial.window.core;
+        const card: Tape.Id = .named("card");
+        try dial.turn(true);
+        try dial.step(250);
+        try testing.expectEqual(0, core.stats.views_rendered);
+        try testing.expectEqual(1, core.stats.layouts);
+        try expectShown(&dial.window, card, way.property, way.quarter);
+        // A whole number stays for more than a frame, which lays out nothing.
+        if (way.half != .length and way.half != .font_size_adjust) {
+            try dial.step(251);
+            try testing.expectEqual(0, core.stats.layouts);
+        }
+        try dial.step(500);
+        try expectShown(&dial.window, card, way.property, way.half);
+        // Back to where it came from, it takes as long as it went
+        // (css-transitions-1 §reversing).
+        try dial.turn(false);
+        try expectShown(&dial.window, card, way.property, way.half);
+        try dial.step(750);
+        try expectShown(&dial.window, card, way.property, way.quarter);
+        try dial.turn(true);
+        try dial.step(2000);
+        try expectShown(&dial.window, card, way.property, way.end);
+        // One that rests asks for no frame and takes no restyle.
+        try testing.expect(!isMoving(&dial.window));
+        const restyled = core.styles.?.stats.elements;
+        try dial.step(2100);
+        try testing.expectEqual(0, core.stats.layouts);
+        try testing.expectEqual(restyled, core.styles.?.stats.elements);
+    };
+}
+
+test "keyframes move each value over the element's own, which it shows again after them (css-animations-1 §3)" {
+    for (ways) |way| {
+        errdefer std.debug.print("{s}\n", .{way.css});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, "@keyframes go {{ to {{ {s}: {s} }} }} .card {{ position: relative; {s}: {s} }} .on {{ animation: go 1s linear }}", .{ way.css, way.to, way.css, way.from }));
+        defer dial.window.deinit();
+        const card: Tape.Id = .named("card");
+        const own = shownOf(&dial.window, card, way.property);
+        try dial.turn(true);
+        try dial.step(250);
+        try testing.expectEqual(0, dial.window.core.stats.views_rendered);
+        try expectShown(&dial.window, card, way.property, way.quarter);
+        try dial.step(500);
+        try expectShown(&dial.window, card, way.property, way.half);
+        try dial.step(1001);
+        try expectShown(&dial.window, card, way.property, own);
+        try testing.expect(!isMoving(&dial.window));
+    }
+}
+
+test "a value of no kind that moves changes at once, and half way where the transition allows it (css-transitions-2 §transition-behavior)" {
+    for ([_]struct { []const u8, Style.Property, []const u8, []const u8, Value, Value }{
+        .{ "z-index", .z_index, "auto", "4", .{ .level = null }, .{ .level = 4 } },
+        .{ "line-height", .line_height, "normal", "2", .{ .length = 0 }, number(2) },
+        .{ "line-height", .line_height, "20px", "2", .{ .length = 20 }, number(2) },
+        .{ "font-size-adjust", .font_size_adjust, "none", "0.5", .{ .font_size_adjust = .none }, adjusted(0.5) },
+        .{ "font-size-adjust", .font_size_adjust, "0.4", "cap-height 0.5", adjusted(0.4), .{ .font_size_adjust = .of(.cap_height, 0.5) } },
+    }) |case| for ([_]bool{ false, true }) |is_allowed| {
+        const css, const property, const from, const to, const start, const end = case;
+        errdefer std.debug.print("{s} {s} {}\n", .{ css, from, is_allowed });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ position: relative; {s}: {s}; transition: all 1s linear {s} }} .on {{ {s}: {s} }}", .{ css, from, if (is_allowed) "allow-discrete" else "", css, to }));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        try dial.step(400);
+        try expectShown(&dial.window, .named("card"), property, if (is_allowed) start else end);
+        try testing.expectEqual(is_allowed, isMoving(&dial.window));
+        try dial.step(600);
+        try expectShown(&dial.window, .named("card"), property, end);
+    };
+}
+
+test "an easing takes no value past the range of its property (css-values-4 §combining-range)" {
+    for ([_]struct { []const u8, Style.Property, Value }{
+        .{ "flex-grow", .flex_grow, .{ .length = 0 } },
+        .{ "flex-shrink", .flex_shrink, .{ .length = 0 } },
+        .{ "font-size-adjust", .font_size_adjust, adjusted(0) },
+        .{ "line-height", .line_height, .{ .length = 0 } },
+        .{ "order", .order, .{ .integer = -1 } },
+    }) |case| {
+        const css, const property, const expected = case;
+        errdefer std.debug.print("{s}\n", .{css});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ {s}: 4; transition: {s} 1s cubic-bezier(0, 2, 1, 2) }} .on {{ {s}: 1 }}", .{ css, css, css }));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        try dial.step(700);
+        try expectShown(&dial.window, .named("card"), property, expected);
+        // A line height of no height is no `normal`.
+        if (property == .line_height) try testing.expect(shownOf(&dial.window, .named("card"), property).length != 0);
+    }
+}
+
+test "`flex` in a transition moves the basis and the two shares (css-transitions-1 §transition-property-property)" {
+    var dial: Dial = .{};
+    try dial.init(".card { flex: 1 3 10px; transition: flex 1s linear } .on { flex: 3 1 50px }");
+    defer dial.window.deinit();
+    const card: Tape.Id = .named("card");
+    try dial.turn(true);
+    try dial.step(500);
+    try expectShown(&dial.window, card, .flex_grow, .{ .length = 2 });
+    try expectShown(&dial.window, card, .flex_shrink, .{ .length = 2 });
+    try testing.expectEqual(style.Basis{ .fixed = 30 }, shownOf(&dial.window, card, .flex_basis).mixed_basis.length);
+}
+
+test "a number of a keyframe adds to the one under it, and a keyword takes what it names (css-animations-2 §animation-composition, css-cascade-5 §defaulting-keywords)" {
+    for ([_]struct { []const u8, []const u8, []const u8, Style.Property, Value }{
+        .{ "order: 3", "order: 4", "add", .order, .{ .integer = 7 } },
+        .{ "z-index: 3", "z-index: -4", "accumulate", .z_index, .{ .level = -1 } },
+        .{ "z-index: auto", "z-index: -4", "add", .z_index, .{ .level = -4 } },
+        .{ "flex-grow: 3", "flex-grow: 4", "add", .flex_grow, .{ .length = 7 } },
+        .{ "line-height: 10px", "line-height: 20px", "add", .line_height, .{ .length = 30 } },
+        .{ "line-height: 1", "line-height: 20px", "add", .line_height, .{ .length = 20 } },
+        .{ "font-size-adjust: 0.2", "font-size-adjust: 0.3", "add", .font_size_adjust, adjusted(0.5) },
+        .{ "line-height: 1", "line-height: inherit", "replace", .line_height, .{ .length = 40 } },
+        .{ "line-height: 1", "line-height: unset", "replace", .line_height, .{ .length = 40 } },
+        .{ "flex-shrink: 4", "flex-shrink: initial", "replace", .flex_shrink, .{ .length = 1 } },
+        .{ "order: 4", "order: revert-layer", "replace", .order, .{ .integer = 4 } },
+        .{ "order: 4", "order: inherit", "replace", .order, .{ .integer = 9 } },
+    }) |case| {
+        const own, const frame, const composition, const property, const expected = case;
+        errdefer std.debug.print("{s} {s}\n", .{ own, frame });
+        var buffer: [512]u8 = undefined;
+        var names: []const []const u8 = &.{"bar"};
+        var window = try Bars.open(&names, try std.mem.print(&buffer,
+            \\@keyframes go {{ from, to {{ {s} }} }}
+            \\.page {{ line-height: 40px; order: 9 }}
+            \\.bar {{ position: relative; {s}; animation: go 1s linear -0.5s paused; animation-composition: {s} }}
+        , .{ frame, own, composition }));
+        defer window.deinit();
+        try expectShown(&window, .index(0), property, expected);
+    }
+}
+
+test "a value that an element inherits moves in its own transition, and goes along with one around it (css-transitions-1 §3)" {
+    for ([_]struct { []const u8, []const u8, [3]f32 }{
+        // The element around it jumps, so that its own transition runs.
+        .{ "", "all 1s linear", .{ 10, 20, 30 } },
+        .{ "", "line-height 1s linear", .{ 10, 20, 30 } },
+        // The element around it moves, and carries it.
+        .{ "line-height 1s linear", "all 1s linear", .{ 10, 20, 30 } },
+        .{ "line-height 1s linear", "all 0.1s linear 5s", .{ 10, 20, 30 } },
+        .{ "", "order 1s linear", .{ 30, 30, 30 } },
+    }) |case| {
+        const outer, const inner, const expected = case;
+        errdefer std.debug.print("{s}, {s}\n", .{ outer, inner });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ line-height: 10px; transition: {s} }} .on {{ line-height: 30px }} .inner {{ transition: {s} }}", .{ if (outer.len == 0) "none" else outer, inner }));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        for ([_]i96{ 0, 500, 1001 }, expected) |at, height| {
+            try dial.step(at);
+            try expectShown(&dial.window, .named("inner"), .line_height, .{ .length = height });
+        }
+        try testing.expect(!isMoving(&dial.window));
+    }
+}
+
+test "a line height in em that a transition moves goes to what the end size makes it, beside the size" {
+    var dial: Dial = .{};
+    try dial.init(".card { font-size: 10px; line-height: 2em; transition: font-size 2s linear, line-height 1s linear } .on { font-size: 20px }");
+    defer dial.window.deinit();
+    try dial.turn(true);
+    try dial.step(500);
+    try expectShown(&dial.window, .named("card"), .line_height, .{ .length = 30 });
+    try dial.step(1500);
+    try expectShown(&dial.window, .named("card"), .line_height, .{ .length = 40 });
+}
+
+test "zoom multiplies a line height once, at rest and under way (css-viewport-1 §zoom-property)" {
+    var dial: Dial = .{};
+    try dial.init(".card { zoom: 2; line-height: 10px; transition: line-height 1s linear } .on { line-height: 30px } .inner { transition: all 1s linear }");
+    defer dial.window.deinit();
+    for ([_]Tape.Id{ .named("card"), .named("inner") }) |id| try expectShown(&dial.window, id, .line_height, .{ .length = 20 });
+    try dial.turn(true);
+    try dial.step(500);
+    for ([_]Tape.Id{ .named("card"), .named("inner") }) |id| try expectShown(&dial.window, id, .line_height, .{ .length = 40 });
+    try dial.step(1001);
+    for ([_]Tape.Id{ .named("card"), .named("inner") }) |id| try expectShown(&dial.window, id, .line_height, .{ .length = 60 });
+    try testing.expect(!isMoving(&dial.window));
+}
+
+test "of elements with the same rules, each shows the value of its own transition, which ends with its element" {
+    var names: []const []const u8 = &.{ "bar", "bar", "bar" };
+    var window = try Bars.open(&names, ".bar { order: 0; height: 10px; transition: order 1s linear } .on { order: 10 }");
+    defer window.deinit();
+    const motions = &window.core.styles.?.custom_motions;
+    try testing.expectEqual(3, motions.values.count());
+    try Bars.show(&window, &names, &.{ "bar on", "bar", "bar" });
+    try stepTo(&window, 500);
+    try Bars.show(&window, &names, &.{ "bar on", "bar on", "bar on" });
+    try stepTo(&window, 700);
+    for ([_]i32{ 7, 2, 2 }, 0..) |order, i| try expectShown(&window, .index(i), .order, .{ .integer = order });
+    try testing.expectEqual(3, motions.under_way);
+    try Bars.show(&window, &names, &.{"bar on"});
+    try testing.expectEqual(1, motions.under_way);
+    try testing.expectEqual(1, motions.values.count());
+    try window.setSheet(".bar { order: 5 }", null);
+    try window.frame();
+    try testing.expectEqual(0, motions.under_way);
+    try testing.expectEqual(0, motions.values.count());
+}
+
+test "a rule that brings a value, or takes it away, starts its transition, and an element that shows first starts none (css-transitions-1 §starting)" {
+    var names: []const []const u8 = &.{"bar"};
+    var window = try Bars.open(&names, ".bar { transition: all 1s linear } .on { order: 10 } .gone { display: none }");
+    defer window.deinit();
+    const motions = &window.core.styles.?.custom_motions;
+    // No rule of the element sets a value, so nothing is kept of it.
+    try testing.expectEqual(0, motions.values.count());
+    try Bars.show(&window, &names, &.{"bar on"});
+    try stepTo(&window, 500);
+    try expectShown(&window, .index(0), .order, .{ .integer = 5 });
+    try Bars.show(&window, &names, &.{"bar"});
+    try expectShown(&window, .index(0), .order, .{ .integer = 5 });
+    try stepTo(&window, 700);
+    try expectShown(&window, .index(0), .order, .{ .integer = 3 });
+    try stepTo(&window, 1100);
+    try testing.expectEqual(0, motions.values.count());
+    try Bars.show(&window, &names, &.{ "bar", "bar on" });
+    try expectShown(&window, .index(1), .order, .{ .integer = 10 });
+    try Bars.show(&window, &names, &.{ "bar", "bar gone" });
+    try Bars.show(&window, &names, &.{ "bar", "bar on" });
+    try expectShown(&window, .index(1), .order, .{ .integer = 10 });
+    try testing.expect(!isMoving(&window));
+}
+
+test "a transition that a custom property names moves a value that none named before" {
+    var names: []const []const u8 = &.{"bar"};
+    var window = try Bars.open(&names, ".bar { --what: flex-grow; flex-grow: 1; order: 0; transition: var(--what) 1s linear } .late { --what: order } .on { order: 10 }");
+    defer window.deinit();
+    try Bars.show(&window, &names, &.{"bar late"});
+    try Bars.show(&window, &names, &.{"bar late on"});
+    try stepTo(&window, 500);
+    try expectShown(&window, .index(0), .order, .{ .integer = 5 });
+}
+
+const still_sheet =
+    \\.page { flex-shrink: 1 }
+    \\.bar { width: 10px; height: 10px; background: #ff0000 }
+    \\.bar:hover { background: #0000ff }
+    \\.other { order: 3; z-index: 2; flex-grow: 1 }
+    \\
+;
+
+/// How many of forty bars of the classes `name` take the style of another in
+/// `sheet`, the first time and the next.
+fn sharedIn(name: []const u8, sheet: []const u8) ![2]u64 {
+    var names: []const []const u8 = &@as([40][]const u8, @splat("bar"));
+    names = switch (name.len) {
+        3 => names,
+        else => &@as([40][]const u8, @splat("bar other")),
+    };
+    var window = try Bars.open(&names, sheet);
+    defer window.deinit();
+    const stats = &window.core.styles.?.stats;
+    const first = stats.shared;
+    window.invalidate();
+    try window.frame();
+    return .{ first, stats.shared - first };
+}
+
+test "`transition: all` that changes no value shares styles as a sheet without it does, and keeps nothing of an element that sets none" {
+    const moving = still_sheet ++ ".bar { transition: all 1s linear }";
+    for ([_][]const u8{ "bar", "bar other" }) |name| try testing.expectEqual(try sharedIn(name, still_sheet), try sharedIn(name, moving));
+    var names: []const []const u8 = &.{ "bar", "bar other", "bar" };
+    var window = try Bars.open(&names, moving);
+    defer window.deinit();
+    const styles = window.core.styles.?;
+    try testing.expect(styles.rules.features.contains(.value_motions));
+    try testing.expectEqual(1, styles.custom_motions.values.count());
+}
+
+test "a warm frame of `transition: all` that changes no value lays out, restyles and allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var names: []const []const u8 = &.{ "bar", "bar other", "bar" };
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Bars, .{ .names = &names }, .{ .sheet = still_sheet ++ ".bar { transition: all 1s linear }" });
+    defer window.deinit();
+    const core = &window.core;
+    const styles = core.styles.?;
+    try window.frame();
+    // The background of the first moves, and no value.
+    try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+    try window.frame();
+    for (1..8) |i| {
+        const allocations = failing.allocations;
+        const before = styles.stats;
+        try stepTo(&window, @as(i96, i) * 100);
+        try testing.expect(core.stats.records_patched != 0);
+        try testing.expectEqual(0, core.stats.views_rendered);
+        try testing.expectEqual(0, core.stats.layouts);
+        try testing.expectEqual(before, styles.stats);
+        if (i > 2) try testing.expectEqual(allocations, failing.allocations);
+    }
+}

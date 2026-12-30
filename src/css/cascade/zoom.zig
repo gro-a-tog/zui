@@ -66,6 +66,7 @@ pub const Kept = struct {
 pub noinline fn enter(parent: *Styles.Parent) void {
     if (parent.zoom != null) return;
     parent.zoom = effectiveOf(parent);
+    parent.outer_line_height = parent.around.line_height;
     if (parent.zoom == 1) return;
     parent.around.size /= parent.zoom.?;
     // Below 0 it is a number.

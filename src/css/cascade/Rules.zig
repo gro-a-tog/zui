@@ -1378,8 +1378,8 @@ pub const Feature = enum {
     /// A transition or keyframes may move the shape of a float, as the feature
     /// before says of a font size.
     float_shape_motions,
-    /// A transition or keyframes may move the lines in the gaps of a container.
-    gap_rule_motions,
+    /// A transition or keyframes may move another of `Motions.Stepped`.
+    value_motions,
     /// A rule gives its elements' timelines names, which the window keeps for
     /// an animation to follow.
     timelines,
@@ -1433,7 +1433,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .float_shape_motions, .gap_rule_motions, .moved_inherited, .waiting_motions => false,
+        .font_sizes, .float_shape_motions, .value_motions, .moved_inherited, .waiting_motions => false,
         .measures => rules.measured.intersectWith(Measured.sizes).count() != 0,
         .timelines => for (rules.sheet.declarations) |declaration| {
             if (timelines.isNaming(declaration.property)) break true;
@@ -3564,8 +3564,7 @@ const Builder = struct {
             const stepping = Motions.Stepped.setBy(name);
             const value = sheet.tokens[declaration.value.start..declaration.value.end];
             var each = stepping.iterator();
-            while (each.next()) |stepped| {
-                const property = stepped.asProperty();
+            while (each.next()) |property| {
                 var needs = b.widened(needsOf(value, sheet.source, property));
                 // `Resolver` reads a CSS-wide keyword where a `var()` may make
                 // one.

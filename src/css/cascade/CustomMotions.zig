@@ -11,14 +11,14 @@ const Motions = @import("../Motions.zig");
 const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
-const values = @import("../values.zig");
+const css_values = @import("../values.zig");
 const animation = @import("../../animation.zig");
 const motion = @import("../../motion.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
-const gap_rule_motions = @import("gap_rule_motions.zig");
+const value_motions = @import("value_motions.zig");
 const CustomTransition = Motions.CustomTransition;
 const Token = tokenizer.Token;
 const CustomMotions = @This();
@@ -31,7 +31,7 @@ running: std.ArrayList(Running) = .empty,
 /// the cascade reaches elements in the order of `running`.
 cursor: usize = 0,
 /// How many transitions are under way: those of `running`, those of `sizes`
-/// and the elements among `shapes` and `gap_rules` that one moves.
+/// and the elements among `shapes` and `values` that one moves.
 under_way: usize = 0,
 /// The animations through keyframes that declare custom properties or a
 /// property of `Motions.Stepped`, of each element that declares one.
@@ -47,9 +47,9 @@ sizes: std.array_hash_map.Auto(Tape.Key, Size) = .empty,
 /// The shape of each float whose transition moves it, by the element's key,
 /// which `float_shape_motions.zig` steps.
 shapes: std.array_hash_map.Auto(Tape.Key, float_shape_motions.Moving) = .empty,
-/// The lines in the gaps of each container whose transition moves them, by
-/// the element's key, which `gap_rule_motions.zig` steps.
-gap_rules: std.array_hash_map.Auto(Tape.Key, gap_rule_motions.Moving) = .empty,
+/// The other values of each element whose transition may move them, by the
+/// element's key, which `value_motions.zig` steps.
+values: std.array_hash_map.Auto(Tape.Key, value_motions.Moving) = .empty,
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
@@ -253,8 +253,7 @@ pub const Place = struct {
 };
 
 /// What moves the properties of `Motions.Stepped` of an element at `now`, which
-/// `font_sizes.zig`, `float_shape_motions.zig` and `gap_rule_motions.zig`
-/// step.
+/// `font_sizes.zig`, `float_shape_motions.zig` and `value_motions.zig` step.
 pub const Step = struct {
     place: Place,
     now: Io.Timestamp,
@@ -284,8 +283,8 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.sizes.deinit(gpa);
     for (motions.shapes.values()) |*shape| shape.deinit(gpa);
     motions.shapes.deinit(gpa);
-    for (motions.gap_rules.values()) |*moving| moving.deinit(gpa);
-    motions.gap_rules.deinit(gpa);
+    for (motions.values.values()) |*moving| moving.deinit(gpa);
+    motions.values.deinit(gpa);
     motions.shown.deinit(gpa);
     motions.placed_items.deinit(gpa);
     motions.text.deinit(gpa);
@@ -305,8 +304,8 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     motions.sizes.clearRetainingCapacity();
     for (motions.shapes.values()) |*shape| shape.deinit(gpa);
     motions.shapes.clearRetainingCapacity();
-    for (motions.gap_rules.values()) |*moving| moving.deinit(gpa);
-    motions.gap_rules.clearRetainingCapacity();
+    for (motions.values.values()) |*moving| moving.deinit(gpa);
+    motions.values.clearRetainingCapacity();
 }
 
 /// Forgets what every element showed, whose maps `Customs.forget` forgot.
@@ -560,7 +559,7 @@ pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, e
     _ = motions.showed.swapRemove(element);
     motions.dropSize(element);
     motions.dropShape(gpa, element);
-    motions.dropGapRules(gpa, element);
+    motions.dropValues(gpa, element);
 }
 
 /// Ends the transition of the font size of element `element` and forgets
@@ -577,9 +576,9 @@ pub fn dropShape(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) voi
     dropped.value.deinit(gpa);
 }
 
-/// `dropSize` for the lines in the gaps of a container.
-pub fn dropGapRules(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) void {
-    var dropped = motions.gap_rules.fetchSwapRemove(element) orelse return;
+/// `dropSize` for the values of `value_motions.zig`.
+pub fn dropValues(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) void {
+    var dropped = motions.values.fetchSwapRemove(element) orelse return;
     if (dropped.value.isMoving()) motions.under_way -= 1;
     dropped.value.deinit(gpa);
 }
@@ -630,9 +629,9 @@ pub fn sweep(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: T
     }
 }
 
-/// Forgets the font size, the shape and the lines of each element of view
-/// `view` that pass `stamp`, which restyled every element of the view, did not reach.
-/// With no `stamp`, every element of the view.
+/// Forgets the font size, the shape and the values of each element of view
+/// `view` that pass `stamp`, which restyled every element of the view, did not
+/// reach. With no `stamp`, every element of the view.
 pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, stamp: ?u32) void {
     var i = motions.sizes.count();
     while (i > 0) {
@@ -646,11 +645,11 @@ pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, sta
         const shape = &motions.shapes.values()[i];
         if (shape.view == view and shape.stamp != stamp) motions.dropShape(gpa, motions.shapes.keys()[i]);
     }
-    i = motions.gap_rules.count();
+    i = motions.values.count();
     while (i > 0) {
         i -= 1;
-        const moving = &motions.gap_rules.values()[i];
-        if (moving.view == view and moving.stamp != stamp) motions.dropGapRules(gpa, motions.gap_rules.keys()[i]);
+        const moving = &motions.values.values()[i];
+        if (moving.view == view and moving.stamp != stamp) motions.dropValues(gpa, motions.values.keys()[i]);
     }
 }
 
@@ -1207,7 +1206,7 @@ fn keyframeValue(customs: *const Customs, source: []const u8, outer: Customs.Map
 /// null when the syntax does not take it.
 fn typedOf(customs: *Customs, gpa: Allocator, sheet_source: []const u8, syntax: registered.Syntax, map: Customs.Map, tokens: []const Token) Allocator.Error!?motion.css.Vector {
     const source = customs.sourceOf(sheet_source);
-    const value = if (!values.hasVar(tokens, source)) tokens else try customs.substitute(gpa, sheet_source, map, tokens) orelse return null;
+    const value = if (!css_values.hasVar(tokens, source)) tokens else try customs.substitute(gpa, sheet_source, map, tokens) orelse return null;
     return switch (try customs.computedOf(gpa, sheet_source, syntax, value)) {
         .typed => |typed| typed.vector(),
         .kept, .invalid => null,
