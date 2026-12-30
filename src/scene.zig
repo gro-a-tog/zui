@@ -2005,6 +2005,8 @@ pub const Scene = struct {
     /// By a segment's index, how often texels that its records draw became
     /// others in their place in the atlas. A segment past the end is at 0.
     texel_moves: std.ArrayList(u32) = .empty,
+    /// The moves that count for every segment.
+    shared_texel_moves: u32 = 0,
 
     pub const empty: Scene = .{};
 
@@ -2013,12 +2015,23 @@ pub const Scene = struct {
     /// beside the segment's generation.
     pub fn texelMovesOf(scene: *const Scene, index: u32) u32 {
         const moves = scene.texel_moves.items;
-        return if (index < moves.len) moves[index] else 0;
+        return (if (index < moves.len) moves[index] else 0) +% scene.shared_texel_moves;
+    }
+
+    /// Whether a renderer may keep what records of the scene drew, and texels
+    /// that move are counted by segment. While it keeps none, a frame counts
+    /// all that move as one with `countSharedTexelMove`.
+    pub fn countsBySegment(scene: *const Scene) bool {
+        return scene.effects.items.len != 0 or scene.spatial.items.len != 0;
+    }
+
+    /// Counts a change of texels that records of any segment may draw.
+    pub fn countSharedTexelMove(scene: *Scene) void {
+        scene.shared_texel_moves +%= 1;
     }
 
     /// Counts a change of texels that records of segment `index` draw. Out of
-    /// line, as only an animated picture's next frame and an atlas that starts
-    /// over make one.
+    /// line, as only an animated picture's next frame makes one.
     pub noinline fn countTexelMove(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
         const moves = &scene.texel_moves;
         if (index >= moves.items.len) try moves.appendNTimes(gpa, 0, index + 1 - moves.items.len);

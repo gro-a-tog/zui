@@ -26,7 +26,7 @@ pub fn versionOf(scene: *const Scene, segment: u32, record: Record) ?Version {
 /// What moves on with any change of texels in the window: no paint makes the
 /// parts of `PlaneGroups` anew for one, and a part may draw any view's.
 fn texelsOfParts(scene: *const Scene) u32 {
-    return @truncate(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(scene.texel_moves.items)));
+    return @truncate(std.hash.Wyhash.hash(scene.shared_texel_moves, std.mem.sliceAsBytes(scene.texel_moves.items)));
 }
 
 /// Whether the stamp of a context and the generation of the plane segment
