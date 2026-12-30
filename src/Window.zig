@@ -1159,9 +1159,13 @@ pub fn render(core: *Self) Allocator.Error!void {
         try core.renderRootFn(core.views.items(.header)[root], &ui);
         if (core.styles) |styles| {
             try styles.restyle(core);
-            if (is_forgetting) try styles.restyleAll(core);
+            if (is_forgetting) {
+                try styles.restyleAll(core);
+                try inherit.dropSpacings(core);
+            }
         } else if (is_forgetting) {
             try inherit.restyleAll(core);
+            try inherit.dropSpacings(core);
         } else if (core.restyles.queue.items.len != 0) {
             try inherit.restyleQueued(core);
         }

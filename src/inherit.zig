@@ -155,6 +155,30 @@ pub fn forget(core: *Core) void {
     if (core.styles) |styles| styles.forgetGroups();
 }
 
+/// Lets each spacing that nothing in the window has any more give its id to a
+/// new one. A spacing is new only with a group that is, so a call each time the
+/// groups were forgotten and every view restyled keeps the table small.
+pub fn dropSpacings(core: *Core) Allocator.Error!void {
+    const table = core.groups.spacings orelse return;
+    try table.beginSweep(core.gpa);
+    core.groups.markSpacings();
+    if (core.styles) |styles| table.mark(styles.root_font.spacing);
+    for (core.views.items(.tape)) |*tape| markSpacings(table, tape);
+    for (core.spares.items) |spare| {
+        if (spare.tape) |tape| markSpacings(table, tape);
+    }
+    table.forgetUnmarked();
+}
+
+fn markSpacings(table: *style.text_spacing.Table, tape: *const Tape) void {
+    for ([_][]const Tape.Text{ tape.texts.items, tape.last_texts.items }) |texts| {
+        for (texts) |*run| table.mark(run.spacing);
+    }
+    const paragraphs = tape.paragraphScratch() orelse return;
+    // Layout compares the spacing that the lines were cut for with the text's.
+    for (paragraphs.kept.items) |*kept| table.mark(kept.spacing);
+}
+
 /// Restyles every view from the root, with no body, in a window with no
 /// sheet: after a sheet goes, and after the groups were forgotten.
 pub fn restyleAll(core: *Core) Allocator.Error!void {

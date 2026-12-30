@@ -1342,9 +1342,14 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     styles.pass +%= 1;
     styles.resolver.trim();
-    if (styles.isFull()) {
+    // A frame that only steps runs no `Window.render`, which forgets the
+    // groups in any other.
+    const has_many_groups = core.groups.count() > core.groups.limit;
+    if (has_many_groups or styles.isFull()) {
+        if (has_many_groups) inherit.forget(core);
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
+        if (has_many_groups) try inherit.dropSpacings(core);
         styles.resolver.freeForgotten(gpa);
         styles.sweep(core);
         try styles.takeInMotions(core);
