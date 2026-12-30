@@ -7927,12 +7927,18 @@ pub fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
 /// returns true. Returns false and adds nothing when the two cannot be
 /// compared one by one, when too many differ, or when `changes.damage` does. The
 /// segment shows the part `covered` of the window.
-fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
+inline fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
+    if (scene.segments.items[index].records.items.len != scene.drawn.items[index].records.items.len) return changes.damage(scene, index, covered);
+    return damageEachRecord(scene, index, covered);
+}
+
+/// `damageRecords` for a segment with as many records as it was drawn with. Out
+/// of line, so that no other segment saves the registers for it.
+noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect) bool {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
     const records = segment.records.items;
     const before = drawn.records.items;
-    if (records.len != before.len) return changes.damage(scene, index, covered);
     if (segment.clips.items.len != drawn.clips.items.len or !std.meta.eql(covered, drawn.covered)) return false;
     for (segment.clips.items, drawn.clips.items) |a, b| {
         if (!std.meta.eql(a, b)) return false;

@@ -140,10 +140,14 @@ fn isMostDamaged(scene: *const Scene, covered: Rect) bool {
     var rest = covered.w * scale * covered.h * scale / 2;
     // The rectangles share no pixel.
     for (scene.damage.rects()) |rect| {
-        const x: f32 = @floatFromInt(rect.x);
-        const y: f32 = @floatFromInt(rect.y);
-        const w = @min(right, x + @as(f32, @floatFromInt(rect.w))) - @max(left, x);
-        const h = @min(bottom, y + @as(f32, @floatFromInt(rect.h))) - @max(top, y);
+        // An `i32` turns into a float in one instruction, and a comparison is
+        // one where `@min` asks for a NaN as well.
+        const x: f32 = @floatFromInt(@as(i32, @intCast(rect.x)));
+        const y: f32 = @floatFromInt(@as(i32, @intCast(rect.y)));
+        const x_end = x + @as(f32, @floatFromInt(@as(i32, @intCast(rect.w))));
+        const y_end = y + @as(f32, @floatFromInt(@as(i32, @intCast(rect.h))));
+        const w = (if (right < x_end) right else x_end) - (if (left > x) left else x);
+        const h = (if (bottom < y_end) bottom else y_end) - (if (top > y) top else y);
         if (w <= 0 or h <= 0) continue;
         rest -= w * h;
         if (rest <= 0) return true;
