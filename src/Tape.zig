@@ -29,6 +29,7 @@ const hidden = @import("scroll/hidden.zig");
 const scroll_origin = @import("layout/scroll_origin.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
+const covering = @import("scene/covering.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
 pub const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
@@ -2447,6 +2448,14 @@ pub const LayoutScratch = struct {
     /// `scene/covering.zig` finds when it first asks, and `Scene.layouts` then.
     overlaps: Overlaps = .unknown,
     overlaps_layout: u32 = 0,
+    /// The slots whose views draw past them, in declaration order, as
+    /// `scene/mounted_reach.zig` finds them once every view has painted.
+    passed_slots: std.ArrayList(covering.Slot) = .empty,
+    /// Those that it found the last time, for it to compare.
+    last_passed_slots: std.ArrayList(covering.Slot) = .empty,
+    /// Written by paint: whether the tape was painted in the order of its elements
+    /// though one makes a stacking context, which a view in it may draw over.
+    awaits_views: bool = false,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,
@@ -2565,6 +2574,8 @@ pub const LayoutScratch = struct {
         scratch.grid_edges.deinit(gpa);
         scratch.bare_grid.deinit(gpa);
         scratch.block.deinit(gpa);
+        scratch.passed_slots.deinit(gpa);
+        scratch.last_passed_slots.deinit(gpa);
         if (scratch.position) |positions| {
             positions.deinit();
             gpa.destroy(positions);

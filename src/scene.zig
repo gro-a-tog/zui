@@ -29,6 +29,7 @@ pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
 const changes = @import("scene/changes.zig");
 pub const covering = @import("scene/covering.zig");
+pub const mounted_reach = @import("scene/mounted_reach.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
 pub const group_stamp = @import("scene/group_stamp.zig");
 const ImageStore = @import("image/Store.zig");
@@ -1996,6 +1997,8 @@ pub const Scene = struct {
     /// What paint keeps while it paints a tape that hides elements, as
     /// `visibility.Scratch` says.
     hiding: visibility.Scratch = .empty,
+    /// What the mounted views draw past their slots.
+    mounted: mounted_reach.Kept = .{},
     /// Set once a paint measures a clip that scrolls, so that a window with
     /// no scroll container asks nothing of its scrollbars when the pointer
     /// moves or presses.
@@ -2097,9 +2100,9 @@ pub const Scene = struct {
     }
 
     /// Whether something goes by where the records of segment `index` draw: a group
-    /// in it or around it, or a plane that draws it.
+    /// in it or around it, a plane that draws it, or the view around it.
     pub inline fn holdsBounds(scene: *const Scene, index: u32) bool {
-        return index < scene.effects.items.len or scene.has_view_groups or scene.isMounted(index);
+        return index < scene.effects.items.len or scene.has_view_groups or scene.mounted.use == .always or scene.isMounted(index);
     }
 
     /// Adds to the damage what segment `index` covers when a plane draws it,
@@ -2164,6 +2167,7 @@ pub const Scene = struct {
         for (scene.lifted.items) |*lifted| lifted.deinit(gpa);
         scene.lifted.deinit(gpa);
         scene.hiding.deinit(gpa);
+        scene.mounted.deinit(gpa);
         scene.bars.shown.deinit(gpa);
         scene.curves.deinit(gpa);
         scene.placement_curves.deinit(gpa);
@@ -3508,7 +3512,7 @@ noinline fn measureFollowed(scene: *Scene, tape: *Tape, anchors: *const css_anch
 
 /// Where the content box of slot `slot` of `tape` starts, which is where
 /// the view it mounts has its origin.
-fn slotOrigin(tape: *const Tape, slot: u32) Point {
+pub fn slotOrigin(tape: *const Tape, slot: u32) Point {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[slot];
     const padding = nodes.items(.layout)[slot].padding;
@@ -5956,7 +5960,7 @@ pub fn fadeGroup(scene: *Scene, index: u32, decor: *const Tape.Decor, opacity: f
 /// Grows the effect groups around element `node` of `tape`, which segment
 /// `index` draws, to hold its shadow `shadow`, which moved since they were
 /// painted. Returns false where only a paint finds what one draws, or what a
-/// plane that draws the segment does.
+/// plane that draws the segment does, or what the view around it goes over.
 pub noinline fn holdShadow(scene: *Scene, index: u32, tape: *const Tape, node: u32, shadow: style.Shadow) bool {
     if (shadow.inset) return true;
     const nodes = tape.nodes.slice();
@@ -5966,7 +5970,7 @@ pub noinline fn holdShadow(scene: *Scene, index: u32, tape: *const Tape, node: u
     const bounds_held = &scene.segments.items[index].bounds;
     const grown = hull(bounds_held.*, cast);
     if (!std.meta.eql(grown, bounds_held.*)) {
-        if (scene.isMounted(index)) return false;
+        if (scene.isMounted(index) or !scene.mounted.holds(index, grown)) return false;
         if (scene.has_view_groups) {
             bounds_held.* = grown;
             scene.extras.view_groups = true;

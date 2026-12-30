@@ -25,11 +25,15 @@ fn named(comptime name: []const u8) []const Tape.Class {
 
 /// Three boxes 20 pixels square in a row that is 30 from the top left of the
 /// window, of the classes `before`, `box` and `after`. Each holds an element of
-/// the class `inner` and a text. An element of the class `foot` is under the row.
+/// the class `inner` and a text in one of the class `words`, which is a row or a
+/// paragraph, or both in a view or in a view inside one. An element of the class
+/// `foot` is under the row.
 const Page = struct {
-    pub const Props = struct {};
+    pub const Props = struct { words: Words = .row };
 
-    pub fn render(_: *Page, ui: *Ui, _: Props) !void {
+    const Words = enum { row, paragraph, view, nested };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(30), .classes = named("root") });
         defer ui.close(root);
         {
@@ -38,14 +42,32 @@ const Page = struct {
             inline for (.{ "before", "box", "after" }) |name| {
                 const box = ui.open(.{ .direction = .column, .classes = named(name) });
                 defer ui.close(box);
-                ui.close(ui.open(.{ .classes = named("inner") }));
-                const words = ui.open(.{ .classes = named("words") });
-                defer ui.close(words);
-                ui.write("a wide text", .{});
+                switch (props.words) {
+                    .row, .paragraph => fill(ui, props.words),
+                    .view, .nested => _ = ui.mount(Inside, .{ .is_nested = props.words == .nested }, .{ .classes = named("slot") }),
+                }
             }
         }
         ui.close(ui.open(.{ .classes = named("foot") }));
     }
+
+    fn fill(ui: *Ui, words: Words) void {
+        ui.close(ui.open(.{ .classes = named("inner") }));
+        const box: style.Box = .{ .classes = named("words") };
+        const node = if (words == .paragraph) ui.openParagraph(box, .{}) else ui.open(box);
+        defer if (words == .paragraph) ui.closeParagraph(node) else ui.close(node);
+        ui.write("a wide text", .{});
+    }
+
+    const Inside = struct {
+        pub const Props = struct { is_nested: bool };
+
+        pub fn render(_: *Inside, ui: *Ui, props: Inside.Props) !void {
+            const root = ui.open(.{ .direction = .column });
+            defer ui.close(root);
+            if (props.is_nested) _ = ui.mount(Inside, .{ .is_nested = false }, .{}) else fill(ui, .row);
+        }
+    };
 };
 
 const base =
@@ -56,14 +78,22 @@ const base =
 ;
 
 fn open(sheet: []const u8) !Window {
-    var window: Window = try .init(testing.allocator, testing.io, Page, .{}, .{ .size = .{ .w = 120, .h = 80 }, .sheet = sheet });
+    return openWith(.{}, sheet);
+}
+
+fn openWith(props: Page.Props, sheet: []const u8) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, Page, props, .{ .size = .{ .w = 120, .h = 80 }, .sheet = sheet });
     errdefer window.deinit();
     try window.frame();
     return window;
 }
 
 fn hasPicture(window: *const Window, comptime sheet: []const u8) !bool {
-    var other = try open(sheet);
+    return hasPictureOf(window, .{}, sheet);
+}
+
+fn hasPictureOf(window: *const Window, props: Page.Props, sheet: []const u8) !bool {
+    var other = try openWith(props, sheet);
     defer other.deinit();
     return std.mem.eql(u8, other.renderer.pixels(), window.renderer.pixels());
 }
@@ -80,12 +110,17 @@ const reaching = [_][]const u8{
     ".X .inner { width: 32px; margin-left: -6px; background: green }",
     ".X .words { overflow: visible; color: black; margin-left: -8px }",
     ".X .words { overflow: visible; font-size: 3px; line-height: 5px; color: black; text-shadow: -9px 0 2px green, 9px 0 2px green }",
+    // A word longer than its line, and a line longer than its box.
+    ".X .words { overflow: visible; font-size: 16px; line-height: 5px; color: black; white-space: normal; direction: DIRECTION }",
+    ".X .words { overflow: visible; color: black; direction: DIRECTION }",
 };
 
 fn of(comptime sheet: []const u8, comptime name: []const u8) []const u8 {
     comptime {
         var result: []const u8 = sheet;
         while (std.mem.findScalar(u8, result, 'X')) |at| result = result[0..at] ++ name ++ result[at + 1 ..];
+        // Toward the one of the box and what is after it that is not `name`.
+        if (std.mem.find(u8, result, "DIRECTION")) |at| result = result[0..at] ++ (if (std.mem.endsWith(u8, name, "box")) "ltr" else "rtl") ++ result[at + "DIRECTION".len ..];
         return base ++ result;
     }
 }
@@ -120,15 +155,129 @@ test "an element that something else makes a stacking context goes over what a l
     }
 }
 
+/// What makes an element a stacking context, each by another walk of paint.
+const makers = [_][]const u8{ "transform: translateX(0)", "will-change: transform", "opacity: 0.6", "filter: brightness(0.5)" };
+
+test "an element goes over what the lines of a paragraph or the view in a later box draw past that, and so do its own" {
+    @setEvalBranchQuota(1_000_000);
+    inline for (reaching) |sheet| inline for (.{ "after", "box" }) |name| {
+        const page = comptime of(sheet, name);
+        inline for (makers) |declared| for ([_]Page.Props{ .{ .words = .paragraph }, .{ .words = .view }, .{ .words = .nested } }) |props| {
+            errdefer std.log.err("{t} {s}.box {{ {s} }}", .{ props.words, page, declared });
+            var window = try openWith(props, page ++ ".box { " ++ declared ++ " }");
+            defer window.deinit();
+            try testing.expect(try hasPictureOf(&window, props, page ++ ".box { " ++ declared ++ "; position: relative; z-index: 0 }"));
+        };
+    };
+}
+
+test "an element goes over what a mounted view starts to draw past its slot" {
+    @setEvalBranchQuota(1_000_000);
+    inline for (reaching) |sheet| inline for (.{ "after", "box" }) |name| {
+        const page = comptime of(sheet, "root:hover ." ++ name);
+        const shown = comptime of(sheet, name);
+        inline for (makers) |declared| for ([_]Page.Props{ .{ .words = .view }, .{ .words = .nested } }) |props| {
+            errdefer std.log.err("{t} {s}.box {{ {s} }}", .{ props.words, page, declared });
+            var window = try openWith(props, page ++ ".box { " ++ declared ++ " }");
+            defer window.deinit();
+            for (0..2) |_| {
+                try point(&window, true);
+                try testing.expect(try hasPictureOf(&window, props, shown ++ ".box { " ++ declared ++ "; position: relative; z-index: 0 }"));
+                try point(&window, false);
+                try testing.expect(try hasPictureOf(&window, props, base ++ ".box { " ++ declared ++ " }"));
+            }
+        };
+    };
+}
+
+test "an element goes over what a mounted view draws past its slot from the first step of its opacity on" {
+    @setEvalBranchQuota(1_000_000);
+    const props: Page.Props = .{ .words = .view };
+    inline for (reaching) |sheet| inline for (.{ "after", "box" }) |name| {
+        const page = comptime of(sheet, name);
+        errdefer std.log.err("{s}", .{page});
+        var window = try openWith(props, page ++ ".box { transition: opacity 1s linear } .root:hover .box { opacity: 0.5 }");
+        defer window.deinit();
+        try stepTo(&window, 0);
+        try point(&window, true);
+        try stepTo(&window, 500);
+        try testing.expect(try hasPictureOf(&window, props, page ++ ".box { opacity: 0.75; position: relative; z-index: 0 }"));
+        try point(&window, false);
+        try stepTo(&window, 1500);
+        try testing.expect(try hasPictureOf(&window, props, page));
+    };
+}
+
+test "an element goes over a shadow that grows past the slot of a mounted view" {
+    const props: Page.Props = .{ .words = .view };
+    // One that draws nothing at rest, and one that draws inside of the slot.
+    inline for (.{ ".inner { box-shadow: 0 0 0 0 green }", ".slot { padding: 3px } .inner { box-shadow: 0 0 0 1px green }" }, .{ .{ "2px", "4px", "8px" }, .{ "3px", "5px", "9px" } }) |rest, spreads| inline for (.{ "after", "box" }) |name| inline for (makers) |declared| {
+        errdefer std.log.err("{s} {s} {s}", .{ name, declared, rest });
+        const place = rest ++ ".box { " ++ declared ++ "; position: relative; z-index: 0 } ." ++ name;
+        var window = try openWith(props, base ++ rest ++ ".box { " ++ declared ++ " } .inner { transition: box-shadow 1s linear } .root:hover ." ++ name ++ " .inner { box-shadow: 0 0 0 " ++ spreads[2] ++ " green }");
+        defer window.deinit();
+        try stepTo(&window, 0);
+        try point(&window, true);
+        inline for (spreads, .{ 250, 500, 1000 }) |spread, ms| {
+            try stepTo(&window, ms);
+            try testing.expect(try hasPictureOf(&window, props, base ++ place ++ " .inner { box-shadow: 0 0 0 " ++ spread ++ " green }"));
+        }
+        try point(&window, false);
+        try stepTo(&window, 2000);
+        try testing.expect(try hasPictureOf(&window, props, base ++ rest ++ ".box { " ++ declared ++ " }"));
+    };
+}
+
+test "a view paints once more only in the frame in which one inside it starts to reach an element" {
+    const props: Page.Props = .{ .words = .view };
+    inline for (makers) |declared| {
+        errdefer std.log.err("{s}", .{declared});
+        var window = try openWith(props, base ++ ".box { " ++ declared ++ " } .root:hover .after .inner { box-shadow: 0 0 0 6px green } .root:hover .before .inner { box-shadow: 0 0 0 1px green }");
+        defer window.deinit();
+        // The two views with a shadow, and the root over the second.
+        for ([_]u32{ 3, 2, 2, 2 }, 0..) |painted, turn| {
+            try window.dispatch(if (turn % 2 == 0) .{ .pointer_move = .{ .x = 110, .y = 70 } } else .pointer_leave);
+            try window.frame();
+            try testing.expectEqual(painted, window.core.stats.segments_painted);
+        }
+    }
+}
+
 test "an element with a transform goes over what stands past a later box inside the clip around both" {
     const page = base ++ ".after .inner { margin-left: -8px; width: 28px; background: green } ";
-    inline for (.{ ".around { overflow: hidden } ", ".root { overflow: hidden } " }) |clip| {
-        errdefer std.log.err("{s}", .{clip});
-        var window = try open(page ++ clip ++ ".box { transform: translateZ(0) }");
+    inline for (.{ ".around { overflow: hidden } ", ".root { overflow: hidden } " }) |clip| for ([_]Page.Props{ .{ .words = .row }, .{ .words = .view }, .{ .words = .nested } }) |props| {
+        errdefer std.log.err("{t} {s}", .{ props.words, clip });
+        var window = try openWith(props, page ++ clip ++ ".box { transform: translateZ(0) }");
         defer window.deinit();
-        try testing.expect(try hasPicture(&window, page ++ clip ++ ".box { position: relative; z-index: 0 }"));
-        try testing.expect(!try hasPicture(&window, page ++ clip));
-    }
+        try testing.expect(try hasPictureOf(&window, props, page ++ clip ++ ".box { position: relative; z-index: 0 }"));
+        try testing.expect(!try hasPictureOf(&window, props, page ++ clip));
+    };
+}
+
+test "paint asks what a view draws past its slot only where an element with a transform may meet that" {
+    const Case = struct { sheet: []const u8, asked: usize };
+    for ([_]Case{
+        .{ .sheet = "", .asked = 0 },
+        // Nothing comes after it.
+        .{ .sheet = ".root { transform: translateX(0) }", .asked = 0 },
+        // The view in it and the one after it.
+        .{ .sheet = ".box { transform: translateX(0) }", .asked = 2 },
+        .{ .sheet = ".around { overflow: hidden } .box { transform: translateX(0) }", .asked = 2 },
+        // A clip between the two leaves nothing to meet.
+        .{ .sheet = ".after { overflow: hidden } .box { transform: translateX(0) }", .asked = 1 },
+        .{ .sheet = ".box { overflow: hidden; transform: translateX(0) }", .asked = 1 },
+        .{ .sheet = ".before, .box, .after { overflow: hidden } .box { transform: translateX(0) }", .asked = 0 },
+    }) |case| for ([_]Page.Words{ .view, .nested }) |words| {
+        errdefer std.log.err("{t} {s}", .{ words, case.sheet });
+        const sheet = try testing.allocator.print("{s}{s}", .{ base, case.sheet });
+        defer testing.allocator.free(sheet);
+        var window = try openWith(.{ .words = words }, sheet);
+        defer window.deinit();
+        var asked: usize = 0;
+        for (window.core.scene.mounted.views.items) |view| asked += @intFromBool(view.reach != .unknown);
+        // Each of the outer ones takes in the one inside it.
+        try testing.expectEqual(if (words == .nested) 2 * case.asked else case.asked, asked);
+    };
 }
 
 test "what an element with a transform draws past its box goes over a later one" {
@@ -275,14 +424,14 @@ test "a view walks its elements in tree order while nothing after a transform re
         placed ++ ".after { transform: rotate(0deg); box-shadow: 0 0 0 6px green }",
         // What a scroll container holds shows inside of it alone.
         placed ++ ".around { flex-direction: column; height: 20px; overflow: auto } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px; box-shadow: 0 4px 0 green }",
-    }) |sheet| {
+    }) |sheet| for ([_]Page.Props{ .{}, .{ .words = .view } }) |props| {
         const page = try std.mem.concat(testing.allocator, u8, &.{ base, sheet });
         defer testing.allocator.free(page);
-        errdefer std.log.err("{s}", .{sheet});
-        var window = try open(page);
+        errdefer std.log.err("{t} {s}", .{ props.words, sheet });
+        var window = try openWith(props, page);
         defer window.deinit();
         try testing.expect(!window.core.scene.spatial.items[0].is_covering);
-    }
+    };
     var window = try open(base ++ placed ++ ".around { flex-direction: column; height: 20px; overflow: visible } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px }");
     defer window.deinit();
     try testing.expect(window.core.scene.spatial.items[0].is_covering);
@@ -306,14 +455,14 @@ test "a view walks its elements in tree order while nothing after an effect reac
         faded ++ ".after { opacity: 0.5; box-shadow: 0 0 0 6px green }",
         faded ++ ".around { flex-direction: row-reverse }",
         ".box { opacity: 0 } .after { box-shadow: 0 0 0 6px green }",
-    }) |sheet| {
+    }) |sheet| for ([_]Page.Props{ .{}, .{ .words = .view } }) |props| {
         const page = try std.mem.concat(testing.allocator, u8, &.{ base, sheet });
         defer testing.allocator.free(page);
-        errdefer std.log.err("{s}", .{sheet});
-        var window = try open(page);
+        errdefer std.log.err("{t} {s}", .{ props.words, sheet });
+        var window = try openWith(props, page);
         defer window.deinit();
         try testing.expect(!isPlanned(&window));
-    }
+    };
     // One that a `display` hides says nothing of the one after it.
     var window = try open(base ++ ".before { display: none; opacity: 0.5 } .box { opacity: 0.6 } .after { box-shadow: 0 0 0 6px green }");
     defer window.deinit();

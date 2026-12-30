@@ -19,7 +19,7 @@ const Rect = geometry.Rect;
 /// stacking context may draw over one after it. The paint has given each
 /// transform its role. Makes the tape's layout scratch with `gpa` when it has
 /// none, to keep there what it finds.
-pub noinline fn coversLater(target: *const scene.Scene, gpa: Allocator, tape: *Tape, index: u32) Allocator.Error!bool {
+pub noinline fn coversLater(target: *scene.Scene, gpa: Allocator, tape: *Tape, index: u32) Allocator.Error!bool {
     if (tape.declaredPositions().len != 0) return false;
     // One that lies over an element after it stays there until it has moved
     // back, though it rests clear of it.
@@ -41,6 +41,8 @@ pub noinline fn coversLater(target: *const scene.Scene, gpa: Allocator, tape: *T
     }
     if (contexts == 0) return false;
     try tape.ensureLayoutScratch(gpa);
+    const scratch = tape.layout_scratch.?;
+    awaitViews(target, scratch);
     var view: View = .init(tape, target.layouts);
     var buffer: [4]Ink = undefined;
     const strays = view.findStrays(&buffer);
@@ -50,10 +52,18 @@ pub noinline fn coversLater(target: *const scene.Scene, gpa: Allocator, tape: *T
     for (transforms.items, 0..) |*declared, i| {
         if (!mayCover(ends, declared)) continue;
         if (declared.role == .none) if (strays) |found| if (!view.isMet(declared.node, found)) continue;
-        const reach = Reach.of(tape, @intCast(i), view.inkOf(declared.node)) orelse return true;
-        if (view.isReached(declared.node, reach)) return true;
+        if (Reach.of(tape, @intCast(i), view.inkOf(declared.node))) |reach| if (!view.isReached(declared.node, reach)) continue;
+        scratch.awaits_views = false;
+        return true;
     }
     return false;
+}
+
+/// Notes that the order of the tape of `scratch` goes by what the views in it draw,
+/// which have yet to paint.
+fn awaitViews(target: *scene.Scene, scratch: *Tape.LayoutScratch) void {
+    scratch.awaits_views = true;
+    if (target.mounted.use == .none) target.mounted.use = .maybe;
 }
 
 /// Whether the element whose 3D record is `declared` makes a stacking context
@@ -65,16 +75,74 @@ fn mayCover(ends: []const u32, declared: *const Tape.Transform) bool {
 /// Whether an element of `tape`, that of view `index`, that an effect makes a
 /// stacking context may draw over one after it, by the decors from `first` on.
 /// Makes the tape's layout scratch as `coversLater` does.
-pub noinline fn groupsCoverLater(target: *const scene.Scene, gpa: Allocator, tape: *Tape, index: u32, first: usize) Allocator.Error!bool {
+pub noinline fn groupsCoverLater(target: *scene.Scene, gpa: Allocator, tape: *Tape, index: u32, first: usize) Allocator.Error!bool {
     if (animation.movesInk(&target.animations, index)) return true;
     try tape.ensureLayoutScratch(gpa);
+    const scratch = tape.layout_scratch.?;
     var view: View = .init(tape, target.layouts);
+    for (tape.decors.items[first..]) |*decor| {
+        if (decor.isShownInGroup() and view.ends[decor.node] != view.ends.len) break;
+    } else return false;
+    awaitViews(target, scratch);
     if (view.isApart()) return false;
     noteContexts(tape);
     if (!Walk.findsMeeting(&view)) return false;
-    return for (tape.decors.items[first..]) |*decor| {
-        if (decor.isShownInGroup() and view.isReached(decor.node, .ofRect(view.inkOf(decor.node)))) break true;
-    } else false;
+    for (tape.decors.items[first..]) |*decor| {
+        if (!decor.isShownInGroup() or !view.isReached(decor.node, .ofRect(view.inkOf(decor.node)))) continue;
+        scratch.awaits_views = false;
+        return true;
+    }
+    return false;
+}
+
+/// Whether an element of `tape`, that of view `index`, that makes a stacking context
+/// may draw over one after it, which its last paint did not know of.
+pub fn isAnyOver(target: *scene.Scene, gpa: Allocator, tape: *Tape, index: u32) Allocator.Error!bool {
+    return try coversLater(target, gpa, tape, index) or try groupsCoverLater(target, gpa, tape, index, 0);
+}
+
+/// The first element of `tape` that makes a stacking context with something after
+/// it, or `with` where that comes before it. Past every element where none does.
+pub fn firstContext(tape: *const Tape, with: ?u32) u32 {
+    const ends = tape.nodes.items(.end);
+    var first: u32 = if (with) |node| if (ends[node] != ends.len) node else @intCast(ends.len) else @intCast(ends.len);
+    for (tape.declaredTransforms()) |*declared| {
+        if (declared.node >= first) break;
+        if (ends[declared.node] != ends.len and isContext(tape, declared)) first = declared.node;
+    }
+    for (tape.decors.items) |*decor| {
+        if (decor.node >= first) break;
+        if (ends[decor.node] != ends.len and decor.isShownInGroup()) first = decor.node;
+    }
+    return first;
+}
+
+/// Whether the order of an element of `tape` that makes a stacking context, or of
+/// element `with`, goes by what the view in the slot at `slot` draws past it: the
+/// element is before the slot or around it, with something after it. Past the
+/// element at `clip`, or 0 for none, the view shows nothing.
+pub fn isAfterContext(tape: *const Tape, clip: u32, slot: u32, with: ?u32) bool {
+    const ends = tape.nodes.items(.end);
+    if (with) |node| if (node > clip and node <= slot and ends[node] != ends.len) return true;
+    for (tape.declaredTransforms()) |*declared| {
+        if (declared.node > slot) break;
+        if (declared.node > clip and ends[declared.node] != ends.len and isContext(tape, declared)) return true;
+    }
+    for (tape.decors.items) |*decor| {
+        if (decor.node > slot) break;
+        if (decor.node > clip and ends[decor.node] != ends.len and decor.isShownInGroup()) return true;
+    }
+    return false;
+}
+
+/// What the view of `tape`, whose index is `index`, draws, by its last layout.
+pub noinline fn extentOf(target: *const scene.Scene, tape: *const Tape, index: u32) Slot.Extent {
+    // A shadow or an outline on its way may grow with no paint.
+    if (animation.movesInk(&target.animations, index)) return .everywhere;
+    noteContexts(tape);
+    const view: View = .init(tape, target.layouts);
+    const part = Walk.partOf(&view) orelse return .everywhere;
+    return .{ .low = part.low, .contexts = part.contexts };
 }
 
 /// Whether element `node` of `tape`, that of view `index`, goes over or under
@@ -114,6 +182,48 @@ fn isContext(tape: *const Tape, declared: *const Tape.Transform) bool {
     return declared.role != .none or declared.individual.will_change.makes_context or position.makesContainer(tape, declared);
 }
 
+/// A slot whose view draws past it, as `mounted_reach` keeps one.
+pub const Slot = struct {
+    /// The element that holds the view.
+    node: u32,
+    /// The innermost element around that which cuts what is in it, or 0.
+    clip: u32,
+    /// What the view draws, in the pixels of the view around it.
+    extent: Slot.Extent,
+
+    /// What a view draws, the edges as `edgesOf` has them.
+    pub const Extent = struct {
+        /// What is in no stacking context of the view.
+        low: Edges,
+        /// What the stacking contexts in the view draw.
+        contexts: Edges,
+
+        pub const nothing: Slot.Extent = .{ .low = Walk.nowhere, .contexts = Walk.nowhere };
+        /// That of a view which may draw anywhere.
+        pub const everywhere: Slot.Extent = .{ .low = edgesOf(scene.everywhere), .contexts = edgesOf(scene.everywhere) };
+
+        pub fn eql(a: Slot.Extent, b: Slot.Extent) bool {
+            return @reduce(.And, a.low == b.low) and @reduce(.And, a.contexts == b.contexts);
+        }
+
+        /// It in the pixels of a view in which the origin of its own is at `origin`.
+        pub fn from(extent: Slot.Extent, origin: geometry.Point) Slot.Extent {
+            const move: Edges = .{ origin.x, origin.y, -origin.x, -origin.y };
+            return .{ .low = extent.low + move, .contexts = extent.contexts + move };
+        }
+
+        /// Whether `rect` is inside of what is in no stacking context.
+        pub fn holds(extent: Slot.Extent, rect: Rect) bool {
+            return @reduce(.And, edgesOf(rect) <= extent.low);
+        }
+
+        /// Whether it goes less than a pixel past `rect`.
+        pub fn isInside(extent: Slot.Extent, rect: Rect) bool {
+            return areNear(Walk.around(extent.low, extent.contexts), rect);
+        }
+    };
+};
+
 /// What the elements of a tape draw past their boxes, by the last layout.
 const View = struct {
     tape: *const Tape,
@@ -124,6 +234,8 @@ const View = struct {
     has_decors: bool,
     /// Whether an element gives the texts in it a shadow.
     has_text_shadows: bool,
+    /// The slots whose views draw past them, in declaration order.
+    slots: []const Slot,
     overlaps: Tape.Overlaps,
     /// How many more elements it looks at before it takes one to be reached,
     /// which is right in any view and spares a long one the square of its length.
@@ -141,6 +253,7 @@ const View = struct {
                 if (castsInk(decor)) break true;
             } else false,
             .has_text_shadows = if (tape.text_shadows) |declared| declared.entries.items.len != 0 else false,
+            .slots = keptSlots(tape),
             .overlaps = undefined,
             .left = 8 * (nodes.len + 16),
         };
@@ -152,6 +265,16 @@ const View = struct {
             break :kept scratch.overlaps;
         } else view.findOverlaps();
         return view;
+    }
+
+    /// The slots kept for `tape`, or none where its body has run since and they name
+    /// other elements.
+    fn keptSlots(tape: *const Tape) []const Slot {
+        const scratch = tape.layout_scratch orelse return &.{};
+        if (scratch.passed_slots.items.len == 0) return &.{};
+        const kinds = tape.nodes.items(.kind);
+        for (scratch.passed_slots.items) |*slot| if (slot.node >= kinds.len or kinds[slot.node] != .slot) return &.{};
+        return scratch.passed_slots.items;
     }
 
     noinline fn findOverlaps(view: *const View) Tape.Overlaps {
@@ -186,20 +309,21 @@ const View = struct {
 
     /// Whether no element draws where another one outside of it does.
     fn isApart(view: *const View) bool {
-        return view.overlaps == .none and !view.has_decors and !view.has_text_shadows;
+        return view.overlaps == .none and !view.has_decors and !view.has_text_shadows and view.slots.len == 0;
     }
 
-    /// What of the shadows and the outlines draws past the stacking context at rest
-    /// that is the innermost around it, which `buffer` holds. Null where that has no
-    /// room for all, or where the boxes themselves may lie over each other.
+    /// What of the shadows, the outlines and the views in slots draws past the
+    /// stacking context at rest that is the innermost around it, which `buffer` holds.
+    /// Null where that has no room for all, or where the boxes themselves may lie over
+    /// each other.
     fn findStrays(view: *const View, buffer: []Ink) ?[]const Ink {
         if (view.overlaps != .none) return null;
         const declared = view.tape.declaredTransforms();
         var found: std.ArrayList(Ink) = .initBuffer(buffer);
-        var inks: Inks = .init(view, 0, @intCast(view.ends.len));
+        var inks: Inks = .init(view, 0, @intCast(view.ends.len), null, .whole);
         var at: usize = 0;
         while (inks.next()) |ink| {
-            // The shadows of texts follow the decors, from the first element on.
+            // Each kind of ink starts from the first element on.
             if (declared[at].node > ink.node) at = 0;
             while (at + 1 < declared.len and declared[at + 1].node <= ink.node) at += 1;
             const around = &declared[at];
@@ -236,7 +360,7 @@ const View = struct {
                 if (reach.isOver(view.rects[next]) and !view.isStacked(next, node)) return true;
             }
             if (first != end) {
-                var inks: Inks = .init(view, first, end);
+                var inks: Inks = .init(view, first, end, at, .low);
                 if (view.isSpent(inks.length(first))) return true;
                 while (inks.next()) |ink| if (reach.isOver(ink.rect) and !view.isStacked(ink.node, node)) return true;
             }
@@ -273,7 +397,7 @@ const View = struct {
         var ink = view.rects[node];
         const clip = if (view.tape.clips.items.len != 0) view.tape.clipOf(node) else null;
         const cuts = if (clip) |at| view.tape.clips.items[at].edge.isPlain() else false;
-        var inks: Inks = .init(view, node, if (cuts) node + 1 else view.ends[node]);
+        var inks: Inks = .init(view, node, if (cuts) node + 1 else view.ends[node], node, .whole);
         while (inks.next()) |inner| ink = scene.hull(ink, inner.rect);
         return ink;
     }
@@ -288,6 +412,7 @@ const Walk = struct {
     shadows: []const Tape.TextShadows.Entry,
     clips: []const Tape.Clip,
     transforms: []const Tape.Transform,
+    slots: []const Slot,
 
     /// What an element draws, the edges as `edgesOf` has them.
     const Part = struct {
@@ -317,9 +442,9 @@ const Walk = struct {
         /// What those in the lines before it draw.
         above: Edges = nowhere,
 
-        /// Adds a child whose box is `rect` and that draws `part`, and returns
-        /// whether it may lie over a stacking context before it.
-        fn add(level: *Level, rect: Rect, part: Part) bool {
+        /// Adds a child whose box is `rect` and that draws `part`. Returns whether it
+        /// may lie over a stacking context before it, where `stops` asks for that.
+        fn add(level: *Level, rect: Rect, part: Part, comptime stops: bool) bool {
             // Below the line it starts one.
             if (rect.y >= level.line[1]) {
                 level.above = around(level.above, level.beside);
@@ -327,7 +452,7 @@ const Walk = struct {
                 level.line = nowhere;
             }
             level.line = around(level.line, edgesOf(rect));
-            if (areOver(level.above, part.low) or areOver(level.beside, part.low)) return true;
+            if (stops and (areOver(level.above, part.low) or areOver(level.beside, part.low))) return true;
             level.beside = around(level.beside, part.contexts);
             if (level.cuts) return false;
             level.ink = around(level.ink, around(part.ink, part.contexts));
@@ -339,6 +464,18 @@ const Walk = struct {
     /// Whether an element may lie over a stacking context before it, which the
     /// walk also says of a view too deep for it.
     fn findsMeeting(view: *const View) bool {
+        return run(view, true) == null;
+    }
+
+    /// What the whole view draws, or null for one too deep for the walk or with
+    /// something behind the eye.
+    fn partOf(view: *const View) ?Part {
+        return run(view, false);
+    }
+
+    /// Walks the whole view and returns what it draws. Null where the walk cannot
+    /// tell, and with `stops` where an element may lie over a stacking context.
+    inline fn run(view: *const View, comptime stops: bool) ?Part {
         const tape = view.tape;
         var walk: Walk = .{
             .view = view,
@@ -346,6 +483,7 @@ const Walk = struct {
             .shadows = if (view.has_text_shadows) tape.text_shadows.?.entries.items else &.{},
             .clips = tape.clips.items,
             .transforms = tape.declaredTransforms(),
+            .slots = view.slots,
         };
         var buffer: [64]Level = undefined;
         var levels: std.ArrayList(Level) = .initBuffer(&buffer);
@@ -355,19 +493,20 @@ const Walk = struct {
             const level = &levels.items[levels.items.len - 1];
             const node, const part = if (n == view.ends[level.node]) closed: {
                 const ended = levels.pop().?;
-                if (levels.items.len == 0) return false;
-                break :closed .{ ended.node, walk.close(&ended) orelse return true };
+                const part = walk.close(&ended) orelse return null;
+                if (levels.items.len == 0) return part;
+                break :closed .{ ended.node, part };
             } else opened: {
                 const next = walk.open(n);
                 if (walk.holdsMore(n)) {
-                    levels.appendBounded(next) catch return true;
+                    levels.appendBounded(next) catch return null;
                     n += 1;
                     continue;
                 }
                 n = view.ends[n];
-                break :opened .{ next.node, walk.close(&next) orelse return true };
+                break :opened .{ next.node, walk.close(&next) orelse return null };
             };
-            if (levels.items[levels.items.len - 1].add(view.rects[node], part)) return true;
+            if (levels.items[levels.items.len - 1].add(view.rects[node], part, stops)) return null;
         }
     }
 
@@ -386,8 +525,16 @@ const Walk = struct {
         if (view.overlaps == .spills and view.tape.nodes.items(.kind)[n] == .text) own = around(own, edgesOf(textInk(view.tape, n)));
         const cuts = walk.clips.len != 0 and walk.clips[0].node == n and walk.clips[0].edge.isPlain();
         const transform = if (walk.transforms.len != 0 and walk.transforms[0].node == n) view.tape.declaredTransforms().len - walk.transforms.len else null;
+        var level: Level = .{ .node = n, .is_context = is_context or transform != null, .transform = transform, .cuts = cuts, .ink = own, .low = own };
+        if (walk.slots.len != 0 and walk.slots[0].node == n) {
+            @branchHint(.unlikely);
+            const extent = &walk.slots[0].extent;
+            level.low = around(own, extent.low);
+            level.ink = around(level.low, extent.contexts);
+            level.beside = extent.contexts;
+        }
         walk.passTo(n + 1);
-        return .{ .node = n, .is_context = is_context or transform != null, .transform = transform, .cuts = cuts, .ink = own, .low = own };
+        return level;
     }
 
     /// Passes over what is before element `n`, and over records that draw nothing
@@ -397,6 +544,7 @@ const Walk = struct {
         while (walk.shadows.len != 0 and walk.shadows[0].node < n) walk.shadows = walk.shadows[1..];
         while (walk.clips.len != 0 and walk.clips[0].node < n) walk.clips = walk.clips[1..];
         while (walk.transforms.len != 0 and (walk.transforms[0].node < n or !walk.transforms[0].makes_context)) walk.transforms = walk.transforms[1..];
+        while (walk.slots.len != 0 and walk.slots[0].node < n) walk.slots = walk.slots[1..];
     }
 
     /// Whether something inside element `n`, which the walk has just opened, draws
@@ -405,7 +553,8 @@ const Walk = struct {
         const end = walk.view.ends[n];
         if (end == n + 1) return false;
         return walk.view.overlaps == .spills or (walk.decors.len != 0 and walk.decors[0].node < end) or
-            (walk.shadows.len != 0 and walk.shadows[0].node < end) or (walk.transforms.len != 0 and walk.transforms[0].node < end);
+            (walk.shadows.len != 0 and walk.shadows[0].node < end) or (walk.transforms.len != 0 and walk.transforms[0].node < end) or
+            (walk.slots.len != 0 and walk.slots[0].node < end);
     }
 
     /// What the element of `level` draws with all that is inside it, or null for
@@ -442,15 +591,22 @@ const Ink = struct {
     rect: Rect,
 };
 
-/// The ink of the elements of a view from one up to another.
+/// The ink of the elements of a view from one up to another, which are inside
+/// `around`. What a view draws past a slot in a clip of that shows inside of the clip.
 const Inks = struct {
     view: *const View,
     end: u32,
     decors: []const Tape.Decor,
     shadows: []const Tape.TextShadows.Entry,
+    slots: []const Slot,
+    around: ?u32,
+    /// Whether it takes in what the stacking contexts of the views in slots draw.
+    of: Of,
     spills: ?Spills,
 
-    fn init(view: *const View, first: u32, end: u32) Inks {
+    const Of = enum { low, whole };
+
+    fn init(view: *const View, first: u32, end: u32, around: ?u32, of: Of) Inks {
         const tape = view.tape;
         const decors = tape.decors.items;
         const shadows = if (view.has_text_shadows) tape.text_shadows.?.entries.items else &.{};
@@ -459,13 +615,16 @@ const Inks = struct {
             .end = end,
             .decors = if (view.has_decors) decors[std.sort.lowerBound(Tape.Decor, decors, first, orderNode(Tape.Decor))..] else &.{},
             .shadows = shadows[std.sort.lowerBound(Tape.TextShadows.Entry, shadows, first, orderNode(Tape.TextShadows.Entry))..],
+            .slots = if (view.slots.len != 0) view.slots[std.sort.lowerBound(Slot, view.slots, first, orderNode(Slot))..] else &.{},
+            .around = around,
+            .of = of,
             .spills = if (view.overlaps == .spills) .init(view, @max(first, 1), end) else null,
         };
     }
 
     /// How many elements it looks at, the first of which is `first`.
     fn length(inks: *const Inks, first: u32) usize {
-        return inks.decors.len + inks.shadows.len + if (inks.spills != null) inks.end - first else 0;
+        return inks.decors.len + inks.shadows.len + inks.slots.len + if (inks.spills != null) inks.end - first else 0;
     }
 
     fn next(inks: *Inks) ?Ink {
@@ -479,6 +638,13 @@ const Inks = struct {
             const entry = &inks.shadows[0];
             inks.shadows = inks.shadows[1..];
             return .{ .node = entry.node, .rect = textShadowInk(entry, inks.view.rects[entry.node]) };
+        }
+        while (inks.slots.len != 0 and inks.slots[0].node < inks.end) {
+            const slot = &inks.slots[0];
+            inks.slots = inks.slots[1..];
+            if (inks.around) |around| if (slot.clip > around) continue;
+            const edges = if (inks.of == .low) slot.extent.low else Walk.around(slot.extent.low, slot.extent.contexts);
+            if (edges[0] != Walk.nowhere[0]) return .{ .node = slot.node, .rect = rectOf(edges) };
         }
         return if (inks.spills) |*spills| spills.next() else null;
     }
@@ -549,21 +715,25 @@ const Spills = struct {
             // Past the first element is nothing but the boxes beside this one.
             if (around == 0 and !is_text) continue;
             const rect = if (is_text) textInk(view.tape, n) else view.rects[n];
-            if (isInside(rect, view.rects[around])) continue;
+            if (isNear(rect, view.rects[around])) continue;
             // A clip cuts at its own edge, and leaves what stands past a box in it.
             if (view.tape.clips.items.len != 0) if (view.tape.clipOf(around)) |clip| if (view.tape.clips.items[clip].edge.isPlain()) continue;
             return .{ .node = n, .rect = rect };
         }
         return null;
     }
-
-    /// Whether `rect` reaches less than a pixel past `around`, which is what
-    /// edges that stand on device pixels leave.
-    fn isInside(rect: Rect, around: Rect) bool {
-        const slack: @Vector(4, f32) = @splat(1);
-        return @reduce(.And, edgesOf(rect) < edgesOf(around) + slack);
-    }
 };
+
+/// Whether `rect` reaches less than a pixel past `around`, which is what edges that
+/// stand on device pixels leave.
+pub fn isNear(rect: Rect, around: Rect) bool {
+    return areNear(edgesOf(rect), around);
+}
+
+fn areNear(edges: Edges, around: Rect) bool {
+    const slack: Edges = @splat(1);
+    return @reduce(.And, edges < edgesOf(around) + slack);
+}
 
 /// A rectangle that holds the letters of the text at element `n` of `tape`: its
 /// box, as long as its line where it does not wrap, and as high as the letters
