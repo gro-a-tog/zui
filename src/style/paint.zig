@@ -864,7 +864,7 @@ pub const BorderImage = struct {
     /// own size is the border image area's.
     slice: [4]Distance = @splat(.share(1)),
     /// Which of `slice` are shares, of which one of 0 tells nothing.
-    slice_shares: [4]bool = @splat(true),
+    slice_shares: std.bit_set.Integer(4) = .full,
     fill: bool = false,
     width: [4]ImageWidth = @splat(.{ .times = 1 }),
     /// How far the border image area reaches past the border box.
