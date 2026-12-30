@@ -88,7 +88,7 @@ const Page = struct {
         }
 
         fn declare(ui: *Ui, is_on: bool) void {
-            const slot = ui.open(.{ .width = .fill, .height = .fill });
+            const slot = ui.open(.{ .width = .fill, .height = .fill, .classes = classes(&.{"slot"}) });
             defer ui.close(slot);
             const inner = ui.open(.{ .classes = if (is_on) classes(&.{ "inner", "on" }) else classes(&.{"inner"}) });
             defer ui.close(inner);
@@ -251,6 +251,23 @@ test "letters go exactly with their box while it moves, and the frame that ends 
     };
 }
 
+test "the letters of a box at rest go exactly with a box around it that moves" {
+    const motion = ".outer { transition: transform 1s linear } .outer.on { transform: translateY(10.5px) } .inner { transform: translateY(0.2px) }";
+    inline for (.{ "", ".outer, .slot { transform-style: preserve-3d }" }) |space| for ([_]bool{ false, true }) |is_mounted| {
+        errdefer std.debug.print("{s} {any}\n", .{ space, is_mounted });
+        var is_on = false;
+        var window = try open(motion ++ space, .{ .is_on = &is_on, .is_mounted = is_mounted }, 1);
+        defer window.deinit();
+        is_on = true;
+        window.invalidate();
+        try runTo(&window, .zero);
+        try runTo(&window, .fromMilliseconds(500));
+        try expectLetterAt(&window, 15.45);
+        try runTo(&window, .fromMilliseconds(1000));
+        try expectLetterAt(&window, 21);
+    };
+}
+
 test "letters stand on whole device pixels while an animation waits, is paused or holds its end" {
     const cases = [_][]const u8{
         "@keyframes sink { from { transform: translateY(0.4px) } to { transform: translateY(9px) } } .inner { animation: sink 1s linear 60s backwards }",
@@ -296,23 +313,26 @@ test "letters stand on whole device pixels while a transition waits in its delay
 }
 
 test "a group that keeps its picture shows the letters of a plane inside it on whole device pixels once its motion ends, though its transform stays" {
-    // The box is where it ends from the start of the motion on.
-    const rules = ".outer { opacity: 0.5; transform: translateX(0px) } .inner { transition: transform 1s steps(1, start) } .inner.on { transform: translateY(10.5px) }";
-    for ([_]bool{ false, true }) |is_mounted| {
-        errdefer std.debug.print("{any}\n", .{is_mounted});
+    // The inner box is where it ends from the start of the motion on.
+    const motion = ".inner { transition: transform 1s steps(1, start) } .inner.on { transform: translateY(10.5px) }";
+    inline for (.{
+        ".page { filter: brightness(50%) } .outer { transform: translateX(1px) }",
+        ".outer { filter: brightness(50%); transform: translateX(1px) }",
+    }) |group| for ([_]bool{ false, true }) |is_mounted| {
+        errdefer std.debug.print("{s} {any}\n", .{ group, is_mounted });
         var is_on = false;
-        var window = try open(rules, .{ .is_on = &is_on, .is_mounted = is_mounted }, 1);
+        var window = try open(group ++ motion, .{ .is_on = &is_on, .is_mounted = is_mounted }, 1);
         defer window.deinit();
         is_on = true;
         window.invalidate();
         try runTo(&window, .zero);
         try runTo(&window, .fromMilliseconds(500));
-        var rested = try open(rules ++ " .inner { transform: translateY(10.5px) }", .{ .is_on = &still, .is_mounted = is_mounted }, 1);
+        var rested = try open(group ++ ".inner { transform: translateY(10.5px) }", .{ .is_on = &still, .is_mounted = is_mounted }, 1);
         defer rested.deinit();
         try testing.expect(!isSamePicture(&rested, &window));
         try runTo(&window, .fromMilliseconds(1000));
         try expectSamePicture(&rested, &window);
-    }
+    };
 }
 
 test "a percent of a translation is of the width before the box's edges moved to device pixels, wherever the box starts" {

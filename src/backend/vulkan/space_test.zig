@@ -447,6 +447,56 @@ fn countSeam(has_half_planes: bool) !struct { inside: usize, wrong: usize } {
     return .{ .inside = inside, .wrong = wrong };
 }
 
+/// Boxes with a letter in the color of the text and one in colors of its own:
+/// one that a transform moves by half a pixel at rest, one inside it that it moves
+/// by less than half again, and one that turns, on a line each.
+const Lettered = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Lettered, ui: *zui.Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20), .gap = 20, .background = .rgb(0xe8e4dc) });
+        defer ui.close(page);
+        {
+            const outer = ui.open(.{ .gap = 20, .background = faces[1], .transform = .translation(.{ .x = 0.5, .y = 0.5, .z = 0 }) });
+            defer ui.close(outer);
+            ui.write("a\u{1F600}", .{ .size = 32 });
+            const inner = ui.open(.{ .background = faces[3], .transform = .translation(.{ .x = 0.3, .y = 0.3, .z = 0 }) });
+            defer ui.close(inner);
+            ui.write("b\u{1F600}", .{ .size = 32 });
+        }
+        const turned = ui.open(.{ .background = faces[2], .transform = .rotationZ(0.2) });
+        defer ui.close(turned);
+        ui.write("c\u{1F600}", .{ .size = 32 });
+    }
+};
+
+test "the letters of a box that a transform moves by half a pixel match the software renderer's, on whole pixels" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    for ([_]f32{ 1, 1.5 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Lettered, .{}, .{ .size = .{ .w = 160, .h = 200 }, .scale = scale, .background = paper });
+        defer window.deinit();
+        try window.frame();
+        // Each letter is a solid box. One between two pixels would show the same
+        // as one on them, so every other texel is empty.
+        const drawn = &window.core.scene;
+        for (drawn.uploads.items) |upload| {
+            const each: usize = if (upload.format == .rgba8) 4 else 1;
+            const across: usize = upload.rect.w;
+            const texels = drawn.upload_bytes.items[upload.start..][0 .. across * upload.rect.h * each];
+            for (texels, 0..) |*texel, i| {
+                const at = i / each;
+                if ((at % across + at / across) % 2 == 0) texel.* = 0;
+            }
+        }
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window, try std.mem.print(&name_buffer, "lettered-{d}", .{scale}), null, &report.writer);
+        errdefer std.debug.print("{s}", .{report.written()});
+        try testing.expect(difference.isWithin());
+    }
+    try saveReport("letters-vs-software", report.written());
+}
+
 test "the two pieces of a split plane draw every pixel inside it once, and drawn whole they draw each twice" {
     const cut = try countSeam(true);
     try testing.expect(cut.inside > 10_000);
