@@ -773,6 +773,20 @@ pub fn shrinkRetainingCapacity(cache: *LineCache, gpa: Allocator, new_len: usize
     while (cache.count() > new_len) cache.evict(gpa, cache.oldest);
 }
 
+/// Evicts each line with a glyph of a face that is not in `faces`.
+pub fn retainFaces(cache: *LineCache, gpa: Allocator, faces: *const text.FaceSet) void {
+    var next = cache.oldest;
+    while (next != none) {
+        const slot = next;
+        const line = &cache.slots.items[slot];
+        next = line.newer;
+        for (line.glyphs) |glyph| if (!faces.isSet(@backingInt(glyph.font.face()))) {
+            cache.evict(gpa, slot);
+            break;
+        };
+    }
+}
+
 /// Whether `ref` is to a line the cache still holds. It marks nothing as
 /// used.
 pub fn isLive(cache: *const LineCache, ref: text.LineRef) bool {

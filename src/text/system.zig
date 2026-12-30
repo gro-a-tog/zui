@@ -911,6 +911,41 @@ pub fn System(comptime Stack: type) type {
             return system.matchFont(gpa, font);
         }
 
+        /// Whether so many faces are open that `closeFaces` may find some of no
+        /// use, which a stack that declares it says.
+        pub inline fn isCrowded(system: *const Self) bool {
+            return if (comptime @hasDecl(Stack, "closeFaces")) system.stack.isCrowded() else false;
+        }
+
+        /// Adds to `faces` the face that a text in `font` and `variant` asks for,
+        /// where it is open.
+        pub fn noteMatched(system: *const Self, faces: *text.FaceSet, font: text.Font, variant: *const text.Variant) void {
+            if (comptime !@hasDecl(Stack, "matched")) return;
+            if (system.stack.matched(font, variant)) |face| faces.set(@backingInt(face));
+        }
+
+        /// Closes the faces that nothing in `faces`, no mark the system keeps and no
+        /// face that stays needs, and lets go of the lines and the glyphs drawn in
+        /// one. A text whose line went is shaped again when it is next drawn.
+        pub fn closeFaces(system: *Self, gpa: Allocator, faces: *text.FaceSet) Allocator.Error!void {
+            if (comptime !@hasDecl(Stack, "closeFaces")) return;
+            var ellipses = system.ellipses.valueIterator();
+            while (ellipses.next()) |mark| text.noteFaces(faces, mark.glyphs);
+            for ([_][]const wrap.Ellipsis{ system.hyphens.entries.values(), system.strings.entries.values() }) |marks| {
+                for (marks) |mark| text.noteFaces(faces, mark.glyphs);
+            }
+            for (system.emphases.values()) |mark| text.noteFaces(faces, mark.glyphs);
+            try system.stack.closeFaces(faces);
+            system.lines.retainFaces(gpa, faces);
+            system.atlas.retainFaces(faces);
+            const len = system.fonts.count();
+            var fonts = system.fonts.iterator();
+            while (fonts.next()) |entry| {
+                if (!faces.isSet(@backingInt(entry.value_ptr.*))) system.fonts.removeByPtr(entry.key_ptr);
+            }
+            if (system.fonts.count() != len) system.fonts.rehash();
+        }
+
         /// Shapes one run into `glyphs`: with the variant of `spaced` and
         /// whether it is letter spaced, where the stack declares
         /// `shapeWith`, and as the stack shapes any run otherwise. Inline,
@@ -1144,6 +1179,29 @@ pub fn System(comptime Stack: type) type {
             if (!try system.stack.addFeatures(list, entries)) return false;
             system.forgetFonts(gpa);
             return true;
+        }
+
+        /// Tells the stack the entries of a list of features that a value computed
+        /// to, before a text is shaped with it, so that no line is forgotten.
+        pub fn nameFeatures(system: *Self, list: text.FeatureList, entries: []const text.FeatureList.Entry) !void {
+            if (comptime @hasDecl(Stack, "nameFeatures")) try system.stack.nameFeatures(list, entries);
+        }
+
+        /// Tells the stack the parts of a `palette-mix()` that a value computed to,
+        /// before a text has it.
+        pub fn namePaletteMix(system: *Self, mix: text.PaletteMix) !void {
+            if (comptime @hasDecl(Stack, "namePaletteMix")) try system.stack.namePaletteMix(mix);
+        }
+
+        /// Whether `nameFeatures` and `namePaletteMix` told so much that
+        /// `retainNames` may find some of no use.
+        pub fn hasManyNames(system: *const Self) bool {
+            return if (comptime @hasDecl(Stack, "retainNames")) system.stack.hasManyNames() else false;
+        }
+
+        /// Has the stack forget what those two told it and `used` lacks.
+        pub fn retainNames(system: *Self, gpa: Allocator, used: *text.Names) !void {
+            if (comptime @hasDecl(Stack, "retainNames")) try system.stack.retainNames(gpa, used);
         }
 
         /// Gives the stack one name of a sheet's `@font-feature-values`,
