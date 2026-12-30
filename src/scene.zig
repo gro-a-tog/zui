@@ -71,7 +71,7 @@ pub const atlas_page_size = 2048;
 pub const atlas_max_pages = 4;
 
 /// The two atlases. Glyph bitmaps are coverage in `a8`. Color glyphs and
-/// images are `rgba8` with straight alpha.
+/// images are `rgba8` with their alpha multiplied in.
 pub const AtlasFormat = enum(u8) { a8, rgba8 };
 
 /// A rectangle of texels in one atlas page.

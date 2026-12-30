@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A white disc on nothing and squares that are partly clear, larger and
+   smaller than they are stored, and the same disc as a colored glyph. Where a
+   texel mixes with a clear one, the edge takes no color from the clear one. */
+@font-face { font-family: Discs; src: url("Discs.ttf"); }
+.page { width: 400px; height: 300px; padding: 10px; gap: 12px; background: #7dd3fc }
+.row { flex-direction: row; gap: 12px; align-items: flex-start }
+.large { width: 80px; height: 80px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACjklEQVR42u1bsU4bQRB9ExnJhZtIFFckRTpHbnBnSnqnQ+Ib6Cj5AIo0SCmh4AMQJUjQUcad01i4S2EXJxGJAiSQctKjyKBYpzt777Dhdm6fdN3t3b63Mzu7s7NAQEBAnSGr/gHJBoCePh0AbQARgE8AGvpaAmAKIAYwBjACMAAwEJHEO1VJNklukzwjec/yuNdvbJNs+kA8Ivmd5C2Xj1v9dlRF4i2SByQfuXo86r9aVSHfJznh22NCsv/efn7E98fRm88P6utDVgfDsnODlCDfBnCtoaxKiAFsici4SKMPRshD+3StfVy+BaiJDStKPm0JXRGJl2YBOslcekD+xRIuXSdGVxf4AWDDo8Xohvb59S6gsfbc073ONxG5KC2ArrZudOPiI6YAvorIQ1kX2PeYPLTv+6UsQGf93wCa8BtPAL7kRYV5FrBngDyUw14hC9AQMgGwbiTx8wfAZxF5crWAviHyUC79Ii6wYzD9t+PkAprDuwPQMibAA4CP6RxjlgX0DJKHcuq5uEAPduEkQMewAB0XAdqGBWi7CBAZFiByiQJ/8f/ExhoSEVlbZAENwxbQKLobNI8sARLDfBMXAaaGBZi6CBAbFiB2EWBsWICxiwAjwwKMXAQYGBZgELbDi7bD+sKVwdG/yqo3ylsInRoUIJNTSIpmqvLvxRNDo3+SRT7XAtQK6n0wog0ODYz+4bxagXA4Oq+1Ntz1ePR355F3ygfo+fqxh+SPF9UGLHSBVFj8CX+qRH4B2Myb+QsLMBMV6lkkNRMVtiqeL3ipFXTuY6GcoBYhVlWE1RdKzojQVT+rks93i5J/FWpdLJ0Sop7l8ukVY20vTKRDZS2vzOTMD15cmgrX5gICAmqNZwzIqgIQjt/HAAAAAElFTkSuQmCC") 0 0 / 80px 80px no-repeat }
+.small { width: 64px; height: 64px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACjklEQVR42u1bsU4bQRB9ExnJhZtIFFckRTpHbnBnSnqnQ+Ib6Cj5AIo0SCmh4AMQJUjQUcad01i4S2EXJxGJAiSQctKjyKBYpzt777Dhdm6fdN3t3b63Mzu7s7NAQEBAnSGr/gHJBoCePh0AbQARgE8AGvpaAmAKIAYwBjACMAAwEJHEO1VJNklukzwjec/yuNdvbJNs+kA8Ivmd5C2Xj1v9dlRF4i2SByQfuXo86r9aVSHfJznh22NCsv/efn7E98fRm88P6utDVgfDsnODlCDfBnCtoaxKiAFsici4SKMPRshD+3StfVy+BaiJDStKPm0JXRGJl2YBOslcekD+xRIuXSdGVxf4AWDDo8Xohvb59S6gsfbc073ONxG5KC2ArrZudOPiI6YAvorIQ1kX2PeYPLTv+6UsQGf93wCa8BtPAL7kRYV5FrBngDyUw14hC9AQMgGwbiTx8wfAZxF5crWAviHyUC79Ii6wYzD9t+PkAprDuwPQMibAA4CP6RxjlgX0DJKHcuq5uEAPduEkQMewAB0XAdqGBWi7CBAZFiByiQJ/8f/ExhoSEVlbZAENwxbQKLobNI8sARLDfBMXAaaGBZi6CBAbFiB2EWBsWICxiwAjwwKMXAQYGBZgELbDi7bD+sKVwdG/yqo3ylsInRoUIJNTSIpmqvLvxRNDo3+SRT7XAtQK6n0wog0ODYz+4bxagXA4Oq+1Ntz1ePR355F3ygfo+fqxh+SPF9UGLHSBVFj8CX+qRH4B2Myb+QsLMBMV6lkkNRMVtiqeL3ipFXTuY6GcoBYhVlWE1RdKzojQVT+rks93i5J/FWpdLJ0Sop7l8ukVY20vTKRDZS2vzOTMD15cmgrX5gICAmqNZwzIqgIQjt/HAAAAAElFTkSuQmCC") 0 0 / 32px 32px }
+.partly { width: 80px; height: 80px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAUUlEQVR42o3OQQ3CUABEwVmCmOKBGgEzrZkaAQ/gZjkQLk2TzwqYfWlbMGeFPC3g1glOBjvn7gJ99AWdA7Jl+U+w5Q3RQ2ks9Pqt/n3upaHwAQEnHTrLxEQuAAAAAElFTkSuQmCC") 0 0 / 80px 80px no-repeat }
+.glyphs { font: 40px/40px Discs; width: 80px; height: 40px }
+.turned { transform: rotate(8deg) }
+.larger { transform: scale(1.4) }
+.smaller { transform: scale(0.5) }
+</style>
+<div class="page">
+  <div class="row">
+    <img style="width: 96px; height: 96px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACjklEQVR42u1bsU4bQRB9ExnJhZtIFFckRTpHbnBnSnqnQ+Ib6Cj5AIo0SCmh4AMQJUjQUcad01i4S2EXJxGJAiSQctKjyKBYpzt777Dhdm6fdN3t3b63Mzu7s7NAQEBAnSGr/gHJBoCePh0AbQARgE8AGvpaAmAKIAYwBjACMAAwEJHEO1VJNklukzwjec/yuNdvbJNs+kA8Ivmd5C2Xj1v9dlRF4i2SByQfuXo86r9aVSHfJznh22NCsv/efn7E98fRm88P6utDVgfDsnODlCDfBnCtoaxKiAFsici4SKMPRshD+3StfVy+BaiJDStKPm0JXRGJl2YBOslcekD+xRIuXSdGVxf4AWDDo8Xohvb59S6gsfbc073ONxG5KC2ArrZudOPiI6YAvorIQ1kX2PeYPLTv+6UsQGf93wCa8BtPAL7kRYV5FrBngDyUw14hC9AQMgGwbiTx8wfAZxF5crWAviHyUC79Ii6wYzD9t+PkAprDuwPQMibAA4CP6RxjlgX0DJKHcuq5uEAPduEkQMewAB0XAdqGBWi7CBAZFiByiQJ/8f/ExhoSEVlbZAENwxbQKLobNI8sARLDfBMXAaaGBZi6CBAbFiB2EWBsWICxiwAjwwKMXAQYGBZgELbDi7bD+sKVwdG/yqo3ylsInRoUIJNTSIpmqvLvxRNDo3+SRT7XAtQK6n0wog0ODYz+4bxagXA4Oq+1Ntz1ePR355F3ygfo+fqxh+SPF9UGLHSBVFj8CX+qRH4B2Myb+QsLMBMV6lkkNRMVtiqeL3ipFXTuY6GcoBYhVlWE1RdKzojQVT+rks93i5J/FWpdLJ0Sop7l8ukVY20vTKRDZS2vzOTMD15cmgrX5gICAmqNZwzIqgIQjt/HAAAAAElFTkSuQmCC">
+    <img style="width: 40px; height: 40px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACjklEQVR42u1bsU4bQRB9ExnJhZtIFFckRTpHbnBnSnqnQ+Ib6Cj5AIo0SCmh4AMQJUjQUcad01i4S2EXJxGJAiSQctKjyKBYpzt777Dhdm6fdN3t3b63Mzu7s7NAQEBAnSGr/gHJBoCePh0AbQARgE8AGvpaAmAKIAYwBjACMAAwEJHEO1VJNklukzwjec/yuNdvbJNs+kA8Ivmd5C2Xj1v9dlRF4i2SByQfuXo86r9aVSHfJznh22NCsv/efn7E98fRm88P6utDVgfDsnODlCDfBnCtoaxKiAFsici4SKMPRshD+3StfVy+BaiJDStKPm0JXRGJl2YBOslcekD+xRIuXSdGVxf4AWDDo8Xohvb59S6gsfbc073ONxG5KC2ArrZudOPiI6YAvorIQ1kX2PeYPLTv+6UsQGf93wCa8BtPAL7kRYV5FrBngDyUw14hC9AQMgGwbiTx8wfAZxF5crWAviHyUC79Ii6wYzD9t+PkAprDuwPQMibAA4CP6RxjlgX0DJKHcuq5uEAPduEkQMewAB0XAdqGBWi7CBAZFiByiQJ/8f/ExhoSEVlbZAENwxbQKLobNI8sARLDfBMXAaaGBZi6CBAbFiB2EWBsWICxiwAjwwKMXAQYGBZgELbDi7bD+sKVwdG/yqo3ylsInRoUIJNTSIpmqvLvxRNDo3+SRT7XAtQK6n0wog0ODYz+4bxagXA4Oq+1Ntz1ePR355F3ygfo+fqxh+SPF9UGLHSBVFj8CX+qRH4B2Myb+QsLMBMV6lkkNRMVtiqeL3ipFXTuY6GcoBYhVlWE1RdKzojQVT+rks93i5J/FWpdLJ0Sop7l8ukVY20vTKRDZS2vzOTMD15cmgrX5gICAmqNZwzIqgIQjt/HAAAAAElFTkSuQmCC">
+    <img style="width: 20px; height: 20px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACjklEQVR42u1bsU4bQRB9ExnJhZtIFFckRTpHbnBnSnqnQ+Ib6Cj5AIo0SCmh4AMQJUjQUcad01i4S2EXJxGJAiSQctKjyKBYpzt777Dhdm6fdN3t3b63Mzu7s7NAQEBAnSGr/gHJBoCePh0AbQARgE8AGvpaAmAKIAYwBjACMAAwEJHEO1VJNklukzwjec/yuNdvbJNs+kA8Ivmd5C2Xj1v9dlRF4i2SByQfuXo86r9aVSHfJznh22NCsv/efn7E98fRm88P6utDVgfDsnODlCDfBnCtoaxKiAFsici4SKMPRshD+3StfVy+BaiJDStKPm0JXRGJl2YBOslcekD+xRIuXSdGVxf4AWDDo8Xohvb59S6gsfbc073ONxG5KC2ArrZudOPiI6YAvorIQ1kX2PeYPLTv+6UsQGf93wCa8BtPAL7kRYV5FrBngDyUw14hC9AQMgGwbiTx8wfAZxF5crWAviHyUC79Ii6wYzD9t+PkAprDuwPQMibAA4CP6RxjlgX0DJKHcuq5uEAPduEkQMewAB0XAdqGBWi7CBAZFiByiQJ/8f/ExhoSEVlbZAENwxbQKLobNI8sARLDfBMXAaaGBZi6CBAbFiB2EWBsWICxiwAjwwKMXAQYGBZgELbDi7bD+sKVwdG/yqo3ylsInRoUIJNTSIpmqvLvxRNDo3+SRT7XAtQK6n0wog0ODYz+4bxagXA4Oq+1Ntz1ePR355F3ygfo+fqxh+SPF9UGLHSBVFj8CX+qRH4B2Myb+QsLMBMV6lkkNRMVtiqeL3ipFXTuY6GcoBYhVlWE1RdKzojQVT+rks93i5J/FWpdLJ0Sop7l8ukVY20vTKRDZS2vzOTMD15cmgrX5gICAmqNZwzIqgIQjt/HAAAAAElFTkSuQmCC">
+    <img style="width: 90px; height: 90px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAUUlEQVR42o3OQQ3CUABEwVmCmOKBGgEzrZkaAQ/gZjkQLk2TzwqYfWlbMGeFPC3g1glOBjvn7gJ99AWdA7Jl+U+w5Q3RQ2ks9Pqt/n3upaHwAQEnHTrLxEQuAAAAAElFTkSuQmCC">
+    <img style="width: 20px; height: 20px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAUUlEQVR42o3OQQ3CUABEwVmCmOKBGgEzrZkaAQ/gZjkQLk2TzwqYfWlbMGeFPC3g1glOBjvn7gJ99AWdA7Jl+U+w5Q3RQ2ks9Pqt/n3upaHwAQEnHTrLxEQuAAAAAElFTkSuQmCC">
+  </div>
+  <div class="row">
+    <div class="large"></div>
+    <div class="small"></div>
+    <div class="partly"></div>
+  </div>
+  <div class="row">
+    <div class="glyphs">oh</div>
+    <div class="glyphs turned">oh</div>
+    <div class="glyphs larger">oh</div>
+    <div class="glyphs smaller">oh</div>
+  </div>
+</div>

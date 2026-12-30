@@ -517,13 +517,13 @@ noinline fn drawVideo(renderer: *Renderer, scene: *const Scene, record: Record, 
         const corners: Quad = .init(shape, .init(shape.rect, placement.offset, scene.scale), scene.scale);
         while (it.next()) |pixel| {
             const covered, _ = corners.coverageAt(pixel.center);
-            const straight = sampler.colorAt((pixel.center - box.min) / extent);
-            renderer.blend(pixel, premultiplyUnit(straight) * splat4(covered) * opacity);
+            const color = sampler.colorAt((pixel.center - box.min) / extent);
+            renderer.blend(pixel, color * splat4(covered) * opacity);
         }
         return;
     }
     while (it.next()) |pixel| {
-        renderer.blend(pixel, premultiplyUnit(sampler.colorAt((pixel.center - box.min) / extent)) * opacity);
+        renderer.blend(pixel, sampler.colorAt((pixel.center - box.min) / extent) * opacity);
     }
 }
 
@@ -1366,7 +1366,8 @@ fn copyUploads(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
 /// Samples an atlas page at a position in texels, as a linear GPU sampler
 /// does: it mixes the four texels whose centers are nearest, each by how
 /// near it is. A position on a texel's center gives that texel alone. Each
-/// channel comes back from 0 to 1.
+/// channel comes back from 0 to 1, and a color with its alpha multiplied in,
+/// as the atlas holds it.
 fn sample(renderer: *const Renderer, format: AtlasFormat, page: u16, position: Vec2) @Vector(4, f32) {
     // Texel `i` has its center at `i + 0.5`.
     const from_center = position - @as(Vec2, @splat(0.5));
@@ -1478,7 +1479,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         },
         .image => {
             const source = Source.init(record, box) orelse return;
-            const tint = unit(.{ record.color.r, record.color.g, record.color.b, record.color.a });
+            const tint = premultiply(record.color);
             var it = renderer.pixelsInside(box, clip);
             if (!std.mem.allEqual(u16, &record.b, 0)) {
                 // Cut by the rounded corners that `b` holds, as a quad of
@@ -1490,14 +1491,14 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
                 const corners: Quad = .init(shape, .init(record.cutOf(), placement.offset, scale), scale);
                 while (it.next()) |pixel| {
                     const covered, _ = corners.coverageAt(pixel.center);
-                    const straight = renderer.sample(.rgba8, record.page, source.positionUnder(pixel.center));
-                    renderer.blend(pixel, premultiplyUnit(straight * tint) * splat4(covered) * opacity);
+                    const texel_color = renderer.sample(.rgba8, record.page, source.positionUnder(pixel.center));
+                    renderer.blend(pixel, texel_color * tint * splat4(covered) * opacity);
                 }
                 return;
             }
             while (it.next()) |pixel| {
-                const straight = renderer.sample(.rgba8, record.page, source.positionUnder(pixel.center));
-                renderer.blend(pixel, premultiplyUnit(straight * tint) * opacity);
+                const texel_color = renderer.sample(.rgba8, record.page, source.positionUnder(pixel.center));
+                renderer.blend(pixel, texel_color * tint * opacity);
             }
         },
     }
@@ -1632,7 +1633,7 @@ noinline fn drawPlaneVideo(renderer: *Renderer, scene: *const Scene, record: Rec
         if (p[0] < box.min[0] or p[1] < box.min[1] or p[0] >= box.max[0] or p[1] >= box.max[1]) continue;
         if (!holds(item.half_planes, p)) continue;
         const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
-        const color = premultiplyUnit(sampler.colorAt((p - box.min) / (box.max - box.min)));
+        const color = sampler.colorAt((p - box.min) / (box.max - box.min));
         renderer.blend(pixel, color * splat4(covered) * opacity);
     }
 }
@@ -1772,7 +1773,6 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
             },
             .glyph, .image => {
                 const source = Source.init(record, box) orelse continue;
-                const tint = unit(.{ record.color.r, record.color.g, record.color.b, record.color.a });
                 const color = premultiply(record.color);
                 const correction: ?Correction = if (record.kind == .glyph) .of(record) else null;
                 // An image cut by rounded corners takes a quad's coverage
@@ -1793,7 +1793,7 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                     const shade = if (record.kind == .glyph)
                         color * splat4(Correction.apply(correction, renderer.sample(.a8, record.page, under)[0]))
                     else
-                        premultiplyUnit(renderer.sample(.rgba8, record.page, under) * tint);
+                        color * renderer.sample(.rgba8, record.page, under);
                     const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
                     renderer.blend(pixel, shade * splat4(covered) * opacity);
                 }
@@ -4240,7 +4240,7 @@ test "an image shows its texels, multiplied by its tint" {
     scene.background = black;
     try addTexels(&scene, .rgba8, 2, .{ .x = 100, .y = 200, .w = 2, .h = 2 }, &.{
         0xff, 0x00, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff,
-        0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0x33,
+        0x00, 0x00, 0xff, 0xff, 0x33, 0x33, 0x33, 0x33,
     });
     const source: @import("../scene.zig").AtlasRect = .{ .x = 100, .y = 200, .w = 2, .h = 2 };
     try place(&scene, everywhere, &.{
@@ -4293,6 +4293,26 @@ test "a stretched image mixes each pixel from the texels nearest to it" {
     try expectPixel(&renderer, 5, 2, .rgb(0x0000c8));
     try expectPixel(&renderer, 1, 2, black);
     try expectPixel(&renderer, 6, 2, black);
+}
+
+test "a stretched image takes no color from a clear texel" {
+    const background: Color = .rgb(0x808080);
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = background;
+    try addTexels(&scene, .rgba8, 0, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, &.{ 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0 });
+    try place(&scene, everywhere, &.{
+        .image(.{ .x = 2, .y = 2, .w = 8, .h = 1 }, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, 0, .rgb(0xffffff)),
+    });
+    var renderer = try drawScene(.{ 12, 5 }, &scene);
+    defer renderer.deinit();
+
+    // White thins out into the gray, and no pixel is darker than either.
+    for (2..10) |x| {
+        const pixel = pixelAt(&renderer, @intCast(x), 2);
+        const share = std.math.clamp((6 - (@as(f32, @floatFromInt(x)) + 0.5)) / 4 + 0.5, 0, 1);
+        try testing.expectApproxEqAbs(0x80 + (0xff - 0x80) * share, @as(f32, @floatFromInt(pixel.r)), 1);
+    }
 }
 
 test "a stretched conic gradient takes each pixel's angle in its own box" {

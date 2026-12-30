@@ -231,11 +231,11 @@ const glyph_uploads = [_]Scene.Upload{
     .{ .format = .a8, .page = 1, .rect = glyph_block, .texels = &glyph_texels },
 };
 
-/// Two by two texels with straight alpha inside a ring of opaque white:
-/// red and half-transparent green over blue and transparent white.
+/// Two by two texels with their alpha multiplied in inside a ring of opaque
+/// white: red and half-transparent green over blue and nothing.
 const image_texels = ring ++ ring ++ ring ++ ring ++
-    ring ++ [4]u8{ 255, 0, 0, 255 } ++ [4]u8{ 0, 255, 0, 128 } ++ ring ++
-    ring ++ [4]u8{ 0, 0, 255, 255 } ++ [4]u8{ 255, 255, 255, 0 } ++ ring ++
+    ring ++ [4]u8{ 255, 0, 0, 255 } ++ [4]u8{ 0, 128, 0, 128 } ++ ring ++
+    ring ++ [4]u8{ 0, 0, 255, 255 } ++ [4]u8{ 0, 0, 0, 0 } ++ ring ++
     ring ++ ring ++ ring ++ ring;
 const ring = [4]u8{ 255, 255, 255, 255 };
 const image_block: zui.scene.AtlasRect = .{ .x = 3, .y = 3, .w = 4, .h = 4 };

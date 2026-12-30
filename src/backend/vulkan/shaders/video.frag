@@ -17,7 +17,7 @@
 //
 // A picture stored as red, green, blue and alpha is one texture, bound as
 // both. The turns are then four more than they are, and its colors are
-// read as they are.
+// read as they are, with the alpha multiplied into them.
 
 // Whether the picture is in a plane, as video.vert says.
 layout(constant_id = 0) const bool is_projective = false;
@@ -71,16 +71,13 @@ void main() {
     vec2 extent = vec2(frame.from_luma.a, frame.from_blue.a);
     vec2 within = stored * extent;
     vec4 texel = texture(luma, min(within, extent - 0.5 / vec2(textureSize(luma, 0))));
-    vec3 rgb = texel.rgb;
-    float opacity = texel.a;
     if ((frame.turns & 4u) == 0u) {
         // The fourth of from_red and of offset say how far a pair lies
         // before the middle of its texels, across and down, in pairs.
         vec2 pairs = vec2(textureSize(chroma, 0));
         vec2 lies = vec2(frame.from_red.a, frame.offset.a) / pairs;
         vec2 differences = texture(chroma, min(within + lies, extent - 0.5 / pairs)).rg;
-        rgb = clamp(frame.from_luma.rgb * texel.r + frame.from_blue.rgb * differences.x + frame.from_red.rgb * differences.y + frame.offset.rgb, 0.0, 1.0);
-        opacity = 1.0;
+        texel = vec4(clamp(frame.from_luma.rgb * texel.r + frame.from_blue.rgb * differences.x + frame.from_red.rgb * differences.y + frame.offset.rgb, 0.0, 1.0), 1.0);
     }
 
     // The distance to a box with one radius for each corner, as the record
@@ -95,7 +92,6 @@ void main() {
         coverage = clamp(0.5 - distance, 0.0, 1.0);
     }
     if (curves.y != 0u) coverage *= clipCoverage(curves, gl_FragCoord.xy);
-    // The target blends premultiplied colors.
-    float alpha = frame.alpha * coverage * opacity;
-    color = vec4(rgb * alpha, alpha);
+    // The target blends colors that hold their alpha, as the texel does.
+    color = texel * (frame.alpha * coverage);
 }
