@@ -503,3 +503,8 @@ test "light-dark() takes images and no string for one (css-color-5 §light-dark)
     try expectRefused(&.{ "background-image: light-dark(\"a.png\", \"b.png\")", "background-image: image-set(light-dark(\"a.png\", \"b.png\") 1x)" });
     try expectTaken(&.{ "background-image: image-set(light-dark(url(a.png), url(b.png)) 1x)", "background-image: light-dark(none, linear-gradient(red, blue))" });
 }
+
+test "a time that counts siblings is a time (css-values-5 §tree-counting)" {
+    try expectTaken(&.{ "animation-duration: calc(1s * sibling-index())", "animation: turn calc(1s * sibling-count()) calc(1s * sibling-index())" });
+    try expectRefused(&.{ "animation-duration: calc(1px * sibling-index())", "transition-delay: calc(1deg * sibling-index())", "transition: opacity calc(1px * sibling-count())" });
+}

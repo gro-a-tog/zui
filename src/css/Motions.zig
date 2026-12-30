@@ -2767,7 +2767,7 @@ const Builder = struct {
         const is_read = if (std.meta.eql(kind, .{ .longhand = .transform }))
             try b.readTransform(d, &read)
         else if (b.waits(kind, declaration.value, &read))
-            true
+            try b.mayCompute(kind, declaration.value, read.needs)
         else
             try b.readValue(kind, declaration.value, &read);
         if (!is_read) {
@@ -2803,6 +2803,30 @@ const Builder = struct {
         };
         if (read.sets.contains(.interpolate_size)) b.sets_sizes = true;
         return true;
+    }
+
+    /// Whether `value`, that of a declaration of `kind` which needs `needs`,
+    /// may be valid. One that only counts siblings has the type it has with any
+    /// count (css-values-5 §tree-counting).
+    fn mayCompute(b: *Builder, kind: Kind, value: Sheet.Range, needs: Rules.Needs) Allocator.Error!bool {
+        if (needs.contains(.customs) or needs.contains(.attributes)) return true;
+        var sample: std.Io.Writer.Allocating = .init(b.gpa);
+        defer sample.deinit();
+        const tokens = b.sheet.tokens[value.start..value.end];
+        sample.writer.writeAll("x { x: ") catch return error.OutOfMemory;
+        if (!(Resolver.writeSampleOf(&sample.writer, b.sheet.source, .opacity, tokens) catch return error.OutOfMemory)) return false;
+        sample.writer.writeAll(" }\x00") catch return error.OutOfMemory;
+        const written = sample.written();
+        var sheet = try Sheet.parseRecovering(b.gpa, written[0 .. written.len - 1 :0]);
+        defer sheet.deinit(b.gpa);
+        if (sheet.declarations.len != 1) return false;
+        const whole = b.sheet;
+        b.sheet = &sheet;
+        defer b.sheet = whole;
+        const mark = b.items.items.len;
+        defer b.items.shrinkRetainingCapacity(mark);
+        var read: Read = .{ .declaration = 0, .important = false, .sets = .empty, .lists = .initFill(.empty) };
+        return b.readValue(kind, sheet.declarations[0].value, &read);
     }
 
     fn shorthandOf(name: []const u8) ?Kind {
