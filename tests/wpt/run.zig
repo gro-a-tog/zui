@@ -906,7 +906,17 @@ pub fn Renderer(comptime Backend: type) type {
                     const shown = living.?.top();
                     const marks = try live.marksIn(arena, &shown.window.core, hovers.len);
                     const is_over = try shown.pointAt(marks.whole, number);
-                    if (is_over and hovers[number].state == .active) try shown.press(true);
+                    if (is_over and hovers[number].state == .active) {
+                        try shown.press(true);
+                        // A scrollbar over the element took the press, and may
+                        // have scrolled its box.
+                        if (shown.window.core.pointer.held == null) {
+                            held.* = null;
+                            living.?.deinit();
+                            living = null;
+                            continue;
+                        }
+                    }
                     const found = if (is_over) try shown.rulesHeld(arena, marks, hovers) else null;
                     if (!is_cut) held.* = if (found != null and !stylesPart(&shown.plan, hovers, found.?)) found else null;
                     const holds = found orelse continue;
