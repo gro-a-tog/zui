@@ -7183,6 +7183,7 @@ fn Pass(
                         columns.rect[cell.node].x = left + table.cellLeft(i);
                         columns.rect[cell.node].w = table.cellWidth(i);
                     }
+                    if (table.options.is_collapsed) pass.keepCellWidths(table);
                     pass.placeTableParts(.horizontal, table, left, 0);
                 },
                 .vertical => {
@@ -7216,6 +7217,23 @@ fn Pass(
                     rect.y = top;
                     rect.h = box_height;
                 },
+            }
+        }
+
+        /// Gives the content of each cell of `table` the width that its columns
+        /// had before their lines moved to device pixels, so that a text that
+        /// fits its column stays on one line. Its right padding makes up for the
+        /// difference, which the record of the cell notes.
+        fn keepCellWidths(pass: *const Self, table: *css_table.Table) void {
+            const columns = pass.columns;
+            for (table.cells.items, 0..) |*cell, i| {
+                const taken = table.takenWidth(i);
+                // A table laid out across again finds what it added last.
+                const added = cell.taken - taken;
+                if (added == 0) continue;
+                cell.taken = taken;
+                columns.layout[cell.node].padding.right += added;
+                columns.rare_layouts[columns.flexbox[cell.node]].padding_added.right += added;
             }
         }
 
