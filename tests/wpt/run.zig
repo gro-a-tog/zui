@@ -741,12 +741,12 @@ pub fn Renderer(comptime Backend: type) type {
             }
 
             /// Scrolls each box as far as it is scrolled in `other`, whose page
-            /// is the same, and returns whether that moved any.
-            fn followScrolls(shown: *Shown, other: *const Shown) !bool {
+            /// is the same.
+            fn followScrolls(shown: *Shown, other: *const Shown) !void {
                 const core = &shown.window.core;
                 const theirs = &other.window.core.views.items(.tape)[0];
                 const own = &core.views.items(.tape)[0];
-                if (theirs.clips.items.len != own.clips.items.len) return false;
+                if (theirs.clips.items.len != own.clips.items.len) return;
                 var has_moved = false;
                 for (theirs.clips.items, 0..) |clip, i| {
                     if (clip.scroll == .none) continue;
@@ -756,11 +756,10 @@ pub fn Renderer(comptime Backend: type) type {
                     const start = zui.scroll.startOf(own, own.clips.items[i].key);
                     if (shown.scrollClip(@intCast(i), .{ .x = start.x + (clip.offset.x - from.x), .y = start.y + (clip.offset.y - from.y) })) has_moved = true;
                 }
-                if (!has_moved) return false;
+                if (!has_moved) return;
                 zui.scroll.noteEnd(core);
                 core.scrollbars.bars.clearRetainingCapacity();
                 shown.is_redrawn = true;
-                return true;
             }
 
             /// What the window shows, until its next frame.
@@ -806,10 +805,7 @@ pub fn Renderer(comptime Backend: type) type {
                     }
                     // A new window starts its motions anew.
                     if (shown.keepsPast() or std.ascii.findIgnoreCase(page.sheet, "animation") != null) continue;
-                    // A box keeps to its anchor from the scroll it was first
-                    // placed at (css-anchor-position-1 §scroll), which a new
-                    // window has not.
-                    if (try other.followScrolls(&shown) and std.ascii.findIgnoreCase(page.sheet, "anchor") != null) continue;
+                    try other.followScrolls(&shown);
                     try other.redraw();
                     if (!fuzzy.measure(shown.picture(), other.picture()).isRounding()) renewed = try copied(gpa, other.picture());
                 }
