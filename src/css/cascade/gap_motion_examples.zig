@@ -378,3 +378,26 @@ test "a transition moves a gap of zero that the element had, in each direction a
         }
     };
 }
+
+test "a gap of zero between columns stays zero where a hover turns the flow of the box and moves what it changes" {
+    for ([_][2][]const u8{ .{ "row", "column" }, .{ "column", "row" } }) |flow| {
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.card {{ display: block; columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 40px; flex-direction: {s} }}
+            \\.card:hover {{ flex-direction: {s}; transition: all 1s linear }}
+            \\.inside {{ display: block; width: 30px; height: 20px }}
+        , .{ flow[0], flow[1] });
+        errdefer std.debug.print("{s}\n", .{sheet});
+        const is_on = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Boxes, .{ .is_on = &is_on }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual([2]f32{ 50, 20 }, Boxes.lastOf(&window));
+        try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+        try window.frame();
+        for (0..3) |quarter| {
+            try testing.expectEqual([2]f32{ 50, 20 }, Boxes.lastOf(&window));
+            try stepTo(&window, @as(i96, @intCast(quarter + 1)) * 250);
+        }
+    }
+}

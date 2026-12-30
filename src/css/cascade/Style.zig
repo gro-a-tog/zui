@@ -2511,7 +2511,10 @@ pub const Records = struct {
         const x = if (a.*) |*found| found else &empty;
         inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "lengths")) continue;
-            if (!std.meta.eql(@field(x, name), @field(y, name))) return false;
+            // A gap that a sheet writes as zero is a negative one, which is not that
+            // of an element with none (`style.columns.isNormal`).
+            const is_same = if (comptime std.mem.eql(u8, name, "line_gap")) @as(u32, @bitCast(x.line_gap)) == @as(u32, @bitCast(y.line_gap)) else std.meta.eql(@field(x, name), @field(y, name));
+            if (!is_same) return false;
         }
         return true;
     }
