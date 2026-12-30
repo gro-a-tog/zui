@@ -359,3 +359,34 @@ test "a box that its insets put halfway between two device pixels stands with it
         };
     }
 }
+
+test "each collapsing table of a page paints its borders, whichever modes the tables have (CSS 2.2 §17.6.2)" {
+    const cell: Element = .{ .box = .{ .classes = classes(&.{"cell"}) } };
+    const wide: Element = .{ .box = .{ .classes = classes(&.{ "cell", "wide" }) } };
+    const row: Element = .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{ cell, wide } };
+    const down: Element = .{ .box = .{ .classes = classes(&.{"table"}) }, .children = &.{ row, row } };
+    const turned: Element = .{ .box = .{ .classes = classes(&.{ "table", "turned" }) }, .children = &.{ row, row } };
+    const css =
+        \\.root { display: block }
+        \\.table { display: table; float: left; border-collapse: collapse }
+        \\.turned { writing-mode: vertical-lr }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell; padding: 0; width: 10px; height: 10px; border: 1px solid #f00 }
+        \\.wide { border-width: 3px }
+    ;
+    const count = struct {
+        fn of(tables: []const Element) !usize {
+            const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = tables };
+            var window = try open(&root, css);
+            defer window.deinit();
+            const records = try window.renderer.records(testing.allocator);
+            defer testing.allocator.free(records);
+            var red: usize = 0;
+            for (records) |record| red += @intFromBool(std.meta.eql(record.color, geometry.Color{ .r = 255, .g = 0, .b = 0, .a = 255 }));
+            return red;
+        }
+    }.of;
+    const each = .{ try count(&.{down}), try count(&.{turned}) };
+    try testing.expect(each[0] != 0 and each[1] != 0);
+    try testing.expectEqual(2 * each[0] + 3 * each[1], try count(&.{ turned, down, turned, down, turned }));
+}
