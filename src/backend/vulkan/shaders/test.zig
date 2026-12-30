@@ -1180,7 +1180,7 @@ test "through a plane, a quad lands where the map puts it and its edge is smooth
 /// A letter of `image_source`, in colors of its own.
 fn coloredLetter(rect: zui.geometry.Rect) Record {
     var record: Record = .image(rect, image_source, 1, .rgb(0xffffff));
-    record.padding = Record.letter_flag;
+    record.padding = 0;
     return record;
 }
 

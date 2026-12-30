@@ -280,8 +280,8 @@ float holeRadius(float radius, float across, float down, float edge, float sprea
 
 void main() {
     vec2 unit = vec2(gl_VertexIndex & 1, (gl_VertexIndex >> 1) & 1);
-    // A glyph is a letter, and so is an image with `scene.Record.letter_flag`.
-    bool is_moved = !is_projective || kind == kind_glyph || (kind == kind_image && (flags & 2u) != 0u);
+    // A glyph is a letter, and so is an image without `scene.Record.picture_flag`.
+    bool is_moved = !is_projective || kind == kind_glyph || (kind == kind_image && (flags & 2u) == 0u);
     vec2 origin = is_moved ? rect.xy + frame.offset : rect.xy;
     vec2 size = max(rect.zw, 0.0);
     vec2 corner = origin + unit * size;

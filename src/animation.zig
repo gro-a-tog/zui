@@ -759,6 +759,9 @@ pub const Keyframed = struct {
     is_held: bool = false,
     /// `Moving.has_views` for keyframes that set the text color.
     has_views: bool = false,
+    /// Whether a transform of theirs, or the element's own list, takes a share of
+    /// its reference box.
+    has_share: bool = false,
     /// Whether they set one of `inherited`, which `runThrough` notes so that a
     /// step of any others asks once.
     is_inherited: bool = false,
@@ -771,6 +774,7 @@ pub const Keyframed = struct {
         keyframed.keyframes = keyframes;
         keyframed.sets = keyframes.properties();
         keyframed.split = keyframes.split();
+        keyframed.has_share = keyframed.functions != null or keyframes.hasShare();
         keyframed.is_inherited = keyframed.sets.intersectWith(inherited).count() != 0;
     }
 
@@ -2066,6 +2070,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.composition = item.composition;
         keyframed.allows_keywords = sizes == .allow_keywords;
         keyframed.functions = functions;
+        keyframed.has_share = keyframed.has_share or functions != null;
         keyframed.has_views = keyframed.sets.contains(.color) and text_color.hasViews(core, row, node);
         table.hands_color = table.hands_color or keyframed.has_views;
         if (item.timeline) |attachment| {
@@ -4004,10 +4009,10 @@ noinline fn transformOver(keyframed: *const Keyframed, ends: *const [2]?*const s
     return if (between.isContinuous()) between.at(t) else matrixOf(lists[@intFromBool(t >= 0.5)], size);
 }
 
-/// The transform of the element with `key`, whose own is `own` and whose
-/// reference box is of `size`, that an animation of its transform gives it at
-/// the table's clock, or null when none applies.
-fn animatedTransform(table: *const Table, key: Tape.Key, own: Mat4, size: geometry.Size) ?Mat4 {
+/// The transform of the element whose 3D record of `tape` is `declared`, whose
+/// key is `key` and whose own is `own`, that an animation of its transform gives
+/// it at the table's clock, or null when none applies.
+fn animatedTransform(table: *const Table, tape: *const Tape, declared: *const Tape.Transform, key: Tape.Key, own: Mat4) ?Mat4 {
     var shown: ?Mat4 = null;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
@@ -4015,6 +4020,7 @@ fn animatedTransform(table: *const Table, key: Tape.Key, own: Mat4, size: geomet
         const keyframed = entry.value.keyframes;
         if (!keyframed.keyframes.sets(.transform)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(table.now)) orelse continue;
+        const size = if (keyframed.has_share) shareSize(tape, declared) else geometry.Size{};
         shown = keyframeTransform(keyframed, at, size, shown orelse own);
     }
     return shown;
@@ -4030,29 +4036,37 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: *const Tape.Tra
 }
 
 /// Whether an animation or a transition moves the plane of the element whose
-/// 3D record of `tape` is `declared` at the table's clock. One that waits in
-/// its delay, is paused, follows a timeline or has ended leaves it at rest.
-pub fn isUnderWay(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) bool {
-    if (table.entries.count() == 0) return false;
+/// 3D record of `tape` is `declared`, shown by `matrix`, at the table's clock, and
+/// does no more than move it. Letters under any other matrix are off the device
+/// pixels whether it moves or not.
+pub inline fn isGliding(table: *const Table, tape: *const Tape, declared: *const Tape.Transform, matrix: Mat4) bool {
+    return matrix.r0.x == 1 and matrix.r1.y == 1 and table.entries.count() != 0 and isMoving(table, tape, declared);
+}
+
+/// `isGliding` for any matrix. A motion that waits in its delay, is paused,
+/// follows a timeline or has ended leaves the plane at rest.
+noinline fn isMoving(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) bool {
     const key = tape.nodes.items(.key)[declared.node];
-    const now = table.now;
-    if (declared.transition) |transition| if (transition.movesPlane()) {
-        var planes = Property.planes.iterator();
+    if (declared.transition) |transition| {
+        var planes = comptime Property.planes.iterator();
         while (planes.next()) |property| {
+            if (!transition.moves(property)) continue;
             const entry = table.entries.getPtr(.{ .element = key, .property = property }) orelse continue;
             const run = switch (entry.value) {
                 .transform => |transform| if (transform.running) |*running| &running.run else continue,
                 .property => |moving| if (moving.running) |*running| &running.run else continue,
                 .keyframes, .unmoved => continue,
             };
-            if (run.isMoving(now)) return true;
+            if (run.isMoving(table.now)) return true;
         }
-    };
+    }
+    if (declared.animation == null) return false;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        if (entry.value != .keyframes) break;
         const keyframed = entry.value.keyframes;
         if (keyframed.paused != null or keyframed.sets.intersectWith(Property.planes).count() == 0) continue;
-        if (keyframed.timing.phaseOf(keyframed.elapsed(now)) == .active) return true;
+        if (keyframed.timing.phaseOf(keyframed.elapsed(table.now)) == .active) return true;
     }
     return false;
 }
@@ -4068,7 +4082,8 @@ pub fn restOf(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
 /// The matrix of the individual transforms of the element whose 3D record
 /// of `tape` is `declared`, with their shares of its reference box.
 fn individualMatrix(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
-    const matrix = declared.individual.matrix(shareSize(tape, declared));
+    const has_share = if (declared.individual.translate) |*translate| translate.hasShare() else false;
+    const matrix = declared.individual.matrix(if (has_share) shareSize(tape, declared) else .{});
     const offset = declared.individual.offset orelse return matrix;
     return matrix.times(offsetMatrix(tape, declared, offset));
 }
@@ -4125,9 +4140,11 @@ fn shareSize(tape: *const Tape, declared: *const Tape.Transform) geometry.Size {
 /// `tape` is `declared` shows, as `shownOf` says.
 fn transformShown(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) Mat4 {
     const own = declaredMatrix(tape, declared);
-    if (declared.transition == null and table.entries.count() == 0) return own;
+    if (table.entries.count() == 0) return own;
     const key = tape.nodes.items(.key)[declared.node];
-    if (animatedTransform(table, key, own, shareSize(tape, declared))) |matrix| return matrix;
+    if (declared.animation != null) {
+        if (animatedTransform(table, tape, declared, key, own)) |matrix| return matrix;
+    }
     const transition = declared.transition orelse return own;
     if (!transition.moves(.transform)) return own;
     const entry = table.entries.getPtr(.{ .element = key, .property = .transform }) orelse return own;
@@ -4168,10 +4185,9 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
         const transform = entry.value.transform;
         transform.plane = declared.plane;
         transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
-        const size = shareSize(tape, declared);
         // A list whose matrix is not the one declared, as when the body sets
         // the transform over the sheet's, says nothing of it.
-        const functions = if (transform.declared) |functions| (if (isListOf(functions, target, size)) functions else null) else null;
+        const functions = if (transform.declared) |functions| (if (isListOf(functions, target, shareSize(tape, declared))) functions else null) else null;
         const was_sized = transform.sized;
         transform.sized = declared.sized;
         if ((was_sized != null and was_sized == declared.sized) or !isChanged(transform, target, functions)) {
@@ -4180,18 +4196,25 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
             // the element moves with no transition.
             if (declared.sized != null) {
                 transform.target = target;
-                if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared), isUnderWay(table, tape, declared));
+                if (transform.running == null) showPlane(drawn, index, tape, declared);
             }
             continue;
         }
-        change(table, transform, target, functions, declared_transition.*, size);
+        change(table, transform, target, functions, declared_transition.*, shareSize(tape, declared));
         table.follow(found.index);
         // A change that starts no transition jumps, and the paint drew the
         // plane where it was. An animation's value wins over both.
-        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared), isUnderWay(table, tape, declared));
+        if (transform.running == null) showPlane(drawn, index, tape, declared);
     }
     if (table.heldOf(index).transforms != found_count) sweep(table, index, stamp);
     count(table);
+}
+
+/// Draws the plane of the element whose 3D record of `tape` is `declared` where
+/// `shownOf` says, in the view whose segment is `index`.
+fn showPlane(drawn: *scene.Scene, index: u32, tape: *const Tape, declared: *const Tape.Transform) void {
+    const matrix = shownOf(&drawn.animations, tape, declared);
+    _ = scene.setPlane(drawn, index, declared.plane, matrix, isGliding(&drawn.animations, tape, declared, matrix));
 }
 
 /// Whether the element whose 3D record of `tape` is `declared` rests where it
@@ -4750,7 +4773,8 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
         if (table.entries.getPtr(.{ .element = tape.nodes.items(.key)[element.node], .property = .transform })) |entry|
             entry.value.transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
     }
-    if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared), isUnderWay(table, tape, declared))) return null;
+    const matrix = shownOf(table, tape, declared);
+    if (!scene.setPlane(&core.scene, segment, declared.plane, matrix, isGliding(table, tape, declared, matrix))) return null;
     return segment;
 }
 

@@ -398,7 +398,7 @@ pub const Record = extern struct {
 
     /// A bitmap from the `rgba8` atlas, multiplied by `tint`.
     pub fn image(rect: Rect, source: AtlasRect, page: u16, tint: Color) Record {
-        return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .page = page };
+        return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .padding = picture_flag, .page = page };
     }
 
     /// The bit of an image's `padding` that asks a renderer to take each
@@ -407,20 +407,20 @@ pub const Record = extern struct {
     /// §the-image-rendering, where it would otherwise mix the four nearest.
     pub const nearest_flag: u8 = 0x01;
 
-    /// The bit of an image's `padding` that says that it is a letter in colors
-    /// of its own.
-    pub const letter_flag: u8 = 0x02;
+    /// The bit of an image's `padding` that says that it is a picture. A letter
+    /// in colors of its own is an image without it.
+    pub const picture_flag: u8 = 0x02;
 
     /// Whether the record is a letter or an icon, whose picture was made for
     /// whole device pixels.
     pub fn isLetter(record: Record) bool {
-        return record.kind == .glyph or (record.kind == .image and record.padding & letter_flag != 0);
+        return record.kind == .glyph or (record.kind == .image and record.padding & picture_flag == 0);
     }
 
     /// The image record `record`, drawn by nearest texels when `is_nearest`.
     pub fn sampled(record: Record, is_nearest: bool) Record {
         var result = record;
-        if (record.kind == .image) result.padding = if (is_nearest) nearest_flag else 0;
+        if (record.kind == .image) result.padding = (record.padding & ~nearest_flag) | if (is_nearest) nearest_flag else 0;
         return result;
     }
 
@@ -9315,12 +9315,13 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .none => {},
     }
     declared.plane = plane;
+    const transform = animation.shownOf(animations, tape, declared);
     spatial.planes.appendAssumeCapacity(.{
         .run = @intCast(spatial.runs.items.len),
         .outer = outer,
         .role = declared.role,
-        .transform = animation.shownOf(animations, tape, declared),
-        .is_moving = animation.isUnderWay(animations, tape, declared),
+        .transform = transform,
+        .is_moving = animation.isGliding(animations, tape, declared, transform),
         .origin = declared.origin.in(rect),
         .perspective = perspectiveOf(true, tape, index),
         .outline = .{},

@@ -187,7 +187,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     const size = @max(Vec2{ rect[2], rect[3] }, vec2(0));
     const kind = record.kind.*;
     const flags = record.flags.*;
-    const is_moved = !isProjective() or kind == kind_glyph or (kind == kind_image and flags & 2 != 0);
+    const is_moved = !isProjective() or kind == kind_glyph or (kind == kind_image and flags & 2 == 0);
     const origin = Vec2{ rect[0], rect[1] } + (if (is_moved) frame.offset else vec2(0));
     var corner = origin + unit * size;
 
