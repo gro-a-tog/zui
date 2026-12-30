@@ -306,6 +306,13 @@ const Builder = struct {
     anchor: Anchor = undefined,
     /// The keys of each `Key.several`, in one run.
     several: std.ArrayList(Feature) = .empty,
+    /// What `keysOfList` found for each list, by its first part.
+    list_keys: std.hash_map.Auto(u32, ?Sheet.Range) = .empty,
+    /// In a sheet with an `Index.recall`, the lists gathered for the entry,
+    /// each once for each way it stands to the entry's subject.
+    visited: std.hash_map.Auto(Visited, void) = .empty,
+
+    const Visited = struct { at: u32, reach: Reach, key: Key, anchor: ?Anchor };
 
     const Anchor = struct { key: Key, is_beside: bool, reach: Reach };
 
@@ -353,9 +360,12 @@ const Builder = struct {
         b.found.deinit(b.gpa);
         for (&b.anchors) |*keys| keys.keys.deinit(b.gpa);
         b.several.deinit(b.gpa);
+        b.list_keys.deinit(b.gpa);
+        b.visited.deinit(b.gpa);
     }
 
     fn addEntry(b: *Builder, entry: Index.Entry) Allocator.Error!void {
+        b.visited.clearRetainingCapacity();
         const complex = b.index.complexes[entry.selector];
         if (complex.is_never) return;
         const target = try b.keyOf(b.index.compounds[complex.compounds.end - 1], entry.rule);
@@ -389,7 +399,8 @@ const Builder = struct {
         const complex = b.index.complexes[part];
         if (complex.is_never) return;
         const compounds = b.index.compounds;
-        const first = complex.compounds.start;
+        const is_relative = b.index.isRelative(part);
+        const first = complex.compounds.start + @intFromBool(is_relative and complex.lead != .parent);
         const last = complex.compounds.end - 1;
         var k = first;
         while (k <= last) : (k += 1) {
@@ -402,7 +413,7 @@ const Builder = struct {
         }
         // The rule around a nested rule matches what stands left of its
         // first compound, through that compound's combinator.
-        if (complex.lead == .parent) {
+        if (is_relative) {
             const reach = Reach.of(compounds[first].combinator).then(within(compounds[first + 1 .. last + 1])).then(outer);
             try b.visitNesting(rule, reach, target, .any);
         }
@@ -437,7 +448,7 @@ const Builder = struct {
                 },
                 .pseudo => try b.visitPseudo(i, rule, reach, target, key),
                 .nesting => try b.visitNesting(rule, reach, target, key),
-                .any, .never, .namespaced => {},
+                .any, .never, .namespaced, .recalled => {},
             }
             i = prepared.next;
         }
@@ -499,6 +510,10 @@ const Builder = struct {
     /// Gathers the features of each complex selector of the list in
     /// `range`.
     fn visitList(b: *Builder, range: Sheet.Range, rule: u32, reach: Reach, target: Key, key: Key) Allocator.Error!void {
+        if (b.index.recall != null) {
+            const visited: Visited = .{ .at = range.start, .reach = reach, .key = key, .anchor = if (reach == .anchored) b.anchor else null };
+            if ((try b.visited.getOrPut(b.gpa, visited)).found_existing) return;
+        }
         const parts = b.index.sheet.selectors;
         var at = range.start;
         while (at < range.end) : (at = parts[at].complex.end) try b.visitComplex(at, rule, reach, target, .{ .is_entry = false, .key = key });
@@ -529,56 +544,54 @@ const Builder = struct {
 
     /// The key an element that matches `compound`, of style rule `rule`, has,
     /// as `Index` files entries: an id before a class before an attribute's
-    /// name before a tag. One with none of these takes the keys of an `:is()`,
-    /// a `:where()` or an `&`, each of whose selectors has one.
+    /// name before a tag. One with none of these takes the keys of the first
+    /// `:is()`, `:where()` or `&` each of whose selectors has one.
     fn keyOf(b: *Builder, compound: Index.Compound, rule: u32) Allocator.Error!Key {
         if (b.ownKeyOf(compound)) |own| return .{ .one = own };
-        const start = b.several.items.len;
-        if (!try b.addKeysWithin(compound, rule)) return .any;
-        return .{ .several = .{ .start = @intCast(start), .end = @intCast(b.several.items.len) } };
-    }
-
-    /// Adds to `several` the keys of the first `:is()`, `:where()` or `&` of
-    /// `compound` each of whose selectors has one, and returns whether there
-    /// is such a one.
-    fn addKeysWithin(b: *Builder, compound: Index.Compound, rule: u32) Allocator.Error!bool {
         var i = compound.start;
         while (i < compound.end) : (i = b.index.prepared[i].next) switch (b.index.prepared[i].tested()) {
             .pseudo => {
                 const pseudo = b.index.sheet.selectors[i].pseudo_class;
                 switch (pseudo.kind) {
-                    .is, .where => if (try b.addKeysOfList(.{ .start = i + 1, .end = pseudo.end }, rule)) return true,
+                    .is, .where => if (try b.keysOfList(.{ .start = i + 1, .end = pseudo.end }, rule)) |run| return .{ .several = run },
                     else => {},
                 }
             },
             .nesting => {
                 const parent = b.index.parents[rule];
-                if (parent != Index.none and try b.addKeysOfList(b.index.sheet.rules[parent].selectors, parent)) return true;
+                if (parent == Index.none) continue;
+                if (try b.keysOfList(b.index.sheet.rules[parent].selectors, parent)) |run| return .{ .several = run };
             },
             else => {},
         };
-        return false;
+        return .any;
     }
 
-    /// Adds to `several` a key of each complex selector of the list in
-    /// `range`, or nothing when one that can match has none, and returns
-    /// whether it added any.
-    fn addKeysOfList(b: *Builder, range: Sheet.Range, rule: u32) Allocator.Error!bool {
-        const start = b.several.items.len;
+    /// The run of `several` with the keys of the complex selectors of the
+    /// list in `range`, each once, or null when one that can match has none
+    /// or when none can match.
+    fn keysOfList(b: *Builder, range: Sheet.Range, rule: u32) Allocator.Error!?Sheet.Range {
+        if (b.list_keys.get(range.start)) |known| return known;
+        var keys: std.array_hash_map.Auto(Feature, void) = .empty;
+        defer keys.deinit(b.gpa);
         const parts = b.index.sheet.selectors;
         var at = range.start;
-        while (at < range.end) : (at = parts[at].complex.end) {
+        const has_keys = while (at < range.end) : (at = parts[at].complex.end) {
             const complex = b.index.complexes[at];
             if (complex.is_never) continue;
-            const subject = b.index.compounds[complex.compounds.end - 1];
-            if (b.ownKeyOf(subject)) |own| {
-                try b.several.append(b.gpa, own);
-            } else if (!try b.addKeysWithin(subject, rule)) {
-                b.several.shrinkRetainingCapacity(start);
-                return false;
+            switch (try b.keyOf(b.index.compounds[complex.compounds.end - 1], rule)) {
+                .any => break false,
+                .one => |own| try keys.put(b.gpa, own, {}),
+                .several => |run| {
+                    try keys.ensureUnusedCapacity(b.gpa, run.len());
+                    for (b.several.items[run.start..run.end]) |key| keys.putAssumeCapacity(key, {});
+                },
             }
-        }
-        return b.several.items.len != start;
+        } else keys.count() != 0;
+        const run: ?Sheet.Range = if (has_keys) .{ .start = @intCast(b.several.items.len), .end = @intCast(b.several.items.len + keys.count()) } else null;
+        if (has_keys) try b.several.appendSlice(b.gpa, keys.keys());
+        try b.list_keys.put(b.gpa, range.start, run);
+        return run;
     }
 
     /// The best key among the simple selectors of `compound`, or null.

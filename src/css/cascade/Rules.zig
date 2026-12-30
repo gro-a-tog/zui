@@ -2833,7 +2833,7 @@ const Builder = struct {
         const own = parts[part].complex.specificity;
         const parent = b.index.parents[rule];
         if (parent == Index.none) return own;
-        var nests: u32 = @intFromBool(b.index.complexes[part].lead == .parent);
+        var nests: u32 = @intFromBool(b.index.isRelative(part));
         var i = part + 1;
         while (i < parts[part].complex.end) : (i = Index.partEnd(parts, i)) {
             if (parts[i] == .nesting) nests += 1;
@@ -4161,6 +4161,16 @@ test "a nested rule's & counts as the specificity of the rule around it" {
     try testing.expectEqual(packSpecificity(.{ .a = 1, .b = 1 }), rules.ranks[2].normal.specificity);
     try testing.expectEqual(packSpecificity(.{ .a = 1, .b = 1 }), rules.ranks[3].normal.specificity);
     try testing.expectEqual(packSpecificity(.{ .a = 2, .b = 1 }), rules.ranks[4].normal.specificity);
+}
+
+test "a rule nested in rules past the depth at which the index keeps answers counts the specificity of each" {
+    var rules: Rules = undefined;
+    try rules.init(testing.allocator, "#a { .b { .c { .d { & .e { > .f { .g {} } } } } } }", null);
+    defer rules.deinit(testing.allocator);
+    try testing.expect(rules.index.recall != null);
+    for (rules.ranks[0..7], 0..) |ranks, depth| {
+        try testing.expectEqual(packSpecificity(.{ .a = 1, .b = @intCast(depth) }), ranks.normal.specificity);
+    }
 }
 
 test "an & inside a pseudo-class's argument counts as the specificity of the rule around it (css-nesting-1 §nest-selector)" {

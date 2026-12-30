@@ -8,6 +8,7 @@ const std = @import("std");
 const Index = @import("Index.zig");
 const Input = @import("Input.zig");
 const Matched = @import("Matched.zig");
+const Recall = @import("Recall.zig");
 const namespaces = @import("namespaces.zig");
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
@@ -59,6 +60,9 @@ pub const Context = struct {
     /// element. Kept here rather than in each `Scope`, which every step of
     /// a match passes on.
     scope_root: ?tree.Element = null,
+    /// Which of the contexts that asked `Index.recall` this one is, counted
+    /// from 1, or 0 before it asks.
+    recall_turn: u64 = 0,
 
     const Deferred = struct { element: tree.Element, compound: u32 };
 
@@ -202,6 +206,19 @@ pub const Context = struct {
     /// its limits (css-cascade-6 §scope-limits). `element` is `root` or
     /// inside it.
     fn isInScope(context: *Context, index: u32, root: tree.Element, element: tree.Element) bool {
+        const recall = context.index.recall orelse return context.isInScopeNow(index, root, element);
+        // The declarations straight inside `@scope` are an entry of its own
+        // list, for which `deferred` changes what the list matches.
+        const start = context.index.scopes[index].start;
+        if (context.deferred) |deferred| if (deferred.compound >= start.start and deferred.compound < start.end) return context.isInScopeNow(index, root, element);
+        const question: Recall.Question = .{ .kind = .scope, .at = index, .element = element, .anchor = root, .scope_root = null };
+        if (recall.ask(&context.recall_turn, question)) |answer| return answer;
+        const answer = context.isInScopeNow(index, root, element);
+        recall.keep(question, answer);
+        return answer;
+    }
+
+    fn isInScopeNow(context: *Context, index: u32, root: tree.Element, element: tree.Element) bool {
         const scoped = context.index.scopes[index];
         // The roots of a scope inside another are those in the outer scope.
         const outer: ?tree.Element = if (scoped.outer == Index.none) null else context.outerRoot(scoped.outer, root) orelse return false;
@@ -426,7 +443,7 @@ pub const Context = struct {
                         .user_state => if (!context.isDeferred(compound.start, element) and !context.input.has(element, prepared.user_state)) return false,
                         .nesting => if (!context.matchesNesting(element, scope)) return false,
                         .pseudo => break :pseudo,
-                        .namespaced => switch (context.matchesNamespaced(compound.start, i, element)) {
+                        .namespaced, .recalled => switch (context.matchesRare(compound.start, i, element)) {
                             .no => return false,
                             .yes => {},
                             .pseudo => break :pseudo,
@@ -441,12 +458,51 @@ pub const Context = struct {
         return true;
     }
 
+    /// Whether a part matches, or that it has a pseudo-class left to test.
+    const Partial = enum { no, yes, pseudo };
+
+    /// Whether `element` matches part `i` of the compound that starts at
+    /// `start`, of a kind that few sheets have. Out of line for them. It takes
+    /// no pointer to the compound or to a `Scope`, for which LLVM would pass
+    /// them in memory to `matchesCompound` too.
+    noinline fn matchesRare(context: *Context, start: u32, i: u32, element: tree.Element) Partial {
+        return if (context.index.prepared[i].kind == .recalled) context.matchesRecalled(i, element) else context.matchesNamespaced(start, i, element);
+    }
+
+    /// Whether `element` matches part `i`, of the kind `recalled`, which asks
+    /// each element once.
+    fn matchesRecalled(context: *Context, i: u32, element: tree.Element) Partial {
+        const recall = context.index.recall.?;
+        if (recall.unknown == i) {
+            recall.unknown = Index.none;
+            return .pseudo;
+        }
+        const question: Recall.Question = .{ .kind = .part, .at = i, .element = element, .anchor = recall.anchor, .scope_root = context.scope_root };
+        if (recall.ask(&context.recall_turn, question)) |answer| return if (answer) .yes else .no;
+        const answer = recall.answerFn(context, i, element);
+        recall.keep(question, answer);
+        return if (answer) .yes else .no;
+    }
+
+    /// Whether `element` matches part `i`, of the kind `recalled`, for which
+    /// the index has no answer yet.
+    pub fn matchesUnknown(context: *Context, i: u32, element: tree.Element) bool {
+        const recall = context.index.recall.?;
+        const prepared = context.index.prepared[i];
+        const scope: Scope = .{ .rule = @intCast(prepared.atom), .anchor = recall.anchor };
+        if (prepared.inner == .nesting) return context.matchesNesting(element, scope);
+        if (prepared.inner == .namespaced and context.matchesNamespaced(i, i, element) == .no) return false;
+        defer recall.anchor = scope.anchor;
+        if (context.index.sheet.selectors[i].pseudo_class.kind == .has) recall.anchor = element;
+        // A second call of `matchesPseudo` would keep LLVM from taking it into
+        // the loop of `matchesCompound`.
+        recall.unknown = i;
+        return context.matchesCompound(.{ .start = i, .end = prepared.next, .combinator = .descendant }, element, scope);
+    }
+
     /// Whether `element` is in the namespace that part `i` of the compound
-    /// that starts at `start` asks for and meets the rest of the part, where
-    /// `pseudo` leaves a pseudo-class to test. Out of line, as few sheets
-    /// name a namespace. It takes no pointer to the compound, for which LLVM
-    /// would pass the compound in memory to `matchesCompound` too.
-    noinline fn matchesNamespaced(context: *Context, start: u32, i: u32, element: tree.Element) enum { no, yes, pseudo } {
+    /// that starts at `start` asks for and meets the rest of the part.
+    fn matchesNamespaced(context: *Context, start: u32, i: u32, element: tree.Element) Partial {
         const tests = context.index.namespace_tests;
         const asked = tests[std.sort.binarySearch(namespaces.Test, tests, i, namespaces.Test.order).?];
         const declared = context.declaredOf(element);
@@ -473,8 +529,10 @@ pub const Context = struct {
                 prepared.atom = @backingInt(asked.attribute);
                 break :met context.matchesAttribute(attribute, prepared, declared);
             },
+            // `matchesRecalled` asks the pseudo-class then.
+            .namespaced => return .pseudo,
             // `Resolver.visitCompound` asks no nesting selector.
-            .nesting, .namespaced => unreachable,
+            .nesting, .recalled => unreachable,
         };
         return if (is_met) .yes else .no;
     }
