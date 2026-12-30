@@ -1,0 +1,191 @@
+//! Glass over glass drawn frame by frame from its damage and compared byte
+//! for byte with the scene drawn whole: a menu whose backdrop filter reads a
+//! pane that has one too. A change in front of both filters nothing, and a
+//! change behind the pane reaches the menu as far as the pane's filter
+//! carries it.
+
+const std = @import("std");
+const testing = std.testing;
+const gpa = testing.allocator;
+const zui = @import("zui");
+const Ui = zui.Ui;
+const Class = zui.Tape.Class;
+const Effects = @import("Effects.zig");
+const Renderer = @import("Renderer.zig");
+const test_context = @import("test_context.zig");
+
+const State = struct {
+    look: Look,
+    has_caret: bool = false,
+    /// The color of the box behind the pane.
+    swatch: Color = .red,
+    /// The color of the box between the pane and the menu.
+    mark: Color = .red,
+    menu: Menu = .near,
+    has_tip: bool = false,
+
+    const Color = enum { red, green };
+    const Menu = enum { near, far };
+
+    const Look = enum {
+        /// The pane's filter is one whose picture the renderer keeps.
+        plain,
+        /// It is one whose picture no texture keeps.
+        unkept,
+        /// The box between the two is blurred, in a view of its own.
+        blurred,
+    };
+};
+
+/// Stripes and a swatch, the pane over all of them, a mark over the pane,
+/// and the menu, with the box that a caret would blink in.
+const Page = struct {
+    pub const Props = struct { state: *const State };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        const state = props.state;
+        const root = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .classes = &.{ .named("swatch"), named(state.swatch) } }));
+        ui.close(ui.open(.{ .classes = &.{ .named("pane"), named(state.look) } }));
+        const around = ui.open(.{ .classes = &.{ .named("mark"), named(state.look) } });
+        _ = ui.mount(Mark, .{ .color = state.mark }, .{});
+        ui.close(around);
+        const menu = ui.open(.{ .classes = &.{ .named("menu"), named(state.menu) } });
+        ui.close(ui.open(.{ .classes = &.{ .named("line"), if (state.has_caret) .named("lit") else .named("dark") } }));
+        ui.close(menu);
+        if (state.has_tip) ui.close(ui.open(.{ .classes = &.{.named("tip")} }));
+    }
+
+    fn named(value: anytype) Class {
+        return switch (value) {
+            inline else => |tag| .named(@tagName(tag)),
+        };
+    }
+
+    const sheet =
+        \\.page { width: 100%; height: 100%; background-image: repeating-linear-gradient(60deg, #1d4ed8 0 14px, #f59e0b 14px 28px) }
+        \\.swatch { position: absolute; top: 60px; left: 120px; width: 40px; height: 40px }
+        \\.red { background-color: #dc2626 }
+        \\.green { background-color: #16a34a }
+        \\.pane { position: absolute; inset: 0; background-color: #ffffff40; backdrop-filter: blur(9px) saturate(1.25) }
+        \\.pane.unkept { backdrop-filter: blur(9px) drop-shadow(0 0 0 #ff000001) }
+        \\.mark { position: absolute; top: 120px; left: 250px }
+        \\.mark.blurred { filter: blur(5px); left: 134px }
+        \\.dot { width: 40px; height: 30px }
+        \\.menu { position: absolute; width: 120px; height: 150px; background-color: #ffffff60; backdrop-filter: blur(6px); box-shadow: 0 6px 12px #11182780, 0 2px 6px #dc262680; border-shape: polygon(0 10%, 40% 10%, 50% 0, 60% 10%, 100% 10%, 100% 100%, 0 100%) }
+        \\.near { top: 40px; left: 180px }
+        \\.far { top: 50px; left: 200px }
+        \\.line { position: absolute; top: 40px; left: 20px; width: 2px; height: 17px }
+        \\.lit { background-color: #111827 }
+        \\.dark { background-color: #11182710 }
+        \\.tip { position: absolute; top: 150px; left: 230px; width: 100px; height: 60px; background-color: #ffffff60; backdrop-filter: blur(4px) }
+    ;
+};
+
+/// A box in a view of its own.
+const Mark = struct {
+    pub const Props = struct { color: State.Color };
+
+    pub fn render(_: *Mark, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .classes = &.{ .named("dot"), Page.named(props.color) } }));
+    }
+};
+
+const Step = struct {
+    name: []const u8,
+    has_caret: ?bool = null,
+    swatch: ?State.Color = null,
+    mark: ?State.Color = null,
+    menu: ?State.Menu = null,
+    has_tip: ?bool = null,
+    /// Whether it changes only the caret, before both panes.
+    is_in_front: bool = false,
+};
+
+const steps = [_]Step{
+    .{ .name = "blink", .has_caret = true, .is_in_front = true },
+    .{ .name = "blink off", .has_caret = false, .is_in_front = true },
+    .{ .name = "recolor the box behind the pane, beside the menu", .swatch = .green },
+    .{ .name = "recolor the box between the two", .mark = .green },
+    .{ .name = "blink after both", .has_caret = true, .is_in_front = true },
+    .{ .name = "blink off as the box behind changes", .has_caret = false, .swatch = .red },
+    .{ .name = "move the menu", .menu = .far },
+    .{ .name = "blink after the move", .has_caret = true, .is_in_front = true },
+    .{ .name = "open a tip over the menu", .has_tip = true },
+    .{ .name = "recolor under all three", .mark = .red },
+    .{ .name = "blink under the tip", .has_caret = false, .is_in_front = true },
+    .{ .name = "close the tip", .has_tip = false },
+    .{ .name = "blink after the tip", .has_caret = true, .is_in_front = true },
+};
+
+const window_size: zui.geometry.Size = .{ .w = 400, .h = 240 };
+
+/// The caret's box with the half pixel of its edge's smoothing.
+fn caretPixels(scale: f32) u64 {
+    const width: u64 = @ceil(4 * scale);
+    const height: u64 = @ceil(19 * scale);
+    return width * height;
+}
+
+fn expectSteps(look: State.Look, scale: f32) !void {
+    const io = testing.io;
+    var state: State = .{ .look = look };
+    var window: zui.testing.Window = try .init(gpa, io, Page, .{ .state = &state }, .{ .size = window_size, .scale = scale, .background = .rgb(0xffffff), .has_damage = true, .sheet = Page.sheet });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, drawn.pixelSize());
+    defer renderer.deinit();
+    try renderer.draw(drawn);
+    drawn.damage.clear();
+    for (steps) |step| {
+        inline for (.{ "has_caret", "swatch", "mark", "menu", "has_tip" }) |name| {
+            if (@field(step, name)) |value| @field(state, name) = value;
+        }
+        window.invalidate();
+        try window.frame();
+        try renderer.draw(drawn);
+        const pixels = try renderer.readPixels(gpa);
+        defer gpa.free(pixels);
+        var whole: Renderer = try .init(gpa, io, try test_context.get(), .headless, drawn.pixelSize());
+        defer whole.deinit();
+        try whole.draw(drawn);
+        const expected = try whole.readPixels(gpa);
+        defer gpa.free(expected);
+        const differs_at = std.mem.findDiff(u8, expected, pixels);
+        const drew = try renderer.pixelsDrawn();
+        const filtered = try renderer.pixelsFiltered();
+        const filtered_whole = try whole.pixelsFiltered();
+        const is_wasteful = if (step.is_in_front) look != .unkept and (filtered != 0 or drew > caretPixels(scale)) else look != .unkept and filtered >= filtered_whole;
+        if (differs_at != null or is_wasteful) {
+            std.debug.print("{t} at scale {d}, {s}: drew {d} pixels and filtered {d} of {d}, and differs from the frame drawn whole at byte {?d}\n", .{ look, scale, step.name, drew, filtered, filtered_whole, differs_at });
+            return error.TestUnexpectedResult;
+        }
+        drawn.damage.clear();
+    }
+}
+
+test "a change in front of glass that lies over glass draws where it shows and filters nothing, and one behind reaches both" {
+    for ([_]f32{ 1, 1.5, 2 }) |scale| try expectSteps(.plain, scale);
+}
+
+test "glass over glass that no texture keeps shows what changes behind that one" {
+    for ([_]f32{ 1, 2 }) |scale| try expectSteps(.unkept, scale);
+}
+
+test "glass over a blurred view shows a change of the view that only the blur carries there" {
+    for ([_]f32{ 1, 2 }) |scale| try expectSteps(.blurred, scale);
+}
+
+test "the texture of the backdrops is taller than the window by what lies over another" {
+    var state: State = .{ .look = .plain };
+    var window: zui.testing.Window = try .init(gpa, testing.io, Page, .{ .state = &state }, .{ .size = window_size, .background = .rgb(0xffffff), .has_damage = true, .sheet = Page.sheet });
+    defer window.deinit();
+    try window.frame();
+    var renderer: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+    defer renderer.deinit();
+    try renderer.draw(&window.core.scene);
+    try renderer.waitIdle();
+    try testing.expectEqual([2]u32{ 400, 240 + 150 }, renderer.effects.sizeOf(Effects.Layer.kept));
+}

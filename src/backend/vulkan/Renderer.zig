@@ -47,10 +47,10 @@ effects: Effects,
 /// and its open record, so that `draw` widens the damage of a group that
 /// will draw again. Only the caller's thread reads and writes it.
 planned: std.ArrayList(Planned) = .empty,
-/// Each backdrop whose picture the caller's thread last planned to keep,
-/// so that `draw` knows whether the texture of the backdrops holds it and
-/// whether what is behind it changed. Only the caller's thread reads and
-/// writes it.
+/// Each backdrop that no group is around, when the caller's thread last
+/// planned to keep the picture of one, so that `draw` knows whether the
+/// texture of the backdrops holds it and whether what is behind it changed.
+/// Only the caller's thread reads and writes it.
 backdrops: std.ArrayList(PlannedBackdrop) = .empty,
 target: Target,
 frames: [frame_count]Frame,
@@ -146,14 +146,13 @@ retry: ?std.Io.Future(void) = null,
 /// pointer, for the reason `Held.retry_at` gives.
 first_retry: std.Io.Duration align(@alignOf(usize)) = .fromMilliseconds(250),
 
-/// A group as the caller's thread last planned it, with `Effects.Draw.look`
-/// of a local one.
+/// A group as the caller's thread last planned it.
 const Planned = struct { segment: u32, record: u32, stamp: u64, look: u64 };
 
-/// A kept backdrop as the caller's thread last planned it: its group, the
-/// stamp of how its filters draw, and `group_stamp.behind` of what was
-/// behind it.
-const PlannedBackdrop = struct { segment: u32, record: u32, stamp: u64, behind: u64 };
+/// A backdrop that no group is around as the caller's thread last planned it:
+/// its group, the stamp of how the filters of a kept one draw, `behindOf` it,
+/// and the pixels its filters read.
+const PlannedBackdrop = struct { segment: u32, record: u32, stamp: u64, behind: u64, reads: scene.PixelRect };
 
 /// Whether the worker runs.
 const Worker = union(enum) {
@@ -1555,10 +1554,11 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 
 /// Plans the effect groups that `drawn` draws, writes their passes and
 /// shapes, and widens the snapshot's damage by what each group draws again:
-/// all of a new group, and of one whose filter, mask, blend mode or picture
-/// spreads a change of its records. A scene with no group only counts the
-/// draw, after enough of which the layers go. With `is_kept` the plan that
-/// `frame` has stands, and only what its groups draw may have changed.
+/// all of a new group, of one whose own effects changed, and of one whose
+/// filter, mask, blend mode or picture spreads a change of its records. A
+/// scene with no group only counts the draw, after enough of which the layers
+/// go. With `is_kept` the plan that `frame` has stands, and only what its
+/// groups draw may have changed.
 fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, is_kept: bool) !void {
     if (drawn.effects.items.len == 0 and frame.plan.draws.items.len == 0) return renderer.noteNoGroup();
     const gpa = renderer.gpa;
@@ -1588,7 +1588,7 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, is_
         const found = for (renderer.planned.items) |*planned| {
             if (planned.segment == group.segment and planned.record == group.open_record) break planned;
         } else null;
-        const is_spread = if (found) |planned| planned.stamp != group.stamp and (!group.is_local or planned.look != group.look) else true;
+        const is_spread = if (found) |planned| planned.look != group.look or (!group.is_local and planned.stamp != group.stamp) else true;
         if (is_spread) damage.add(group.rect);
     }
     renderer.planned.clearRetainingCapacity();
@@ -1614,40 +1614,40 @@ fn placeGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 /// Decides what the frame filters of each backdrop of its plan, and widens
 /// the damage by what that filtering reads. A kept backdrop the texture does
 /// not hold filters all it reads. One whose reads the damage reaches widens
-/// it by twice its reach only when the hash of what is behind it changed.
-/// One that cannot be kept filters all it reads when the damage reaches it.
+/// it by twice its reach only when `behindOf` it changed. One that cannot be
+/// kept filters all it reads when the damage reaches it.
 fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) Allocator.Error!void {
     const plan = &frame.plan;
     const damage = &frame.snapshot.damage;
-    const size = renderer.target.size();
     const kept = &renderer.backdrops;
     const last_len = kept.items.len;
-    if (plan.has_kept_backdrop) for (plan.draws.items) |*group| {
+    // In the order they draw, so that what one adds to the damage reaches
+    // those over it.
+    if (plan.has_kept_backdrop) for (plan.draws.items, 0..) |*group, index| {
+        if (group.end_backdrop == group.first_backdrop or group.parent != Effects.none) continue;
         const backdrop = &group.backdrop;
-        if (backdrop.mode == .none) continue;
+        const reads = plan.steps.items[group.first_backdrop].rect;
         const found = for (kept.items[0..last_len]) |planned| {
             if (planned.segment == group.segment and planned.record == group.open_record) break planned;
         } else null;
-        const open: scene.group_stamp.Open = .{ .item = group.open_item, .segment = group.segment, .record = group.open_record };
-        var behind: u64 = undefined;
-        if (found == null or found.?.stamp != backdrop.stamp) {
-            backdrop.mode = .whole;
-            damage.add(backdrop.box);
-            behind = try scene.group_stamp.behind(drawn, renderer.gpa, &renderer.half_planes, open, backdrop.box, size);
-        } else if (!touches(damage, backdrop.box)) {
-            backdrop.mode = .keep;
-            behind = found.?.behind;
-        } else {
-            behind = try scene.group_stamp.behind(drawn, renderer.gpa, &renderer.half_planes, open, backdrop.box, size);
-            backdrop.mode = if (behind == found.?.behind) .keep else .patch;
-            if (backdrop.mode == .patch) {
+        const is_held = found != null and found.?.stamp == backdrop.stamp;
+        const is_reached = touches(damage, reads);
+        const behind = if (is_held and !is_reached) found.?.behind else try renderer.behindOf(plan, drawn, index, kept.items[last_len..]);
+        if (backdrop.mode != .none) {
+            backdrop.mode = if (!is_held) .whole else if (behind == found.?.behind) .keep else .patch;
+        }
+        switch (backdrop.mode) {
+            .none => if (is_reached) damage.add(reads),
+            .keep => {},
+            .whole => damage.add(reads),
+            .patch => {
                 const changed = damage.*;
                 for (changed.rects()) |rect| {
-                    if (rect.overlaps(backdrop.box)) damage.add(backdrop.grow(rect, 2));
+                    if (rect.overlaps(reads)) damage.add(backdrop.grow(rect, 2));
                 }
-            }
+            },
         }
-        try kept.append(renderer.gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = backdrop.stamp, .behind = behind });
+        try kept.append(renderer.gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = backdrop.stamp, .behind = behind, .reads = reads });
     };
     std.mem.copyForwards(PlannedBackdrop, kept.items, kept.items[last_len..]);
     kept.shrinkRetainingCapacity(kept.items.len - last_len);
@@ -1668,6 +1668,23 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
             is_widened = true;
         }
     }
+}
+
+/// A hash of all that the backdrop filter of group `index` of `plan` reads:
+/// what `group_stamp.behind` finds, and what a filter carries there from
+/// farther away, which is what is behind each of `before`, the backdrops that
+/// draw earlier, and what each earlier group that is not local draws.
+fn behindOf(renderer: *Renderer, plan: *const Effects.Plan, drawn: *const scene.Scene, index: usize, before: []const PlannedBackdrop) Allocator.Error!u64 {
+    const group = plan.draws.items[index];
+    const reads = plan.steps.items[group.first_backdrop].rect;
+    var hasher: std.hash.Wyhash = .init(try scene.group_stamp.behind(drawn, renderer.gpa, &renderer.half_planes, .{ .item = group.open_item, .segment = group.segment, .record = group.open_record }, reads, renderer.target.size()));
+    for (before) |backdrop| {
+        if (backdrop.reads.overlaps(reads)) hasher.update(std.mem.asBytes(&backdrop.behind));
+    }
+    for (plan.draws.items[0..index]) |earlier| {
+        if (!earlier.is_local and earlier.parent == Effects.none and earlier.rect.overlaps(reads)) hasher.update(std.mem.asBytes(&earlier.stamp));
+    }
+    return hasher.final();
 }
 
 /// Whether any rectangle of `damage` overlaps `rect`.
@@ -2654,18 +2671,19 @@ fn recordKeptBackdrop(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
 
 /// Records the filters of the kept backdrop of `group` over what the
 /// target holds in `reads`, which holds every pixel that a pixel of `out`
-/// reads, into the texture of the backdrops at `out`: the copy of `reads`
-/// into the third layer, each pass but the last over the same pixels of
-/// the backdrop's home, and the last over `out`. A pass reads what the one
-/// before drew, and what it reads past `reads` it draws only outside `out`.
+/// reads, into the texture of the backdrops where it keeps `out`: the copy
+/// of `reads` into the third layer, each pass but the last over the same
+/// pixels of the backdrop's home, and the last over `out`. A pass reads what
+/// the one before drew, and what it reads past `reads` it draws only outside
+/// `out`.
 fn recordBackdropFilters(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, group: Effects.Draw, reads: scene.PixelRect, out: scene.PixelRect) void {
     const backdrop = group.backdrop;
     const steps = frame.plan.steps.items[group.first_backdrop..group.end_backdrop];
     renderer.copyBehind(commands, steps[0].to, reads);
-    const at_home: scene.PixelRect = .{ .x = reads.x - backdrop.box.x + backdrop.home.x, .y = reads.y - backdrop.box.y + backdrop.home.y, .w = reads.w, .h = reads.h };
+    const at_home = backdrop.movedTo(backdrop.home, reads);
     renderer.effects.forget(at_home);
     for (steps[1 .. steps.len - 1]) |step| {
-        const cut = if (step.to == .kept) out else at_home;
+        const cut = if (step.to == .kept) backdrop.movedTo(backdrop.place, out) else at_home;
         renderer.recordLayerPass(commands, frame, drawn, step, .{}, areaOf(cut));
         frame.pixels_filtered += cut.pixels();
     }
@@ -3067,6 +3085,7 @@ test {
     _ = @import("space_test.zig");
     _ = @import("effects_test.zig");
     _ = @import("backdrop_test.zig");
+    _ = @import("layered_glass_test.zig");
     _ = @import("round_clip_test.zig");
     _ = @import("gradient_test.zig");
     _ = @import("paint_modes_test.zig");
