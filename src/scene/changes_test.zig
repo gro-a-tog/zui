@@ -512,3 +512,39 @@ test "a scroll container that goes in the frame that scrolls it damages what it 
     defer renewed.deinit();
     try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
 }
+
+/// A button far below a box, and, while `is_open`, a clip under it whose rows
+/// draw after it. It has another color then.
+const Button = struct {
+    pub const Props = struct { is_open: *const bool };
+
+    const seen: PixelRect = .{ .y = 40, .w = 20, .h = 25 };
+
+    pub fn render(_: *Button, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 10 }, .background = .rgb(0xff0000) }));
+        ui.close(ui.open(.{ .height = .{ .fixed = 30 } }));
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 }, .background = .rgb(if (props.is_open.*) 0x0000ff else 0x000080) }));
+        if (!props.is_open.*) return;
+        const clip = ui.open(.{ .classes = classesOf(&.{"clip"}) });
+        defer ui.close(clip);
+        for (0..3) |i| ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 5 }, .background = .rgb(@intCast(i)) }));
+    }
+};
+
+test "a clip that comes or goes as the box before it changes damages both alone" {
+    var is_open = true;
+    var window: Kept = try .init(testing.allocator, testing.io, Button, .{ .is_open = &is_open }, .{ .size = .{ .w = 100, .h = 80 }, .has_damage = true, .sheet = ".clip { overflow: hidden }" });
+    defer window.deinit();
+    try window.frame();
+    for (0..4) |_| {
+        is_open = !is_open;
+        window.core.scene.damage.clear();
+        window.invalidate();
+        try window.frame();
+        errdefer std.debug.print("{any}: {any}\n", .{ is_open, window.core.scene.damage.rects() });
+        try testing.expect(window.core.scene.damage.holds(Button.seen));
+        for (window.core.scene.damage.rects()) |rect| try testing.expect(Button.seen.contains(rect));
+    }
+}

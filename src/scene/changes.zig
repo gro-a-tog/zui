@@ -101,7 +101,14 @@ pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
     var paired: [max_runs]u32 = undefined;
     if (segment.clips.items.len > paired.len or drawn.clips.items.len > paired.len) return false;
     const runs = paired[0..segment.clips.items.len];
-    if (!pairRuns(segment.clips.items, drawn.clips.items, splice, drawn.has_order, runs)) return false;
+    if (!pairRuns(segment.clips.items, drawn.clips.items, splice, drawn.has_order, runs)) {
+        // A record that differs may stand in a run that came or went, so then
+        // none of them stays.
+        if (changed.len == 0) return false;
+        changed = &.{};
+        splice = .{ .start = start, .was = @as(u32, @intCast(before.len - shared)) + end - start, .now = @as(u32, @intCast(records.len - shared)) + end - start };
+        if (splice.was + splice.now > max_records or !pairRuns(segment.clips.items, drawn.clips.items, splice, drawn.has_order, runs)) return false;
+    }
 
     for (changed) |record| damageRecord(scene, index, covered, if (record < splice.start) record else record + splice.now);
     damageRange(scene, index, covered, splice.start, splice.now);
