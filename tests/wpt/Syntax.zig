@@ -1,7 +1,7 @@
 //! The part of JavaScript that a test page may use to change itself, read
 //! into statements: variables, functions, conditions, loops, calls,
-//! assignments, sums and the patterns that take a value apart. A script that
-//! holds any other form is unread whole.
+//! assignments, sums, errors and the patterns that take a value apart. A script
+//! that holds any other form is unread whole.
 //! `Script.zig` runs the statements. Modelled on std/zig/Parse.zig.
 
 const std = @import("std");
@@ -36,6 +36,8 @@ pub const Expression = union(enum) {
     minus: *const Expression,
     /// A `void`, which gives `undefined` whatever it holds.
     void: *const Expression,
+    /// A `typeof`, which names the kind of what it holds.
+    type_of: *const Expression,
     /// Each item of a list, in the list or the call that holds this.
     spread: *const Expression,
     await: *const Expression,
@@ -83,7 +85,7 @@ pub const Pattern = union(enum) {
 
 /// `equal` is `===`, and `like` is `==`, which may turn one side into the kind
 /// of the other.
-pub const Operator = enum { add, subtract, multiply, divide, remainder, equal, unequal, like, unlike, less, greater, at_most, at_least, @"and", @"or" };
+pub const Operator = enum { add, subtract, multiply, divide, remainder, equal, unequal, like, unlike, less, greater, at_most, at_least, in, @"and", @"or" };
 
 pub const Function = struct {
     name: ?[]const u8,
@@ -103,6 +105,8 @@ pub const Statement = union(enum) {
     block: []const Statement,
     @"break",
     @"continue",
+    throw: Expression,
+    @"try": *const Try,
 
     pub const Declare = struct {
         /// Whether it is a `var`, which its whole function sees.
@@ -111,6 +115,9 @@ pub const Statement = union(enum) {
 
         pub const Variable = struct { pattern: Pattern, value: ?Expression };
     };
+    /// `handler` takes what the statements throw, by `caught` if it names it, and
+    /// `last` runs however the others end.
+    pub const Try = struct { statements: []const Statement, caught: ?Pattern, handler: ?[]const Statement, last: ?[]const Statement };
     pub const If = struct { condition: Expression, then: Statement, otherwise: ?Statement };
     /// A `for` of three parts, or a `while`, which has the second alone.
     pub const For = struct { start: ?Statement, condition: ?Expression, step: ?Expression, body: Statement };
@@ -186,6 +193,7 @@ const operations = std.StaticStringMap(Operation).initComptime(.{
     .{ ">", Operation{ .precedence = 4, .operator = .greater } },
     .{ "<=", Operation{ .precedence = 4, .operator = .at_most } },
     .{ ">=", Operation{ .precedence = 4, .operator = .at_least } },
+    .{ "in", Operation{ .precedence = 4, .operator = .in } },
     .{ "+", Operation{ .precedence = 5, .operator = .add } },
     .{ "-", Operation{ .precedence = 5, .operator = .subtract } },
     .{ "*", Operation{ .precedence = 6, .operator = .multiply } },
@@ -292,6 +300,13 @@ const Parser = struct {
                 try parser.endStatement();
                 return .{ .@"return" = value };
             }
+            if (parser.take("throw")) {
+                if (parser.endsStatement()) return error.Unread;
+                const value = try parser.expression();
+                try parser.endStatement();
+                return .{ .throw = value };
+            }
+            if (parser.take("try")) return parser.attempt();
             inline for (.{ Statement.@"break", Statement.@"continue" }) |jump| if (parser.take(@tagName(jump))) {
                 try parser.endStatement();
                 return jump;
@@ -300,6 +315,27 @@ const Parser = struct {
         const value = try parser.expression();
         try parser.endStatement();
         return .{ .expression = value };
+    }
+
+    fn attempt(parser: *Parser) Error!Statement {
+        try parser.expect("{");
+        const statements = try parser.statementsUntil("}");
+        var caught: ?Pattern = null;
+        var handler: ?[]const Statement = null;
+        if (parser.take("catch")) {
+            if (parser.take("(")) {
+                caught = try parser.pattern();
+                try parser.expect(")");
+            }
+            try parser.expect("{");
+            handler = try parser.statementsUntil("}");
+        }
+        const last = if (parser.take("finally")) last: {
+            try parser.expect("{");
+            break :last try parser.statementsUntil("}");
+        } else null;
+        if (handler == null and last == null) return error.Unread;
+        return .{ .@"try" = try parser.make(Statement.Try{ .statements = statements, .caught = caught, .handler = handler, .last = last }) };
     }
 
     fn loop(parser: *Parser) Error!Statement {
@@ -543,7 +579,7 @@ const Parser = struct {
         var left = try parser.unary();
         while (true) {
             const token = parser.peek();
-            if (token.tag != .symbol) return left;
+            if (token.tag != .symbol and token.tag != .word) return left;
             const operation = operations.get(token.text) orelse return left;
             if (operation.precedence <= least) return left;
             _ = parser.next();
@@ -560,6 +596,7 @@ const Parser = struct {
         if (parser.take("!")) return .{ .not = try parser.make(try parser.unary()) };
         if (parser.take("-")) return .{ .minus = try parser.make(try parser.unary()) };
         if (parser.take("void")) return .{ .void = try parser.make(try parser.unary()) };
+        if (parser.take("typeof")) return .{ .type_of = try parser.make(try parser.unary()) };
         if (parser.is_async and parser.take("await")) return .{ .await = try parser.make(try parser.unary()) };
         for ([_]struct { []const u8, f64 }{ .{ "++", 1 }, .{ "--", -1 } }) |prefix| {
             const symbol, const by = prefix;
@@ -582,7 +619,11 @@ const Parser = struct {
                 // What a style is asked for is a property of CSS.
                 const is_style = switch (value) {
                     .member => |object| std.mem.eql(u8, object.name, "style"),
-                    .call => |call| call.callee == .name and std.mem.eql(u8, call.callee.name, "getComputedStyle"),
+                    .call => |call| switch (call.callee) {
+                        .name => |callee| std.mem.eql(u8, callee, "getComputedStyle"),
+                        .member => |callee| std.mem.eql(u8, callee.name, "getComputedStyle"),
+                        else => false,
+                    },
                     else => false,
                 };
                 if (!is_style) try parser.members.append(parser.arena, name.text);
@@ -599,7 +640,11 @@ const Parser = struct {
                 if (is_new and value != .name) return error.Unread;
                 value = if (is_new) .{ .new = call } else .{ .call = call };
                 is_new = false;
-            } else if (is_new) return error.Unread else return value;
+            } else if (is_new) {
+                if (value != .name) return error.Unread;
+                const call = try parser.make(Expression.Call{ .callee = value, .arguments = &.{} });
+                return .{ .new = call };
+            } else return value;
         }
     }
 
@@ -968,9 +1013,22 @@ test "an object holds names alone, functions, computed fields and those of anoth
     try testing.expectEqualStrings("3", fields[4].named.key.name);
 }
 
+test "a try holds its statements, what it catches and what it does last" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const result = try parse(arena.allocator(), "try { a() } catch ({ b }) { throw b } finally { c in d; typeof new E }");
+    const attempt = result.syntax.statements[0].@"try";
+    try testing.expectEqual(1, attempt.statements.len);
+    try testing.expectEqualStrings("b", attempt.caught.?.fields[0].key.name);
+    try testing.expectEqualStrings("b", attempt.handler.?[0].throw.name);
+    try testing.expectEqual(.in, attempt.last.?[0].expression.binary.operator);
+    try testing.expectEqualStrings("E", attempt.last.?[1].expression.type_of.new.callee.name);
+}
+
 test "a form that is not known leaves the script unread and names its line" {
     try expectUnread("a();\n  class B {}\nc();", "class B {}");
-    try expectUnread("try { a() } catch (e) {}", "try { a() } catch (e) {}");
+    try expectUnread("try { a() }", "try { a() }");
+    try expectUnread("throw\na", "a");
     try expectUnread("a = /x/;", "a = /x/;");
     try expectUnread("a?.b", "a?.b");
     try expectUnread("a, b", "a, b");
@@ -982,7 +1040,7 @@ test "a form that is not known leaves the script unread and names its line" {
     try expectUnread("(...a, b) => c", "(...a, b) => c");
     try expectUnread("a = {get b() { return 1 }}", "a = {get b() { return 1 }}");
     try expectUnread("x = 'a\nb'", "x = 'a");
-    try expectUnread("typeof a", "typeof a");
+    try expectUnread("a instanceof b", "a instanceof b");
     try expectUnread("this.a = 1", "this.a = 1");
     try expectUnread("a ** 2", "a ** 2");
     try expectUnread("function a() { await b }", "function a() { await b }");

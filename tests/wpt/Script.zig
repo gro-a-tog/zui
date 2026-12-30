@@ -41,6 +41,8 @@ depth: u32 = 0,
 globals: Scope = .{ .parent = null, .is_function = true },
 /// What the statement that ended a function returned.
 returned: Value = .undefined,
+/// What the statement that ended with `error.Thrown` threw.
+thrown: Value = .undefined,
 /// Whether the function being run has waited for a promise, and whether one
 /// that waited has returned to its caller, which JavaScript lets go on before
 /// that function's end.
@@ -71,7 +73,7 @@ still_frames: u32 = 0,
 /// page that draws.
 checks: ?*Checks = null,
 
-pub const Error = Allocator.Error || Io.Cancelable || error{ Unread, Finished };
+pub const Error = Allocator.Error || Io.Cancelable || error{ Unread, Finished, Thrown };
 
 /// The page at one of the times that a browser lays it out or draws it.
 pub const Stage = struct {
@@ -122,6 +124,8 @@ pub const Value = union(enum) {
     string: []const u8,
     /// A number that only a layout or a clock gives, or something of them.
     unknown,
+    /// What an element computes for a property, which is as little known.
+    own: *const Own,
     node: Dom.Index,
     nodes: *const members.Nodes,
     array: *std.ArrayList(Value),
@@ -135,20 +139,29 @@ pub const Value = union(enum) {
     /// The `style` and the `classList` of an element.
     style: Dom.Index,
     classes: Dom.Index,
-    /// What `getComputedStyle` returns.
-    computed,
+    /// What `getComputedStyle` returns for an element.
+    computed: Dom.Index,
     document,
     window,
     fonts,
-    /// The globals `Promise`, `Array`, `Object`, `Number`, `String` and `Math`.
+    /// The globals `Promise`, `Array`, `Error`, `Image`, `Object`, `Number`,
+    /// `String` and `Math`.
     promises,
     arrays,
+    errors,
+    images,
     objects,
     numbers,
     strings,
     math,
     /// A function that records what a page checks.
     check: Checks.Function,
+
+    pub const Own = struct { node: Dom.Index, property: []const u8 };
+
+    pub fn isUnknown(value: Value) bool {
+        return value == .unknown or value == .own;
+    }
 };
 
 pub const Closure = struct {
@@ -163,6 +176,9 @@ pub const Native = enum {
     check_layout_for_anchor_pos,
     end_test,
     get_computed_style,
+    /// A method that a script takes from its object, which only a condition
+    /// or a comparison may read.
+    method,
     parse_float,
     parse_int,
     request_animation_frame,
@@ -279,6 +295,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, root: Io.Dir, path: []const
             return .{ .unread = script.why };
         },
         error.Finished => return .{ .finished = .{ .stages = script.stages.items, .end_time = script.now } },
+        error.Thrown => unreachable, // `turn` keeps it.
     };
     return null;
 }
@@ -293,6 +310,7 @@ pub fn runChecks(gpa: Allocator, arena: Allocator, io: Io, root: Io.Dir, path: [
     script.runAll(document) catch |err| return switch (err) {
         error.Unread => script.why,
         error.Finished => null,
+        error.Thrown => unreachable, // `turn` keeps it.
         else => |e| e,
     };
     return "no script";
@@ -428,11 +446,12 @@ fn check(script: *Script, document: *const Document) Error!void {
 fn globalOf(name: []const u8) ?Value {
     if (window_functions.get(name)) |native| return .{ .native = native };
     const known = std.StaticStringMap(Value).initComptime(.{
-        .{ "window", Value.window },               .{ "self", Value.window },                             .{ "globalThis", Value.window },
-        .{ "document", Value.document },           .{ "Promise", Value.promises },                        .{ "Array", Value.arrays },
-        .{ "Object", Value.objects },              .{ "Number", Value.numbers },                          .{ "String", Value.strings },
-        .{ "Math", Value.math },                   .{ "Infinity", Value{ .number = std.math.inf(f64) } }, .{ "NaN", Value{ .number = std.math.nan(f64) } },
-        .{ "innerWidth", Value{ .number = 800 } }, .{ "innerHeight", Value{ .number = 600 } },            .{ "devicePixelRatio", Value{ .number = 1 } },
+        .{ "window", Value.window },                           .{ "self", Value.window },                        .{ "globalThis", Value.window },
+        .{ "document", Value.document },                       .{ "Promise", Value.promises },                   .{ "Array", Value.arrays },
+        .{ "Object", Value.objects },                          .{ "Number", Value.numbers },                     .{ "String", Value.strings },
+        .{ "Error", Value.errors },                            .{ "Image", Value.images },                       .{ "Math", Value.math },
+        .{ "Infinity", Value{ .number = std.math.inf(f64) } }, .{ "NaN", Value{ .number = std.math.nan(f64) } }, .{ "innerWidth", Value{ .number = 800 } },
+        .{ "innerHeight", Value{ .number = 600 } },            .{ "devicePixelRatio", Value{ .number = 1 } },
     });
     return known.get(name);
 }
@@ -441,6 +460,13 @@ fn globalOf(name: []const u8) ?Value {
 /// the parser comes to, or a frame. Returns `error.Finished` once the test is
 /// drawn.
 fn turn(script: *Script) Error!void {
+    script.takeTurn() catch |err| switch (err) {
+        error.Thrown => return script.fail("an error that nothing catches", .{}),
+        else => |e| return e,
+    };
+}
+
+fn takeTurn(script: *Script) Error!void {
     if (script.microtasks.popFront()) |microtask| {
         try script.react(microtask);
     } else if (script.tasks.popFront()) |task| {
@@ -724,7 +750,7 @@ pub fn isTrue(script: *Script, value: Value) Error!bool {
         .boolean => |boolean| boolean,
         .number => |number| number != 0 and !std.math.isNan(number),
         .string => |string| string.len != 0,
-        .unknown, .computed => script.fail("a condition on a layout", .{}),
+        .unknown, .own, .computed => script.fail("a condition on a layout", .{}),
         else => true,
     };
 }
@@ -747,8 +773,20 @@ pub fn textOf(script: *Script, value: Value) Error![]const u8 {
             defer script.depth -= 1;
             return builtins.join(script, array.items, ",");
         },
-        .unknown, .computed => script.fail("a text of a layout", .{}),
+        .unknown, .own, .computed => script.fail("a text of a layout", .{}),
         else => script.fail("a text of {t}", .{value}),
+    };
+}
+
+fn typeOf(script: *Script, value: Value) Error![]const u8 {
+    return switch (value) {
+        .undefined => "undefined",
+        .boolean => "boolean",
+        .number => "number",
+        .string => "string",
+        .closure, .native, .resolver, .next_frame, .promises, .arrays, .errors, .images, .objects, .numbers, .strings, .check => "function",
+        .null, .node, .nodes, .array, .object, .promise, .style, .classes, .computed, .document, .window, .fonts, .math => "object",
+        .unknown, .own => script.fail("typeof of a layout", .{}),
     };
 }
 
@@ -763,13 +801,14 @@ pub fn numberOf(script: *Script, value: Value) Error!f64 {
             if (std.mem.findNone(u8, trimmed, "0123456789+-.eE") != null) return script.fail("the number {s}", .{string});
             break :number std.fmt.parseFloat(f64, trimmed) catch script.fail("the number {s}", .{string});
         },
-        .unknown, .computed => script.fail("a number of a layout", .{}),
+        .unknown, .own, .computed => script.fail("a number of a layout", .{}),
         else => script.fail("a number of {t}", .{value}),
     };
 }
 
 /// Whether `a === b`, or `a == b` where that turns neither into another kind.
 pub fn isSame(script: *Script, a: Value, b: Value, is_strict: bool) Error!bool {
+    if (a.isUnknown() or b.isUnknown()) return script.fail("a comparison with a layout", .{});
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) {
         if (is_strict) return false;
         const is_a_missing = a == .null or a == .undefined;
@@ -790,7 +829,7 @@ pub fn isSame(script: *Script, a: Value, b: Value, is_strict: bool) Error!bool {
 }
 
 fn combine(script: *Script, operator: Syntax.Operator, a: Value, b: Value) Error!Value {
-    if (a == .unknown or b == .unknown) return .unknown;
+    if (a.isUnknown() or b.isUnknown()) return .unknown;
     switch (operator) {
         .@"and", .@"or" => unreachable, // `evaluateBinary` keeps those.
         .equal, .like => return .{ .boolean = try script.isSame(a, b, operator == .equal) },
@@ -799,6 +838,7 @@ fn combine(script: *Script, operator: Syntax.Operator, a: Value, b: Value) Error
             return .{ .string = try std.mem.concat(script.arena, u8, &.{ try script.textOf(a), try script.textOf(b) }) };
         },
         .less, .greater, .at_most, .at_least => if (a == .string and b == .string) return script.fail("two texts in order", .{}),
+        .in => return if (b == .object) .{ .boolean = b.object.contains(try script.textOf(a)) } else script.fail("in {t}", .{b}),
         .subtract, .multiply, .divide, .remainder => {},
     }
     const left = try script.numberOf(a);
@@ -813,7 +853,7 @@ fn combine(script: *Script, operator: Syntax.Operator, a: Value, b: Value) Error
         .greater => .{ .boolean = left > right },
         .at_most => .{ .boolean = left <= right },
         .at_least => .{ .boolean = left >= right },
-        .equal, .unequal, .like, .unlike, .@"and", .@"or" => unreachable,
+        .equal, .unequal, .like, .unlike, .in, .@"and", .@"or" => unreachable,
     };
 }
 
@@ -832,7 +872,7 @@ fn evaluate(script: *Script, scope: *Scope, expression: Syntax.Expression) Error
             var out: std.ArrayList(u8) = .empty;
             for (parts) |part| {
                 const value = try script.evaluate(scope, part);
-                if (value == .unknown) return .unknown;
+                if (value.isUnknown()) return .unknown;
                 try out.appendSlice(script.arena, try script.textOf(value));
             }
             return .{ .string = out.items };
@@ -842,7 +882,12 @@ fn evaluate(script: *Script, scope: *Scope, expression: Syntax.Expression) Error
         .index => |index| return script.getAt(try script.evaluate(scope, index.object), try script.evaluate(scope, index.at)),
         .call => |call| return script.evaluateCall(scope, call),
         .new => |call| {
-            if (try script.evaluate(scope, call.callee) != .promises) return script.fail("new", .{});
+            const maker = try script.evaluate(scope, call.callee);
+            if (maker == .errors or maker == .images) {
+                const arguments = try script.evaluateList(scope, call.arguments);
+                return if (maker == .errors) script.makeError(arguments.items) else members.makePicture(script, arguments.items);
+            }
+            if (maker != .promises) return script.fail("new", .{});
             const promise = try script.makePromise();
             if (call.arguments.len != 1) return script.fail("new Promise", .{});
             _ = try script.callValue(try script.evaluate(scope, call.arguments[0]), &.{.{ .resolver = promise }});
@@ -859,7 +904,7 @@ fn evaluate(script: *Script, scope: *Scope, expression: Syntax.Expression) Error
         .step => |step| {
             const target = try script.targetOf(scope, step.target);
             const before = try script.read(scope, target);
-            const after = try script.combine(.add, if (before == .unknown) before else .{ .number = try script.numberOf(before) }, .{ .number = step.by });
+            const after = try script.combine(.add, if (before.isUnknown()) .unknown else .{ .number = try script.numberOf(before) }, .{ .number = step.by });
             try script.write(scope, target, after);
             return if (step.is_prefix) after else before;
         },
@@ -874,8 +919,9 @@ fn evaluate(script: *Script, scope: *Scope, expression: Syntax.Expression) Error
         .not => |operand| return .{ .boolean = !try script.isTrue(try script.evaluate(scope, operand.*)) },
         .minus => |operand| {
             const value = try script.evaluate(scope, operand.*);
-            return if (value == .unknown) .unknown else .{ .number = -try script.numberOf(value) };
+            return if (value.isUnknown()) .unknown else .{ .number = -try script.numberOf(value) };
         },
+        .type_of => |operand| return .{ .string = try script.typeOf(try script.evaluate(scope, operand.*)) },
         .void => |operand| {
             _ = try script.evaluate(scope, operand.*);
             return .undefined;
@@ -898,6 +944,13 @@ fn evaluate(script: *Script, scope: *Scope, expression: Syntax.Expression) Error
         },
         .function => |function| return script.close(scope, function),
     }
+}
+
+fn makeError(script: *Script, arguments: []const Value) Error!Value {
+    const object = try script.makeObject();
+    try object.put(script.arena, "name", .{ .string = "Error" });
+    try object.put(script.arena, "message", .{ .string = if (arguments.len == 0) "" else try script.textOf(arguments[0]) });
+    return .{ .object = object };
 }
 
 pub fn makeObject(script: *Script) Allocator.Error!*std.array_hash_map.String(Value) {
@@ -1101,7 +1154,7 @@ fn get(script: *Script, object: Value, name: []const u8) Error!Value {
     switch (object) {
         .window => return script.lookup(&script.globals, name),
         .object => |fields| return fields.get(name) orelse .undefined,
-        .unknown => return .unknown,
+        .unknown, .own => return .unknown,
         else => return try builtins.get(script, object, name) orelse members.get(script, object, name),
     }
 }
@@ -1143,7 +1196,7 @@ fn evaluateCall(script: *Script, scope: *Scope, call: *const Syntax.Expression.C
             try script.checkOrder();
             return switch (of) {
                 .promises => script.callPromises(name, arguments),
-                .unknown => .unknown,
+                .unknown, .own => .unknown,
                 else => try builtins.call(script, of, name, arguments) orelse members.call(script, of, name, arguments),
             };
         },
@@ -1186,8 +1239,8 @@ pub fn callValue(script: *Script, callee: Value, arguments: []const Value) Error
             return .undefined;
         },
         .native => |native| return script.callNative(native, arguments),
-        .strings => return if (arguments.len == 0) .{ .string = "" } else if (arguments[0] == .unknown) .unknown else .{ .string = try script.textOf(arguments[0]) },
-        .numbers => return if (arguments.len == 0) .{ .number = 0 } else if (arguments[0] == .unknown) .unknown else .{ .number = try script.numberOf(arguments[0]) },
+        .strings => return if (arguments.len == 0) .{ .string = "" } else if (arguments[0].isUnknown()) .unknown else .{ .string = try script.textOf(arguments[0]) },
+        .numbers => return if (arguments.len == 0) .{ .number = 0 } else if (arguments[0].isUnknown()) .unknown else .{ .number = try script.numberOf(arguments[0]) },
         .check => |function| return script.checks.?.call(script, function, arguments),
         else => return script.fail("a call of {t}", .{callee}),
     }
@@ -1205,10 +1258,13 @@ fn callClosure(script: *Script, closure: *const Closure, arguments: []const Valu
         } else try script.givePart(scope, .{ .new = scope }, part, argumentAt(arguments, i));
     }
     const had_waited = script.has_waited;
-    script.has_waited = false;
-    const flow = try script.runStatements(scope, function.body);
-    const value: Value = if (flow == .@"return") script.returned else .undefined;
     defer script.has_waited = had_waited;
+    script.has_waited = false;
+    const flow = script.runStatements(scope, function.body) catch |err| switch (err) {
+        error.Thrown => return if (function.is_async) script.fail("a promise that fails", .{}) else error.Thrown,
+        else => |e| return e,
+    };
+    const value: Value = if (flow == .@"return") script.returned else .undefined;
     if (!function.is_async) return value;
     script.is_overdue = script.is_overdue or script.has_waited;
     const promise = try script.makePromise();
@@ -1245,7 +1301,7 @@ fn callNative(script: *Script, native: Native, arguments: []const Value) Error!V
         },
         .parse_float => return (try builtins.call(script, .numbers, "parseFloat", arguments)).?,
         .parse_int => return (try builtins.call(script, .numbers, "parseInt", arguments)).?,
-        .get_computed_style => return if (first == .node) .computed else script.fail("getComputedStyle({t})", .{first}),
+        .get_computed_style => return if (first == .node) .{ .computed = first.node } else script.fail("getComputedStyle({t})", .{first}),
         .add_event_listener => return script.listen(arguments),
         .check_layout => {
             try script.checkLayout(arguments);
@@ -1270,6 +1326,7 @@ fn callNative(script: *Script, native: Native, arguments: []const Value) Error!V
             try script.frame_callbacks.append(script.arena, .{ .resolver = promise });
             return .{ .promise = promise };
         },
+        .method => return script.fail("a method without its object", .{}),
         .scroll_window => return script.fail("scrolls the window", .{}),
     }
 }
@@ -1341,6 +1398,11 @@ fn runStatement(script: *Script, scope: *Scope, statement: Syntax.Statement) Err
             const name = variable.pattern.name;
             if (taker == .new or !taker.shared.variables.contains(name)) try script.give(scope, taker, variable.pattern, .undefined);
         },
+        .throw => |value| {
+            script.thrown = try script.evaluate(scope, value);
+            return error.Thrown;
+        },
+        .@"try" => |attempt| return script.runAttempt(scope, attempt),
         .@"return" => |maybe_value| {
             script.returned = if (maybe_value) |value| try script.evaluate(scope, value) else .undefined;
             return .@"return";
@@ -1391,6 +1453,24 @@ fn runStatement(script: *Script, scope: *Scope, statement: Syntax.Statement) Err
         .@"continue" => return .@"continue",
     }
     return .next;
+}
+
+/// Runs a `try` (ECMAScript §14.15.3).
+fn runAttempt(script: *Script, scope: *Scope, attempt: *const Syntax.Statement.Try) Error!Flow {
+    var end = script.runStatements(try script.open(scope, false), attempt.statements);
+    if (end == error.Thrown) if (attempt.handler) |handler| {
+        const around = try script.open(scope, false);
+        if (attempt.caught) |pattern| try script.give(around, .{ .new = around }, pattern, script.thrown);
+        end = script.runStatements(around, handler);
+    };
+    const last = attempt.last orelse return end;
+    if (end) |_| {} else |err| if (err != error.Thrown) return err;
+    const returned, const thrown = .{ script.returned, script.thrown };
+    const flow = try script.runStatements(try script.open(scope, false), last);
+    if (flow != .next) return flow;
+    script.returned = returned;
+    script.thrown = thrown;
+    return end;
 }
 
 /// The names of what `value` holds, an object of the script's own or a list, as

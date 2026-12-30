@@ -6,12 +6,10 @@
 //! units.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const Script = @import("Script.zig");
 const members = @import("members.zig");
 const Error = Script.Error;
 const Value = Script.Value;
-const List = std.ArrayList(Value);
 const argumentAt = Script.argumentAt;
 
 /// What a list has, by its name with words apart.
@@ -106,7 +104,10 @@ const of_math = members.mapOf(OfMath);
 /// Whether something here has a member `name`.
 pub fn isKnown(name: []const u8) bool {
     inline for (.{ of_list, of_text, of_number, of_arrays, of_objects, of_numbers, of_math, constants, limits }) |map| if (map.has(name)) return true;
-    return std.mem.eql(u8, name, "length");
+    // The last two are of an error.
+    return for ([_][]const u8{ "length", "message", "name" }) |known| {
+        if (std.mem.eql(u8, name, known)) break true;
+    } else false;
 }
 
 /// Reads member `name` of `object`, or returns null where it has none.
@@ -137,17 +138,17 @@ pub fn call(script: *Script, object: Value, name: []const u8, arguments: []const
         },
         .arrays => switch (of_arrays.get(name) orelse return null) {
             .from => return try arrayFrom(script, first, argumentAt(arguments, 1)),
-            .is_array => return if (first == .unknown) script.fail("isArray of a layout", .{}) else .{ .boolean = first == .array },
+            .is_array => return if (first.isUnknown()) script.fail("isArray of a layout", .{}) else .{ .boolean = first == .array },
             .of => return .{ .array = try script.makeArray(arguments) },
         },
         .objects => return try callObjects(script, of_objects.get(name) orelse return null, arguments),
         .numbers => switch (of_numbers.get(name) orelse return null) {
             .parse_float, .parse_int => |function| {
-                if (first == .unknown) return .unknown;
+                if (first.isUnknown()) return .unknown;
                 return .{ .number = try parse(script, function == .parse_int, arguments) };
             },
             .is_finite, .is_integer, .is_nan => |function| {
-                if (first == .unknown) return .unknown;
+                if (first.isUnknown()) return .unknown;
                 const number = if (first == .number) first.number else return .{ .boolean = false };
                 return .{ .boolean = switch (function) {
                     .is_nan => std.math.isNan(number),
@@ -229,7 +230,7 @@ fn callList(script: *Script, list: Value, member: OfList, arguments: []const Val
         },
         .sort => try sort(script, items, first),
         .join => {
-            for (items) |item| if (item == .unknown) return .unknown;
+            for (items) |item| if (item.isUnknown()) return .unknown;
             return .{ .string = try join(script, items, if (first == .undefined) "," else try script.textOf(first)) };
         },
         .includes, .index_of => {
@@ -537,7 +538,7 @@ fn calculate(script: *Script, member: OfMath, arguments: []const Value) Error!Va
     if (arity) |expected| if (arguments.len != expected) return script.fail("Math.{t} of {d}", .{ member, arguments.len });
     const given = try script.arena.alloc(f64, arguments.len);
     for (given, arguments) |*number, argument| {
-        if (argument == .unknown) return .unknown;
+        if (argument.isUnknown()) return .unknown;
         number.* = try script.numberOf(argument);
     }
     if (arity == null) {

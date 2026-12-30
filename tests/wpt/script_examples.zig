@@ -201,6 +201,42 @@ test "a number is read from a text, and Math gives what it gives" {
     try expectText("p.append(Math.sqrt(16), Math.pow(2, 5), Math.sign(-3), Math.hypot(3, 4), Math.round(Math.sin(Math.PI / 6) * 10), Math.round(Math.atan2(1, 1) * 100))", "432-15579");
 }
 
+test "an error leaves what it is thrown in, up to what catches it" {
+    try expectText("try { p.append(1); throw 'a'; p.append(2) } catch (e) { p.append(e) } finally { p.append(3) } p.append(4)", "1a34");
+    try expectText("function f(x) { if (x) throw new Error('no ' + x); return 'yes' } for (const x of [0, 1]) try { p.append(f(x)) } catch ({ name, message }) { p.append(name, message) }", "yesErrorno 1");
+    try expectText("function f() { try { return 1 } finally { p.append(2) } } p.append(f()); function g() { try { throw 1 } catch { return 3 } finally { return 4 } } p.append(g())", "214");
+    try expectText("for (const x of [1, 2, 3]) { try { if (x == 2) continue; p.append(x) } finally { p.append('.') } }", "1..3.");
+    try expectText("try { try { throw 1 } finally { p.append('a') } } catch (e) { p.append(e) }", "a1");
+    try expectText("try { [1, 2].forEach(x => { p.append(x); throw x + 5 }) } catch (e) { p.append(e) }", "16");
+}
+
+test "a value names its kind, and an object says what it holds" {
+    try expectText("p.append(typeof 1, typeof 'a', typeof true, typeof undefined, typeof null, typeof [], typeof {}, typeof (() => 1), typeof Math, typeof parseInt)", "numberstringbooleanundefinedobjectobjectobjectfunctionobjectfunction");
+    try expectText("const o = { a: undefined }; p.append('a' in o, 'b' in o, !('b' in o) && typeof o === 'object')", "truefalsetrue");
+    try expectText("for (var k in { x: 1 }) p.append(k); for (k in { y: 1 }) p.append(k)", "xy");
+    try expectText("if (document.getElementById) p.append(typeof document.createElement)", "function");
+    try expectStages("<body><script>document.body.append(new Image(4, 5), new Image)</script>", &.{"<img width=\"4\" height=\"5\"></img><img></img>"});
+}
+
+test "an element takes what it computes for itself as its own style" {
+    const own = "<p id=\"p\" style=\"color: revert-layer;\"></p>";
+    try expectStages("<body><p id=p></p><script>p.style.setProperty('color', getComputedStyle(p).getPropertyValue('COLOR'))</script>", &.{ "<p id=\"p\"></p>", own });
+    try expectStages("<body><p id=p></p><script>p.style.color = window.getComputedStyle(p).color; const s = getComputedStyle(p); p.style.backgroundColor = s['background-color']</script>", &.{ "<p id=\"p\"></p>", own, "<p id=\"p\" style=\"color: revert-layer; background-color: revert-layer;\"></p>" });
+    for ([_][]const u8{
+        "const c = getComputedStyle(p).color; p.className = 'a'; p.style.color = c",
+        "document.body.style.color = getComputedStyle(p).color",
+        "p.style.backgroundColor = getComputedStyle(p).color",
+        "p.style.color = 'red'; p.style.top = getComputedStyle(p).top",
+        "p.append(getComputedStyle(p).color)",
+    }) |script| {
+        const source = try std.mem.concat(testing.allocator, u8, &.{ "<body><p id=p></p><script>", script, "</script>" });
+        defer testing.allocator.free(source);
+        try expectUnread(source, "a text of a layout");
+    }
+    try expectUnread("<body><script>if (getComputedStyle(document.body).color == 'red') document.body.remove()</script>", "a condition on a layout");
+    try expectUnread("<body><script>[document.body.offsetTop].includes(0)</script>", "a comparison with a layout");
+}
+
 test "a text changes in place" {
     const page = "<body><p id=p>abcd</p><script>const t = p.firstChild; ";
     try expectStages(page ++ "t.appendData('e'); t.insertData(1, '-'); t.deleteData(3, 1); t.replaceData(3, 9, 'xy')</script>", &.{"<p id=\"p\">a-bxy</p>"});
@@ -316,6 +352,12 @@ test "a script with one thing that is not known is unread whole" {
 
 test "a value or a function that is not known leaves the script unread" {
     try expectUnread("<body><script>[1].at(0)</script>", ".at");
+    try expectUnread("<body><script>const f = document.getElementById; f('a')</script>", "a method without its object");
+    try expectUnread("<body><script>throw 1</script>", "an error that nothing catches");
+    try expectUnread("<body><script>async function f() { throw 1 } f()</script>", "a promise that fails");
+    try expectUnread("<body><script>try { document.body.value = 1 } catch {}</script>", "body.value");
+    try expectUnread("<body><script>document.body.append(typeof document.body.offsetTop)</script>", "typeof of a layout");
+    try expectUnread("<body><script>'a' in document.body.style</script>", "in style");
     try expectUnread("<body><script>const [a] = 5</script>", "each of number");
     try expectUnread("<body><script>const { a } = null</script>", "the fields of null");
     try expectUnread("<body><script>Array(5)</script>", "a call of arrays");
