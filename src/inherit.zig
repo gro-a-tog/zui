@@ -155,10 +155,13 @@ pub fn forget(core: *Core) void {
     if (core.styles) |styles| styles.forgetGroups();
 }
 
-/// Lets each spacing that nothing in the window has any more give its id to a
-/// new one. A spacing is new only with a group that is, so a call each time the
-/// groups were forgotten and every view restyled keeps the table small.
-pub fn dropSpacings(core: *Core) Allocator.Error!void {
+/// Ends what `forget` began, once every view was restyled and has its groups
+/// again. Raises the limit to twice as many as are in use, so that a window with
+/// many forgets them no more often than one with few. Lets each spacing that
+/// nothing in the window has any more give its id to a new one, which only a new
+/// group brings.
+pub fn endForgetting(core: *Core) Allocator.Error!void {
+    core.groups.limit = @max(core.groups.limit, 2 * core.groups.count());
     const table = core.groups.spacings orelse return;
     try table.beginSweep(core.gpa);
     core.groups.markSpacings();

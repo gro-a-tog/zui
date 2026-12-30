@@ -1164,11 +1164,11 @@ pub fn render(core: *Self) Allocator.Error!void {
             try styles.restyle(core);
             if (is_forgetting) {
                 try styles.restyleAll(core);
-                try inherit.dropSpacings(core);
+                try inherit.endForgetting(core);
             }
         } else if (is_forgetting) {
             try inherit.restyleAll(core);
-            try inherit.dropSpacings(core);
+            try inherit.endForgetting(core);
         } else if (core.restyles.queue.items.len != 0) {
             try inherit.restyleQueued(core);
         }

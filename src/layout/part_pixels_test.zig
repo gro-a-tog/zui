@@ -86,6 +86,27 @@ test "a box in an inline block goes to the same pixels in a column and beside co
     try expectOut(&all, part ++ ".part { padding-top: .8px } .all { column-count: 1 }", lower);
 }
 
+test "a vertical text at half a pixel goes to the same pixel beside columns" {
+    const page = comptime page: {
+        var words = paragraph("words", &.{});
+        words.text = "ab";
+        break :page box("page", &.{ box("part", &.{words}), box("beside", &.{}) });
+    };
+    inline for (.{ "vertical-rl", "vertical-lr", "sideways-lr" }) |mode| {
+        const middle = sheet ++ ".page { margin: 4px } .part { display: flex; align-items: center; width: 25px; height: 60px; writing-mode: " ++ mode ++ " } .words { font: 12px/1 Inter } .beside { height: 40px } ";
+        var alone = try examples.open(&page, middle);
+        defer alone.deinit();
+        var beside = try examples.open(&page, middle ++ ".beside { column-count: 2 }");
+        defer beside.deinit();
+        const expected = try alone.renderer.records(testing.allocator);
+        defer testing.allocator.free(expected);
+        const actual = try beside.renderer.records(testing.allocator);
+        defer testing.allocator.free(actual);
+        try testing.expect(expected.len >= 2);
+        try testing.expectEqualSlices(@TypeOf(expected[0]), expected, actual);
+    }
+}
+
 test "a box out of flow stands in the place that its container has between device pixels" {
     const page = comptime box("page", &.{out});
     const absolute = ".out { position: absolute } ";
@@ -96,7 +117,7 @@ test "a box out of flow stands in the place that its container has between devic
     // At its static position, in a parent that is not positioned.
     try expectOut(&page, absolute ++ ".page { padding: .4px }", .{ .x = 5, .y = 5, .w = 10, .h = 10 });
     // In an inline box of an inline block, from 4.4 across.
-    const line = comptime paragraph("page", &.{ paragraph("part", &.{ box("line", &.{box("moved", &.{out})}), box("next", &.{}) }) });
+    const line = comptime paragraph("page", &.{paragraph("part", &.{ box("line", &.{box("moved", &.{out})}), box("next", &.{}) })});
     try expectOut(&line, ".line { display: inline; position: relative } .next { display: inline-block } .part { font-size: 0; line-height: 0 } .moved { position: absolute; left: 3.3px; top: .2px }", .{ .x = 8, .y = 15, .w = 10, .h = 10 });
     // In an inline block, from 4.4 to 34.8.
     const inside = comptime paragraph("page", &.{box("part", &.{out})});
