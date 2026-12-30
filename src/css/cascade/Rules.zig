@@ -3238,7 +3238,12 @@ const Builder = struct {
                 },
                 .keyword => |keyword| {
                     const name = properties.mapping(declaration.property).?.property;
-                    for (Style.propertiesOf(name)) |property| try b.add(property, declaration.important, order, keyword);
+                    for (Style.propertiesOf(name)) |property| switch (property) {
+                        // No declaration but this makes the columns or the lanes
+                        // that the element inherits.
+                        .column_em, .lanes_em => if (keyword == .inherit) try b.addContextual(property, declaration.important, order, @intCast(d), .initOne(.font), true),
+                        else => try b.add(property, declaration.important, order, keyword),
+                    };
                 },
                 .class => |class| {
                     // A class lists a longhand it cannot compose, which

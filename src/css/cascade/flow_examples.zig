@@ -233,6 +233,22 @@ test "a percent height of a float and of an atomic inline is of the paragraph's 
     }
 }
 
+test "columns that an element inherits have a gap of its own font size, which zoom multiplies once (css-align-3 §8.1, css-viewport-1 §zoom-property)" {
+    const root = comptime box("root", &.{box("item", &.{ box("one", &.{}), box("two", &.{}) })});
+    const sheet = ".root { display: block; font-size: 16px; column-width: 100px; width: 100px } .item, .one, .two { display: block } .one, .two { height: 10px } .item { font-size: 8px; width: 208px; ";
+    inline for (.{
+        .{ "column-width: inherit }", 108 },
+        .{ "--width: inherit; column-width: var(--width, inherit) }", 108 },
+        .{ "column-count: 2; column-width: initial }", 108 },
+        .{ "column-width: inherit; zoom: 2 }", 216 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, sheet ++ case[0]);
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("two")).x);
+    }
+}
+
 test "a basis that is a length gives an item of a column a definite height, whatever the height of the column (css-flexbox-1 §9.8)" {
     const root = comptime box("root", &.{box("item", &.{box("share", &.{})})});
     const sheet = ".root { display: flex; flex-direction: column; width: 100px } .item, .share { display: block } .share { height: 50% } ";
