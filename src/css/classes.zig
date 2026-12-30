@@ -301,9 +301,9 @@ fn zeroParts(edges: geometry.Edges, parts: Class.Parts, tags: [4]Class.Part) geo
     return result;
 }
 
-/// The parts of the box's fields that a declaration of `property` sets,
-/// in a horizontal writing mode that reads left to right, where a logical
-/// side is a physical one (css-logical-1 §box).
+/// The parts of the box's fields that a declaration of `property` sets, in a
+/// horizontal writing mode that reads left to right, where a logical side is a
+/// physical one (css-logical-1 §box). `setAlign` notes those of `vertical-align`.
 fn partsOf(property: []const u8) Class.Parts {
     const eql = std.mem.eql;
     if (logicalPartsOf(property)) |parts| return parts;
@@ -311,10 +311,6 @@ fn partsOf(property: []const u8) Class.Parts {
     if (eql(u8, property, "flex-grow")) return .initOne(.flex_grow);
     if (eql(u8, property, "flex-shrink")) return .initOne(.flex_shrink);
     if (eql(u8, property, "flex-basis")) return .initOne(.flex_basis);
-    if (eql(u8, property, "vertical-align")) return Class.all_align_parts;
-    if (eql(u8, property, "alignment-baseline")) return .initOne(.alignment_baseline);
-    if (eql(u8, property, "baseline-shift")) return .initOne(.baseline_shift);
-    if (eql(u8, property, "baseline-source")) return .initOne(.baseline_source);
     if (eql(u8, property, "border") or eql(u8, property, "border-width")) return sidesOf("", .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
     if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
         return sidesOf(property["border-".len .. property.len - "-width".len], .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
@@ -2148,6 +2144,8 @@ const Builder = struct {
         if (std.mem.startsWith(u8, mapping.property, "border-") and
             (std.mem.endsWith(u8, mapping.property, "-style") or std.mem.endsWith(u8, mapping.property, "-color") or
                 sideOf(mapping.property["border-".len..]) != null)) return;
+        // A longhand of `vertical-align` leaves what the others set.
+        if (alignPartsOf(mapping.property)) |align_parts| return setAlign(entry, .baseline, align_parts);
         for (mapping.fields) |name| switch (mapping.target) {
             .box => inline for (@typeInfo(style.Box).@"struct".field_names, @typeInfo(style.Box).@"struct".field_types) |field, Field| {
                 // These are composed from their longhands, and `grid`
@@ -2180,8 +2178,6 @@ const Builder = struct {
         // A line's properties that do not inherit start at their initial
         // values.
         if (mapping.target == .line) {
-            const align_parts = parts.intersectWith(Class.all_align_parts);
-            if (align_parts.count() != 0) setAlign(entry, .baseline, align_parts);
             if (eql(u8, mapping.property, "unicode-bidi")) entry.class.line.unicode_bidi = .normal;
         }
     }
@@ -2450,14 +2446,6 @@ const Builder = struct {
             }) orelse return false;
         } else if (eql(u8, property, "vertical-align")) {
             setAlign(entry, values.verticalAlign() orelse return false, Class.all_align_parts);
-        } else if (eql(u8, property, "alignment-baseline")) {
-            const alignment = values.alignmentBaseline(.longhand) orelse return false;
-            setAlign(entry, .{ .alignment = alignment }, .initOne(.alignment_baseline));
-        } else if (eql(u8, property, "baseline-shift")) {
-            setAlign(entry, values.baselineShift() orelse return false, .initOne(.baseline_shift));
-        } else if (eql(u8, property, "baseline-source")) {
-            const source = values.keyword(inline_layout.VerticalAlign.Source, &.{ .{ "auto", .auto }, .{ "first", .first }, .{ "last", .last } }) orelse return false;
-            setAlign(entry, .{ .source = source }, .initOne(.baseline_source));
         } else if (eql(u8, property, "cursor")) {
             box.cursor = values.cursor() orelse return false;
         } else if (eql(u8, property, "color")) {
@@ -2523,9 +2511,23 @@ const Builder = struct {
         } else if (applyGapRules(b, entry, property, values)) |done| {
             return done;
         } else if (eql(u8, property, "font")) {
-            // Last, so that no other property compares its name with it.
+            // After the rest, so that they do not compare their names with it.
             return applyFontShorthand(entry, values);
-        } else unreachable;
+        } else return applyAlign(entry, property, values);
+        return true;
+    }
+
+    /// Reads `property`, a longhand of `vertical-align`, and returns false when
+    /// zui cannot read the value.
+    fn applyAlign(entry: *Entry, property: []const u8, values: *Values) bool {
+        const vertical_align: inline_layout.VerticalAlign = if (std.mem.eql(u8, property, "baseline-shift"))
+            values.baselineShift() orelse return false
+        else if (std.mem.eql(u8, property, "alignment-baseline"))
+            .{ .alignment = values.alignmentBaseline(.longhand) orelse return false }
+        else
+            .{ .source = values.keyword(inline_layout.VerticalAlign.Source, &.{ .{ "auto", .auto }, .{ "first", .first }, .{ "last", .last } }) orelse return false };
+        if (!values.isEnd()) return false;
+        setAlign(entry, vertical_align, alignPartsOf(property).?);
         return true;
     }
 
@@ -4452,9 +4454,21 @@ pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAl
     };
 }
 
+/// The longhands of `vertical-align` that `property` sets, or null for a
+/// property that sets none.
+fn alignPartsOf(property: []const u8) ?Class.Parts {
+    const eql = std.mem.eql;
+    if (eql(u8, property, "vertical-align")) return Class.all_align_parts;
+    if (eql(u8, property, "alignment-baseline")) return .initOne(.alignment_baseline);
+    if (eql(u8, property, "baseline-shift")) return .initOne(.baseline_shift);
+    return if (eql(u8, property, "baseline-source")) .initOne(.baseline_source) else null;
+}
+
 /// Gives the class of `entry` the longhands of `parts` that `vertical_align`
-/// holds, and a table cell of it where its content sits by them.
+/// holds, notes that it sets them, and gives a table cell of it where its
+/// content sits by them.
 fn setAlign(entry: *Entry, vertical_align: inline_layout.VerticalAlign, parts: Class.Parts) void {
+    entry.class.parts.setUnion(parts);
     const merged = Class.mergeAlign(entry.class.line.vertical_align orelse .baseline, vertical_align, parts);
     entry.class.line.vertical_align = merged;
     entry.class.box.vertical_align = cellAlignOf(merged);
@@ -11566,7 +11580,7 @@ test "a class goes over another's vertical-align by the longhands it sets, and a
     const VerticalAlign = inline_layout.VerticalAlign;
     const app = comptime sheet(
         \\.a { vertical-align: last middle 3px } .top { baseline-shift: top } .hanging { alignment-baseline: hanging } .first { baseline-source: first } .whole { vertical-align: sub }
-        \\.apart { alignment-baseline: middle; baseline-source: first }
+        \\.apart { alignment-baseline: middle; baseline-source: first } .unset { vertical-align: last middle top; baseline-shift: var(--none) }
     );
     const top = app.class("a").with(app.class("top"));
     try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .top, .source = .last }, top.line.vertical_align.?);
@@ -11577,6 +11591,7 @@ test "a class goes over another's vertical-align by the longhands it sets, and a
     try std.testing.expectEqual(VerticalAlign.sub, top.with(app.class("whole")).line.vertical_align.?);
     // A cell reads what the class set before its last longhand too.
     try std.testing.expectEqual(style.VerticalAlign.middle, app.class("apart").box.vertical_align);
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .source = .last }, app.class("unset").line.vertical_align.?);
 }
 
 test "minimums, maximums, aspect-ratio and box-sizing" {

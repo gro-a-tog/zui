@@ -2638,66 +2638,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
             result.setGaps(along, .{ .px = flexbox.line_gap, .percent = flexbox.line_gap_percent });
         }
     }
-    if (records.grid) |record| {
-        if (record.template) |template| {
-            result.display = result.display.withGrid(template);
-            const lanes = template.lanes orelse grid.Lanes{};
-            try result.setRare(arena, .grid_template, .{
-                .grid_template_columns = .{ .parts = template.columns, .is_subgrid = record.subgrid.columns },
-                .grid_template_rows = .{ .parts = template.rows, .is_subgrid = record.subgrid.rows },
-                .grid_template_areas = template.areas,
-                .grid_auto_columns = template.auto_columns,
-                .grid_auto_rows = template.auto_rows,
-                .grid_auto_flow = .{ .flow = template.flow, .is_dense = template.is_dense },
-                .grid_lanes_direction = .{ .direction = lanes.direction, .is_fill_reversed = lanes.is_fill_reversed, .is_track_reversed = lanes.is_track_reversed },
-                .grid_lanes_pack = if (lanes.is_dense) .dense else .normal,
-                .fit_tolerance = if (template.lanes == null) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = lanes.tolerance.toDistance().distance },
-            });
-            result.justify_items = template.justify_items;
-            result.grid_align_items = template.align_items;
-            result.grid_justify_content = template.justify_content;
-            result.grid_align_content = template.align_content;
-            const row_gap = template.row_gap.toDistance();
-            const column_gap = template.column_gap.toDistance();
-            result.row_gap = row_gap.distance;
-            result.column_gap = column_gap.distance;
-            if (row_gap.calculation != null or column_gap.calculation != null) {
-                var lengths: style.Lengths = if (result.lengths) |found| found.* else .{};
-                lengths.calculations.row_gap = row_gap.calculation;
-                lengths.calculations.column_gap = column_gap.calculation;
-                try result.setLengths(arena, lengths);
-            }
-        }
-        try result.setRare(arena, .grid_lines, .{
-            .grid_column_start = record.column.start,
-            .grid_column_end = record.column.end,
-            .grid_row_start = record.row.start,
-            .grid_row_end = record.row.end,
-        });
-        result.justify_self = record.justify_self;
-        if (record.justify_items != .auto) result.justify_items = record.justify_items;
-    }
-    if (records.transform) |transform| {
-        try result.setRare(arena, .transforms, .{
-            .transform = transform.matrix,
-            .sized_transform = transform.sized,
-            .transform_origin = transform.origin,
-            .transform_style = transform.style,
-            .perspective = transform.perspective,
-            .perspective_origin = transform.perspective_origin,
-            .backface_visibility = transform.backface,
-            .translate = transform.individual.translate,
-            .rotate = transform.individual.rotate,
-            .scale = transform.individual.scale,
-            .transform_box = transform.individual.box,
-            .will_change = transform.individual.will_change,
-            .offset_path = if (transform.individual.offset) |offset| &offset.path else null,
-            .offset_distance = transform.individual.distance,
-            .offset_rotate = if (transform.individual.offset) |offset| offset.rotate else .{},
-            .offset_anchor = if (transform.individual.offset) |offset| offset.anchor else null,
-            .offset_position = if (transform.individual.offset) |offset| offset.position else .normal,
-        });
-    }
+    if (records.grid) |record| try result.putGrid(arena, record);
+    if (records.transform) |transform| try result.putTransform(arena, transform);
     if (records.position) |record| {
         const offsets: geometry.Edges = if (records.lengths) |found| found.inset else .{};
         const calculations: style.CalculatedSides = if (records.lengths) |found| found.calculations.inset else .{};
@@ -2730,6 +2672,72 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
         if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
         if (records.handed.pointer_events.unwrap()) |pointer_events| try result.set(arena, .pointer_events, .{ .pointer_events = pointer_events });
     }
+}
+
+/// Puts what `record` holds over this style, as `putRecords` does. Out of
+/// line, since few elements are grids or items of one, so that `putRecords`
+/// needs no register for it.
+noinline fn putGrid(result: *Style, arena: Allocator, record: *const Tape.Grid) Allocator.Error!void {
+    if (record.template) |template| {
+        result.display = result.display.withGrid(template);
+        const lanes = template.lanes orelse grid.Lanes{};
+        try result.setRare(arena, .grid_template, .{
+            .grid_template_columns = .{ .parts = template.columns, .is_subgrid = record.subgrid.columns },
+            .grid_template_rows = .{ .parts = template.rows, .is_subgrid = record.subgrid.rows },
+            .grid_template_areas = template.areas,
+            .grid_auto_columns = template.auto_columns,
+            .grid_auto_rows = template.auto_rows,
+            .grid_auto_flow = .{ .flow = template.flow, .is_dense = template.is_dense },
+            .grid_lanes_direction = .{ .direction = lanes.direction, .is_fill_reversed = lanes.is_fill_reversed, .is_track_reversed = lanes.is_track_reversed },
+            .grid_lanes_pack = if (lanes.is_dense) .dense else .normal,
+            .fit_tolerance = if (template.lanes == null) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = lanes.tolerance.toDistance().distance },
+        });
+        result.justify_items = template.justify_items;
+        result.grid_align_items = template.align_items;
+        result.grid_justify_content = template.justify_content;
+        result.grid_align_content = template.align_content;
+        const row_gap = template.row_gap.toDistance();
+        const column_gap = template.column_gap.toDistance();
+        result.row_gap = row_gap.distance;
+        result.column_gap = column_gap.distance;
+        if (row_gap.calculation != null or column_gap.calculation != null) {
+            var lengths: style.Lengths = if (result.lengths) |found| found.* else .{};
+            lengths.calculations.row_gap = row_gap.calculation;
+            lengths.calculations.column_gap = column_gap.calculation;
+            try result.setLengths(arena, lengths);
+        }
+    }
+    try result.setRare(arena, .grid_lines, .{
+        .grid_column_start = record.column.start,
+        .grid_column_end = record.column.end,
+        .grid_row_start = record.row.start,
+        .grid_row_end = record.row.end,
+    });
+    result.justify_self = record.justify_self;
+    if (record.justify_items != .auto) result.justify_items = record.justify_items;
+}
+
+/// Puts what `transform` holds over this style, as `putGrid` does for a grid.
+noinline fn putTransform(result: *Style, arena: Allocator, transform: *const Tape.Transform) Allocator.Error!void {
+    try result.setRare(arena, .transforms, .{
+        .transform = transform.matrix,
+        .sized_transform = transform.sized,
+        .transform_origin = transform.origin,
+        .transform_style = transform.style,
+        .perspective = transform.perspective,
+        .perspective_origin = transform.perspective_origin,
+        .backface_visibility = transform.backface,
+        .translate = transform.individual.translate,
+        .rotate = transform.individual.rotate,
+        .scale = transform.individual.scale,
+        .transform_box = transform.individual.box,
+        .will_change = transform.individual.will_change,
+        .offset_path = if (transform.individual.offset) |offset| &offset.path else null,
+        .offset_distance = transform.individual.distance,
+        .offset_rotate = if (transform.individual.offset) |offset| offset.rotate else .{},
+        .offset_anchor = if (transform.individual.offset) |offset| offset.anchor else null,
+        .offset_position = if (transform.individual.offset) |offset| offset.position else .normal,
+    });
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
@@ -3122,7 +3130,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             @field(s, @tagName(tag)) = if (s.display.isTableBox() and (scrolls or s.display.isTableTrack())) .visible else value.overflow;
         },
         .transform => try s.setTransform(arena, value),
-        .alignment_baseline, .baseline_shift, .baseline_source => s.setAlign(property, value),
+        .alignment_baseline, .baseline_shift, .baseline_source => try s.setGrouped(arena, property, value),
         inline .row_gap, .column_gap => |tag| {
             if (value != .gap or s.lengths != null) return s.setGap(arena, tag, value);
             @field(s, @tagName(tag)) = value.gap;
@@ -3148,15 +3156,10 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
     }
 }
 
-/// Sets `property`, a longhand of `vertical-align`, to `value`, as `set` does.
-/// Out of line, as few sheets set one.
-noinline fn setAlign(s: *Style, property: Property, value: Value) void {
-    s.vertical_align = s.vertical_align.with(property.alignPart(), value.vertical_align);
-}
-
 /// Sets `property`, a property of a rare group that has no function of its
-/// own here, to `value`, as `set` does. Out of line, so that `set` writes a
-/// plain field without the room and the registers that a copy of a group takes.
+/// own here or a longhand of `vertical-align`, to `value`, as `set` does. Out of
+/// line, so that `set` writes a plain field without the room and the registers
+/// that a copy of a group takes.
 noinline fn setGrouped(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
         inline .border_collapse, .border_spacing, .caption_side, .empty_cells => |tag| {
@@ -3182,6 +3185,9 @@ noinline fn setGrouped(s: *Style, arena: Allocator, property: Property, value: V
             try s.setRare(arena, name, group);
         },
         .transform => unreachable,
+        // Here, since a function of their own could not fail: `set` would call it
+        // and need room on the stack, where it ends in a jump to one that can.
+        .alignment_baseline, .baseline_shift, .baseline_source => s.vertical_align = s.vertical_align.with(property.alignPart(), value.vertical_align),
         inline else => |tag| switch (comptime rareOf(tag) orelse .text_spacing) {
             .text_spacing, .text_wrap, .emphasis => unreachable,
             inline else => |name| {
@@ -3569,10 +3575,13 @@ pub fn nextRecords(
         .border_spacing = if (s.table) |table| table.border_spacing orelse .{} else .{},
         .column_span = if (declared_records.flexbox) |*own| own.column_span else 1,
         .row_span = if (declared_records.flexbox) |*own| own.row_span else 1,
-        // Only a cell reads where its content sits, so no other element
-        // keeps a record for it.
-        .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
+    // Only a cell reads where its content sits, so no other element keeps a
+    // record for it.
+    if (s.display == .table_cell) {
+        @branchHint(.unlikely);
+        flexbox.vertical_align = classes.cellAlignOf(s.vertical_align);
+    }
     if (s.lengths) |lengths| {
         flexbox.aspect_ratio = lengths.markRatio(s.aspect_ratio);
         flexbox.has_padding_share = lengths.hasPaddingShare();
