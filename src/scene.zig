@@ -8617,7 +8617,7 @@ noinline fn paintSpatial(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
-    const is_covering = placePlanes(&scene.animations, tape) and covering.coversLater(scene, tape, index);
+    const is_covering = placePlanes(&scene.animations, tape) and try covering.coversLater(scene, gpa, tape, index);
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (is_covering or (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape)))) {
         if (!is_stacked) try tape.markStepped(gpa);

@@ -1197,7 +1197,13 @@ pub noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n
 /// block, as `transform: none` makes none.
 pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
     const found = tape.transformOf(n) orelse return false;
-    const declared = tape.declaredTransforms()[found];
+    return makesContainer(tape, &tape.declaredTransforms()[found]);
+}
+
+/// `isTransformContainer` for the element of `tape` whose 3D record is
+/// `declared`.
+pub fn makesContainer(tape: *const Tape, declared: *const Tape.Transform) bool {
+    const n = declared.node;
     const will = declared.individual.will_change;
     const is_transformed = declared.individual.isSet() or declared.is_contained or declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d or will.transforms;
     if (!is_transformed and !will.contains_fixed) return false;

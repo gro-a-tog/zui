@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const PixelRect = @import("../scene.zig").PixelRect;
+const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 
@@ -164,14 +165,19 @@ const Column = struct {
     }
 };
 
-test "a long view asks once where nothing lies over anything, and else no more than its length says" {
+test "a long view looks once at each element where nothing draws over a transform, and else no more than its length says" {
     const sheet = ".box, .after { width: 20px; height: 2px; flex-shrink: 0 } .box { transform: translateX(0) } .after { margin-top: 20px }";
+    // Its shadow is right of every box but the first, in the rectangle around all.
+    const beside = ".box, .after { width: 4px } .box:first-child { width: 20px } .after { margin: 0 0 0 10px; box-shadow: 0 -4px 0 black }";
     const Case = struct { usize, []const u8, bool };
     for ([_]Case{
         .{ 20, sheet, false },
         .{ 400, sheet, false },
-        .{ 20, sheet ++ ".after { box-shadow: 0 0 2px black }", false },
-        .{ 400, sheet ++ ".after { box-shadow: 0 0 2px black }", true },
+        .{ 400, sheet ++ ".after { box-shadow: 0 0 2px black }", false },
+        .{ 400, sheet ++ ".box { outline: 1px solid black; margin-top: 2px }", false },
+        .{ 400, sheet ++ ".box { transform: translateX(3px) }", false },
+        .{ 20, sheet ++ beside, false },
+        .{ 400, sheet ++ beside, true },
     }) |case| {
         var window: Window = try .init(testing.allocator, testing.io, Column, .{ .len = case[0] }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = case[1] });
         defer window.deinit();
@@ -179,6 +185,106 @@ test "a long view asks once where nothing lies over anything, and else no more t
         errdefer std.log.err("{d} boxes, {s}", .{ case[0], case[1] });
         try testing.expectEqual(case[2], isPlanned(&window));
     }
+}
+
+/// A box and one after it. The first holds one that goes over the second while
+/// `is_wide`.
+const Beside = struct {
+    pub const Props = struct { is_wide: *const bool, box: style.Box };
+
+    pub fn render(_: *Beside, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .direction = .row, .padding = .all(10), .background = .rgb(0xffffff) });
+        defer ui.close(root);
+        {
+            const box = ui.open(props.box);
+            defer ui.close(box);
+            ui.close(ui.open(.{ .width = .{ .fixed = if (props.is_wide.*) 40 else 10 }, .height = .{ .fixed = 10 }, .background = .rgb(0xff0000) }));
+        }
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(0x0000ff) }));
+    }
+};
+
+test "a view asks again what lies over what once a layout has moved it, in a tape that layout has no records of" {
+    const options: Window.Options = .{ .size = .{ .w = 80, .h = 40 } };
+    const box: style.Box = .{ .direction = .column, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } };
+    var is_wide = false;
+    var moved = box;
+    moved.transform = .identity;
+    var window: Window = try .init(testing.allocator, testing.io, Beside, .{ .is_wide = &is_wide, .box = moved }, options);
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, window.core.views.items(.tape)[0].rare_layouts.items.len);
+    try testing.expect(!isPlanned(&window));
+    is_wide = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(0, window.core.views.items(.tape)[0].rare_layouts.items.len);
+    try testing.expect(isPlanned(&window));
+    var placed = box;
+    placed.position = .relative;
+    placed.z_index = 0;
+    var other: Window = try .init(testing.allocator, testing.io, Beside, .{ .is_wide = &is_wide, .box = placed }, options);
+    defer other.deinit();
+    try other.frame();
+    try testing.expectEqualSlices(u8, other.renderer.pixels(), window.renderer.pixels());
+}
+
+/// Boxes in boxes, whose places, sizes and looks `seed` picks.
+const Forest = struct {
+    pub const Props = struct { seed: u64 };
+
+    const kinds = named("lift") ++ named("lift") ++ named("cast") ++ named("line") ++ named("far") ++ named("clip") ++ named("wide") ++ named("plain");
+    const colors = named("red") ++ named("green") ++ named("blue") ++ named("gray");
+
+    pub fn render(_: *Forest, ui: *Ui, props: Props) !void {
+        var prng: std.Random.DefaultPrng = .init(props.seed);
+        var left: usize = 24;
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(20), .classes = named("root") });
+        defer ui.close(root);
+        grow(ui, prng.random(), 3, &left);
+    }
+
+    fn grow(ui: *Ui, random: std.Random, depth: usize, left: *usize) void {
+        for (0..random.intRangeAtMost(usize, 1, 4)) |_| {
+            if (left.* == 0) return;
+            left.* -= 1;
+            var classes: [3]Tape.Class = .{ .named("box"), kinds[random.uintLessThan(usize, kinds.len)], colors[random.uintLessThan(usize, colors.len)] };
+            const box = ui.open(.{ .direction = if (random.boolean()) .row else .column, .classes = &classes });
+            defer ui.close(box);
+            if (depth != 0) grow(ui, random, depth - 1, left);
+        }
+    }
+};
+
+test "boxes in boxes go over each other as those with a position in place of each transform do" {
+    const sheet =
+        \\.root { background: white } .box { padding: 1px; min-width: 7px; min-height: 5px; flex-shrink: 0 }
+        \\.red { background: red } .green { background: green } .blue { background: blue } .gray { background: gray }
+        \\.cast { box-shadow: 2px 3px 0 1px black } .line { outline: 2px solid yellow } .far { margin: -3px 0 0 -4px } .clip { overflow: hidden; max-width: 14px } .wide { width: 26px; max-width: 26px }
+        \\
+    ;
+    var planned: [2]usize = .{ 0, 0 };
+    inline for (.{
+        .{ "translateX(0)", "" },
+        .{ "translate(3px, -2px)", "; left: 3px; top: -2px" },
+    }) |lift| for (0..60) |seed| {
+        errdefer std.log.err("{s}, seed {d}", .{ lift[0], seed });
+        const options: Window.Options = .{ .size = .{ .w = 90, .h = 70 } };
+        var moved_options = options;
+        moved_options.sheet = sheet ++ ".lift { transform: " ++ lift[0] ++ " }";
+        var moved: Window = try .init(testing.allocator, testing.io, Forest, .{ .seed = seed }, moved_options);
+        defer moved.deinit();
+        try moved.frame();
+        var placed_options = options;
+        placed_options.sheet = sheet ++ ".lift { position: relative; z-index: 0" ++ lift[1] ++ " }";
+        var placed: Window = try .init(testing.allocator, testing.io, Forest, .{ .seed = seed }, placed_options);
+        defer placed.deinit();
+        try placed.frame();
+        try testing.expectEqualSlices(u8, placed.renderer.pixels(), moved.renderer.pixels());
+        planned[@intFromBool(isPlanned(&moved))] += 1;
+    };
+    // The pages hold views that keep the order of the tree and views that leave it.
+    for (planned) |count| try testing.expect(count > 10);
 }
 
 /// A box with a transform under the shadow of the box after it, and a view that

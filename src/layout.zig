@@ -421,6 +421,7 @@ inline fn runWith(
             @branchHint(.unlikely);
             return runScratch(positioned, false, Error, tape, space, context, leafSize);
         }
+        scratch.overlaps = .unknown;
     }
     // A tape with no text keeps no corner, and runs passes that never look
     // for one. A part that `position.run` lays out has no texts of its own
