@@ -153,7 +153,7 @@ const Cells = struct {
     pub const Props = struct { on: *const ?usize };
 
     pub fn render(_: *Cells, ui: *Ui, props: Props) !void {
-        const column = ui.open(.{});
+        const column = ui.open(.{ .classes = examples.classes(&.{"list"}) });
         defer ui.close(column);
         for (0..50) |i| {
             const is_on = props.on.* == i;
@@ -192,4 +192,50 @@ test "elements at rest under `transition: all` keep a caret and an accent color 
             try testing.expect(!window.core.styles.?.isMovingCustoms());
         }
     }
+}
+
+test "a hover works out no transition of an element whose custom properties stay" {
+    for ([_][]const u8{ "all", "background-color" }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        var buffer: [512]u8 = undefined;
+        var on: ?usize = null;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Cells, .{ .on = &on }, .{
+            .sheet = try std.mem.print(&buffer, "@property --ink {{ syntax: '<color>'; inherits: true; initial-value: black }} .list {{ width: 90px }} .cell {{ height: 6px; caret-color: #ff0000; transition: {s} 1s linear }} .list:hover .cell {{ background-color: #0000ff }}", .{name}),
+        });
+        defer window.deinit();
+        try window.frame();
+        const styles = window.core.styles.?;
+        // A transition that names other properties leaves the sheet none to move.
+        try testing.expectEqual(name[0] == 'a', styles.moves_customs);
+        try testing.expectEqual(name[0] == 'a', styles.rules.features.contains(.moved_customs));
+        const before = styles.stats;
+        for ([_]f32{ 5, 500 }) |y| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = y } });
+            try window.frame();
+        }
+        try testing.expectEqual(before.alone + 100, styles.stats.alone);
+        try testing.expectEqual(before.looked, styles.stats.looked);
+    }
+}
+
+test "a transition that comes back with a state starts from the color shown without it" {
+    var on: ?usize = null;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cells, .{ .on = &on }, .{ .sheet =
+        \\.list { width: 90px; height: 400px }
+        \\.cell { width: 90px; height: 6px; caret-color: #ff0000; transition: all 1s linear }
+        \\.list:hover .cell { caret-color: #0000ff; transition: none }
+        \\.list .cell:hover { caret-color: #008000; transition: all 1s linear }
+    });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const styles = core.styles.?;
+    // Below the cells, and then on the eighth.
+    for ([_]f32{ 350, 45 }) |y| {
+        try testing.expect(!styles.isMovingCustoms());
+        try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = y } });
+        try window.frame();
+        try testing.expectEqual(Color.rgb(0x0000ff), styles.controlColorsOf(core, Core.root, examples.find(&window, .index(7)), .rgb(0)).caret.?);
+    }
+    try testing.expect(styles.isMovingCustoms());
 }
