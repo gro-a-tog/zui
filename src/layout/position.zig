@@ -1401,9 +1401,16 @@ pub fn run(
 /// flow. Out of line, since `run` holds too much in registers for a loop over
 /// every box to run well in it.
 noinline fn indexRecords(scratch: *Scratch, tape: *const Tape) void {
+    return if (tape.rare_layouts.items.len != 0) indexIn(true, scratch, tape) else indexIn(false, scratch, tape);
+}
+
+/// `indexRecords` of a tape that has records of layouts past the plainest, one of
+/// which may say that an element makes no box, or of one that has none.
+inline fn indexIn(comptime has_rare_layout: bool, scratch: *Scratch, tape: *const Tape) void {
     const ends = tape.nodes.items(.end);
     const index = scratch.index.items;
-    const has_rare_layout = tape.rare_layouts.items.len != 0;
+    const outs = scratch.outs.unusedCapacitySlice();
+    var count: usize = 0;
     for (scratch.records.items, 0..) |*record, i| {
         // An element that makes no box has nothing to place, and is no
         // containing block (css-display-3 §2.5).
@@ -1414,8 +1421,10 @@ noinline fn indexRecords(scratch: *Scratch, tape: *const Tape) void {
             continue;
         }
         if (record.node == 0 or scratch.isHidden(ends, record.node)) continue;
-        scratch.outs.appendAssumeCapacity(record.node);
+        outs[count] = record.node;
+        count += 1;
     }
+    scratch.outs.items.len += count;
 }
 
 /// Whether `inset` may move an element by a part of a device pixel. Out of line,
@@ -2693,12 +2702,6 @@ fn staticBox(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayLi
     return inside(exactRect(scratch, tape, nodes, parent), nodes.items(.layout)[parent].padding);
 }
 
-/// The content box of element `n` before its edges moved to device pixels. Out
-/// of line, so that `leafRect` keeps the registers for the boxes that insets place.
-noinline fn contentBox(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) Rect {
-    return inside(exactRect(scratch, tape, nodes, n), nodes.items(.layout)[n].padding);
-}
-
 /// Whether element `n` is a box with no children and no flexbox or grid
 /// record, whose size its own fields give with no layout.
 fn isPlainLeaf(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) bool {
@@ -2780,28 +2783,57 @@ fn placedLeafRect(scratch: *Scratch, tape: *const Tape, n: u32) Rect {
 inline fn leafRect(comptime against: Against, scratch: *Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, space: layout.Space) Rect {
     const record = scratch.recordOf(n).?;
     const cb = containingBlock(against, scratch, tape, nodes, n, record.position, space);
-    const own = nodes.items(.layout)[n];
-    // With no record of its layout, it has no `calc()` that adds a length to
-    // a percent.
-    const left = resolveLength(record.inset.left, 0, cb.w);
-    const right = resolveLength(record.inset.right, 0, cb.w);
-    const top = resolveLength(record.inset.top, 0, cb.h);
-    const bottom = resolveLength(record.inset.bottom, 0, cb.h);
-    const across_static = left == null and right == null;
-    const down_static = top == null and bottom == null;
+    const insets: LeafInsets = .of(record.inset, cb);
     // A box that its insets place along both axes reads nothing of the box it
-    // stands in, which would cost each such box about forty instructions.
-    const is_static = across_static or down_static;
+    // stands in, so one that reads it has a function of its own.
+    if (insets.isStatic(true) or insets.isStatic(false)) return staticLeafRect(against, scratch, tape, nodes, n, cb, space);
+    return leafRectIn(against, false, scratch, tape, nodes, n, record.position, cb, insets, space);
+}
+
+/// `leafRect` of an element that stands at its static position along an axis.
+noinline fn staticLeafRect(comptime against: Against, scratch: *Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, cb: Rect, space: layout.Space) Rect {
+    const record = scratch.recordOf(n).?;
+    return leafRectIn(against, true, scratch, tape, nodes, n, record.position, cb, .of(record.inset, cb), space);
+}
+
+/// The insets of an element that `placeLeaf` places, or null for `auto`. With no
+/// record of its layout, it has no `calc()` that adds a length to a percent.
+const LeafInsets = struct {
+    left: ?f32,
+    right: ?f32,
+    top: ?f32,
+    bottom: ?f32,
+
+    inline fn of(inset: style.Inset, cb: Rect) LeafInsets {
+        return .{
+            .left = resolveLength(inset.left, 0, cb.w),
+            .right = resolveLength(inset.right, 0, cb.w),
+            .top = resolveLength(inset.top, 0, cb.h),
+            .bottom = resolveLength(inset.bottom, 0, cb.h),
+        };
+    }
+
+    /// Whether both insets are `auto` across, or down.
+    inline fn isStatic(insets: LeafInsets, comptime is_across: bool) bool {
+        return if (is_across) insets.left == null and insets.right == null else insets.top == null and insets.bottom == null;
+    }
+};
+
+/// `leafRect` of an element in the containing block `cb`.
+inline fn leafRectIn(comptime against: Against, comptime is_static: bool, scratch: *Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, position: style.Position, cb: Rect, insets: LeafInsets, space: layout.Space) Rect {
+    const own = nodes.items(.layout)[n];
+    const across_static = is_static and insets.isStatic(true);
+    const down_static = is_static and insets.isStatic(false);
     const parent = if (is_static) boxParent(tape, n) else 0;
     // The box of `staticBox`, from the columns that are at hand here.
     const content: Rect = if (!is_static)
         .{}
     else if (against.hasGrid(tape))
-        staticBox(scratch, tape, nodes, n, parent, record.position, cb)
+        staticBox(scratch, tape, nodes, n, parent, position, cb)
     else
-        contentBox(scratch, tape, nodes, parent);
-    const across = along(own.width, cb.w, left, right, if (across_static) content.x - cb.x else left orelse 0, 0, true);
-    const down = along(own.height, cb.h, top, bottom, 0, 0, false);
+        inside(exactRect(scratch, tape, nodes, parent), nodes.items(.layout)[parent].padding);
+    const across = along(own.width, cb.w, insets.left, insets.right, if (across_static) content.x - cb.x else insets.left orelse 0, 0, true);
+    const down = along(own.height, cb.h, insets.top, insets.bottom, 0, 0, false);
     var w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);
     // Its least width is its padding, which shrinking to fit never goes
     // below (CSS 2.2 section 10.3.7).
@@ -2811,8 +2843,9 @@ inline fn leafRect(comptime against: Against, scratch: *Scratch, tape: *const Ta
         lineStatic(scratch, tape, n, .{ .w = w, .h = h }, space) orelse staticPosition(against, scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{};
-    const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position, false));
-    const y = cb.y + placeAlong(cb.h, top, bottom, h, 0, 0, static.y - cb.y, false, false);
+    const is_reversed = insets.left != null and insets.right != null and isContainerReversed(scratch, tape, n, position, false);
+    const x = cb.x + placeAlong(cb.w, insets.left, insets.right, w, 0, 0, static.x - cb.x, true, is_reversed);
+    const y = cb.y + placeAlong(cb.h, insets.top, insets.bottom, h, 0, 0, static.y - cb.y, false, false);
     return .{ .x = x, .y = y, .w = w, .h = h };
 }
 
@@ -4338,14 +4371,27 @@ const Planner = struct {
     };
 
     fn step(planner: *Planner, kind: Step.Kind, index: u32) Allocator.Error!void {
-        try planner.scratch.steps.append(planner.scratch.gpa, .{ .kind = kind, .index = index });
+        try planner.append(.{ .kind = kind, .index = index });
     }
 
     fn own(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         scratch.rank.items[n] = planner.next_rank;
         planner.next_rank += 1;
-        try scratch.steps.append(scratch.gpa, .{ .kind = .own, .index = n, .alpha = alpha });
+        try planner.append(.{ .kind = .own, .index = n, .alpha = alpha });
+    }
+
+    /// Appends `made`, for the check alone where the list has room, as it has
+    /// from the second plan of a tape on.
+    inline fn append(planner: *Planner, made: Step) Allocator.Error!void {
+        const steps = &planner.scratch.steps;
+        if (steps.items.len == steps.capacity) try planner.reserveStep();
+        steps.appendAssumeCapacity(made);
+    }
+
+    noinline fn reserveStep(planner: *Planner) Allocator.Error!void {
+        @branchHint(.cold);
+        try planner.scratch.steps.ensureUnusedCapacity(planner.scratch.gpa, 1);
     }
 
     /// Paints stacking context `n`, whose elements outside it are faded by
