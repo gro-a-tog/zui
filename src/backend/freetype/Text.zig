@@ -66,6 +66,9 @@ language_preferences: std.hash_map.Auto(LanguagePreference, u32) = .empty,
 faces: std.ArrayList(Face),
 /// How many of `faces` are closed, whose ids new faces take.
 closed_count: usize = 0,
+/// What the closed faces held. Each face that opens closes two of these, since
+/// FreeType takes about as long to close one as to open three.
+closing: std.ArrayList(Handles) = .empty,
 /// How many faces may be open. A test lowers it.
 face_limit: usize = FontId.max_count,
 /// How many faces are open before `isCrowded` asks for `closeFaces`.
@@ -337,6 +340,19 @@ const Made = struct {
     slant: f32 = 0,
 };
 
+/// What the libraries hold of a font that is open.
+const Handles = struct {
+    blob: harfbuzz.Blob,
+    font: harfbuzz.Font,
+    raster: freetype.Face,
+
+    fn close(handles: *Handles) void {
+        handles.raster.close();
+        handles.font.deinit();
+        handles.blob.close();
+    }
+};
+
 const Face = struct {
     source: Source,
     blob: harfbuzz.Blob,
@@ -416,18 +432,21 @@ const Face = struct {
         }
     };
 
+    /// Frees what the face owns but its handles, which `handles` gives.
     fn deinit(face: *Face, gpa: Allocator) void {
         gpa.free(face.fallbacks);
         if (face.ranged) |list| {
             gpa.free(list.members);
             gpa.destroy(list);
         }
-        if (face.owner == null and face.lender == null and !face.isClosed()) {
-            face.raster.close();
-            face.font.deinit();
-            face.blob.close();
-        }
         face.* = undefined;
+    }
+
+    /// The handles that are the face's to close, or null for one that shares those
+    /// of another or that is closed.
+    fn handles(face: *const Face) ?Handles {
+        if (face.owner != null or face.lender != null or face.isClosed()) return null;
+        return .{ .blob = face.blob, .font = face.font, .raster = face.raster };
     }
 
     fn isClosed(face: *const Face) bool {
@@ -734,8 +753,14 @@ pub fn deinit(stack: *Text) void {
     const gpa = stack.gpa;
     // Faces go first. FreeType reads the bytes a face's blob holds, and a
     // face's path belongs to the configuration or to a listing of it.
-    for (stack.faces.items) |*face| face.deinit(gpa);
+    for (stack.faces.items) |*face| {
+        var handles = face.handles();
+        if (handles) |*held| held.close();
+        face.deinit(gpa);
+    }
     stack.faces.deinit(gpa);
+    for (stack.closing.items) |*handles| handles.close();
+    stack.closing.deinit(gpa);
     for (stack.preferences.items) |*slot| if (slot.*) |*preference| preference.deinit(gpa);
     stack.preferences.deinit(gpa);
     stack.language_preferences.deinit(gpa);
@@ -1848,6 +1873,14 @@ fn newId(stack: *Text) Allocator.Error!?FontId {
     return FontId.fromIndex(stack.faces.items.len);
 }
 
+/// Closes at most two of the faces that wait in `closing`.
+fn closeWaiting(stack: *Text) void {
+    for (0..2) |_| {
+        var handles = stack.closing.pop() orelse return;
+        handles.close();
+    }
+}
+
 /// Puts `face` at `id`, which `newId` gave last.
 fn putFace(stack: *Text, id: FontId, face: Face) void {
     const index = @backingInt(id);
@@ -1887,11 +1920,13 @@ pub fn closeFaces(stack: *Text, used: *text.FaceSet) Allocator.Error!void {
     const faces = stack.faces.items;
     var is_kept: std.bit_set.Dynamic = try .initEmpty(gpa, stack.preferences.items.len);
     defer is_kept.deinit(gpa);
+    try stack.closing.ensureUnusedCapacity(gpa, stack.openCount());
     for (0..faces.len) |index| if (used.isSet(index)) stack.useNeeded(used, @fromBackingInt(@intCast(index)));
     for (faces, 0..) |*face, index| {
         if (used.isSet(index)) {
             if (face.preference) |preference| is_kept.set(preference);
         } else if (!face.isClosed()) {
+            if (face.handles()) |handles| stack.closing.appendAssumeCapacity(handles);
             face.deinit(gpa);
             face.* = .{ .source = .{ .bundled = false }, .blob = undefined, .font = undefined, .raster = undefined, .preference = null, .percent = 0 };
             stack.closed_count += 1;
@@ -2037,6 +2072,7 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
         alike.size_adjust = settings.size_adjust;
         if (lender == null and std.meta.eql(alike, settings)) lender = face.lender orelse @fromBackingInt(@intCast(place));
     }
+    stack.closeWaiting();
     const id = try stack.newId() orelse return error.Unusable;
     if (lender) |lending| {
         var face = stack.faces.items[@backingInt(lending)];
