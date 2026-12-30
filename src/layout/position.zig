@@ -1790,6 +1790,10 @@ pub fn Whole(comptime Error: type, comptime Outer: type) type {
             return layout.leafSizeAround(Error, whole.context, node, width, around);
         }
 
+        pub fn alignsRows(whole: @This(), node: Tape.Node) bool {
+            return layout.leafAlignsRows(whole.context, node);
+        }
+
         pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
 
         fn cornerOf(whole: @This(), node: Tape.Node) *LineCache.Corner {
@@ -1852,6 +1856,10 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
 
         pub fn sizeAround(part: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
             return layout.leafSizeAround(Error, part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width, around);
+        }
+
+        pub fn alignsRows(part: @This(), node: Tape.Node) bool {
+            return layout.leafAlignsRows(part.context, @fromBackingInt(part.nodes[@backingInt(node)]));
         }
 
         pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};

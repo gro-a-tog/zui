@@ -21,6 +21,7 @@ const Writing = @import("writing_mode.zig").Writing;
 pub const Autospace = @import("../text/autospace.zig").Autospace;
 pub const Hanging = @import("../text/hanging.zig").Hanging;
 pub const Ruby = @import("../layout/ruby.zig").Ruby;
+const TextAlign = @import("../layout/inline.zig").TextAlign;
 
 /// The spacing and the case of a text. Every field at its default is CSS's
 /// initial value, and a text with `none` is laid out and shaped as it is
@@ -90,6 +91,10 @@ pub const TextSpacing = struct {
     /// How the lines of a paragraph that a sheet styles scale to its width:
     /// CSS's `text-fit`.
     fit: Fit = .none,
+    /// Where the rows of a text that stands in no paragraph go in its box:
+    /// CSS's `text-align`, which a sheet sets for such a text. `justify`
+    /// opens no room in them.
+    text_align: TextAlign = .start,
 
     pub const none: TextSpacing = .{};
 
@@ -357,8 +362,8 @@ pub const Table = struct {
     has_autospaced_punctuation: bool = false,
     /// Whether a value it met hangs a mark.
     has_hanging: bool = false,
-    /// Whether a value it met has emphasis marks or a vertical writing mode,
-    /// or a first line or first letter draws lines, whose texts
+    /// Whether a value it met has emphasis marks, a vertical writing mode or
+    /// an alignment, or a first line or first letter draws lines, whose texts
     /// `scene.paintLinedText` paints.
     has_lined: bool = false,
     /// Whether a value has a vertical writing mode.
@@ -445,6 +450,11 @@ pub const Table = struct {
         return if (id == .none) .{} else @bitCast(table.values.keys()[@backingInt(id) - 1].writing);
     }
 
+    /// The alignment of the value that `id` names.
+    pub fn alignOf(table: *const Table, id: Id) TextAlign {
+        return if (id == .none) .start else @fromBackingInt(table.values.keys()[@backingInt(id) - 1].case >> 4);
+    }
+
     /// The id of `value`, which the table keeps when it is new.
     pub fn intern(table: *Table, gpa: Allocator, value: TextSpacing) Allocator.Error!Id {
         var key: Key = .of(value);
@@ -466,7 +476,7 @@ pub const Table = struct {
             if (value.autospaceIn().punctuation) table.has_autospaced_punctuation = true;
         }
         if (value.hanging != Hanging.none) table.has_hanging = true;
-        if (value.emphasis != null or value.writing.mode.isVertical()) table.has_lined = true;
+        if (value.emphasis != null or value.writing.mode.isVertical() or value.text_align != .start) table.has_lined = true;
         if (value.writing.mode.isVertical()) table.has_modes = true;
         if (value.dominant_baseline != .auto) table.has_baselines = true;
         if (table.values.count() >= std.math.maxInt(u16) - 1 and table.vacancies.values.count == 0 and !table.values.contains(key)) {
@@ -591,6 +601,7 @@ const Key = extern struct {
     indent_px: u32,
     indent_percent: u32,
     tab_amount: u32,
+    /// The case, and the alignment in the upper four bits.
     case: u8,
     language: u8,
     /// One bit each: `full-width`, a tab size that is a length, `hanging`,
@@ -649,7 +660,7 @@ const Key = extern struct {
             .indent_px = bits(indent.length.distance.px),
             .indent_percent = bits(indent.length.distance.percent),
             .tab_amount = bits(spacing.tab_size.amount),
-            .case = @backingInt(transform.case),
+            .case = @backingInt(transform.case) | (@backingInt(spacing.text_align) << 4),
             .language = @backingInt(transform.language),
             .flags = @as(u8, @intFromBool(transform.full_width)) | (@as(u8, @intFromBool(spacing.tab_size.is_length)) << 1) |
                 (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3) |
@@ -681,12 +692,13 @@ const Key = extern struct {
             },
             .tab_size = .{ .amount = @bitCast(key.tab_amount), .is_length = key.flags & 2 != 0 },
             .text_transform = .{
-                .case = @fromBackingInt(key.case),
+                .case = @fromBackingInt(key.case & 0xf),
                 .full_width = key.flags & 1 != 0,
                 .full_size_kana = key.flags & 16 != 0,
                 .math_auto = key.flags & 32 != 0,
                 .language = @fromBackingInt(key.language),
             },
+            .text_align = @fromBackingInt(key.case >> 4),
             .autospace = @bitCast(key.autospace),
             .hanging = @bitCast(key.hanging & 0xf),
             .dominant_baseline = @fromBackingInt(@as(u4, @truncate(key.hanging >> 4))),
@@ -730,6 +742,10 @@ test Table {
     try testing.expectEqual(spaced, table.get(id));
     const indented: TextSpacing = .{ .text_indent = .{ .length = .share(0.1), .hanging = true }, .tab_size = .{ .amount = 20, .is_length = true } };
     try testing.expectEqual(indented, table.get(try table.intern(testing.allocator, indented)));
+    const aligned: TextSpacing = .{ .text_transform = .{ .case = .capitalize }, .text_align = .right };
+    const aligned_id = try table.intern(testing.allocator, aligned);
+    try testing.expectEqual(aligned, table.get(aligned_id));
+    try testing.expectEqual(.right, table.alignOf(aligned_id));
     const small_caps: TextSpacing = .{ .variant = .{ .features = .{ .caps = .small_caps } } };
     const small_caps_id = try table.intern(testing.allocator, small_caps);
     try testing.expect(small_caps_id != .none and small_caps_id != id);

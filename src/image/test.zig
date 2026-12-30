@@ -812,9 +812,69 @@ test "a mipmap's texel is the mean of the four under it, and a clear texel lends
     const level = (try store.uploadFor(gpa, &atlas, store.find(handle).?, 1, 1, &target, &records)).?;
     try testing.expectEqual(1, level.index);
     const mip = store.at(store.find(handle).?).mips.items[0];
-    // Red and blue, each opaque, and two clear texels: half as opaque, and
-    // half red and half blue.
-    try testing.expectEqualSlices(u8, &.{ 0x80, 0, 0x80, 0x80 }, mip.pixels);
+    // Red and blue, each opaque, and two clear texels: half as opaque, half red
+    // and half blue, with that alpha multiplied in.
+    try testing.expectEqualSlices(u8, &.{ 0x40, 0, 0x40, 0x80 }, mip.pixels);
+}
+
+/// What a store asks of the window when a picture arrives, for a store that
+/// no window has.
+const Nobody = struct {
+    pub fn arrived(_: Nobody, _: @import("../Tape.zig").Key) void {}
+};
+
+test "a picture's alpha is multiplied into its colors once, however the picture came" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const given = [_][4]u8{ .{ 200, 100, 50, 128 }, .{ 255, 255, 255, 0 }, .{ 10, 20, 30, 255 }, .{ 255, 0, 0, 1 } };
+    const held = [_][4]u8{ .{ 100, 50, 25, 128 }, .{ 0, 0, 0, 0 }, .{ 10, 20, 30, 255 }, .{ 1, 0, 0, 1 } };
+    const texels = std.mem.sliceAsBytes(&given);
+    const expected = std.mem.sliceAsBytes(&held);
+    const encoded = try image.encodePng(gpa, 4, 1, texels);
+    defer gpa.free(encoded);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "mist.png", .data = encoded });
+    var inbox: Inbox = .{};
+    for ([_]?*input.Wake{ null, &inbox.wake }) |wake| {
+        var store: image.Store = .empty;
+        defer store.deinit(gpa, io);
+        store.dir = tmp.dir;
+        const added = try store.add(gpa, .{ .width = 4, .height = 1, .pixels = try gpa.dupe(u8, texels) });
+        const slots = [_]u32{
+            store.find(added).?,
+            try store.decodeBytes(gpa, io, wake, encoded),
+            (try store.decodeKeyed(gpa, io, wake, .fromName("mist"), encoded)).?,
+            try store.named(gpa, io, wake, "mist.png", .from_image),
+            try store.named(gpa, io, wake, "mist.png", .none),
+        };
+        try store.group.await(io);
+        store.receive(gpa, io, Nobody{});
+        for (slots) |slot| try testing.expectEqualSlices(u8, expected, store.at(slot).pixels);
+    }
+}
+
+test "every frame of an animated picture and every level of each holds its alpha in its colors" {
+    const gpa = testing.allocator;
+    var store: image.Store = .empty;
+    defer store.deinit(gpa, testing.io);
+    const frames = try gpa.alloc(image.Frame, 2);
+    for (frames, [_][2][4]u8{ .{ .{ 200, 100, 50, 128 }, .{ 255, 255, 255, 0 } }, .{ .{ 255, 255, 255, 0 }, .{ 100, 200, 0, 128 } } }) |*frame, row| {
+        frame.* = .{ .pixels = try gpa.dupe(u8, std.mem.asBytes(&[2][2][4]u8{ row, row })), .duration = .fromMilliseconds(100) };
+    }
+    const handle = try store.add(gpa, .{ .width = 2, .height = 2, .pixels = frames[0].pixels, .animation = .{ .frames = frames, .plays = null } });
+    const picture = store.at(store.find(handle).?);
+    try testing.expectEqualSlices(u8, &.{ 100, 50, 25, 128, 0, 0, 0, 0 }, picture.playback.?.frames[0].pixels[0..8]);
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 50, 100, 0, 128 }, picture.playback.?.frames[1].pixels[0..8]);
+
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    const records: std.ArrayList(scene.Record) = .empty;
+    const level = (try store.uploadFor(gpa, &atlas, store.find(handle).?, 1, 1, &target, &records)).?;
+    try testing.expectEqual(1, level.index);
+    try testing.expectEqualSlices(u8, &.{ 50, 25, 13, 64 }, picture.mips.items[0].pixels);
 }
 
 /// What a 120 by 60 picture is held to, and the size CSS gives it.

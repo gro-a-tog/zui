@@ -415,7 +415,7 @@ fn imageBlock(beside_others: bool) [block_side * block_side * 4]u8 {
         const y = index / block_side;
         const at = nearestInSource(x, y);
         const color: Color = if (beside_others and isRing(x, y)) white else imageTexel(at[0], at[1]);
-        texels[index * 4 ..][0..4].* = .{ color.r, color.g, color.b, color.a };
+        texels[index * 4 ..][0..4].* = premultiplied(.{ color.r, color.g, color.b, color.a });
     }
     return texels;
 }

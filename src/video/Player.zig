@@ -298,7 +298,8 @@ pub const State = enum {
 
 /// How a picture's texels are stored.
 pub const Format = enum {
-    /// Four bytes a texel, red first, with straight alpha, row by row.
+    /// Four bytes a texel, red first, row by row, with the alpha
+    /// multiplied into the colors.
     rgba,
     /// A sample of luma for each texel, row by row, then rows of pairs of
     /// samples, the blue difference and the red one. A sample is a byte, or

@@ -66,7 +66,7 @@ pub const Sampler = struct {
 
     /// The color under `at`, a point of the record from 0 at its left and
     /// top to 1 at its right and bottom: red, green, blue and alpha, each
-    /// from 0 to 1, with straight alpha.
+    /// from 0 to 1, with the alpha multiplied into the colors.
     pub inline fn colorAt(sampler: Sampler, at: Vec2) @Vector(4, f32) {
         const shown = sampler.origin + at * sampler.extent;
         // Where the point is in the picture as it is stored, which shows
@@ -171,6 +171,13 @@ test "a sampler reads the stored picture turned upright" {
     sampler.origin = .{ 0.5, 0 };
     sampler.extent = .{ 0.5, 1 };
     try std.testing.expectEqual(@Vector(4, f32){ 0, 1, 0, 1 }, sampler.colorAt(.{ 0.5, 0.5 }));
+}
+
+test "a sampler takes no color from a clear texel" {
+    // Red beside clear, each with its alpha multiplied in.
+    var bytes = [_]u8{ 255, 0, 0, 255, 0, 0, 0, 0 };
+    const picture: Player.Picture = .{ .width = 2, .height = 1, .bytes = &bytes };
+    try std.testing.expectEqual(@Vector(4, f32){ 0.5, 0, 0, 0.5 }, Sampler.whole(&picture, 0).colorAt(.{ 0.5, 0.5 }));
 }
 
 test "a sampler turns the planes of a picture as its matrix says, at the depth of its samples" {

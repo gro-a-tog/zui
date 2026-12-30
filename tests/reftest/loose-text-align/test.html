@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A text right in a box, with no paragraph around it, stands as a line of a
+   paragraph would under text-align. */
+.page { padding: 8px; gap: 6px; flex-direction: row; flex-wrap: wrap; width: 400px }
+.cell { width: 186px; border: 1px solid #94a3b8; white-space: pre-line }
+.box { display: block }
+.column { align-items: stretch }
+.row { flex-direction: row }
+.center { text-align: center }
+.end { text-align: end }
+.line { text-decoration: underline }
+.rtl { direction: rtl }
+.cell.narrow { width: 60px; margin: 0 63px }
+.float { float: left; width: 50px; height: 18px; background: #fde047 }
+</style>
+<div class="page">
+<div class="cell box center">a short row
+and a row that is longer</div>
+<div class="cell box end line">One underlined text that wraps in its box and ends at its right edge.</div>
+<div class="cell box rtl end">start of it
+and the rest of it</div>
+<div class="cell box rtl center">start of it
+and the rest of it</div>
+<div class="cell box narrow center">a
+unbreakablelongword
+word</div>
+<div class="cell column center">an item of a column
+in two rows</div>
+<div class="cell row center">one item
+as wide as its longest row</div>
+<div class="cell box center"><div class="float"></div>beside a float
+and then under it, in the whole box</div>
+</div>

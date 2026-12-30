@@ -2518,7 +2518,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         view.customs.items[node] = outer_customs;
         switch (kinds[node]) {
             .text => {
-                const filled: inherit.Group, const color_source = if (fills_texts) try filledFrom(core, outer, outer_source) else .{ outer, outer_source };
+                var filled: inherit.Group, const color_source = if (fills_texts) try filledFrom(core, outer, outer_source) else .{ outer, outer_source };
+                if (extended and tracks_align) filled = try alignedIn(core, tape, node, filled, if (parent == node) view.handed_align else view.aligns.items[parent]);
                 change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], filled, color_source));
                 continue;
             },
@@ -4538,6 +4539,25 @@ noinline fn filledFrom(core: *Core, group: inherit.Group, source: u32) Allocator
     const emphasis = core.groups.spacingOf(core.groups.get(group).spacing).emphasis orelse return .{ group, source };
     const fill = emphasis.fill orelse return .{ group, source };
     return .{ try core.groups.step(core.gpa, group, .{ .color = fill }), Tape.own_color };
+}
+
+/// The group that text element `node` of `tape` takes in `group`, with
+/// `text_align`, the alignment around it, where it stands in no paragraph,
+/// whose lines hold the alignment. A text field keeps its text at the start,
+/// where it puts its caret.
+noinline fn alignedIn(core: *Core, tape: *const Tape, node: u32, group: inherit.Group, text_align: inline_layout.TextAlign) Allocator.Error!inherit.Group {
+    if (text_align == .start) return group;
+    const nodes = tape.nodes.slice();
+    const parents = nodes.items(.parent);
+    var around = parents[node];
+    while (true) : (around = parents[around]) {
+        if (isParagraph(tape, around)) return group;
+        if (around == parents[around] or position.hasOwnLines(tape, around)) break;
+    }
+    if (core.text_fields.states.contains(nodes.items(.key)[parents[parents[node]]])) return group;
+    var spacing = core.groups.spacingOf(core.groups.get(group).spacing);
+    spacing.text_align = text_align;
+    return core.groups.step(core.gpa, group, .{ .spacing = &spacing });
 }
 
 /// The proportions of each font other than the window's own that an

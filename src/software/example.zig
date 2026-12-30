@@ -195,7 +195,9 @@ fn imageTexels() [image_size * image_size * 4]u8 {
         const x = index % image_size;
         const y = index / image_size;
         const is_solid = (x / 4 + y / 4) % 2 == 0;
-        texels[index * 4 ..][0..4].* = .{ @intCast(x * 17), @intCast(y * 17), 0x80, if (is_solid) 0xff else 0x60 };
+        // The atlas holds each color with its alpha multiplied in.
+        const alpha: usize = if (is_solid) 0xff else 0x60;
+        texels[index * 4 ..][0..4].* = .{ @intCast(x * 17 * alpha / 255), @intCast(y * 17 * alpha / 255), @intCast(0x80 * alpha / 255), @intCast(alpha) };
     }
     return texels;
 }
