@@ -2668,12 +2668,38 @@ pub fn cornerOffOf(tape: *const Tape, n: u32) Point {
     const position = scratch.records.items[at].position;
     const nodes = tape.nodes.slice();
     if (exact.height != 0 or !position.isOutOfFlow() or position == .anchored or !isPlainLeaf(tape, nodes, n)) return exact.off;
-    // `placeLeaf` notes nothing, since few of what it places ask.
+    const rect = placedLeafRect(scratch, tape, n);
+    return offPixels(.{ .x = rect.x, .y = rect.y }, scratch.space.scale);
+}
+
+/// How large element `n` of `tape` was before the last layout moved its edges
+/// to device pixels, and the size between those along an axis where that is
+/// not known.
+pub fn exactSizeOf(tape: *const Tape, n: u32) geometry.Size {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    const snapped: geometry.Size = .{ .w = rect.w, .h = rect.h };
+    const scratch = tape.positionScratch() orelse return snapped;
+    if (n >= scratch.index.items.len) return snapped;
+    const at = scratch.index.items[n];
+    // What is noted of a vertical tape is in its flow.
+    if (at == none or at >= scratch.noted.exact.items.len or tape.layout_scratch.?.apart.has_modes) return snapped;
+    const exact = &scratch.noted.exact.items[at];
+    const position = scratch.records.items[at].position;
+    if (exact.height == 0 and position.isOutOfFlow() and position != .anchored and isPlainLeaf(tape, nodes, n)) {
+        const placed = placedLeafRect(scratch, tape, n);
+        return .{ .w = placed.w, .h = placed.h };
+    }
+    return .{ .w = if (exact.width != 0) exact.width else rect.w, .h = if (exact.height != 0) exact.height else rect.h };
+}
+
+/// Where `placeLeaf` placed element `n`, before its edges moved to device
+/// pixels. It notes nothing, since few of what it places ask.
+fn placedLeafRect(scratch: *Scratch, tape: *const Tape, n: u32) Rect {
     scratch.around = none;
-    const space = scratch.space;
+    const nodes = tape.nodes.slice();
     const has_areas = tape.grids.items.len != 0 or hasRareBlock(scratch, tape);
-    const rect = if (has_areas) leafRect(.grids, scratch, tape, nodes, n, space) else leafRect(.boxes, scratch, tape, nodes, n, space);
-    return offPixels(.{ .x = rect.x, .y = rect.y }, space.scale);
+    return if (has_areas) leafRect(.grids, scratch, tape, nodes, n, scratch.space) else leafRect(.boxes, scratch, tape, nodes, n, scratch.space);
 }
 
 /// Where `placeLeaf` places element `n`, before its edges move to device

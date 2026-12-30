@@ -99,6 +99,11 @@ pub const Run = struct {
         return run.start.durationTo(now).nanoseconds >= run.duration.nanoseconds;
     }
 
+    /// Whether it moves at `now`: past its delay and before its end.
+    pub fn isMoving(run: *const Run, now: Timestamp) bool {
+        return now.nanoseconds > run.start.nanoseconds and !run.isDone(now);
+    }
+
     /// The run of a transition that reverses this one at `now`, with `timing`
     /// and `delay` as the element declares them, as §3 says: its duration and a
     /// negative delay shortened by how far its output says it has come. Null

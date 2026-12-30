@@ -43,15 +43,11 @@ atlases: [atlas_count]Atlas = @splat(.{}),
 pipeline: vk.Pipeline,
 /// The layers and pipelines of the effect groups, and what the layers keep.
 effects: Effects,
-/// The stamp of each group the caller's thread last planned, by its segment
-/// and its open record, so that `draw` widens the damage of a group that
-/// will draw again. Only the caller's thread reads and writes it.
-planned: std.ArrayList(Planned) = .empty,
-/// Each backdrop that no group is around, when the caller's thread last
-/// planned to keep the picture of one, so that `draw` knows whether the
-/// texture of the backdrops holds it and whether what is behind it changed.
-/// Only the caller's thread reads and writes it.
-backdrops: std.ArrayList(PlannedBackdrop) = .empty,
+/// What the last frame that draws planned, which the plan of the next compares
+/// with, and what the frame being filled plans, which takes its place once the
+/// frame is to draw. Only the caller's thread reads and writes them.
+planned: Planned = .{},
+planning: Planned = .{},
 target: Target,
 frames: [frame_count]Frame,
 /// Counts draws, so that a slot can say which draw last looked at it.
@@ -128,6 +124,9 @@ buffer_failures: ?*std.atomic.Value(u32) = null,
 /// How many of the next acquires of a swapchain image find the surface out
 /// of date. Only a test has it.
 acquire_failures: if (builtin.is_test) ?*std.atomic.Value(u32) else void = if (builtin.is_test) null else {},
+/// Whether a headless renderer presents and draws as one with a window's
+/// surface does. Only a test has it.
+is_as_shown: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
 /// Set by the worker when the GPU had no room for the swapchain that it
 /// made again for a surface out of date, so that the next draw makes the
 /// window's swapchain on the caller's thread, which may hold the frame.
@@ -146,13 +145,32 @@ retry: ?std.Io.Future(void) = null,
 /// pointer, for the reason `Held.retry_at` gives.
 first_retry: std.Io.Duration align(@alignOf(usize)) = .fromMilliseconds(250),
 
-/// A group as the caller's thread last planned it.
-const Planned = struct { segment: u32, record: u32, stamp: u64, look: u64 };
+/// What a frame planned of its effect groups.
+const Planned = struct {
+    /// The stamp of each group, by its segment and its open record, so that
+    /// `draw` widens the damage of a group that will draw again.
+    groups: std.ArrayList(Group) = .empty,
+    /// Each backdrop that no group is around, where the frame keeps the picture
+    /// of one, so that `draw` knows whether the texture of the backdrops holds it
+    /// and whether what is behind it changed.
+    backdrops: std.ArrayList(Backdrop) = .empty,
 
-/// A backdrop that no group is around as the caller's thread last planned it:
-/// its group, the stamp of how the filters of a kept one draw, `behindOf` it,
-/// and the pixels its filters read.
-const PlannedBackdrop = struct { segment: u32, record: u32, stamp: u64, behind: u64, reads: scene.PixelRect };
+    const Group = struct { segment: u32, record: u32, stamp: u64, look: u64 };
+
+    /// A backdrop's group, the stamp of how the filters of a kept one draw,
+    /// `behindOf` it, and the pixels its filters read.
+    const Backdrop = struct { segment: u32, record: u32, stamp: u64, behind: u64, reads: scene.PixelRect };
+
+    fn deinit(planned: *Planned, gpa: Allocator) void {
+        planned.groups.deinit(gpa);
+        planned.backdrops.deinit(gpa);
+    }
+
+    fn clear(planned: *Planned) void {
+        planned.groups.clearRetainingCapacity();
+        planned.backdrops.clearRetainingCapacity();
+    }
+};
 
 /// Whether the worker runs.
 const Worker = union(enum) {
@@ -301,7 +319,8 @@ const attributes = [_]vk.Pipeline.Attribute{
 const PushConstants = extern struct {
     /// The target's size in logical pixels.
     viewport: geometry.Size,
-    /// Added to every record's rectangle.
+    /// Added to every record's rectangle, or for a run of a 3D context to
+    /// that of each letter.
     offset: geometry.Point,
     /// Device pixels for each logical pixel.
     scale: f32,
@@ -580,6 +599,8 @@ const Snapshot = struct {
         half_planes: u32,
         /// Multiplies the alpha of every record, with the placement's.
         opacity: f32,
+        /// What to add to the place of each letter among the records.
+        letter_shift: geometry.Point,
     };
 
     /// Copies what recording reads of `drawn`, keeping the lists' memory.
@@ -879,7 +900,7 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.pipeline.deinit(device);
     renderer.effects.deinit(renderer.gpa, device);
     renderer.planned.deinit(renderer.gpa);
-    renderer.backdrops.deinit(renderer.gpa);
+    renderer.planning.deinit(renderer.gpa);
     for (&renderer.atlases) |*atlas| if (atlas.image) |*image| image.deinit(device);
     device.destroySampler(renderer.sampler);
     renderer.target.deinit(renderer.gpa, device);
@@ -1082,6 +1103,9 @@ fn drawFrame(renderer: *Renderer, drawn: *const scene.Scene) !bool {
         else => |other| return other,
     };
     frame.snapshot.presents = renderer.decidePresent(drawn);
+    // A window's frame that presents nothing draws nothing, so the textures stay
+    // as the frame before it left them.
+    if (frame.plan.draws.items.len != 0 and (frame.snapshot.presents or !renderer.isShown())) std.mem.swap(Planned, &renderer.planned, &renderer.planning);
     try renderer.handOff(frame);
     return true;
 }
@@ -1580,7 +1604,8 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 /// Plans the effect groups that `drawn` draws, writes their passes and
 /// shapes, and widens the snapshot's damage by what each group draws again:
 /// all of a new group, of one whose own effects changed, and of one whose
-/// filter, mask, blend mode or picture spreads a change of its records. A
+/// filter, mask, blend mode or picture spreads a change of its records. It
+/// compares with `planned` and leaves in `planning` what the frame plans. A
 /// scene with no group only counts the draw, after enough of which the layers
 /// go. With `is_kept` the plan that `frame` has stands, and only what its
 /// groups draw may have changed.
@@ -1605,19 +1630,19 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, is_
     try renderer.makeLayers(frame);
     // A texture of the backdrops that the frame makes holds no picture, so
     // each kept backdrop filters all it reads, which the damage must hold.
-    if (frame.fresh_layers[@backingInt(Effects.Layer.kept)]) renderer.backdrops.clearRetainingCapacity();
+    if (frame.fresh_layers[@backingInt(Effects.Layer.kept)]) renderer.planned.backdrops.clearRetainingCapacity();
     if (!is_kept) try renderer.placeGroups(frame, drawn);
 
+    renderer.planning.clear();
     const damage = &frame.snapshot.damage;
     for (plan.draws.items) |group| {
-        const found = for (renderer.planned.items) |*planned| {
+        const found = for (renderer.planned.groups.items) |*planned| {
             if (planned.segment == group.segment and planned.record == group.open_record) break planned;
         } else null;
         const is_spread = if (found) |planned| planned.look != group.look or (!group.is_local and planned.stamp != group.stamp) else true;
         if (is_spread) damage.add(group.rect);
     }
-    renderer.planned.clearRetainingCapacity();
-    for (plan.draws.items) |group| try renderer.planned.append(gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = group.stamp, .look = group.look });
+    for (plan.draws.items) |group| try renderer.planning.groups.append(gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = group.stamp, .look = group.look });
     try renderer.planBackdrops(frame, drawn);
 }
 
@@ -1644,20 +1669,20 @@ fn placeGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) Allocator.Error!void {
     const plan = &frame.plan;
     const damage = &frame.snapshot.damage;
-    const kept = &renderer.backdrops;
-    const last_len = kept.items.len;
+    const last = renderer.planned.backdrops.items;
+    const next = &renderer.planning.backdrops;
     // In the order they draw, so that what one adds to the damage reaches
     // those over it.
     if (plan.has_kept_backdrop) for (plan.draws.items, 0..) |*group, index| {
         if (group.end_backdrop == group.first_backdrop or group.parent != Effects.none) continue;
         const backdrop = &group.backdrop;
         const reads = plan.steps.items[group.first_backdrop].rect;
-        const found = for (kept.items[0..last_len]) |planned| {
+        const found = for (last) |planned| {
             if (planned.segment == group.segment and planned.record == group.open_record) break planned;
         } else null;
         const is_held = found != null and found.?.stamp == backdrop.stamp;
         const is_reached = touches(damage, reads);
-        const behind = if (is_held and !is_reached) found.?.behind else try renderer.behindOf(plan, drawn, index, kept.items[last_len..]);
+        const behind = if (is_held and !is_reached) found.?.behind else try renderer.behindOf(plan, drawn, index, next.items);
         if (backdrop.mode != .none) {
             backdrop.mode = if (!is_held) .whole else if (behind == found.?.behind) .keep else .patch;
         }
@@ -1672,10 +1697,8 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
                 }
             },
         }
-        try kept.append(renderer.gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = backdrop.stamp, .behind = behind, .reads = reads });
+        try next.append(renderer.gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = backdrop.stamp, .behind = behind, .reads = reads });
     };
-    std.mem.copyForwards(PlannedBackdrop, kept.items, kept.items[last_len..]);
-    kept.shrinkRetainingCapacity(kept.items.len - last_len);
     // A backdrop inside another group reads that group's texture. One that
     // reads all it reads again may reach another, so this goes on until
     // none adds to the damage.
@@ -1699,7 +1722,7 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
 /// what `group_stamp.behind` finds, and what a filter carries there from
 /// farther away, which is what is behind each of `before`, the backdrops that
 /// draw earlier, and what each earlier group that is not local draws.
-fn behindOf(renderer: *Renderer, plan: *const Effects.Plan, drawn: *const scene.Scene, index: usize, before: []const PlannedBackdrop) Allocator.Error!u64 {
+fn behindOf(renderer: *Renderer, plan: *const Effects.Plan, drawn: *const scene.Scene, index: usize, before: []const Planned.Backdrop) Allocator.Error!u64 {
     const group = plan.draws.items[index];
     const reads = plan.steps.items[group.first_backdrop].rect;
     var hasher: std.hash.Wyhash = .init(try scene.group_stamp.behind(drawn, renderer.gpa, &renderer.half_planes, .{ .item = group.open_item, .segment = group.segment, .record = group.open_record }, reads, renderer.target.size()));
@@ -1782,7 +1805,7 @@ fn placeGroupVideos(frame: *Frame) void {
 /// whether a present will commit the surface, and may commit it itself
 /// when none will.
 fn decidePresent(renderer: *Renderer, drawn: *const scene.Scene) bool {
-    if (renderer.surface == null) return false;
+    if (!renderer.isShown()) return false;
     const io = renderer.io;
     renderer.lock.lockUncancelable(io);
     const misses = renderer.misses;
@@ -1796,6 +1819,12 @@ fn decidePresent(renderer: *Renderer, drawn: *const scene.Scene) bool {
     renderer.must_present = false;
     renderer.has_present = true;
     return true;
+}
+
+/// Whether the renderer has a window's surface, and so draws only the frames
+/// that `decidePresent` lets present.
+fn isShown(renderer: *const Renderer) bool {
+    return renderer.surface != null or (builtin.is_test and renderer.is_as_shown);
 }
 
 /// Gives the worker `frame`, which is ready to record, and starts the worker
@@ -1906,7 +1935,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     frame.pixels_drawn = 0;
     const commands = frame.commands;
     const is_drawn = switch (renderer.target) {
-        .headless => !renderer.areasToDraw(drawn).isEmpty(),
+        .headless => if (renderer.isShown()) drawn.presents else !renderer.areasToDraw(drawn).isEmpty(),
         // The caller's thread commits the surface itself when no present
         // will, so a frame it was told presents nothing must not. A lost
         // window has only a retired swapchain, which acquires nothing.
@@ -1985,7 +2014,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
             try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished, .timelines = frame.video.timelines.items });
             renderer.is_kept = true;
             renderer.submitted = frame;
-            return false;
+            return drawn.presents;
         },
         .window => |*window| {
             const index = acquired.?;
@@ -2258,6 +2287,7 @@ const Collector = struct {
             .plane = plane,
             .half_planes = @intCast(item.half_planes.len),
             .opacity = item.opacity,
+            .letter_shift = item.letter_shift,
         });
     }
 };
@@ -2880,10 +2910,10 @@ fn recordPiecesOf(renderer: *const Renderer, comptime has_videos: bool, commands
     commands.bindVariant(renderer.pipeline, .projective);
     const viewport: geometry.Size = .{ .w = @as(f32, @floatFromInt(size[0])) / scale, .h = @as(f32, @floatFromInt(size[1])) / scale };
     for (pieces) |piece| {
-        // The map places the records, so no offset moves them.
+        // The map places the records, so the offset moves only letters.
         const constants: PushConstants = .{
             .viewport = viewport,
-            .offset = .{},
+            .offset = piece.letter_shift,
             .scale = scale,
             .opacity = opacity * piece.opacity,
             .plane = piece.plane,

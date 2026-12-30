@@ -57,7 +57,8 @@ const seam_steps = 256.0;
 const Frame = extern struct {
     /// The size of the target, in logical pixels.
     viewport: Vec2,
-    /// Added to `rect`, in logical pixels.
+    /// Added to `rect`, in logical pixels, or in a piece of a plane to that
+    /// of each letter.
     offset: Vec2,
     /// Device pixels for each logical pixel.
     scale: f32,
@@ -183,16 +184,17 @@ export fn vertex() callconv(.spirv_vertex) void {
     const index = vertex_index.*;
     const unit: Vec2 = .{ @floatFromInt(index & 1), @floatFromInt((index >> 1) & 1) };
     const rect = record.rect.*;
-    const origin = Vec2{ rect[0], rect[1] } + frame.offset;
     const size = @max(Vec2{ rect[2], rect[3] }, vec2(0));
+    const kind = record.kind.*;
+    const flags = record.flags.*;
+    const is_moved = !isProjective() or kind == kind_glyph or (kind == kind_image and flags & 2 == 0);
+    const origin = Vec2{ rect[0], rect[1] } + (if (is_moved) frame.offset else vec2(0));
     var corner = origin + unit * size;
 
     const tint = premultiplied(record.color.*);
     out.fill.* = tint * vec4(frame.opacity);
     const page = record.page.*;
     out.layer.* = @floatFromInt(page);
-    const kind = record.kind.*;
-    const flags = record.flags.*;
     const is_inset = kind == kind_shadow and flags & 1 != 0;
     const is_blurred = kind == kind_shadow and !is_inset and record.b.*[0] != 0 and @min(size[0], size[1]) > 0.0;
     var drawn_kind: u32 = if (kind == kind_shadow and !is_blurred) kind_quad else kind;

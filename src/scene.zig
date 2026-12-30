@@ -398,7 +398,7 @@ pub const Record = extern struct {
 
     /// A bitmap from the `rgba8` atlas, multiplied by `tint`.
     pub fn image(rect: Rect, source: AtlasRect, page: u16, tint: Color) Record {
-        return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .page = page };
+        return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .padding = picture_flag, .page = page };
     }
 
     /// The bit of an image's `padding` that asks a renderer to take each
@@ -407,10 +407,20 @@ pub const Record = extern struct {
     /// §the-image-rendering, where it would otherwise mix the four nearest.
     pub const nearest_flag: u8 = 0x01;
 
+    /// The bit of an image's `padding` that says that it is a picture. A letter
+    /// in colors of its own is an image without it.
+    pub const picture_flag: u8 = 0x02;
+
+    /// Whether the record is a letter or an icon, whose picture was made for
+    /// whole device pixels.
+    pub fn isLetter(record: Record) bool {
+        return record.kind == .glyph or (record.kind == .image and record.padding & picture_flag == 0);
+    }
+
     /// The image record `record`, drawn by nearest texels when `is_nearest`.
     pub fn sampled(record: Record, is_nearest: bool) Record {
         var result = record;
-        if (record.kind == .image) result.padding = if (is_nearest) nearest_flag else 0;
+        if (record.kind == .image) result.padding = (record.padding & ~nearest_flag) | if (is_nearest) nearest_flag else 0;
         return result;
     }
 
@@ -8434,6 +8444,10 @@ pub const Plane = struct {
     /// it, has no inverse, so that it and what is inside it show nothing
     /// (css-transforms-1 §transform-rendering).
     is_collapsed: bool = false,
+    /// Whether an animation or a transition moves it now.
+    is_moving: bool = false,
+    /// Written by the sort: whether one moves it or a plane around it.
+    is_carried: bool = false,
 
     pub const none = std.math.maxInt(u32);
     /// Marks in `Tape.Transform.plane` the plane of the last fragment of an
@@ -8543,6 +8557,9 @@ pub const PlaneItem = struct {
     half_planes: []const space.HalfPlane,
     /// Multiplies the alpha of every record, with the placement's.
     opacity: f32,
+    /// What to add to the place of each letter among the records, in their
+    /// coordinates, so that it stands on whole device pixels.
+    letter_shift: Point = .{},
 };
 
 /// What one view holds of CSS's shared 3D space. `Scene.spatial` keeps it
@@ -9348,11 +9365,13 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .none => {},
     }
     declared.plane = plane;
+    const transform = animation.shownOf(animations, tape, declared);
     spatial.planes.appendAssumeCapacity(.{
         .run = @intCast(spatial.runs.items.len),
         .outer = outer,
         .role = declared.role,
-        .transform = animation.shownOf(animations, tape, declared),
+        .transform = transform,
+        .is_moving = animation.isGliding(animations, tape, declared, transform),
         .origin = declared.origin.in(rect),
         .perspective = perspectiveOf(true, tape, index),
         .outline = .{},
@@ -9492,6 +9511,7 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
         const outer: ?*const Plane = if (plane.outer == Plane.none) null else &planes[plane.outer];
         // A perspective has an inverse, so the transform alone decides.
         plane.is_collapsed = (outer != null and outer.?.is_collapsed) or plane.transform.isSingular();
+        plane.is_carried = plane.is_moving or (outer != null and outer.?.is_carried);
         plane.placed = if (plane.is_collapsed)
             .scaling(.{ .x = 0, .y = 0, .z = 0 })
         else if (outer) |around|
@@ -9634,19 +9654,22 @@ pub fn growGroups(scene: *Scene, index: u32) ?Rect {
 /// renderer uploads nothing. With damage, the part of the window that each
 /// context of the view covered before and covers now is damaged.
 pub fn movePlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) Allocator.Error!void {
-    if (setPlane(scene, index, plane, transform)) try sortPlanes(scene, index);
+    if (setPlane(scene, index, plane, transform, false)) try sortPlanes(scene, index);
 }
 
 /// Gives plane `plane` of the view whose segment is `index` the transform
 /// `transform`, as `movePlane` does, and sorts nothing, so that a caller
 /// that moves several planes of one view sorts it once, with `sortPlanes`.
-/// Returns false when the view has no such plane, which a paint that failed
-/// may have left out.
-pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) bool {
+/// `is_moving` says whether a motion is under way, during which the letters
+/// go exactly with their plane. Returns false when the view has no such plane,
+/// which a paint that failed may have left out.
+pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4, is_moving: bool) bool {
     if (index >= scene.spatial.items.len) return false;
     const spatial = &scene.spatial.items[index];
-    if (plane >= spatial.planes.items.len) return setFragments(spatial, plane, transform);
-    spatial.planes.items[plane].transform = transform;
+    if (plane >= spatial.planes.items.len) return setFragments(spatial, plane, transform, is_moving);
+    const held = &spatial.planes.items[plane];
+    held.is_moving = is_moving;
+    held.transform = transform;
     return true;
 }
 
@@ -9666,13 +9689,14 @@ pub noinline fn setOrigins(scene: *Scene, index: u32, tape: *const Tape) void {
 
 /// `setPlane` for an element that is broken, which has a plane for each of
 /// its fragments.
-noinline fn setFragments(spatial: *Spatial, plane: u32, transform: space.Mat4) bool {
+noinline fn setFragments(spatial: *Spatial, plane: u32, transform: space.Mat4, is_moving: bool) bool {
     @branchHint(.cold);
     const planes = spatial.planes.items;
     var fragments = PlaneFragment.of(spatial.fragments.items, plane);
     while (fragments.next()) |at| {
         if (at >= planes.len) return false;
         planes[at].transform = transform;
+        planes[at].is_moving = is_moving;
     }
     return plane != Plane.none;
 }
@@ -9960,6 +9984,7 @@ fn emitUncut(
             .matrix = shift.times(plane.placed),
             .first_half = 0,
             .end_half = @intCast(half_planes.items.len),
+            .is_moving = plane.is_carried,
         };
         try emitter.plane(&frame, plane.run, .sorted);
     }
@@ -9976,6 +10001,8 @@ const Frame = struct {
     first_half: u32,
     end_half: u32,
     opacity: f32 = 1,
+    /// Whether a motion of the plane, or of one around it, is under way.
+    is_moving: bool,
     /// For the planes of a context drawn flat in paint order: the matrix of
     /// the plane they are drawn into, its half-planes in its own
     /// coordinates, and the map from the records' coordinates into that
@@ -9989,6 +10016,16 @@ const Frame = struct {
         map: space.Mat4,
     };
 };
+
+/// What to add to the place of a letter that `matrix` draws at `scale`, so that
+/// a matrix which only moves it leaves it on whole device pixels, a half going
+/// right and down. Zero for any other matrix, which leaves no letter on them.
+fn letterShift(matrix: space.Mat4, scale: f32) Point {
+    const moved = PlaneGroups.Map.init(matrix, scale).shift() orelse return .{};
+    // The sum of the moves is rounded, so what should be a half may be under it.
+    const half = 0.5 + 1.0 / 256.0;
+    return .{ .x = @floor(moved.x * scale + half) / scale - moved.x, .y = @floor(moved.y * scale + half) / scale - moved.y };
+}
 
 /// Whether the walk of a piece's own records passes over the planes of its
 /// context inside it, which draw in pieces of their own, or draws every
@@ -10051,6 +10088,7 @@ fn Emitter(comptime Visitor: type) type {
                                         .first_half = 0,
                                         .end_half = 0,
                                         .opacity = frame.opacity,
+                                        .is_moving = frame.is_moving or held_plane.is_moving,
                                         .projection = .{ .matrix = projection.matrix, .first_half = projection.first_half, .end_half = projection.end_half, .map = map },
                                     };
                                     flattened.first_half, flattened.end_half = try self.through(projection.first_half, projection.end_half, .of(map));
@@ -10149,6 +10187,7 @@ fn Emitter(comptime Visitor: type) type {
                 .first_half = 0,
                 .end_half = 0,
                 .opacity = frame.opacity,
+                .is_moving = frame.is_moving or held.is_moving,
                 .projection = .{ .matrix = frame.matrix, .first_half = frame.first_half, .end_half = frame.end_half, .map = own },
             };
             flattened.first_half, flattened.end_half = try self.through(frame.first_half, frame.end_half, .of(own));
@@ -10185,6 +10224,7 @@ fn Emitter(comptime Visitor: type) type {
                 .first_half = first,
                 .end_half = @intCast(halves.items.len),
                 .opacity = frame.opacity,
+                .is_moving = frame.is_moving,
             };
         }
 
@@ -10207,6 +10247,7 @@ fn Emitter(comptime Visitor: type) type {
                 .matrix = frame.matrix,
                 .half_planes = self.half_planes.items[frame.first_half..frame.end_half],
                 .opacity = frame.opacity,
+                .letter_shift = if (frame.is_moving) .{} else letterShift(frame.matrix, self.scene.scale),
             });
         }
     };
@@ -10357,6 +10398,7 @@ test {
     _ = @import("scene/stops_test.zig");
     _ = @import("scene/planes_test.zig");
     _ = @import("scene/mounted_planes_test.zig");
+    _ = @import("scene/moved_letters_test.zig");
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");
     _ = @import("scene/nested_planes_test.zig");
