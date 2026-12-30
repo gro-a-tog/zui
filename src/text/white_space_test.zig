@@ -912,6 +912,30 @@ test "an outside marker makes its item no taller, whatever part of a pixel the l
     }
 }
 
+test "a bullet stands where its line does before the line rounds to a device pixel, as WebKit places it" {
+    // Half of the leading is 1.5, and the square is 6 below that.
+    const sheet = ".item { display: list-item; list-style-type: square; font-size: 16px; line-height: 19px; margin-left: 40.5px";
+    inline for (.{
+        .{ " }", 25.5, 7.5 },
+        .{ "; list-style-position: inside }", 40.5, 7.5 },
+        .{ "; width: 50px; direction: rtl }", 101.5, 7.5 },
+        .{ "; line-height: 20.4px }", 25.5, 8.2 },
+        .{ "; font-size: 16.3px }", 25.5, 7.5 },
+    }) |case| {
+        var window: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = sheet ++ case[0] });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        for (records) |record| {
+            if (record.kind != .quad or record.rect.w != 4.5) continue;
+            try testing.expectApproxEqAbs(case[1], record.rect.x, 0.01);
+            try testing.expectApproxEqAbs(case[2], record.rect.y, 0.01);
+            break;
+        } else return error.TestExpectedBullet;
+    }
+}
+
 test "a bullet stands before the start of a vertical line, and a triangle points along it or to the block's end (css-counter-styles-3 6.1)" {
     // The item is 16 square at (40, 40). Its square hangs 15 before it, and the
     // box of a triangle reaches past its point as far again.
