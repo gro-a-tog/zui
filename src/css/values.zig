@@ -231,7 +231,7 @@ pub const Numeric = struct {
     /// (§numeric-ranges) and NaN stays NaN for the functions around it.
     fn held(value: f64, unit: Unit) Numeric {
         if (unit != .px) return .init(value, unit);
-        return .init(if (value > longest) longest else if (value < -longest) -longest else value, unit);
+        return .init(if (@abs(value) > longest) std.math.copysign(@as(f64, longest), value) else value, unit);
     }
 
     /// The same quantity in its canonical unit, with what `context` knows,

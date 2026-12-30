@@ -6144,8 +6144,14 @@ const Values = struct {
     fn paddingSide(v: *Values) ?style.paint.AnyDistance {
         const read = v.paddingLength() orelse return null;
         if (read.calculation != null or (read.distance.px >= 0 and read.distance.percent >= 0)) return read;
+        return v.heldPadding(read);
+    }
+
+    /// `sum`, which has a part below zero, as a calculation. Out of line, for
+    /// the room that its terms take.
+    noinline fn heldPadding(v: *Values, sum: style.paint.AnyDistance) ?style.paint.AnyDistance {
         var buffer: [css_values.max_nodes]css_values.Node = undefined;
-        const nodes = style.Calculation.sumOf(&.{.{ .of = read }}, &buffer) orelse return null;
+        const nodes = style.Calculation.sumOf(&.{.{ .of = sum }}, &buffer) orelse return null;
         const found = v.builder.keepOne(style.Calculation, .{ .nodes = v.builder.keep(css_values.Node, nodes) orelse return null }) orelse return null;
         return .{ .distance = found.standIn(), .calculation = found };
     }
