@@ -2650,8 +2650,14 @@ inline fn tablesOf(tape: *const Tape) ?*css_table.Scratch {
 /// when it is a table or a part of one that paints a substitute, or null for
 /// any other element and for one that paints its own box in each column that
 /// breaks it.
-pub fn tablePieces(tape: *const Tape, n: u32) ?u32 {
+/// Inlined, as few tapes have such a table.
+pub inline fn tablePieces(tape: *const Tape, n: u32) ?u32 {
     const tables = substitutesOf(tape) orelse return null;
+    return piecesOf(tables, tape, n);
+}
+
+/// `tablePieces` for a tape whose tables are `tables`.
+fn piecesOf(tables: *const css_table.Scratch, tape: *const Tape, n: u32) ?u32 {
     const substitute = tables.substituteOf(n) orelse return null;
     if (substitute.kind == .background) if (tape.columnScratch()) |columns| {
         if (columns.cut.fragmentsOf(n).len != 0) return null;
