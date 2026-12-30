@@ -297,7 +297,7 @@ fn holdsLength(comptime T: type) bool {
     return switch (T) {
         geometry.Edges, geometry.Corners, geometry.Point, style.Distance, grid.TrackPart, space.Mat4 => true,
         style.Length, style.Sizing, style.Basis, grid.Breadth, grid.Length => true,
-        style.text_decoration.Thickness, style.text_decoration.Offset, style.text_spacing.TabSize => true,
+        style.text_decoration.Thickness, style.text_decoration.Offset, style.text_spacing.TabSize, style.IntrinsicSize.Extent => true,
         style.gap_rules.List(f32), style.BorderSpacing, VerticalAlign, style.Filter, style.Transforms, grid.Length.Mixed, *const style.Calculation => true,
         // A slice counts the pixels of its image.
         style.Gradient, classes.Slice => false,
@@ -397,6 +397,10 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
         },
         style.text_spacing.TabSize => if (value.is_length) {
             scaled.amount *= factor;
+        },
+        style.IntrinsicSize.Extent => switch (scaled) {
+            .none, .auto_none => {},
+            .length, .auto => |*length| length.* *= factor,
         },
         style.TransformFunction => switch (scaled) {
             .perspective => |*inverse| inverse.* /= factor,

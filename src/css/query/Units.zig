@@ -204,6 +204,7 @@ fn numbersOf(value: Style.Value) ?[4]f32 {
             else => null,
         },
         .distance => |distance| .{ distance orelse return null, 0, 0, 0 },
+        .contained_extent => |extent| .{ extent.asLength() orelse return null, 0, 0, 0 },
         .mixed => |mixed| switch (mixed.length) {
             .fixed => |length| .{ length, 0, 0, 0 },
             else => null,
@@ -229,6 +230,7 @@ fn withNumbers(value: Style.Value, numbers: [4]f32) Style.Value {
         .extent => .{ .extent = .{ .sizing = .{ .fixed = numbers[0] } } },
         .basis => .{ .basis = .{ .fixed = numbers[0] } },
         .distance => .{ .distance = numbers[0] },
+        .contained_extent => |extent| .{ .contained_extent = .of(numbers[0], extent.isAuto()) },
         .mixed => .{ .mixed = .{ .length = .{ .fixed = numbers[0] } } },
         .mixed_basis => .{ .mixed_basis = .{ .length = .{ .fixed = numbers[0] } } },
         .gap => .{ .gap = .pixels(numbers[0]) },
