@@ -2008,20 +2008,22 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         return;
     }
     if (core.lists.states.count() != 0) measured_list.followScrolls(core);
-    const views = core.views.slice();
+    const views = &core.columns;
+    const dirty = views.items(.dirty);
+    const tapes = views.items(.tape);
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
-        const marks = &views.items(.dirty)[index];
+        const marks = &dirty[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        const tape = &views.items(.tape)[index];
+        const tape = &tapes[index];
         const segment = segments[index];
         if (core.scene.has_damage) try core.keepDrawn(index, tape, segment);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
         if (core.scene.has_damage) {
             try core.notePainted(system, tape, segment);
             const hidden = hiddenOf(tape);
-            if (hidden.len != 0) core.damageHidden(&views, index, hidden);
+            if (hidden.len != 0) core.damageHidden(views, index, hidden);
         }
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;

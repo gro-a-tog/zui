@@ -255,7 +255,9 @@ pub fn restyleText(core: *Core, run: *Tape.Text, group: Group, source: u32) Allo
     const size = if (own.size) run.size else value.size;
     const line_height = if (own.line_height) run.line_height else value.line_height;
     var change: Change = .none;
-    if (!std.meta.eql(font, run.font) or size != run.size or line_height != run.line_height or value.spacing != run.spacing) {
+    const has_font_changed = !std.meta.eql(font, run.font) or size != run.size;
+    if (has_font_changed or line_height != run.line_height or value.spacing != run.spacing) {
+        if (!has_font_changed and value.spacing != run.spacing) core.groups.spacings.?.noteRespaced(run.spacing, value.spacing);
         run.font = font;
         run.size = size;
         run.line_height = line_height;

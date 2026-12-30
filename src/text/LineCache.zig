@@ -94,6 +94,10 @@ pub const font_line_height = 0;
 /// them, and no text's key has it, since a text finds its own breaks.
 pub const paragraph_item = std.math.maxInt(u32);
 
+/// The line height of a `Key` for one run of a text as the stack shaped it,
+/// before a spacing moved its glyphs, which `System.shapeKept` keeps.
+pub const unspaced_run = std.math.maxInt(u32) - 1;
+
 /// One shaped text. Lengths are in device pixels.
 pub const Line = struct {
     key: Key,

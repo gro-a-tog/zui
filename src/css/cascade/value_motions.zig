@@ -15,7 +15,7 @@ const css = motion.css;
 const style = @import("../../style.zig");
 const deep = @import("../../style/deep.zig");
 const track_motion = @import("../../layout/track_motion.zig");
-const text = @import("../../text.zig");
+const text_decoration = @import("../../scene/text_decoration.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const state_looks = @import("../invalidate/looks.zig");
@@ -204,36 +204,71 @@ const Change = union(enum) {
 
 /// What an element takes from the one around it of the values that CSS
 /// inherits, which stand for one that its style leaves unset.
-pub const Around = struct {
+const Around = struct {
+    core: *const Core,
+    /// The tape of the element, and its place there.
+    tape: *const Tape,
+    element: tree.Element,
     line_height: f32,
-    size_adjust: text.SizeAdjust,
+    spacing: style.text_spacing.Id,
+    /// What `spacing` names, once a value of it was asked for.
+    found: ?style.TextSpacing = null,
 
-    pub fn of(core: *const Core, group: *const style.Inherited.Resolved) Around {
-        return .{ .line_height = group.line_height, .size_adjust = core.groups.spacingOf(group.spacing).variant.size_adjust };
+    /// For `element`, whose parent hands down `group`.
+    fn of(core: *const Core, element: tree.Element, group: *const style.Inherited.Resolved) Around {
+        return .{ .core = core, .tape = &core.views.items(.tape)[element.view], .element = element, .line_height = group.line_height, .spacing = group.spacing };
     }
 
     fn ofParent(up: *const Styles.Parent) Around {
-        var around: Around = .of(up.core, &up.around);
+        var around: Around = .of(up.core, up.element, &up.around);
         // `zooming.enter` took the zoom out of the length.
         if (up.zoom != null) around.line_height = up.outer_line_height;
         return around;
+    }
+
+    fn textSpacing(around: *Around) *const style.TextSpacing {
+        if (around.found == null) around.found = around.core.groups.spacingOf(around.spacing);
+        return &around.found.?;
+    }
+
+    /// What the nearest element that sets a `text-underline-offset` hands down,
+    /// which its tape keeps in its decor.
+    fn underlineOffset(around: *const Around) style.text_decoration.Offset {
+        var tape = around.tape;
+        var at = around.element;
+        while (true) {
+            const up = tree.parentNode(tape, tape.nodes.items(.parent), at.node);
+            if (up != at.node) at.node = up else {
+                at = tree.parent(around.core, .{ .view = at.view, .node = 0 }) orelse return .auto;
+                tape = &around.core.views.items(.tape)[at.view];
+            }
+            const decor = tape.decorOf(at.node) orelse continue;
+            const entry = text_decoration.Declared.get(tape, decor) orelse continue;
+            return entry.declared.underline_offset orelse continue;
+        }
     }
 };
 
 /// The value that `computed`, the style of an element inside `around`, has of
 /// `property`.
-fn valueOf(computed: *const Style, around: *const Around, property: Property) Value {
+fn valueOf(computed: *const Style, around: *Around, property: Property) Value {
     const value = computed.get(property);
-    if (value != .inherit) return value;
+    // The offset stands in a group that may be there for another property.
+    if (value != .inherit and !(value == .underline_offset and value.underline_offset == null)) return value;
     return switch (property) {
         .line_height => .{ .length = around.line_height },
-        .font_size_adjust => .{ .font_size_adjust = around.size_adjust },
+        .text_underline_offset => .{ .underline_offset = around.underlineOffset() },
+        .font_size_adjust => .{ .font_size_adjust = around.textSpacing().variant.size_adjust },
+        .letter_spacing => .{ .word_spacing = around.textSpacing().letterSpacing() },
+        .word_spacing => .{ .word_spacing = around.textSpacing().word_spacing },
+        .text_indent => .{ .text_indent = around.textSpacing().text_indent },
+        .tab_size => .{ .tab_size = around.textSpacing().tab_size },
         else => unreachable,
     };
 }
 
 /// The value of each of `properties`, in the order of the set, in `arena`.
-fn valuesOf(arena: Allocator, properties: Stepped.Set, computed: *const Style, around: *const Around) Allocator.Error![]Value {
+fn valuesOf(arena: Allocator, properties: Stepped.Set, computed: *const Style, around: *Around) Allocator.Error![]Value {
     const values = try arena.alloc(Value, properties.count());
     var each = properties.iterator();
     for (values) |*value| value.* = valueOf(computed, around, each.next().?);
@@ -273,16 +308,18 @@ pub noinline fn isMoved(styles: *Styles, entries: []const u32, declared: *const 
 /// they are. Keeps them for its next change where `changes` says that one may
 /// come.
 fn isStill(styles: *Styles, up: *const Styles.Parent, computed: *const Style, changes: bool) Allocator.Error!bool {
-    return isStillIn(styles, up.core, up.element, &.ofParent(up), computed, changes);
+    var around: Around = .ofParent(up);
+    return isStillIn(styles, up.core, up.element, &around, computed, changes);
 }
 
 /// `isStill` for the element of a tape that takes the style `computed` of a
 /// sibling, inside `group`.
 pub noinline fn isStillBeside(styles: *Styles, core: *const Core, element: tree.Element, group: *const style.Inherited.Resolved, computed: *const Style, changes: bool) Allocator.Error!bool {
-    return isStillIn(styles, core, element, &.of(core, group), computed, changes);
+    var around: Around = .of(core, element, group);
+    return isStillIn(styles, core, element, &around, computed, changes);
 }
 
-fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: *const Around, computed: *const Style, changes: bool) Allocator.Error!bool {
+fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: *Around, computed: *const Style, changes: bool) Allocator.Error!bool {
     const motions = &styles.custom_motions;
     const place = styles.placeOf(core, element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
@@ -305,7 +342,7 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
 
 /// Keeps what the element at `place` had of the values before this restyle, or
 /// of one that nothing kept, what `computed` gives it.
-fn begin(styles: *Styles, core: *const Core, element: tree.Element, place: *const CustomMotions.Place, around: *const Around, computed: *const Style) Allocator.Error!*Moving {
+fn begin(styles: *Styles, core: *const Core, element: tree.Element, place: *const CustomMotions.Place, around: *Around, computed: *const Style) Allocator.Error!*Moving {
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     const last = try valuesBefore(styles, core, element, place.element) orelse
@@ -330,8 +367,15 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     const arena = styles.rare.allocator();
     const group = core.groups.get(groups[node]);
     var before: Style = try .declared(arena, tape, node);
-    if (tape.decorOf(node)) |decor| if (tape.decors.items[decor].effect.images) |images| try before.setBorderImages(arena, images);
-    return try valuesOf(arena, styles.motions.value_steps, &before, &.of(core, &group));
+    if (tape.decorOf(node)) |decor| {
+        if (tape.decors.items[decor].effect.images) |images| try before.setBorderImages(arena, images);
+        if (text_decoration.Declared.get(tape, decor)) |entry| {
+            try before.set(arena, .text_decoration_thickness, .{ .decoration_thickness = entry.declared.thickness });
+            if (entry.declared.underline_offset) |offset| try before.set(arena, .text_underline_offset, .{ .underline_offset = offset });
+        }
+    }
+    var around: Around = .{ .core = core, .tape = tape, .element = .{ .view = element.view, .node = node }, .line_height = group.line_height, .spacing = group.spacing };
+    return try valuesOf(arena, styles.motions.value_steps, &before, &around);
 }
 
 /// Steps by `step` what moves the values of the element of `up`, whose style
@@ -348,7 +392,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         if (try isStill(styles, up, computed, need.changes)) return;
     }
     const properties = styles.motions.value_steps;
-    const around: Around = .ofParent(up);
+    var around: Around = .ofParent(up);
     const own = try valuesOf(up.arena, properties, computed, &around);
     const shown = try up.arena.dupe(Value, own);
     const ink = computed.rare(.gap_rules).gap_ink;
@@ -378,6 +422,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         });
         switch (moved) {
             .tracks, .track_sizes, .areas, .offset_path, .place, .offset_position => styles.rules.has_moved_lists = true,
+            .decoration_thickness, .underline_offset => styles.rules.moving_lines = up.element.node,
             else => {},
         }
     }
@@ -385,7 +430,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
 
 /// Gives each of `shown` that the transitions of `step` move what it is now on
 /// its way to that of `own`, but for those of `held`, which start none.
-fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const CustomMotions.Step, own: []const Value, around: *const Around, computed: *const Style, held: Stepped.Set, shown: []Value, changes: bool) Allocator.Error!void {
+fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const CustomMotions.Step, own: []const Value, around: *Around, computed: *const Style, held: Stepped.Set, shown: []Value, changes: bool) Allocator.Error!void {
     const place = &step.place;
     const now = step.now;
     const gpa = core.gpa;
@@ -473,15 +518,20 @@ fn keyframeValue(styles: *Styles, core: *const Core, up: *Styles.Parent, propert
         .unset, .revert => property.isInherited(),
         else => false,
     };
-    const around: Around = .of(core, &up.around);
+    const passes = inherits and property.isInherited();
+    var around: Around = .of(core, up.element, &up.around);
     var frame: Style = .{};
     try frame.set(up.arena, property, if (inherits)
-        (if (property.isInherited()) valueOf(&frame, &around, property) else Styles.inheritedByName(&styles.rules, property, up))
+        (if (passes) valueOf(&frame, &around, property) else Styles.inheritedByName(&styles.rules, property, up))
     else if (read.isKeyword())
         Style.initial.get(property)
     else
         read);
-    if (styles.rules.has_zoom) try zooming.scaleStyle(up, &frame, zooming.insideOf(styles, core, up.element));
+    if (styles.rules.has_zoom) {
+        const inside = zooming.insideOf(styles, core, up.element);
+        // `zooming.enter` took the parent's zoom out of the line height alone.
+        try zooming.scaleStyle(up, &frame, if (passes and property != .line_height) inside / (up.zoom orelse 1) else inside);
+    }
     return frame.get(property);
 }
 
@@ -494,6 +544,11 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
         .color, .integer => true,
         .length => |from| property != .line_height or isHeightMovable(from, b.length),
         .level => |from| from != null and b.level != null,
+        .word_spacing => |from| from.?.isMovable() and b.word_spacing.?.isMovable(),
+        .text_indent => |from| from.?.isMovable(b.text_indent.?),
+        .tab_size => |from| from.?.is_length == b.tab_size.?.is_length,
+        .decoration_thickness => |from| areMovable(from.asDistance(), b.decoration_thickness.asDistance()),
+        .underline_offset => |from| areMovable(from.?.asDistance(), b.underline_offset.?.asDistance()),
         .font_size_adjust => |from| !from.?.isNone() and from.?.metric == b.font_size_adjust.?.metric,
         .tracks => |from| !from.is_subgrid and !b.tracks.is_subgrid and track_motion.isMovable(from.parts, b.tracks.parts),
         .track_sizes => |from| track_motion.isListMovable(from, b.track_sizes),
@@ -507,6 +562,12 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
         } else true,
         else => false,
     };
+}
+
+/// Whether `a` and `b`, null for a keyword, are lengths that move into each
+/// other.
+fn areMovable(a: ?style.paint.AnyDistance, b: ?style.paint.AnyDistance) bool {
+    return (a orelse return false).isMovable() and (b orelse return false).isMovable();
 }
 
 /// A line height of no height, which the cascade holds as a number since 0 is
@@ -555,6 +616,11 @@ fn between(arena: Allocator, property: Property, ink: Color, a: Value, b: Value,
         },
         .integer => |from| .{ .integer = integerBetween(from, b.integer, t) },
         .level => |from| .{ .level = integerBetween(from.?, b.level.?, t) },
+        .word_spacing => |from| .{ .word_spacing = try style.Calculation.between(arena, from.?, b.word_spacing.?, t) },
+        .text_indent => |from| .{ .text_indent = try .sum(arena, from.?, 1 - t, b.text_indent.?, t) },
+        .tab_size => |from| .{ .tab_size = .{ .amount = @max(std.math.lerp(from.?.amount, b.tab_size.?.amount, t), 0), .is_length = from.?.is_length } },
+        .decoration_thickness => |from| .{ .decoration_thickness = .ofDistance(try style.Calculation.between(arena, from.asDistance().?, b.decoration_thickness.asDistance().?, t)) },
+        .underline_offset => |from| .{ .underline_offset = .ofDistance(try style.Calculation.between(arena, from.?.asDistance().?, b.underline_offset.?.asDistance().?, t)) },
         .font_size_adjust => |from| .{ .font_size_adjust = .of(from.?.metric, @max(std.math.lerp(from.?.aspect(), b.font_size_adjust.?.aspect(), t), 0)) },
         .tracks => |from| .{ .tracks = .{ .parts = try track_motion.sum(arena, from.parts, b.tracks.parts, .at(t)) } },
         .track_sizes => |from| .{ .track_sizes = try track_motion.sumOfList(arena, from, b.track_sizes, .at(t)) },
@@ -602,6 +668,11 @@ fn sum(arena: Allocator, property: Property, under: Value, value: Value) Allocat
         .length => |length| .{ .length = if (property == .line_height) heightIn(under.length + length, under.length, length) else under.length + length },
         .integer => |integer| .{ .integer = under.integer +| integer },
         .level => |integer| .{ .level = under.level.? +| integer.? },
+        .word_spacing => |length| .{ .word_spacing = try added(arena, under.word_spacing.?, length.?) },
+        .text_indent => |indent| .{ .text_indent = try .sum(arena, under.text_indent.?, 1, indent.?, 1) },
+        .tab_size => |size| .{ .tab_size = .{ .amount = under.tab_size.?.amount + size.?.amount, .is_length = size.?.is_length } },
+        .decoration_thickness => |thickness| .{ .decoration_thickness = .ofDistance(try added(arena, under.decoration_thickness.asDistance().?, thickness.asDistance().?)) },
+        .underline_offset => |offset| .{ .underline_offset = .ofDistance(try added(arena, under.underline_offset.?.asDistance().?, offset.?.asDistance().?)) },
         .font_size_adjust => |adjust| .{ .font_size_adjust = .of(adjust.?.metric, under.font_size_adjust.?.aspect() + adjust.?.aspect()) },
         .tracks => |tracks| .{ .tracks = .{ .parts = try track_motion.sum(arena, under.tracks.parts, tracks.parts, .added) } },
         .track_sizes => |sizes| .{ .track_sizes = try track_motion.sumOfList(arena, under.track_sizes, sizes, .added) },
@@ -613,6 +684,10 @@ fn sum(arena: Allocator, property: Property, under: Value, value: Value) Allocat
         .image_widths => |widths| .{ .image_widths = try sumOfWidths(arena, under.image_widths, 1, widths, 1) },
         else => value,
     };
+}
+
+fn added(arena: Allocator, a: style.paint.AnyDistance, b: style.paint.AnyDistance) Allocator.Error!style.paint.AnyDistance {
+    return style.Calculation.sum(arena, &.{ .{ .of = a }, .{ .of = b } });
 }
 
 /// The kinds of values that the properties of `Stepped.plain` take.

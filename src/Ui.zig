@@ -460,7 +460,7 @@ noinline fn declareDecoration(ui: *Ui, decoration: style.TextDecoration) Allocat
     _ = ui.currentGroup();
     const decors = &ui.tape.decors;
     const declared = try text_decoration.Declared.of(core.gpa, &ui.tape.decorations);
-    declared.forgetStale(decors.items);
+    declared.forgetStale(core.gpa, decors.items);
     const index = ui.tape.decorOf(node) orelse made: {
         var at = decors.items.len;
         while (at > 0 and decors.items[at - 1].node > node) at -= 1;
