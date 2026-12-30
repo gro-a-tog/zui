@@ -155,15 +155,18 @@ pub noinline fn takeDeclared(core: *Core) Allocator.Error!void {
     var hands_color = false;
     for (table.active.items) |at| {
         const entry = &table.entries.values()[at];
-        const view, const node, const renders = switch (entry.value) {
-            .transform => continue,
-            inline else => |*found| if (found.has_views) .{ found.view, found.node, found.renders } else continue,
+        const has_views = switch (entry.value) {
+            .transform => false,
+            .property => |*moving| moving.has_views,
+            .keyframes => |keyframed| keyframed.has_views,
         };
+        if (!has_views) continue;
+        const found = entry.value.place().?;
         const key = table.entries.keys()[at].element;
-        const tape = animation.tapeTakenIn(core, key, view, node, renders) orelse continue;
+        const tape = animation.tapeTakenIn(core, key, found.view, found.node, found.renders) orelse continue;
         const color = movedOf(table, tape, key) orelse continue;
         hands_color = true;
-        try hand(core, view, node, color, if (entry.seen == table.pass) .take_in else .refresh);
+        try hand(core, found.view, found.node, color, if (entry.seen == table.pass) .take_in else .refresh);
     }
     table.hands_color = hands_color;
     var i = table.colored.count();

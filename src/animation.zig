@@ -94,18 +94,32 @@ pub const Entry = struct {
     /// columns show another value than the element declares.
     fn isActive(entry: *const Entry, now: Io.Timestamp) bool {
         return switch (entry.value) {
-            .transform => |*transform| transform.running != null,
+            .transform => |transform| transform.running != null,
             .property => |*moving| moving.running != null or !moving.target.eql(moving.declared),
-            .keyframes => |*keyframed| keyframed.applied or keyframed.timeline != null or keyframed.isMoving(now),
+            .keyframes => |keyframed| keyframed.applied or keyframed.timeline != null or keyframed.isMoving(now),
         };
     }
 };
 
-/// What an entry keeps, by its kind.
+/// What an entry keeps, by its kind. The two that are large and rare stand in
+/// pools of the table, so that no other entry has room for them.
 pub const Value = union(enum) {
-    transform: Transform,
+    transform: *Transform,
     property: Moving,
-    keyframes: Keyframed,
+    keyframes: *Keyframed,
+
+    /// Where the last take-in found an element.
+    pub const Place = struct { view: u32, node: u32, renders: u32 };
+
+    /// The place of the element that it moves, or null for a transition of
+    /// `transform`, which paint finds.
+    pub fn place(value: *const Value) ?Place {
+        return switch (value.*) {
+            .transform => null,
+            .property => |*moving| .{ .view = moving.view, .node = moving.node, .renders = moving.renders },
+            .keyframes => |keyframed| .{ .view = keyframed.view, .node = keyframed.node, .renders = keyframed.renders },
+        };
+    }
 };
 
 /// A transition of an element's transform.
@@ -859,6 +873,9 @@ pub const Table = struct {
     /// `put` adds to them and `removeAt` takes from them, which keep `active`
     /// and `held`.
     entries: std.array_hash_map.Auto(Key, Entry) = .empty,
+    /// What `Value` points at.
+    transforms: std.heap.MemoryPool(Transform) = .empty,
+    animated: std.heap.MemoryPool(Keyframed) = .empty,
     /// The entries for which `Entry.isActive` holds, by index, with room for
     /// all. Those at rest cost a frame and a restyle of others nothing.
     active: std.ArrayList(u32) = .empty,
@@ -941,6 +958,8 @@ pub const Table = struct {
         table.stored.deinit(gpa);
         table.timelines.deinit(gpa);
         table.entries.deinit(gpa);
+        table.transforms.deinit(gpa);
+        table.animated.deinit(gpa);
         table.active.deinit(gpa);
         table.held.deinit(gpa);
         table.declared.deinit(gpa);
@@ -963,7 +982,7 @@ pub const Table = struct {
         for (core.views.items(.tape)) |*tape| keepFunctions(arena.allocator(), tape);
         for (core.spares.items) |spare| if (spare.tape) |tape| keepFunctions(arena.allocator(), tape);
         for (table.entries.values()) |*entry| switch (entry.value) {
-            .transform => |*transform| {
+            .transform => |transform| {
                 transform.functions = copyOf(arena.allocator(), transform.functions);
                 transform.declared = copyOf(arena.allocator(), transform.declared);
                 // Known by where it stands, which another sheet's may take.
@@ -1022,7 +1041,7 @@ pub const Table = struct {
     /// animation.
     pub fn progressOn(table: *const Table, key: Tape.Key, index: u8, name: u64) ?f64 {
         const entry = table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index }) orelse return null;
-        const keyframed = &entry.value.keyframes;
+        const keyframed = entry.value.keyframes;
         if (keyframed.name != name) return null;
         return if (keyframed.timeline) |timeline| timeline.progress else null;
     }
@@ -1035,6 +1054,12 @@ pub const Table = struct {
         const found = try table.entries.getOrPut(gpa, key);
         const kind = kindOf(key);
         if (!found.found_existing) {
+            errdefer table.entries.swapRemoveAt(found.index);
+            found.value_ptr.value = switch (kind) {
+                .transform => .{ .transform = try table.transforms.create(gpa) },
+                .property => .{ .property = undefined },
+                .keyframes => .{ .keyframes = try table.animated.create(gpa) },
+            };
             table.held.items[segment].countOf(kind).* += 1;
             table.keyframed += @intFromBool(kind == .keyframes);
         } else if (found.value_ptr.segment != segment) {
@@ -1077,9 +1102,16 @@ pub const Table = struct {
     fn removeAt(table: *Table, at: usize) void {
         table.settle(at);
         const entry = &table.entries.values()[at];
-        if (entry.value == .keyframes) timelines.leave(&table.timelines, &entry.value.keyframes);
         table.held.items[entry.segment].countOf(entry.value).* -= 1;
-        table.keyframed -= @intFromBool(entry.value == .keyframes);
+        switch (entry.value) {
+            .transform => |transform| table.transforms.destroy(transform),
+            .property => {},
+            .keyframes => |keyframed| {
+                timelines.leave(&table.timelines, keyframed);
+                table.keyframed -= 1;
+                table.animated.destroy(keyframed);
+            },
+        }
         if (table.stored.count() != 0) table.may_prune = true;
         table.entries.swapRemoveAt(at);
         if (at == table.entries.count()) return;
@@ -1511,10 +1543,10 @@ pub fn holds(core: *const Core, row: u32) bool {
 pub noinline fn noteRuns(core: *Core) Allocator.Error!void {
     const table = &core.scene.animations;
     const renders = core.views.items(.renders);
-    for (table.entries.values()) |*entry| switch (entry.value) {
-        .transform => {},
-        inline else => |*found| if (found.view < renders.len and found.renders != renders[found.view]) try note(table, core.gpa, found.view),
-    };
+    for (table.entries.values()) |*entry| {
+        const found = entry.value.place() orelse continue;
+        if (found.view < renders.len and found.renders != renders[found.view]) try note(table, core.gpa, found.view);
+    }
 }
 
 /// Takes in what the noted views and elements declare: starts, reverses or
@@ -1946,24 +1978,27 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const is_new = !found.found_existing or found.value_ptr.value.keyframes.name != name;
         if (found.found_existing and is_new) {
             table.settle(found.index);
-            timelines.leave(&table.timelines, &found.value_ptr.value.keyframes);
+            timelines.leave(&table.timelines, found.value_ptr.value.keyframes);
         }
-        if (is_new) found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .keyframes = .{
-            .view = row,
-            .node = node,
-            .renders = renders,
-            .keyframes = item.keyframes,
-            .name = name,
-            .timing = undefined,
-            .easing = item.easing,
-            .start = now,
-            .paused = if (item.play_state == .paused) .zero else null,
-            .base = undefined,
-        } } };
         const entry = found.value_ptr;
+        const keyframed = entry.value.keyframes;
+        if (is_new) {
+            entry.* = .{ .segment = segment, .seen = table.pass, .value = entry.value };
+            keyframed.* = .{
+                .view = row,
+                .node = node,
+                .renders = renders,
+                .keyframes = item.keyframes,
+                .name = name,
+                .timing = undefined,
+                .easing = item.easing,
+                .start = now,
+                .paused = if (item.play_state == .paused) .zero else null,
+                .base = undefined,
+            };
+        }
         entry.seen = table.pass;
         entry.is_restored = false;
-        const keyframed = &entry.value.keyframes;
         const timing: css.Iterations = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
         const is_changed = is_new or (keyframed.keyframes != item.keyframes and !table.timelines.placed.isPlacing(found.key_ptr.*, keyframed.keyframes, item.keyframes)) or (keyframed.is_held and (keyframed.composition != item.composition or !std.meta.eql(keyframed.timing, timing))) or
             (keyframed.timeline != null and (keyframed.composition != item.composition or item.timeline == null));
@@ -2012,7 +2047,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     if (animated != null) {
         index = 1;
         while (table.entries.getIndex(.{ .element = key, .property = .transform, .animation = index })) |at| : (index +%= 1) {
-            _ = applyKeyframes(table, tape, key, &table.entries.values()[at].value.keyframes, now);
+            _ = applyKeyframes(table, tape, key, table.entries.values()[at].value.keyframes, now);
             table.follow(at);
         }
     }
@@ -2676,7 +2711,7 @@ fn declareFunctions(core: *Core, row: u32, key: Tape.Key, own: Mat4, functions: 
     const segment = core.views.items(.segment)[row];
     const found = try table.put(core.gpa, .{ .element = key, .property = .transform }, segment);
     if (found.found_existing) {
-        const transform = &found.value_ptr.value.transform;
+        const transform = found.value_ptr.value.transform;
         transform.declared = functions;
         // Lists of one matrix, as `rotate(0deg)` and `rotate(360deg)`, are no
         // change to the restyle, which asks for no paint then.
@@ -2688,13 +2723,14 @@ fn declareFunctions(core: *Core, row: u32, key: Tape.Key, own: Mat4, functions: 
     // The paint after this take-in finds it and gives it its plane, and
     // `sweep` drops it from a paint that does not.
     const generation = if (segment < core.scene.segments.items.len) core.scene.segments.items[segment].generation else 0;
-    found.value_ptr.* = .{ .segment = segment, .seen = generation, .value = .{ .transform = .{
+    found.value_ptr.* = .{ .segment = segment, .seen = generation, .value = found.value_ptr.value };
+    found.value_ptr.value.transform.* = .{
         .plane = scene.Plane.none,
         .target = rest,
         .functions = rest_functions,
         .declared = functions,
-    } } };
-    if (isChanged(&found.value_ptr.value.transform, own, functions)) try inherit.mark(core, row, .paint);
+    };
+    if (isChanged(found.value_ptr.value.transform, own, functions)) try inherit.mark(core, row, .paint);
 }
 
 /// Where the transition of `property` of element `key`, which has no entry,
@@ -2980,7 +3016,7 @@ pub fn measure(core: *Core) Allocator.Error!bool {
         const entry = &table.entries.values()[at];
         if (entry.value != .keyframes or entry.value.keyframes.timeline == null) continue;
         table.measures = true;
-        if (try timelines.place(core, keys[at], &entry.value.keyframes)) lays_out = try showPlaced(core, keys[at].element, &entry.value.keyframes) or lays_out;
+        if (try timelines.place(core, keys[at], entry.value.keyframes)) lays_out = try showPlaced(core, keys[at].element, entry.value.keyframes) or lays_out;
     }
     if (table.timelines.placed.map.count() != 0) table.timelines.placed.sweep(core.gpa);
     return lays_out;
@@ -3217,7 +3253,7 @@ fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Prop
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) break;
-        const keyframed = &entry.value.keyframes;
+        const keyframed = entry.value.keyframes;
         if (!keyframed.sets.contains(property)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(now)) orelse continue;
         under = if (keyframed.split.contains(property)) keyframeSides(keyframed, stored, tape, property, at, under) else keyframeValue(keyframed, stored, tape, property, at, under);
@@ -3230,7 +3266,7 @@ fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Prop
 pub fn heldColor(table: *const Table, tape: *const Tape, key: Tape.Key) Shown {
     var index: u8 = 1;
     while (true) : (index += 1) {
-        const keyframed = &table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index }).?.value.keyframes;
+        const keyframed = table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index }).?.value.keyframes;
         if (keyframed.sets.contains(.color)) return stacked(table, tape, key, .color, keyframed.base[@backingInt(Property.color)], table.now);
     }
 }
@@ -3729,7 +3765,7 @@ fn animatedTransform(table: *const Table, key: Tape.Key, own: Mat4, size: geomet
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) break;
-        const keyframed = &entry.value.keyframes;
+        const keyframed = entry.value.keyframes;
         if (!keyframed.keyframes.sets(.transform)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(table.now)) orelse continue;
         shown = keyframeTransform(keyframed, at, size, shown orelse own);
@@ -3813,7 +3849,7 @@ fn transformShown(table: *const Table, tape: *const Tape, declared: *const Tape.
     const transition = declared.transition orelse return own;
     if (!transition.moves(.transform)) return own;
     const entry = table.entries.getPtr(.{ .element = key, .property = .transform }) orelse return own;
-    const transform = &entry.value.transform;
+    const transform = entry.value.transform;
     if (transform.running) |*running| return running.at(table.now);
     return transform.target;
 }
@@ -3838,12 +3874,13 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
         if (!found.found_existing) {
             // An element's first transform is where it starts, not where it
             // goes.
-            found.value_ptr.* = .{ .segment = index, .seen = stamp, .value = .{ .transform = .{ .plane = declared.plane, .target = target, .sized = declared.sized } } };
+            found.value_ptr.* = .{ .segment = index, .seen = stamp, .value = found.value_ptr.value };
+            found.value_ptr.value.transform.* = .{ .plane = declared.plane, .target = target, .sized = declared.sized };
             continue;
         }
         const entry = found.value_ptr;
         entry.seen = stamp;
-        const transform = &entry.value.transform;
+        const transform = entry.value.transform;
         transform.plane = declared.plane;
         transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
         const box = referenceBox(tape, declared);
@@ -3891,7 +3928,7 @@ pub fn restsFlat(table: *const Table, tape: *const Tape, declared: *const Tape.T
             if (entry.value.property.running != null) return false;
             continue;
         }
-        const transform = &entry.value.transform;
+        const transform = entry.value.transform;
         if (transform.running != null or !transform.target.keepsPlane()) return false;
         // The take-in after this paint starts the transition between two
         // lists of functions, even ones that show the same.
@@ -4042,9 +4079,9 @@ fn count(table: *Table) void {
     var holding: u32 = 0;
     const values = table.entries.values();
     for (table.active.items) |at| switch (values[at].value) {
-        .transform => |*transform| running += @intFromBool(transform.running != null),
+        .transform => |transform| running += @intFromBool(transform.running != null),
         .property => |*moving| running += @intFromBool(moving.running != null),
-        .keyframes => |*keyframed| {
+        .keyframes => |keyframed| {
             if (!keyframed.isMoving(table.now)) {
                 if (keyframed.timeline != null) hidden += 1 else holding += 1;
                 continue;
@@ -4064,7 +4101,7 @@ fn recount(core: *Core) void {
     const table = &core.scene.animations;
     const values = table.entries.values();
     if (table.keyframed != 0) for (table.active.items) |at| switch (values[at].value) {
-        .keyframes => |*keyframed| if (keyframed.timeline != null) timelines.sample(core, keyframed) else {
+        .keyframes => |keyframed| if (keyframed.timeline != null) timelines.sample(core, keyframed) else {
             keyframed.hidden = std.math.isInf(keyframed.timing.count) and !isShown(core, values[at].segment, keyframed.view, keyframed.node);
         },
         else => {},
@@ -4129,7 +4166,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         const at = table.active.items[i];
         const entry = &values[at];
         switch (entry.value) {
-            .transform => |*transform| {
+            .transform => |transform| {
                 const running = if (transform.running) |*running| running else continue;
                 const is_done = running.isDone(now);
                 const value = if (is_done) transform.target else running.at(now);
@@ -4173,7 +4210,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         i -= 1;
         const at = table.active.items[i];
         switch (values[at].value) {
-            .keyframes => |*keyframed| {
+            .keyframes => |keyframed| {
                 if (keyframed.hidden) continue;
                 if (keyframed.timeline) |timeline| {
                     if (!timeline.has_moved) continue;
@@ -4233,7 +4270,7 @@ pub fn step(core: *Core) Allocator.Error!void {
 /// The first animation of the element with `key`, or null when it has none.
 fn animationOf(table: *const Table, key: Tape.Key) ?*Keyframed {
     const entry = table.entries.getPtr(.{ .element = key, .property = .transform, .animation = 1 }) orelse return null;
-    return &entry.value.keyframes;
+    return entry.value.keyframes;
 }
 
 /// Writes what the animations of element `node` of the view at row `view` show
@@ -4245,7 +4282,7 @@ noinline fn holdOver(core: *Core, view: u32, node: u32) Allocator.Error!void {
     var hands = false;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
-        const keyframed = &entry.value.keyframes;
+        const keyframed = entry.value.keyframes;
         if (keyframed.sets.contains(.text_shadow)) {
             try ownRecord(core, view, node, .text_shadow);
             hands = true;
@@ -4305,7 +4342,7 @@ inline fn stepKeyframes(core: *Core, element: Tape.Key, keyframed: *Keyframed, c
 noinline fn stepInheritedKeyframes(core: *Core, at: u32) Allocator.Error!void {
     const table = &core.scene.animations;
     const element = table.entries.keys()[at].element;
-    const keyframed = &table.entries.values()[at].value.keyframes;
+    const keyframed = table.entries.values()[at].value.keyframes;
     try stepKeyframes(core, element, keyframed, true);
     const handed = keyframed.sets.intersectWith(handed_down);
     // One that applies a value stays active.
@@ -4725,7 +4762,7 @@ noinline fn isHeldOf(table: *const Table, key: Tape.Key, properties: Property.Se
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) return false;
-        const keyframed = &entry.value.keyframes;
+        const keyframed = entry.value.keyframes;
         if (keyframed.applied and keyframed.sets.intersectWith(properties).count() != 0) return true;
     }
     return false;
@@ -4998,12 +5035,8 @@ pub noinline fn restoreMoving(core: *Core) Allocator.Error!void {
         const entry = &table.entries.values()[at];
         if (entry.is_restored) continue;
         restore(core, at);
-        switch (entry.value) {
-            .transform => {},
-            inline else => |*found| if (tapeTakenIn(core, table.entries.keys()[at].element, found.view, found.node, found.renders) != null) {
-                try noteElement(core, found.view, found.node, false);
-            },
-        }
+        const found = entry.value.place() orelse continue;
+        if (tapeTakenIn(core, table.entries.keys()[at].element, found.view, found.node, found.renders) != null) try noteElement(core, found.view, found.node, false);
     }
 }
 
@@ -5020,7 +5053,7 @@ fn restore(core: *Core, at: u32) void {
         .property => |*moving| if (tapeTakenIn(core, key.element, moving.view, moving.node, moving.renders)) |tape| {
             if (handed_down.contains(key.property)) unmove(tape, moving.node, key.property) else _ = write(table, tape, moving.node, key.property, moving.declared);
         },
-        .keyframes => |*keyframed| if (tapeTakenIn(core, key.element, keyframed.view, keyframed.node, keyframed.renders)) |tape| {
+        .keyframes => |keyframed| if (tapeTakenIn(core, key.element, keyframed.view, keyframed.node, keyframed.renders)) |tape| {
             var properties = keyframed.sets.iterator();
             while (properties.next()) |property| {
                 if (property == .transform) continue;
@@ -5201,9 +5234,9 @@ const Live = struct {
 /// The motion of `entry` at `now`, or null when it rests or has ended.
 fn liveOf(entry: *const Entry, now: Io.Timestamp) ?Live {
     const run: css.Run, const delay: Io.Duration = switch (entry.value) {
-        .transform => |*transform| .{ (transform.running orelse return null).run, .zero },
+        .transform => |transform| .{ (transform.running orelse return null).run, .zero },
         .property => |*moving| .{ (moving.running orelse return null).run, moving.delay },
-        .keyframes => |*keyframed| {
+        .keyframes => |keyframed| {
             const timing = keyframed.timing;
             const elapsed = keyframed.elapsed(now);
             const phase = timing.phaseOf(elapsed);
@@ -5324,7 +5357,7 @@ pub noinline fn tell(core: *Core) Allocator.Error!void {
             // still declares ended, and a transition did when its time is
             // up.
             const has_ended = switch (entry.value) {
-                .keyframes => |*keyframed| live == null and keyframed.name == known.id,
+                .keyframes => |keyframed| live == null and keyframed.name == known.id,
                 .transform, .property => known.ends.nanoseconds <= now.nanoseconds,
             };
             try hearing.finish(gpa, key, known.*, has_ended);
@@ -6422,7 +6455,7 @@ fn movesAny(table: *const Table, segment: u32, properties: Property.Set) bool {
         switch (entry.value) {
             .transform => {},
             .property => |*moving| if (moving.running != null and properties.contains(table.entries.keys()[at].property)) break true,
-            .keyframes => |*keyframed| if (keyframed.sets.intersectWith(properties).count() != 0) break true,
+            .keyframes => |keyframed| if (keyframed.sets.intersectWith(properties).count() != 0) break true,
         }
     } else false;
 }

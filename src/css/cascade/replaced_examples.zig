@@ -179,7 +179,7 @@ fn readWindow(window: *const TestWindow) void {
                 if (keyframed.keyframes.sets(property)) readHeld(keyframed.base[@backingInt(property)]);
             }
         },
-        .transform => |moved| readAll(moved),
+        .transform => |moved| readAll(moved.*),
         .property => |found| {
             // Not all of what a motion of a held value stores is written yet.
             var moved = found;
