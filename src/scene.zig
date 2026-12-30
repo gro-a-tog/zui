@@ -6285,7 +6285,8 @@ pub fn laterShadows(records: []const Record) usize {
 /// Cuts the outer shadows after the first of an element, whose own records start
 /// at `first` in `segment`, where its background does not hide them, as
 /// `appendShadow` cuts them, and leaves them whole where it does. Its border box is
-/// `rect` with corners of `radii`. Returns whether that changed one.
+/// `rect` with corners of `radii`. Returns whether that changed one, which moves the
+/// generation on twice, since they lie before the element's first record.
 noinline fn recutLaterShadows(segment: *Segment, first: u32, rect: Rect, radii: geometry.Corners, is_opaque: bool) bool {
     @branchHint(.cold);
     const records = segment.records.items;
@@ -6302,6 +6303,7 @@ noinline fn recutLaterShadows(segment: *Segment, first: u32, rect: Rect, radii: 
         record.* = if (is_opaque) record.uncut() else record.cutByCaster(offset, spread, corners);
         is_changed = true;
     }
+    if (is_changed) segment.generation +%= 2;
     return is_changed;
 }
 
@@ -6470,10 +6472,15 @@ noinline fn repaintEffect(
     @branchHint(.cold);
     const at = found.quad - first;
     next[at] = found.geometry.record(rect, look, gradient);
-    const is_inset = if (shadow) |cast| cast.inset else false;
+    var is_inset = false;
     var is_changed = false;
+    if (shadow) |cast| {
+        is_inset = cast.inset;
+        if (first != 0 and segment.records.items[first - 1].kind == .shadow)
+            is_changed = recutLaterShadows(segment, first, rect, look.radius, found.geometry.clip == null and isOpaque(look, gradient));
+    }
     if (is_inset) {
-        is_changed = repaintApart(segment, first, next, alpha);
+        if (repaintApart(segment, first, next, alpha)) is_changed = true;
     } else {
         if (shadow) |cast| cutUnderLayers(&next[0], &found.geometry, rect, look, cast);
         for (segment.records.items[first..][0..next.len], next) |*record, painted| {
@@ -6482,12 +6489,6 @@ noinline fn repaintEffect(
         if (is_changed) segment.generation +%= 1;
     }
     found.painted = segment.records.items[found.quad];
-    // The generation moves on once more, as for the border's sides below, since the
-    // later shadows lie before the element's first record.
-    if (first != 0 and segment.records.items[first - 1].kind == .shadow and recutLaterShadows(segment, first, rect, look.radius, found.geometry.clip == null and isOpaque(look, gradient))) {
-        segment.generation +%= if (is_changed) 1 else 2;
-        is_changed = true;
-    }
     if (found.sides == EffectLook.none) return is_changed;
     var sides_buffer: [4]Record = undefined;
     var sides: std.ArrayList(Record) = .initBuffer(&sides_buffer);
