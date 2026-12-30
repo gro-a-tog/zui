@@ -867,7 +867,7 @@ pub fn refresh(core: *Core) Allocator.Error!void {
                 });
             }
             if (core.overlays.has_backdrop) cutAtModal(core, &pointer.spare);
-        }
+        } else if (core.overlays.open.items.len != 0) try gatherAround(core, point);
     }
     // The list that is about to be the spare gets as much room, so that
     // going back to elements this deep allocates nothing.
@@ -910,6 +910,23 @@ pub fn refresh(core: *Core) Allocator.Error!void {
         // A tooltip whose element is no longer under the pointer stops,
         // as when a modal dialog covers it.
         try tooltip.refresh(core);
+    }
+}
+
+/// Adds the elements around the open anchored element that the pointer is on at
+/// `point`, where nothing in that takes it, to those the pointer is over: a
+/// selector finds each hovered (selectors-4 §9.1). A press reaches none of them,
+/// and none gives the pointer its shape.
+noinline fn gatherAround(core: *Core, point: Point) Allocator.Error!void {
+    const views = core.columns;
+    var around = hit.aroundOpen(core, point) orelse return;
+    while (around.next()) |at| {
+        try core.pointer.spare.append(core.gpa, .{
+            .ref = .{ .view = views.items(.key)[at.view], .element = hit.keyOf(core, at) },
+            .flags = views.items(.tape)[at.view].targets.items[at.target].flags.intersectWith(.shown),
+            .handle = .{},
+            .target = at.target,
+        });
     }
 }
 

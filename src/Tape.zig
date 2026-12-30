@@ -1081,9 +1081,17 @@ pub const Target = struct {
         /// its record as a look does.
         pub const looks: Flags = .{ .hover = true, .active = true, .focus = true, .animates = true };
 
+        /// `looks`, and what says that one colors what is inside its element.
+        pub const shown: Flags = .{ .hover = true, .active = true, .focus = true, .animates = true, .tints = true };
+
         /// Whether any flag of `wanted` is set.
         pub fn hasAny(flags: Flags, wanted: Flags) bool {
             return (@backingInt(flags) & @backingInt(wanted)) != 0;
+        }
+
+        /// The flags that both `flags` and `other` set.
+        pub fn intersectWith(flags: Flags, other: Flags) Flags {
+            return @fromBackingInt(@backingInt(flags) & @backingInt(other));
         }
     };
 

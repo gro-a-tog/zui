@@ -159,6 +159,24 @@ pub fn isInOpen(core: *const Core, entry: Layer.Open, point: Point) bool {
     return findOpen(core, &views, entry, point, .pointer) != .through;
 }
 
+/// The elements around the open anchored element that `point`, in window
+/// coordinates, is on where `find` finds nothing of `Flags.pointer`, or null where
+/// it is on none. HTML makes what is around a modal element inert.
+pub noinline fn aroundOpen(core: *const Core, point: Point) ?Ancestors {
+    const views: Views = .of(core);
+    const open = core.overlays.open.items;
+    var i = open.len;
+    while (i != 0) {
+        i -= 1;
+        const entry = open[i];
+        if (!entry.isPlaced(core) or views.dirty[entry.view].layout or entry.isPreview(core)) continue;
+        if (entry.modal != null) return null;
+        if (findOpen(core, &views, entry, point, .pointer) == .through) continue;
+        return .{ .views = core.columns, .view = entry.view, .node = entry.node };
+    }
+    return null;
+}
+
 /// Where `point`, in window coordinates, falls in the open anchored element
 /// `entry`.
 fn findOpen(core: *const Core, views: *const Views, entry: Layer.Open, point: Point, wanted: Tape.Target.Flags) Topped {
