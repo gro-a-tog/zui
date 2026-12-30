@@ -765,7 +765,12 @@ pub fn count(cache: *const LineCache) usize {
 /// face. The cache keeps its room, and a reference to a line it held is to no
 /// line.
 pub fn clearRetainingCapacity(cache: *LineCache, gpa: Allocator) void {
-    while (cache.oldest != none) cache.evict(gpa, cache.oldest);
+    cache.shrinkRetainingCapacity(gpa, 0);
+}
+
+/// Evicts all but the `new_len` lines used last.
+pub fn shrinkRetainingCapacity(cache: *LineCache, gpa: Allocator, new_len: usize) void {
+    while (cache.count() > new_len) cache.evict(gpa, cache.oldest);
 }
 
 /// Whether `ref` is to a line the cache still holds. It marks nothing as

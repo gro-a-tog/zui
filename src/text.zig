@@ -1556,6 +1556,7 @@ test {
     _ = @import("text/element.zig");
     _ = @import("text/segment_break.zig");
     _ = @import("text/system.zig");
+    _ = @import("text/line_marks.zig");
     _ = @import("text/test.zig");
     _ = @import("text/spacing_test.zig");
     _ = @import("text/clamp_test.zig");
