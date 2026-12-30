@@ -337,14 +337,27 @@ const Around = struct {
         while (above.next()) |node| {
             const records: Style.Records = .of(above.tape, node);
             const flexbox = records.flexbox orelse continue;
-            if (property == .border_spacing) {
-                if (flexbox.table.has_border_spacing) return .{ .spacing = flexbox.border_spacing };
-                continue;
+            const table = &flexbox.table;
+            switch (property) {
+                .border_spacing => if (table.has_border_spacing) return .{ .spacing = flexbox.border_spacing },
+                .border_collapse => if (table.has_border_collapse) return .{ .border_collapse = table.border_collapse },
+                .caption_side => if (table.has_caption_side) return .{ .caption_side = table.caption_side },
+                .empty_cells => if (table.has_empty_cells) return .{ .empty_cells = table.empty_cells },
+                else => {
+                    const lengths = records.lengths orelse continue;
+                    return .{ .level = (if (property == .orphans) lengths.columns.orphans else lengths.columns.widows) orelse continue };
+                },
             }
-            const lengths = records.lengths orelse continue;
-            return .{ .level = (if (property == .orphans) lengths.columns.orphans else lengths.columns.widows) orelse continue };
         }
         return Style.initial.get(property);
+    }
+
+    /// What the rules of the nearest element that sets `property`, one of how a
+    /// picture looks, hand down. A tape keeps none of an element that shows none.
+    fn ofPictures(around: *const Around, property: Property) Value {
+        const styles = around.core.styles.?;
+        var up: Styles.Parent = .init(styles, around.core, around.element, .{}, .empty);
+        return Styles.inheritedFrom(&styles.rules, property, &up) orelse Style.initial.get(property);
     }
 };
 
@@ -381,18 +394,19 @@ fn valueOf(arena: Allocator, computed: *const Style, around: *Around, property: 
         .word_spacing => .{ .word_spacing = around.textSpacing().word_spacing },
         .text_indent => .{ .text_indent = around.textSpacing().text_indent },
         .tab_size => .{ .tab_size = around.textSpacing().tab_size },
-        .orphans, .widows, .border_spacing => around.ofLayout(property),
+        .orphans, .widows, .border_spacing, .border_collapse, .caption_side, .empty_cells => around.ofLayout(property),
+        .image_rendering, .image_orientation => around.ofPictures(property),
         else => around.ofTexts(arena, property),
     };
 }
 
 /// Whether `value` is that of a property that its style leaves to the element
-/// around it. The lines of a text stand in a group that may be there for another
-/// property.
+/// around it. The lines of a text and the look of a picture stand in a group that
+/// may be there for another property.
 fn isLeft(value: Value) bool {
     return switch (value) {
         .inherit => true,
-        inline .underline_offset, .underline_position, .skip_ink => |held| held == null,
+        inline .underline_offset, .underline_position, .skip_ink, .rendering, .turn => |held| held == null,
         else => false,
     };
 }

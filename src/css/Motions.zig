@@ -377,7 +377,7 @@ pub const Stepped = struct {
             .tab_size,            .text_underline_offset,   .text_decoration_thickness, .font_weight,         .font_style,          .font_stretch,
             .aspect_ratio,        .contain_intrinsic_width, .contain_intrinsic_height,  .column_width,        .column_count,        .orphans,
             .widows,              .border_spacing,          .vertical_align,            .perspective,         .clip,                .mask_position,
-            .column_height,       .object_view_box,
+            .column_height,       .object_view_box,         .baseline_shift,
         });
         for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Style.Property, name));
         break :of_plain set;
@@ -396,7 +396,7 @@ pub const Stepped = struct {
         .mask_composite,            .blend,                 .isolation,             .object_fit,               .backface_visibility,        .transform_style,
         .transform_box,             .text_decoration_line,  .text_decoration_style, .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom,
         .overflow_clip_margin_left,
-    }).unionWith(anchoring).unionWith(texts).unionWith(fonts);
+    }).unionWith(anchoring).unionWith(texts).unionWith(fonts).unionWith(others);
     /// Those of `flips` that say how the lines of a text break and what stands
     /// beside its letters, which CSS inherits.
     const texts: Set = .initMany(&.{
@@ -411,6 +411,9 @@ pub const Stepped = struct {
         .font_kerning,          .font_variant_east_asian,   .font_variant_position,   .font_variant_emoji,   .font_variant_alternates,
         .font_synthesis_weight, .font_synthesis_small_caps, .font_synthesis_position, .font_synthesis_style, .font_language_override,
     });
+    /// Those of `flips` that say how a table and a picture look, what the pointer
+    /// over an element is, and what a line aligns.
+    const others: Set = .initMany(&.{ .border_collapse, .caption_side, .empty_cells, .image_rendering, .image_orientation, .cursor, .alignment_baseline, .baseline_source });
     /// Those of `flips` that say what an element takes from its anchors.
     pub const anchoring: Set = of_anchors: {
         var set: Set = .empty;

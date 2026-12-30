@@ -83,6 +83,14 @@ fn setLayers(arena: Allocator, before: *Style, decor: *const Tape.Decor, compute
     }
     // One that blends is isolated by that.
     if (layers.blend != .normal) layers.isolation = own.isolation;
+    more_layers.image_rendering = more.image_rendering;
+    more_layers.image_orientation = more.image_orientation;
+    // Only an element with a picture keeps how those look.
+    if (decor.effect.images != null or backgrounds.len != 0 or decor.image != null) {
+        const images: style.Images = if (decor.effect.images) |images| images.* else .{};
+        more_layers.image_rendering = if (decor.image) |*picture| picture.rendering else images.rendering;
+        more_layers.image_orientation = images.turn;
+    }
     more_layers.object_fit = more.object_fit;
     if (decor.image) |*picture| if (more.object_fit != null) {
         more_layers.object_fit = picture.fit;

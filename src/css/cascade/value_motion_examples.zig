@@ -184,6 +184,7 @@ const ways = [_]Way{
     .{ .css = "border-spacing", .property = .border_spacing, .from = "0px 10px", .to = "20px 30px", .quarter = apart(5, 15), .half = apart(10, 20), .end = apart(20, 30) },
     .{ .css = "vertical-align", .property = .vertical_align, .from = "-2px", .to = "6px", .quarter = .{ .vertical_align = .length(0) }, .half = .{ .vertical_align = .length(2) }, .end = .{ .vertical_align = .length(6) } },
     .{ .css = "vertical-align", .property = .vertical_align, .from = "10%", .to = "50%", .quarter = .{ .vertical_align = .percent(20) }, .half = .{ .vertical_align = .percent(30) }, .end = .{ .vertical_align = .percent(50) } },
+    .{ .css = "baseline-shift", .property = .baseline_shift, .from = "-2px", .to = "6px", .quarter = .{ .vertical_align = .length(0) }, .half = .{ .vertical_align = .length(2) }, .end = .{ .vertical_align = .length(6) } },
 };
 
 fn extent(px: f32, is_auto: bool) Value {
