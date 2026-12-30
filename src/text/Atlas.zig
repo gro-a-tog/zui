@@ -367,6 +367,20 @@ pub fn clear(atlas: *Atlas) void {
     atlas.generation +%= 1;
 }
 
+/// Forgets the glyphs of each face that is not in `faces`. They keep their room
+/// until `clear`, so that a record made from one still draws it.
+pub fn retainFaces(atlas: *Atlas, faces: *const text.FaceSet) void {
+    const len = atlas.glyphs.count();
+    var keys = atlas.glyphs.keyIterator();
+    while (keys.next()) |key| {
+        if (!faces.isSet(@backingInt(key.font.face()))) atlas.glyphs.removeByPtr(key);
+    }
+    if (atlas.glyphs.count() == len) return;
+    // std's map leaves a tombstone for each removal, which lookups walk over.
+    atlas.glyphs.rehash();
+    @memset(atlas.recent, .{});
+}
+
 /// Finds where a glyph sits, rasterizing one the atlas has not seen with
 /// `stack` and appending its texels to `target` as an upload. When no page has
 /// room it calls `clear` first, which `generation` shows. A glyph larger than

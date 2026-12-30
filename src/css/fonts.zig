@@ -1119,6 +1119,17 @@ pub const Found = struct {
         found.arena.deinit();
         found.* = undefined;
     }
+
+    /// Forgets what was found and keeps the room for more.
+    pub fn reset(found: *Found) void {
+        _ = found.arena.reset(.retain_capacity);
+        found.* = .{ .arena = found.arena };
+    }
+
+    /// How many lists and mixes the declarations named.
+    pub fn nameCount(found: *const Found) usize {
+        return found.lists.items.len + found.feature_lists.items.len + found.mixes.items.len;
+    }
 };
 
 /// Finds in `sheet` each list that a `font-family` or `font` declaration
