@@ -38,15 +38,19 @@ pub fn dupe(arena: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
 }
 
 /// Whether `a` and `b` hold the same, wherever what they point at lies.
+///
+/// It leaves no part to `std.meta.eql`. The restyle compares by that, and LLVM
+/// inlines a function there by who else calls it.
 pub fn eql(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
-    if (comptime !hasPointer(T)) return std.meta.eql(a, b);
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
+            if (info.layout == .@"bitpack") return a == b;
             inline for (info.field_names) |name| if (!eql(@field(a, name), @field(b, name))) return false;
             return true;
         },
-        .@"union" => {
+        .@"union" => |info| {
+            if (info.layout == .@"bitpack") return a == b;
             if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
             return switch (a) {
                 inline else => |held, tag| eql(held, @field(b, @tagName(tag))),
@@ -66,7 +70,7 @@ pub fn eql(a: anytype, b: @TypeOf(a)) bool {
                 if (!eql(x, y)) break false;
             } else true;
         },
-        else => comptime unreachable,
+        else => return a == b,
     }
 }
 
@@ -115,4 +119,21 @@ test "a copy holds what the value points at, and equals it until something there
     numbers[1] = 4;
     try std.testing.expect(!eql(held, copy) and copy.list[1] == 2);
     try std.testing.expect(!eql(copy, Held{ .list = copy.list, .one = null }) and !eql(copy, Held{ .list = copy.list[0..1], .one = copy.one }));
+}
+
+test "values that point at nothing compare as `std.meta.eql` compares them" {
+    const Flags = bitpack struct(u8) { a: bool = false, rest: u7 = 0 };
+    const Held = struct { one: ?f32 = null, flags: Flags = .{}, pair: [2]i32 = .{ 1, 2 }, kind: union(enum) { none, number: f32 } = .none };
+    const held: Held = .{};
+    try std.testing.expect(eql(held, held) and eql(@as(?f32, 1), 1));
+    for ([_]Held{
+        .{ .one = 1 },
+        .{ .one = std.math.nan(f32) },
+        .{ .flags = .{ .a = true } },
+        .{ .pair = .{ 1, 3 } },
+        .{ .kind = .{ .number = 0 } },
+    }) |other| {
+        try std.testing.expect(!eql(held, other) and !eql(other, held));
+        try std.testing.expectEqual(std.meta.eql(other, other), eql(other, other));
+    }
 }
