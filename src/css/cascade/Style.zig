@@ -111,7 +111,7 @@ box_sizing: style.BoxSizing = .border_box,
 /// What `align-items`, `justify-content` and `align-content` give a grid
 /// container, which a flex container's sheet sets too, and the alignments
 /// of a grid's items.
-justify_items: grid.SelfAlignment = .normal,
+justify_items: classes.JustifyItems = .{},
 grid_align_items: grid.SelfAlignment = .normal,
 grid_justify_content: grid.ContentAlignment = .normal,
 grid_align_content: grid.ContentAlignment = .normal,
@@ -1489,6 +1489,7 @@ pub const Value = union(enum) {
     lanes_pack: classes.LanesPack,
     fit_tolerance: classes.FitTolerance,
     self_alignment: grid.SelfAlignment,
+    justify_items: classes.JustifyItems,
     content_alignment: grid.ContentAlignment,
     line: grid.Line,
     matrix: ?space.Mat4,
@@ -1869,6 +1870,7 @@ pub const Value = union(enum) {
             .{ style.gap_rules.Visibility, .rule_visibility },                  .{ style.gap_rules.Inset, .rule_inset },
             .{ style.gap_rules.Overlap, .rule_overlap },                        .{ classes.FitTolerance, .fit_tolerance },
             .{ ?style.text_spacing.Fit, .text_fit },                            .{ ?text.Baseline, .dominant_baseline },
+            .{ classes.JustifyItems, .justify_items },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -2692,7 +2694,7 @@ noinline fn putGrid(result: *Style, arena: Allocator, record: *const Tape.Grid) 
             .grid_lanes_pack = if (lanes.is_dense) .dense else .normal,
             .fit_tolerance = if (template.lanes == null) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = lanes.tolerance.toDistance().distance },
         });
-        result.justify_items = template.justify_items;
+        result.justify_items = .{ .alignment = template.justify_items };
         result.grid_align_items = template.align_items;
         result.grid_justify_content = template.justify_content;
         result.grid_align_content = template.align_content;
@@ -2714,7 +2716,7 @@ noinline fn putGrid(result: *Style, arena: Allocator, record: *const Tape.Grid) 
         .grid_row_end = record.row.end,
     });
     result.justify_self = record.justify_self;
-    if (record.justify_items != .auto) result.justify_items = record.justify_items;
+    if (record.justify_items != .auto) result.justify_items = .{ .alignment = record.justify_items };
 }
 
 /// Puts what `transform` holds over this style, as `putGrid` does for a grid.
@@ -3612,7 +3614,7 @@ pub fn nextRecords(
     }
 
     // Most elements are no grid and name no line or area of one.
-    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto or s.justify_items != .normal) {
+    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto or s.justify_items.alignment != .normal) {
         const lines = s.rare(.grid_lines);
         var record: Tape.Grid = .{
             .node = node,
@@ -3620,7 +3622,7 @@ pub fn nextRecords(
             .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
             .justify_self = s.justify_self,
         };
-        if (s.justify_items != .normal and s.display.box().isBlockOrPart()) record.justify_items = s.justify_items;
+        if (s.justify_items.alignment != .normal and s.display.box().isBlockOrPart()) record.justify_items = s.justify_items.alignment;
         if (s.display.isGrid()) {
             const l = s.gridLonghands();
             const template = l.template();

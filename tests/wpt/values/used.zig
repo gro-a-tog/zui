@@ -40,9 +40,12 @@ pub fn lengthsOf(property: Style.Property, value: Style.Value, basis: Basis) ?[4
         }),
         .gap => |distance| one(distance.resolve(along)),
         .padding => |padding| sides: {
-            if (padding.calculations != null) break :sides null;
+            const calculations: zui.style.CalculatedSides = if (padding.calculations) |sides| sides.* else .{};
             var found: [4]f32 = undefined;
-            inline for (&found, .{ "top", "right", "bottom", "left" }) |*side, name| side.* = @field(padding.px, name) + @field(padding.share, name) * along;
+            inline for (&found, .{ "top", "right", "bottom", "left" }) |*side, name| side.* = if (@field(calculations, name)) |calculation|
+                calculation.resolve(along, 0)
+            else
+                @field(padding.px, name) + @field(padding.share, name) * along;
             break :sides found;
         },
         .pivot => |pivot| point: {
@@ -81,5 +84,7 @@ test lengthsOf {
     try expectEqual(one(16), lengthsOf(.inset_top, .{ .mixed = .{ .length = .{ .percent = 0.2 } } }, basis).?);
     try expectEqual(one(20), lengthsOf(.inset_top, .{ .mixed = .{ .length = .{ .percent = 0.2 } } }, .{ .around = .{ .w = 200 }, .own = .{}, .font_size = 40 }).?);
     try expectEqual([4]f32{ 25, 10, 0, 0 }, lengthsOf(.transform_origin, .{ .pivot = .{} }, basis).?);
+    const calculations: zui.style.CalculatedSides = .{ .right = &.{ .nodes = &.{.{ .tag = .value, .value = .init(25, .percent) }} } };
+    try expectEqual([4]f32{ 21, 50, 0, 3 }, lengthsOf(.padding, .{ .padding = .{ .px = .{ .top = 1, .left = 3 }, .share = .{ .top = 0.1, .right = 1 }, .calculations = &calculations } }, basis).?);
     try expectEqual(null, lengthsOf(.opacity, .{ .length = 1 }, basis));
 }

@@ -226,7 +226,7 @@ test "a clamp ends in the string of block-ellipsis, and continue: collapse alone
         .{ .sheet = "line-clamp: 1 no-ellipsis", .height = 16, .mark = .none, .width = 16 },
         .{ .sheet = "line-clamp: 1; block-ellipsis: 'xyz'", .height = 16, .mark = .ellipsis, .width = 40 },
         .{ .sheet = "continue: collapse; max-lines: 1", .height = 16, .mark = .none, .width = 16 },
-        .{ .sheet = "continue: collapse; max-lines: 1; block-ellipsis: auto", .height = 16, .mark = .ellipsis, .width = 24 },
+        .{ .sheet = "continue: collapse; max-lines: 1; block-ellipsis: ellipsis", .height = 16, .mark = .ellipsis, .width = 24 },
     }) |case| {
         var window = try open(items, ".last { height: 5px } .c { " ++ case.sheet ++ " }");
         defer window.deinit();

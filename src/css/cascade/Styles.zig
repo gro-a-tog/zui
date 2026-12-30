@@ -3667,18 +3667,19 @@ pub fn isRestyled(styles: *const Styles, row: u32) bool {
 
 /// Restyles `element` alone, as `restyleAlone` does, and then the elements
 /// inside it that take from it what CSS does not inherit. One whose rules set
-/// what the pictures inside it inherit restyles its view and those under it.
+/// what `Rules.hands_inside` names restyles its view and those under it.
 fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
-    if (styles.rules.hands_look and styles.setsLook(element)) return styles.restyleStale(core, element.view);
+    if (styles.rules.hands_inside and styles.setsInside(element)) return styles.restyleStale(core, element.view);
     try styles.restyleAlone(core, element);
     if (styles.rules.hands_down) try styles.handDown(core, element);
 }
 
-/// Whether a rule of `element` sets `image-rendering` or `image-orientation`,
-/// in whatever state the rule asks for.
-noinline fn setsLook(styles: *const Styles, element: tree.Element) bool {
+/// Whether a rule of `element` sets what `Rules.hands_inside` names, in
+/// whatever state the rule asks for.
+noinline fn setsInside(styles: *const Styles, element: tree.Element) bool {
     for (styles.matched.rulesOf(element)) |entry| for (styles.rules.applicationsOf(entry)) |application| switch (application.property) {
         .image_rendering, .image_orientation => return true,
+        .justify_items => if (styles.rules.hands_legacy) return true,
         else => {},
     };
     return false;
@@ -4593,7 +4594,7 @@ pub const Parent = struct {
     }
 
     /// What `rareContextOf` finds.
-    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes, .container, .siblings });
+    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes, .container, .siblings, .font_around });
 
     /// `contextOf` for a value that needs the element's color scheme and
     /// the accent, its attributes, its containers or its siblings, or in a
@@ -4605,20 +4606,23 @@ pub const Parent = struct {
         if (value.needs.contains(.container)) styles.resolver.place.container = parent.units();
         if (value.needs.contains(.siblings)) styles.resolver.place.siblings = tree.positionOf(parent.core, parent.element);
         const window = parent.core.font_proportions;
-        const own, const root = if (styles.rules.has_font_metrics) parent.measuredFonts(styles, property) else .{ window, window };
-        if (!value.needs.contains(.scheme)) return parent.contextWith(styles, property, own, root, .light, null);
-        return parent.contextWith(styles, property, own, root, parent.schemeOf(styles), parent.core.preferences.accent_color);
+        const is_around = value.needs.contains(.font_around);
+        const own, const root = if (styles.rules.has_font_metrics) parent.measuredFonts(styles, property, is_around) else .{ window, window };
+        const scheme: css_color.Scheme, const accent = if (value.needs.contains(.scheme)) .{ parent.schemeOf(styles), parent.core.preferences.accent_color } else .{ .light, null };
+        var context = parent.contextWith(styles, property, own, root, scheme, accent);
+        if (is_around) context.font = fontOf(parent.around.size, parent.around.line_height, own);
+        return context;
     }
 
     /// The proportions of the font that `em` and its kin measure in
-    /// `property`, and those of the root's font. Out of line, as few sheets
-    /// measure a font.
-    noinline fn measuredFonts(parent: *Parent, styles: *Styles, property: Style.Property) struct { ?css_values.Proportions, ?css_values.Proportions } {
+    /// `property`, and those of the root's font. `is_around` says that they
+    /// measure the parent's. Out of line, as few sheets measure a font.
+    noinline fn measuredFonts(parent: *Parent, styles: *Styles, property: Style.Property, is_around: bool) struct { ?css_values.Proportions, ?css_values.Proportions } {
         // `em` and `cap` in `font-size` measure the parent's font, and
         // elsewhere the element's.
         const around = parent.around;
         const groups = &parent.core.groups;
-        const own = if (property == .font_size or parent.font == null)
+        const own = if (is_around or property == .font_size or parent.font == null)
             parent.proportionsIn(styles, around.font, groups.spacingOf(around.spacing))
         else
             parent.proportionsOf(styles, parent.font.?, parent.variant, parent.upright);
@@ -5547,6 +5551,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
     if (is_rare and rules.hands_look) try inheritLook(rules, parent, computed);
+    if (is_rare and rules.hands_legacy) inheritLegacy(rules, &winners, parent, computed);
     if (is_rare and rules.settles) try settleComputed(rules, entries, declared, parent, computed);
 }
 
@@ -5932,6 +5937,37 @@ noinline fn inheritLook(rules: *const Rules, parent: *Parent, computed: *Style) 
         if (is_own) continue;
         if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
     }
+}
+
+/// Gives an element that a rule names the `justify-items` that one around it
+/// sets with `legacy`, where the element has the initial value, which is
+/// `legacy` alone, and `normal` where none does (css-align-3
+/// §justify-items-property). Out of line, as few sheets write it.
+noinline fn inheritLegacy(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) void {
+    const own = computed.justify_items;
+    if (own.alignment != .normal) return;
+    if (!own.is_legacy and winners.has(.justify_items)) {
+        const value = valueAt(rules, winners.values[@backingInt(Style.Property.justify_items)], parent) orelse return;
+        if (!value.isKeyword()) return;
+    }
+    computed.justify_items = legacyAround(rules, parent) orelse .{};
+}
+
+/// The `justify-items` with `legacy` that the nearest element around the one
+/// of `parent` with a value of its own sets, or null when it sets another.
+fn legacyAround(rules: *const Rules, parent: *Parent) ?classes.JustifyItems {
+    const styles = parent.styles orelse return null;
+    var above = parent.*;
+    while (tree.parent(parent.core, above.element)) |up| {
+        above.element = up;
+        const found = winnerNow(styles, .justify_items, &above) orelse continue;
+        const value = valueAt(rules, found.value, &above) orelse return null;
+        if (value.isKeyword()) continue;
+        const items = value.as(classes.JustifyItems);
+        if (!items.is_legacy) return null;
+        if (items.alignment != .normal) return items;
+    }
+    return null;
 }
 
 /// The value the cascade gives `property`, with its keywords resolved, or

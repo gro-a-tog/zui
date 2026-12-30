@@ -101,10 +101,20 @@ pub fn paintAround(
 fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part, mask: ?Color) ?Look {
     const entry = Declared.get(tape, decor) orelse return null;
     const declared = entry.declared;
+    if (declared.line.mistake != .none) return lookOfMistake(declared.line.mistake, part, mask);
     if (!part.isIn(declared.line)) return null;
     const color = mask orelse declared.color orelse restColor(tape, decor, n);
     if (color.a == 0) return null;
     return .{ .declared = declared, .inherited = inheritedOf(tape, tape.decors.items[decor].node, decor + 1), .color = color, .follows = declared.color == null and mask == null };
+}
+
+/// What the lines that mark `mistake` draw of `part`, or null for none of it, in
+/// the color of `mask` for a mask. They take nothing that the element inherits
+/// (css-text-decor-4 §2.7).
+noinline fn lookOfMistake(mistake: decoration.Lines.Mistake, part: Part, mask: ?Color) ?Look {
+    const declared: TextDecoration = .marking(mistake);
+    if (!part.isIn(declared.line)) return null;
+    return .{ .declared = declared, .inherited = .{}, .color = mask orelse declared.color.?, .follows = false };
 }
 
 /// The color of the lines in `currentcolor` that the element of decor `decor`
@@ -773,6 +783,10 @@ const Painter = struct {
     /// says that `color` is a mask's.
     fn startFirst(painter: *Painter, tape: *const Tape, paragraph: u32, declared: ?TextDecoration, color: Color, is_masked: bool) bool {
         const own = declared orelse return false;
+        if (own.line.mistake != .none) {
+            painter.look = lookOfMistake(own.line.mistake, painter.part, if (is_masked) color else null) orelse return false;
+            return painter.look.color.a != 0;
+        }
         if (!painter.part.isIn(own.line)) return false;
         const around = inheritedOf(tape, paragraph, tape.decors.items.len);
         painter.look = .{
@@ -1985,4 +1999,25 @@ test "a restyle that gives an element the decoration a motion writes for another
     try testing.expectEqual(Color.rgb(0x008080), try lineColor(driver, a_line));
     try testing.expectEqual(Color.rgb(0x00ff00), try lineColor(driver, b_line));
     try testing.expectEqual(1, renders);
+}
+
+test "the mark of a mistake is a wave that nothing else of the element changes (css-text-decor-4 §2.1, §2.7)" {
+    for ([_][2][]const u8{
+        .{ "text-decoration: spelling-error 3px dotted blue; text-decoration-inset: 4px", "text-decoration: underline wavy #ff0000" },
+        .{ "text-decoration-line: grammar-error; text-decoration-color: blue", "text-decoration: underline wavy #008000" },
+    }) |pair| {
+        errdefer std.debug.print("{s}\n", .{pair[0]});
+        var records: [2][]Record = undefined;
+        for (pair, &records, 0..) |declarations, *kept, at| {
+            const sheet = try testing.allocator.print(".page {{ {s} }} .box {{ {s} }}", .{ if (at == 0) "text-underline-offset: 9px" else "", declarations });
+            defer testing.allocator.free(sheet);
+            var window: TestWindow = try .init(testing.allocator, testing.io, Decorated, .{ .decoration = null, .page_classes = &.{.named("page")}, .classes = &.{.named("box")} }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+            defer window.deinit();
+            try window.frame();
+            kept.* = try window.renderer.records(testing.allocator);
+        }
+        defer for (records) |kept| testing.allocator.free(kept);
+        try testing.expect(records[0].len > 3);
+        try testing.expectEqualSlices(Record, records[1], records[0]);
+    }
 }

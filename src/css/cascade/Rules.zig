@@ -124,6 +124,12 @@ hands_table: bool = false,
 /// Whether a rule sets `image-rendering` or `image-orientation`, which an
 /// element that shows a picture inherits.
 hands_look: bool = false,
+/// Whether a rule sets `justify-items` with `legacy`, or may once its value is
+/// known, which the elements inside inherit.
+hands_legacy: bool = false,
+/// Whether an element that sets what `hands_look` and `hands_legacy` name
+/// restyles those inside it.
+hands_inside: bool = false,
 /// The `media()` and `supports()` tests of the `if()` functions of the
 /// contextual values and the custom properties (css-values-5 §if), sorted
 /// by where each is written, with whether each holds, which a
@@ -623,6 +629,9 @@ pub const Need = enum {
     scheme,
     /// The metrics of the element's font, or for `font-size`, its parent's.
     font,
+    /// Those of its parent's font, for a length in another property that
+    /// affects the font (css-values-4 §font-affecting-property), beside `font`.
+    font_around,
     /// The metrics of the root's font.
     root,
     /// What a font's size and line height do not tell of it: its x-height,
@@ -655,6 +664,15 @@ pub const Needs = std.EnumSet(Need);
 /// What tells apart two elements of the same rules and the same parent.
 const needs_of_one: Needs = .initMany(&.{ .attributes, .siblings });
 
+/// Whether `property`, which is not `font-size`, affects the font of its element
+/// by a number.
+fn affectsFont(property: Style.Property) bool {
+    return switch (property) {
+        .font_weight, .font_style, .font_stretch, .font_size_adjust, .font_feature_settings, .font_variation_settings => true,
+        else => false,
+    };
+}
+
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
 /// resolves, a system color, `light-dark()`, `var()`, `if()`, `env()` and
@@ -676,6 +694,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     .em, .ex, .cap, .ch, .ic, .lh => .font,
                     else => .viewport,
                 });
+                if (needs.contains(.font) and affectsFont(property)) needs.insert(.font_around);
                 switch (unit) {
                     .ex, .cap, .ch, .ic, .rex, .rcap, .rch, .ric => needs.insert(.glyph_metrics),
                     else => {},
@@ -1072,6 +1091,8 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_filters = rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.hands_look = rules.sets.contains(.image_rendering) or rules.sets.contains(.image_orientation);
+    rules.hands_legacy = setsLegacyItems(rules);
+    rules.hands_inside = rules.hands_look or rules.hands_legacy;
     rules.has_legacy_box = hasLegacyBox(rules);
     rules.has_anchors = builder.is_anchoring;
     rules.follows_scroll = rules.has_anchors or rules.gates.has_scroll_state;
@@ -1114,7 +1135,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
 /// `has_rare_cascade` name.
 fn noteRareCascade(rules: *Rules) void {
     rules.settles = rules.has_zoom or rules.snaps_lines or rules.has_flow_relative or rules.has_legacy_box or rules.has_anchors;
-    rules.has_rare_cascade = rules.settles or rules.hands_table or rules.hands_look or rules.index.scopes.len != 0 or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
+    rules.has_rare_cascade = rules.settles or rules.hands_table or rules.hands_inside or rules.index.scopes.len != 0 or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
 }
 
 /// Takes `scale` as the one that the widths of lines snap to. Returns whether
@@ -1652,6 +1673,21 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
 /// Whether a rule sets a part of `line-clamp`.
 fn setsClamp(rules: *const Rules) bool {
     return rules.sets.contains(.line_clamp) or rules.sets.contains(.block_ellipsis) or rules.sets.contains(.continues);
+}
+
+/// Whether a `justify-items` of `rules` holds `legacy`, or waits for the
+/// element.
+fn setsLegacyItems(rules: *const Rules) bool {
+    if (!rules.sets.contains(.justify_items)) return false;
+    for (rules.applications) |application| {
+        if (application.property != .justify_items) continue;
+        if (application.value & contextual_value != 0) return true;
+        switch (rules.values[application.value]) {
+            .justify_items => |items| if (items.is_legacy) return true,
+            else => {},
+        }
+    }
+    return false;
 }
 
 /// Whether a value of `rules` is a `display` of `-webkit-box`, a `continue` or a
