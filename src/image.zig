@@ -151,8 +151,9 @@ pub const min_frame_duration: Io.Duration = .fromMilliseconds(11);
 pub const short_frame_duration: Io.Duration = .fromMilliseconds(100);
 
 pub const DecodeError = error{
-    /// The bytes are in no format the decoders know, or they use a part of
-    /// their format that its decoder lacks.
+    /// The bytes are in no format the decoders know, they use a part of
+    /// their format that its decoder lacks, or one frame of theirs takes more
+    /// than a gibibyte.
     Unsupported,
     /// The bytes break the rules of their format, or they end early.
     InvalidData,
@@ -173,9 +174,9 @@ pub fn isDecoded(essence: []const u8) bool {
 ///
 /// An animated GIF, PNG, WebP, JPEG XL or PAM decodes to every frame, each
 /// the whole image as it shows, with how long it shows and how often the
-/// frames play. One whose frames would together take more than a gibibyte,
-/// which is zigimg's limit, is `error.InvalidData`, and so is an animated PNG
-/// with a broken frame.
+/// frames play. One whose frames would together take more than a gibibyte
+/// is a still picture of its first frame. An animated PNG with a broken frame
+/// is `error.InvalidData`.
 ///
 /// The picture is turned upright by the orientation its file's Exif data gives,
 /// and its colors are read by the file's color profile, as a browser shows it.
@@ -208,21 +209,32 @@ pub fn decodeStored(gpa: Allocator, bytes: []const u8) DecodeError!Image {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "image decode" });
     defer zone.end();
     zone.value(bytes.len);
-    var decoded = zigimg.Image.fromMemory(gpa, bytes) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.Unsupported => error.Unsupported,
-        // The decoders read from memory, so each of their other errors,
-        // such as a seek past the end, comes from the bytes.
-        else => error.InvalidData,
+    return decodeWithin(gpa, bytes, zigimg.Image.max_pixel_bytes);
+}
+
+/// Decodes an image file as `decodeStored` does, into pixels that take
+/// `max_pixel_bytes` in all frames together.
+fn decodeWithin(gpa: Allocator, bytes: []const u8, max_pixel_bytes: u64) DecodeError!Image {
+    var decoded = read(gpa, bytes, .{}) catch |err| switch (err) {
+        // The first frame may fit where all of them do not.
+        error.ImageTooBig => read(gpa, bytes, .{ .max_frames = 1 }) catch |first_err| return switch (first_err) {
+            error.ImageTooBig => error.Unsupported,
+            else => |e| e,
+        },
+        else => |e| return e,
     };
     defer decoded.deinit(gpa);
 
     const width = std.math.cast(u32, decoded.width) orelse return error.Unsupported;
     const height = std.math.cast(u32, decoded.height) orelse return error.Unsupported;
-    const profile: ?Profile = try .of(gpa, bytes);
+    if (width == 0 or height == 0) return error.InvalidData;
     const texels = @as(u64, width) * height;
+    // zigimg counts the pixels as the file stores them, which can be a quarter
+    // of what they take as RGBA8.
+    if (texels > max_pixel_bytes / 4) return error.Unsupported;
     const sources = decoded.animation.frames.items;
-    if (sources.len < 2) {
+    const profile: ?Profile = try .of(gpa, bytes);
+    if (sources.len < 2 or texels * 4 *| sources.len > max_pixel_bytes) {
         const pixels = try takePixels(gpa, &decoded.pixels);
         errdefer gpa.free(pixels);
         if (pixels.len != texels * 4) return error.InvalidData;
@@ -251,6 +263,16 @@ pub fn decodeStored(gpa: Allocator, bytes: []const u8) DecodeError!Image {
         .height = height,
         .pixels = frames[0].pixels,
         .animation = .{ .frames = frames, .plays = playsOf(decoded.animation.loop_count, is_gif) },
+    };
+}
+
+/// Reads an image file as far as `options` says. The caller owns the result.
+fn read(gpa: Allocator, bytes: []const u8, options: zigimg.Image.ReadOptions) (DecodeError || error{ImageTooBig})!zigimg.Image {
+    return zigimg.Image.fromMemoryOptions(gpa, bytes, options) catch |err| switch (err) {
+        error.OutOfMemory, error.Unsupported, error.ImageTooBig => |e| e,
+        // The decoders read from memory, so each of their other errors,
+        // such as a seek past the end, comes from the bytes.
+        else => error.InvalidData,
     };
 }
 
@@ -474,6 +496,42 @@ test "decode refuses an animated PNG with a broken frame, and survives one with 
             try testing.expectEqual(@as(usize, image.width) * image.height * 4, image.pixels.len);
         }
     }
+}
+
+test "decode shows the first frame of an animation that is too big as a whole" {
+    const gpa = testing.allocator;
+    const frame_size = 3 * 2 * 4;
+    for ([_][]const u8{ fixtures.gif, fixtures.animated_png, fixtures.animated_webp, fixtures.animated_jxl }) |file| {
+        var whole = try decodeWithin(gpa, file, 2 * frame_size);
+        defer whole.deinit(gpa);
+        try testing.expectEqual(2, (whole.animation orelse return error.NotAnimated).frames.len);
+
+        for ([_]u64{ 2 * frame_size - 1, frame_size }) |max_pixel_bytes| {
+            var still = try decodeWithin(gpa, file, max_pixel_bytes);
+            defer still.deinit(gpa);
+            try testing.expectEqual(null, still.animation);
+            try testing.expectEqualSlices(u8, whole.pixels, still.pixels);
+        }
+        try testing.expectError(error.Unsupported, decodeWithin(gpa, file, frame_size - 1));
+    }
+
+    // More frames than zigimg reads
+    var file = fixtures.animated_png.*;
+    const control = std.mem.find(u8, &file, "acTL").?;
+    std.mem.writeInt(u32, file[control + 4 ..][0..4], std.math.maxInt(u32), .big);
+    std.mem.writeInt(u32, file[control + 12 ..][0..4], std.hash.Crc32.hash(file[control..][0..12]), .big);
+    var still = try decode(gpa, &file);
+    defer still.deinit(gpa);
+    try testing.expectEqual(null, still.animation);
+    try testing.expectEqualSlices(u8, &opaque_pattern, still.pixels);
+}
+
+test "decode refuses a picture of 65535 by 65535 pixels, and one of none" {
+    var file = fixtures.qoi.*;
+    file[4..12].* = "\x00\x00\xff\xff\x00\x00\xff\xff".*;
+    try testing.expectError(error.Unsupported, decode(testing.failing_allocator, &file));
+    try testing.expectError(error.InvalidData, decode(testing.allocator, "GIF89a\x00\x00\x00\x00\x00\x00\x00;"));
+    try testing.expectError(error.InvalidData, decode(testing.allocator, "P6 0 5 255\n"));
 }
 
 /// Expects the opaque pattern and then stripes of black and white, each
