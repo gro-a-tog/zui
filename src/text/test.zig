@@ -1062,7 +1062,7 @@ test "a glyph where the atlas held another shows in an effect group, in a plane 
             window.invalidate();
             try window.frame();
             var buffer: [7]u8 = undefined;
-            try Giants.expectShades(&window, try std.fmt.bufPrint(&buffer, "abcdef{s}", .{shown}));
+            try Giants.expectShades(&window, try std.mem.print(&buffer, "abcdef{s}", .{shown}));
             const record = window.core.scene.segments.items[line].records.items[0];
             if (shown[0] == 'z') try testing.expectEqual(was, record);
             was = record;
