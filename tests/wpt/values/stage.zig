@@ -426,6 +426,7 @@ pub fn Stage(comptime Backend: type) type {
                 copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
                 if (tape.decorOf(node)) |decor| {
                     try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
+                    try showImages(arena, &copy.shown, &tape.decors.items[decor]);
                     if (tape.decors.items[decor].effect.images) |images| try copy.shown.setBorderImages(arena, images);
                 }
                 if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
@@ -513,6 +514,20 @@ pub fn Stage(comptime Backend: type) type {
             try shown.set(arena, .column_height, .{ .distance = columns.column_height });
             try shown.set(arena, .orphans, .{ .level = columns.orphans orelse 2 });
             try shown.set(arena, .widows, .{ .level = columns.widows orelse 2 });
+        }
+
+        /// Has `shown` name the images that `decor` draws.
+        fn showImages(arena: Allocator, shown: *Style, decor: *const zui.Tape.Decor) Allocator.Error!void {
+            shown.gradient = decor.gradient;
+            const layers = [_]struct { Style.Property, []const paint.Background }{
+                .{ .background_image, decor.effect.backgrounds },
+                .{ .mask_image, if (decor.effect.images) |images| images.mask else &.{} },
+            };
+            for (layers) |of| {
+                const images = try arena.alloc(paint.Image, of[1].len);
+                for (images, of[1]) |*image, *layer| image.* = layer.unplaced();
+                try shown.set(arena, of[0], .{ .images = images });
+            }
         }
 
         /// Has `shown` say where the layers of the background and of the mask and

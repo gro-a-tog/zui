@@ -1,7 +1,8 @@
-//! The transitions and the animations of `Motions.Stepped.plain`, the
+//! The transitions and the animations of `Motions.Stepped.valued`, the
 //! properties that the layout and the paint read where the cascade puts them. A
-//! motion runs between two values of the cascade (css-values-4 §combining).
-//! `apply` gives the element what lies between them in each frame that
+//! motion runs between two values of the cascade (css-values-4 §combining), or
+//! goes from one to the other half way (web-animations-1 §discrete). `apply`
+//! gives the element what lies between them in each frame that
 //! `CustomMotions.isMoving` asks for, as `float_shape_motions.zig` does the
 //! shape of a float.
 
@@ -43,8 +44,12 @@ pub const Moving = struct {
     /// The pass of the cascade that reached it last.
     stamp: u32,
     /// What the element's declarations made last of each of
-    /// `Motions.value_steps`, in the order of the set, in `arena`.
+    /// `Motions.value_steps`: the values of `held` in the order of the set, in
+    /// `arena`, and the initial one of each other.
     last: []const Value = &.{},
+    held: Stepped.Set = .empty,
+    /// How many `Motions.value_steps` were then.
+    known: usize = 0,
     arena: std.heap.ArenaAllocator.State = .init,
     /// The transitions under way, one for each property that moves.
     runs: std.ArrayList(Run) = .empty,
@@ -64,15 +69,65 @@ pub const Moving = struct {
         return moving.runs.items.len != 0;
     }
 
-    /// Holds a copy of `values`, which may point into those it held.
-    fn keep(moving: *Moving, gpa: Allocator, values: []const Value) Allocator.Error!void {
+    /// Holds a copy of `values`, those of `properties`, which may point into those
+    /// it held.
+    fn keep(moving: *Moving, gpa: Allocator, properties: Stepped.Set, values: []const Value) Allocator.Error!void {
+        var held: Stepped.Set = .empty;
+        var each = properties.iterator();
+        for (values) |value| {
+            const property = each.next().?;
+            // Its initial value is that of the element around it.
+            if (property.isInherited() or !eql(value, Style.initial.get(property))) held.insert(property);
+        }
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
-        const copy = try arena.allocator().alloc(Value, values.len);
-        for (copy, values) |*to, from| to.* = try dupe(arena.allocator(), from);
+        const copy = try arena.allocator().alloc(Value, held.count());
+        var i: usize = 0;
+        each = properties.iterator();
+        for (values) |value| if (held.contains(each.next().?)) {
+            copy[i] = try dupe(arena.allocator(), value);
+            i += 1;
+        };
         moving.arena.promote(gpa).deinit();
         moving.last = copy;
+        moving.held = held;
+        moving.known = values.len;
         moving.arena = arena.state;
+    }
+
+    /// What the element's declarations made last of each of `properties`, which
+    /// are `Motions.value_steps`, with the list in `arena`.
+    fn all(moving: *const Moving, arena: Allocator, properties: Stepped.Set) Allocator.Error![]const Value {
+        const list = try arena.alloc(Value, properties.count());
+        var last: Last = .of(moving);
+        var each = properties.iterator();
+        for (list) |*value| value.* = last.next(each.next().?);
+        return list;
+    }
+
+    /// Goes through `last`, in the order of `Motions.value_steps`.
+    const Last = struct {
+        values: []const Value,
+        held: Stepped.Set,
+
+        fn of(moving: *const Moving) Last {
+            return .{ .values = moving.last, .held = moving.held };
+        }
+
+        /// The one of `property`, which follows that of the call before.
+        fn next(last: *Last, property: Property) Value {
+            if (!last.held.contains(property)) return Style.initial.get(property);
+            defer last.values = last.values[1..];
+            return last.values[0];
+        }
+    };
+
+    /// Whether every transition of it shows at `now` what it showed last, as a
+    /// flip does until it is half way.
+    fn isResting(moving: *const Moving, now: Io.Timestamp) bool {
+        return for (moving.runs.items) |*run| {
+            if (run.flipped == null or run.flipped != run.isFlipped(now) or run.transition.isDone(now)) break false;
+        } else true;
     }
 
     fn runOf(moving: *const Moving, property: Property) ?usize {
@@ -126,6 +181,8 @@ const Run = struct {
     end: u1 = 1,
     /// From 0, where the element shows the first of `ends`, to 1.
     transition: css.Transition,
+    /// Of one that flips, whether it last showed the value it goes to.
+    flipped: ?bool = null,
 
     /// A value with what it points at in `arena`.
     const Held = struct {
@@ -182,11 +239,21 @@ const Run = struct {
         return true;
     }
 
-    fn shownAt(run: *const Run, arena: Allocator, ink: Color, now: Io.Timestamp) Allocator.Error!Value {
+    fn shownAt(run: *Run, arena: Allocator, ink: Color, now: Io.Timestamp) Allocator.Error!Value {
         const from = run.ends[0].value;
         const to = run.ends[1].value;
-        if (isMovable(run.property, from, to)) return between(arena, run.property, ink, from, to, run.transition.at(now)[0]);
-        return run.ends[if (run.transition.run.output(now) < 0.5) 1 - run.end else run.end].value;
+        if (isMovable(run.property, from, to)) {
+            run.flipped = null;
+            return between(arena, run.property, ink, from, to, run.transition.at(now)[0]);
+        }
+        const is_flipped = run.isFlipped(now);
+        run.flipped = is_flipped;
+        return run.ends[if (is_flipped) run.end else 1 - run.end].value;
+    }
+
+    /// Whether it shows the value it goes to at `now`, as one that flips.
+    fn isFlipped(run: *const Run, now: Io.Timestamp) bool {
+        return isFlippedAt(run.property, run.ends[1 - run.end].value, run.ends[run.end].value, run.transition.run.output(now));
     }
 
     fn vectorOf(end: u1) css.Vector {
@@ -362,9 +429,10 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
         break :begun try begin(styles, core, element, &place, around, computed);
     };
     const properties = styles.motions.value_steps;
-    if (moving.isMoving() or moving.last.len != properties.count()) return false;
+    if (moving.isMoving() or moving.known != properties.count()) return false;
+    var last: Moving.Last = .of(moving);
     var each = properties.iterator();
-    for (moving.last) |before| if (!eql(before, valueOf(computed, around, each.next().?))) return false;
+    while (each.next()) |property| if (!eql(last.next(property), valueOf(computed, around, property))) return false;
     if (!changes) {
         motions.dropValues(core.gpa, place.element);
         return true;
@@ -380,19 +448,21 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
 fn begin(styles: *Styles, core: *const Core, element: tree.Element, place: *const CustomMotions.Place, around: *Around, computed: *const Style) Allocator.Error!*Moving {
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
-    const last = try valuesBefore(styles, core, element, place.element) orelse
-        try valuesOf(styles.rare.allocator(), styles.motions.value_steps, computed, around);
+    const properties = styles.motions.value_steps;
+    const last = try valuesBefore(styles, core, element, place.element, computed) orelse
+        try valuesOf(styles.rare.allocator(), properties, computed, around);
     var started: Moving = .{ .view = place.view, .node = place.node, .stamp = place.stamp };
     errdefer started.deinit(gpa);
-    try started.keep(gpa, last);
+    try started.keep(gpa, properties, last);
     try motions.values.put(gpa, place.element, started);
     return motions.values.getPtr(place.element).?;
 }
 
 /// The values that `element`, whose key is `key`, had before this restyle, or
 /// null where it made no box or nothing kept them. A tape keeps only lines
-/// that show.
-fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: Tape.Key) Allocator.Error!?[]Value {
+/// that show. One that it does not keep is that of `computed`, what the element's
+/// style is now.
+fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: Tape.Key, computed: *const Style) Allocator.Error!?[]Value {
     const groups = styles.views.items[element.view].groups.items;
     const kept = animation.keptTape(core, element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
@@ -410,6 +480,7 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
         if (columns.orphans) |count| try before.set(arena, .orphans, .{ .level = count });
         if (columns.widows) |count| try before.set(arena, .widows, .{ .level = count });
     }
+    if (styles.motions.value_steps.intersectWith(Stepped.flips).count() != 0) try setFlipsBefore(arena, &before, tape, node, computed);
     if (tape.decorOf(node)) |decor| {
         const effect = &tape.decors.items[decor].effect;
         if (effect.images) |images| {
@@ -424,6 +495,55 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     }
     var around: Around = .{ .core = core, .tape = tape, .element = .{ .view = element.view, .node = node }, .line_height = group.line_height, .font = group.font, .spacing = group.spacing };
     return try valuesOf(arena, styles.motions.value_steps, &before, &around);
+}
+
+/// Has `before`, what `Style.declared` read of the element at `node` of `tape`,
+/// say of each of `Stepped.flips` what the element showed, or what `computed`,
+/// its style now, does where that is the same to see.
+fn setFlipsBefore(arena: Allocator, before: *Style, tape: *const Tape, node: u32, computed: *const Style) Allocator.Error!void {
+    // A list item and its kin make the box of another display.
+    if (before.display.box() == computed.display.box() and before.display.isGrid() == computed.display.isGrid()) before.display = computed.display;
+    before.gradient = computed.gradient;
+    const own = computed.rare(.layers);
+    const empty: Tape.Decor = .{ .node = node, .shadow = null, .gradient = null, .opacity = 1 };
+    const decor: *const Tape.Decor = if (tape.decorOf(node)) |index| &tape.decors.items[index] else &empty;
+    // The body gives the layers where the sheet names no image.
+    const images = if (own.background_image.len == 0 and own.backgrounds.len != 0)
+        own.background_image
+    else if (decor.gradient != null and !std.meta.eql(decor.gradient, computed.gradient))
+        try simpleImage(arena, decor.gradient.?, own.background_image)
+    else
+        try imagesOf(arena, decor.effect.backgrounds, own.background_image);
+    try before.set(arena, .background_image, .{ .images = images });
+    const masks = if (own.mask_image.len == 0 and own.images != null) own.mask_image else masks: {
+        const held = decor.effect.images orelse break :masks try imagesOf(arena, &.{}, own.mask_image);
+        break :masks try imagesOf(arena, held.mask, own.mask_image);
+    };
+    try before.set(arena, .mask_image, .{ .images = masks });
+}
+
+/// The images that `layers` draw, or `own` where they are those. A layer of no
+/// image draws none, and no tape keeps it.
+fn imagesOf(arena: Allocator, layers: []const style.Background, own: []const style.paint.Image) Allocator.Error![]const style.paint.Image {
+    var images: std.ArrayList(style.paint.Image) = try .initCapacity(arena, layers.len);
+    for (layers) |*layer| if (layer.image != .none) images.appendAssumeCapacity(layer.unplaced());
+    var i: usize = 0;
+    for (own) |image| {
+        if (image == .none) continue;
+        if (i == images.items.len or !deep.eql(images.items[i], image)) return images.items;
+        i += 1;
+    }
+    return if (i == images.items.len) own else images.items;
+}
+
+/// The image that `gradient` draws, or `own` where it draws that
+/// (`classes.simpleGradient`).
+fn simpleImage(arena: Allocator, gradient: style.Gradient, own: []const style.paint.Image) Allocator.Error![]const style.paint.Image {
+    if (own.len == 1) if (classes.simpleGradient(&.{.{ .image = own[0] }})) |shown| if (std.meta.eql(shown, gradient)) return own;
+    const images = try arena.alloc(style.paint.Image, 1);
+    const stops = try arena.dupe(style.paint.Stop, &.{ .{ .color = gradient.from }, .{ .color = gradient.to } });
+    images[0] = .{ .linear = .{ .angle = gradient.angle, .stops = stops } };
+    return images;
 }
 
 /// Where each of `layers` lies, or where all do.
@@ -463,10 +583,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
             if (framed.contains(property) and try animate(styles, core, entries, up, step, property, ink, value, moved)) held.insert(property);
         }
     }
-    if (step.transitions.moves.intersectWith(Stepped.plain).count() != 0) {
-        // Neither does an element that is not drawn start a transition
-        // (css-transitions-1 §3).
-        if (computed.display == .none) held = Stepped.plain;
+    if (step.transitions.moves.intersectWith(Stepped.valued).count() != 0) {
         try transit(styles, core, up, step, own, &around, computed, held, shown, need.changes);
     } else styles.custom_motions.dropValues(core.gpa, step.place.element);
     var each = properties.iterator();
@@ -485,18 +602,19 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
             else => {},
         }
     }
+    // A part of a table that floats is a block (css-display-3 §2.7).
+    if (computed.float != .none and computed.display.box().isTablePart()) computed.display = .block;
 }
 
 /// Gives each of `shown` that the transitions of `step` move what it is now on
 /// its way to that of `own`, but for those of `held`, which start none.
 fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const CustomMotions.Step, own: []const Value, around: *Around, computed: *const Style, held: Stepped.Set, shown: []Value, changes: bool) Allocator.Error!void {
     const place = &step.place;
-    const now = step.now;
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     const properties = styles.motions.value_steps;
     // A `var()` in a transition may name a property that none did before.
-    if (motions.values.getPtr(place.element)) |known| if (known.last.len != own.len) motions.dropValues(gpa, place.element);
+    if (motions.values.getPtr(place.element)) |known| if (known.known != own.len) motions.dropValues(gpa, place.element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
         if (!changes) return;
         break :begun try begin(styles, core, up.element, place, around, computed);
@@ -505,30 +623,62 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
     moving.node = place.node;
     moving.stamp = place.stamp;
     const was_moving = moving.isMoving();
-    const ink = computed.rare(.gap_rules).gap_ink;
-    var has_changed = false;
+    var steps: Steps = .{ .core = core, .up = up, .step = step, .moving = moving, .was_moving = was_moving, .ink = computed.rare(.gap_rules).gap_ink };
+    const before = try moving.all(up.arena, properties);
+    // An element that is not drawn, before the change or after it, starts no
+    // transition (css-transitions-1 §3), and one that keeps its `display` on the
+    // way to `none` is drawn.
+    var is_drawn = computed.display != .none;
     var each = properties.iterator();
-    for (moving.last, own, shown) |before, end, *value| {
+    if (properties.contains(.display)) for (before, own, shown) |last, end, *value| {
+        if (each.next().? != .display) continue;
+        const was_drawn = last.display != .none or (was_moving and moving.runOf(.display) != null);
+        if (try steps.next(.display, last, end, !was_drawn or held.contains(.display))) |moved| value.* = moved;
+        is_drawn = was_drawn and value.display != .none;
+        break;
+    };
+    each = properties.iterator();
+    for (before, own, shown) |last, end, *value| {
         const property = each.next().?;
-        const is_same = eql(before, end);
-        const was_running = was_moving and moving.runOf(property) != null;
-        if (is_same and !was_running) continue;
-        if (!is_same) has_changed = true;
-        if (was_running and property.isInherited()) moving.moved = now;
-        const change: Change = if (held.contains(property))
-            .jumps
-        else if (step.transitions.get(property)) |timed|
-            if (!is_same and font_sizes.isCarried(core, motions, up.element, true, now)) .follows else .{ .moves = timed }
-        else
-            .jumps;
-        if (try moving.step(gpa, up.arena, property, before, end, change, ink, now)) |moved| value.* = moved;
+        if (property == .display) continue;
+        if (try steps.next(property, last, end, !is_drawn or held.contains(property))) |moved| value.* = moved;
     }
     const is_moving = moving.isMoving();
     motions.under_way += @intFromBool(is_moving);
     motions.under_way -= @intFromBool(was_moving);
     if (!is_moving and !changes) return motions.dropValues(gpa, place.element);
-    if (has_changed) try moving.keep(gpa, own);
+    if (steps.has_changed) try moving.keep(gpa, properties, own);
 }
+
+/// The step of the transitions of one element.
+const Steps = struct {
+    core: *const Core,
+    up: *Styles.Parent,
+    step: *const CustomMotions.Step,
+    moving: *Moving,
+    was_moving: bool,
+    ink: Color,
+    /// Whether the element's declarations make another value of one.
+    has_changed: bool = false,
+
+    /// What `property` shows on its way from `before` to `end`, or null where it
+    /// shows `end`, as it does where `is_held` says that nothing moves it.
+    fn next(steps: *Steps, property: Property, before: Value, end: Value, is_held: bool) Allocator.Error!?Value {
+        const now = steps.step.now;
+        const is_same = eql(before, end);
+        const was_running = steps.was_moving and steps.moving.runOf(property) != null;
+        if (is_same and !was_running) return null;
+        if (!is_same) steps.has_changed = true;
+        if (was_running and property.isInherited()) steps.moving.moved = now;
+        const change: Change = if (is_held)
+            .jumps
+        else if (steps.step.transitions.get(property)) |timed|
+            if (!is_same and font_sizes.isCarried(steps.core, &steps.core.styles.?.custom_motions, steps.up.element, true, now)) .follows else .{ .moves = timed }
+        else
+            .jumps;
+        return steps.moving.step(steps.core.gpa, steps.up.arena, property, before, end, change, steps.ink, now);
+    }
+};
 
 /// The properties that keyframes of `animations` declare.
 fn framedBy(animations: []const Motions.CustomAnimation) Stepped.Set {
@@ -562,7 +712,7 @@ fn animate(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles
         const to = interval.to;
         shown.* = if (isMovable(property, from, to))
             try between(up.arena, property, ink, from, to, interval.fraction)
-        else if (interval.fraction < 0.5) from else to;
+        else if (isFlippedAt(property, from, to, interval.fraction)) to else from;
     }
     return applies;
 }
@@ -592,6 +742,17 @@ fn keyframeValue(styles: *Styles, core: *const Core, up: *Styles.Parent, propert
         try zooming.scaleStyle(up, &frame, if (passes and property != .line_height) inside / (up.zoom orelse 1) else inside);
     }
     return frame.get(property);
+}
+
+/// Whether a motion of `property` from `from` to `to`, which has no value between
+/// them, shows `to` once it is `t` of the way. One from or to a `display` of
+/// `none` shows the other one all the way (css-display-4 §display-animation).
+fn isFlippedAt(property: Property, from: Value, to: Value, t: f32) bool {
+    if (property == .display) {
+        if (from.display == .none) return t > 0;
+        if (to.display == .none) return t >= 1;
+    }
+    return t >= 0.5;
 }
 
 /// Whether a motion between `a` and `b`, two values of `property`, goes
@@ -818,11 +979,11 @@ fn added(arena: Allocator, a: style.paint.AnyDistance, b: style.paint.AnyDistanc
     return style.Calculation.sum(arena, &.{ .{ .of = a }, .{ .of = b } });
 }
 
-/// The kinds of values that the properties of `Stepped.plain` take.
+/// The kinds of values that the properties of `Stepped.valued` take.
 const kinds: std.EnumSet(std.meta.Tag(Value)) = found: {
     @setEvalBranchQuota(50_000);
     var set: std.EnumSet(std.meta.Tag(Value)) = .empty;
-    var each = Stepped.plain.iterator();
+    var each = Stepped.valued.iterator();
     while (each.next()) |property| set.insert(Style.initial.get(property));
     break :found set;
 };
@@ -851,7 +1012,7 @@ pub noinline fn reach(styles: *Styles, core: *const Core) Allocator.Error!void {
     while (i > 0) {
         i -= 1;
         const moving = &motions.values.values()[i];
-        if (!moving.isMoving()) continue;
+        if (!moving.isMoving() or moving.isResting(core.scene.animations.now)) continue;
         const key = motions.values.keys()[i];
         const element = Styles.movingElement(core, key, moving.view, moving.node) orelse {
             motions.dropValues(core.gpa, key);

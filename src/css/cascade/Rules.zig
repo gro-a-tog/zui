@@ -2989,11 +2989,13 @@ const Builder = struct {
             if (needs.contains(.container)) b.has_container_customs = true;
             if (needs.contains(.siblings)) b.has_sibling_customs = true;
         }
-        for (sheet.rules) |rule| {
+        var names_image = false;
+        for (sheet.rules, 0..) |rule, r| {
+            if (rule.kind == .at and rule.at == .keyframes) names_image = namesImage(sheet, @intCast(r));
             if (rule.kind != .keyframe) continue;
             b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
             for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| b.noteTaken(d);
-            try b.addKeyframeSteps(rule);
+            try b.addKeyframeSteps(rule, names_image);
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -3596,16 +3598,49 @@ const Builder = struct {
         return false;
     }
 
+    /// Whether a `background` or a `mask` of a keyframe inside the rule `r` may
+    /// name an image.
+    fn namesImage(sheet: *const Sheet, r: u32) bool {
+        var inside = sheet.children(r);
+        while (inside.next()) |child| {
+            const rule = sheet.rules[child];
+            for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+                if (!isLayers(sheet.propertyName(d))) continue;
+                for (sheet.tokens[d.value.start..d.value.end]) |token| switch (token.tag) {
+                    .url => return true,
+                    .function => {
+                        const name = token.loc.slice(sheet.source);
+                        for ([_][]const u8{ "gradient(", "image-set(", "url(", "src(", "cross-fade(", "image(", "var(", "if(", "attr(" }) |end| {
+                            if (std.ascii.endsWithIgnoreCase(name, end)) return true;
+                        }
+                    },
+                    else => {},
+                };
+            }
+        }
+        return false;
+    }
+
+    /// Whether the property `name` is a shorthand of layers of images.
+    fn isLayers(name: []const u8) bool {
+        return for ([_][]const u8{ "background", "mask", "-webkit-mask" }) |shorthand| {
+            if (std.ascii.eqlIgnoreCase(name, shorthand)) break true;
+        } else false;
+    }
+
     /// Adds the contextual value of each declaration of the keyframe `rule`
     /// that gives a property of `Motions.Stepped`, which no entry applies:
     /// `Motions` finds it by its declaration, for each element that the
-    /// keyframes move.
-    fn addKeyframeSteps(b: *Builder, rule: Sheet.Rule) Allocator.Error!void {
+    /// keyframes move. A `background` or a `mask` gives those that flip only
+    /// where the keyframes name an image, as `names_image` says, since they
+    /// change what an image shows.
+    fn addKeyframeSteps(b: *Builder, rule: Sheet.Rule, names_image: bool) Allocator.Error!void {
         const sheet = b.sheet;
         for (sheet.declarations[rule.declarations.start..rule.declarations.end], rule.declarations.start..) |declaration, d| {
             if (declaration.important) continue;
             const name = sheet.propertyName(declaration);
-            const stepping = Motions.Stepped.setBy(name);
+            var stepping = Motions.Stepped.setBy(name);
+            if (!names_image and isLayers(name)) stepping = stepping.differenceWith(Motions.Stepped.flips);
             const value = sheet.tokens[declaration.value.start..declaration.value.end];
             var each = stepping.iterator();
             while (each.next()) |property| {
