@@ -4995,7 +4995,7 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
     if (shown.decor.shadow) |shadow| {
-        if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
+        if (core.scene.holdsBounds(index) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
     if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return segment.effect_looks.items.len == 0 or !recolorsPast(core, element.view, element.node);
     if (segment.effect_looks.items.len == 0) {

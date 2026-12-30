@@ -1108,7 +1108,7 @@ pub const Extras = bitpack struct(u8) {
 
     /// Whether what looks alone rewrote shows only once `compose` ran.
     pub fn composesLooks(extras: Extras) bool {
-        return extras.highlight or extras.group_copies;
+        return extras.highlight or extras.group_copies or extras.view_groups;
     }
 };
 
@@ -2094,6 +2094,12 @@ pub const Scene = struct {
     /// since. Never in a scene that keeps no damage.
     pub fn isMounted(scene: *const Scene, index: u32) bool {
         return index < scene.drawn.items.len and scene.drawn.items[index].state == .held;
+    }
+
+    /// Whether something goes by where the records of segment `index` draw: a group
+    /// in it or around it, or a plane that draws it.
+    pub inline fn holdsBounds(scene: *const Scene, index: u32) bool {
+        return index < scene.effects.items.len or scene.has_view_groups or scene.isMounted(index);
     }
 
     /// Adds to the damage what segment `index` covers when a plane draws it,
@@ -5957,7 +5963,15 @@ pub noinline fn holdShadow(scene: *Scene, index: u32, tape: *const Tape, node: u
     var buffer: [1]Record = undefined;
     var drawn: std.ArrayList(Record) = .initBuffer(&buffer);
     const cast = appendOuterShadow(&drawn, nodes.items(.rect)[node], nodes.items(.paint)[node], shadow, null);
-    if (scene.isMounted(index) and !std.meta.eql(hull(scene.segments.items[index].bounds, cast), scene.segments.items[index].bounds)) return false;
+    const bounds_held = &scene.segments.items[index].bounds;
+    const grown = hull(bounds_held.*, cast);
+    if (!std.meta.eql(grown, bounds_held.*)) {
+        if (scene.isMounted(index)) return false;
+        if (scene.has_view_groups) {
+            bounds_held.* = grown;
+            scene.extras.view_groups = true;
+        }
+    }
     if (index >= scene.effects.items.len) return true;
     const records = scene.segments.items[index].records.items;
     for (scene.effects.items[index].groups.items) |*group| {
