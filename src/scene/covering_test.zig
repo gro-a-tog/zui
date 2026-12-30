@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const covering = @import("covering.zig");
 const PixelRect = @import("../scene.zig").PixelRect;
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -616,6 +617,33 @@ test "boxes in boxes go over each other as those with a position in place of eac
     // The pages hold views that keep the order of the tree and views that leave it,
     // and of each some whose boxes do not meet.
     for (planned ++ beside) |count| try testing.expect(count > 10);
+}
+
+test "the element that a slot comes after is found for each slot and each clip, whichever was asked before" {
+    const sheet = ".box { padding: 1px } .lift { transform: translateX(0) } .cast { opacity: 0.5 } .clip { overflow: hidden }";
+    var asked: [2]usize = .{ 0, 0 };
+    for (0..20) |seed| {
+        var window: Window = try .init(testing.allocator, testing.io, Forest, .{ .seed = seed }, .{ .size = .{ .w = 90, .h = 70 }, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const tape = &window.core.views.items(.tape)[0];
+        try tape.ensureLayoutScratch(testing.allocator);
+        const ends = tape.nodes.items(.end);
+        var prng: std.Random.DefaultPrng = .init(seed);
+        for (0..200) |_| {
+            const slot = prng.random().uintLessThan(u32, @intCast(ends.len));
+            const clip = prng.random().uintAtMost(u32, slot);
+            const is_after = for (clip + 1..slot + 1) |n| {
+                const at: u32 = @intCast(n);
+                const fades = if (tape.decorOf(at)) |found| tape.decors.items[found].isShownInGroup() else false;
+                if (ends[at] != ends.len and (fades or tape.transformOf(at) != null)) break true;
+            } else false;
+            errdefer std.log.err("seed {d}, clip {d}, slot {d}", .{ seed, clip, slot });
+            try testing.expectEqual(is_after, covering.isAfterContext(tape, clip, slot, null));
+            asked[@intFromBool(is_after)] += 1;
+        }
+    }
+    for (asked) |count| try testing.expect(count > 200);
 }
 
 /// A box with a transform under the shadow of the box after it, and a view that

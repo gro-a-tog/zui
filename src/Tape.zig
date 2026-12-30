@@ -2458,6 +2458,9 @@ pub const LayoutScratch = struct {
     /// Written by paint: whether the tape was painted in the order of its elements
     /// though one makes a stacking context, which a view in it may draw over.
     awaits_views: bool = false,
+    /// The first element past the one at `clip` that makes a stacking context, as
+    /// `scene/covering.zig` last found it. It is `node` for each clip before that.
+    context_past: struct { clip: u32 = 0, node: u32 = 0 } = .{},
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,

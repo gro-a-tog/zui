@@ -87,7 +87,9 @@ pub noinline fn settle(core: *Core, overhang: f32) Allocator.Error!void {
 pub fn ask(core: *Core, row: u32) Allocator.Error!void {
     const views = core.columns;
     try ready(core);
-    if (views.items(.children)[row].items.len != 0 and goesByViews(&views.items(.tape)[row])) try list(core, row);
+    const painted = &views.items(.tape)[row];
+    if (painted.layout_scratch) |scratch| covering.forgetContexts(scratch);
+    if (views.items(.children)[row].items.len != 0 and goesByViews(painted)) try list(core, row);
     var at = row;
     while (at != Core.root) {
         core.scene.mounted.views.items[views.items(.segment)[at]].reach = .unknown;
@@ -96,7 +98,8 @@ pub fn ask(core: *Core, row: u32) Allocator.Error!void {
         const tape = &views.items(.tape)[at];
         if (slot >= tape.nodes.len) return;
         const clip = clipAround(tape, slot);
-        if (goesByViews(tape) and covering.isAfterContext(tape, clip, slot, null)) try list(core, at);
+        const is_asked = core.scene.mounted.views.items[views.items(.segment)[at]].is_asked;
+        if (!is_asked and goesByViews(tape) and covering.isAfterContext(tape, clip, slot, null)) try list(core, at);
         // Past a clip it shows nowhere.
         if (clip != 0) return;
     }
@@ -130,10 +133,13 @@ noinline fn mayReorderAmong(core: *Core, row: u32, tape: *Tape, segment: u32, no
     // A paint asks again, so one is right where memory ran out.
     ready(core) catch return true;
     tape.ensureLayoutScratch(core.gpa) catch return true;
+    const scratch = tape.layout_scratch.?;
+    covering.forgetContexts(scratch);
+    defer covering.forgetContexts(scratch);
     noteSlots(core, row, .{ .with = node }, 0) catch return true;
     if (covering.mayReorder(&core.scene, tape, segment, node)) return true;
     core.scene.mounted.is_used = true;
-    tape.layout_scratch.?.awaits_views = true;
+    scratch.awaits_views = true;
     return false;
 }
 

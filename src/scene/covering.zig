@@ -106,17 +106,9 @@ pub fn isAnyOver(target: *scene.Scene, gpa: Allocator, tape: *Tape, index: u32) 
 /// The first element of `tape` that makes a stacking context with something after
 /// it, or `with` where that comes before it. Past every element where none does.
 pub fn firstContext(tape: *const Tape, with: ?u32) u32 {
-    const ends = tape.nodes.items(.end);
-    var first: u32 = if (with) |node| if (ends[node] != ends.len) node else @intCast(ends.len) else @intCast(ends.len);
-    for (tape.declaredTransforms()) |*declared| {
-        if (declared.node >= first) break;
-        if (ends[declared.node] != ends.len and isContext(tape, declared)) first = declared.node;
-    }
-    for (tape.decors.items) |*decor| {
-        if (decor.node >= first) break;
-        if (ends[decor.node] != ends.len and decor.isShownInGroup()) first = decor.node;
-    }
-    return first;
+    const first = contextPast(tape, 0);
+    const node = with orelse return first;
+    return if (tape.nodes.items(.end)[node] != tape.nodes.len) @min(first, node) else first;
 }
 
 /// Whether the order of an element of `tape` that makes a stacking context, or of
@@ -124,17 +116,39 @@ pub fn firstContext(tape: *const Tape, with: ?u32) u32 {
 /// element is before the slot or around it, with something after it. Past the
 /// element at `clip`, or 0 for none, the view shows nothing.
 pub fn isAfterContext(tape: *const Tape, clip: u32, slot: u32, with: ?u32) bool {
+    if (with) |node| if (node > clip and node <= slot and tape.nodes.items(.end)[node] != tape.nodes.len) return true;
+    return contextPast(tape, clip) <= slot;
+}
+
+/// The first element of `tape` past the one at `clip` that makes a stacking context
+/// with something after it, or past every element where none does. The scratch keeps
+/// the last answer, so that the slots of a long view cost one look at its effects.
+fn contextPast(tape: *const Tape, clip: u32) u32 {
+    const kept = &tape.layout_scratch.?.context_past;
+    if (kept.clip <= clip and clip < kept.node) return kept.node;
     const ends = tape.nodes.items(.end);
-    if (with) |node| if (node > clip and node <= slot and ends[node] != ends.len) return true;
-    for (tape.declaredTransforms()) |*declared| {
-        if (declared.node > slot) break;
-        if (declared.node > clip and ends[declared.node] != ends.len and isContext(tape, declared)) return true;
+    const transforms = tape.declaredTransforms();
+    const decors = tape.decors.items;
+    var first: u32 = @intCast(ends.len);
+    for (transforms[std.sort.lowerBound(Tape.Transform, transforms, clip + 1, orderNode(Tape.Transform))..]) |*declared| {
+        if (ends[declared.node] == ends.len or !isContext(tape, declared)) continue;
+        first = declared.node;
+        break;
     }
-    for (tape.decors.items) |*decor| {
-        if (decor.node > slot) break;
-        if (decor.node > clip and ends[decor.node] != ends.len and decor.isShownInGroup()) return true;
+    for (decors[std.sort.lowerBound(Tape.Decor, decors, clip + 1, orderNode(Tape.Decor))..]) |*decor| {
+        if (decor.node >= first) break;
+        if (ends[decor.node] == ends.len or !decor.isShownInGroup()) continue;
+        first = decor.node;
+        break;
     }
-    return false;
+    kept.* = .{ .clip = clip, .node = first };
+    return first;
+}
+
+/// Forgets which element of the tape of `scratch` makes a stacking context first,
+/// after a paint of it and once one starts to fade.
+pub fn forgetContexts(scratch: *Tape.LayoutScratch) void {
+    scratch.context_past = .{};
 }
 
 /// What the view of `tape`, whose index is `index`, draws, by its last layout.
