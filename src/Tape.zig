@@ -2107,7 +2107,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
         Icon => &.{"record"},
         Target => &.{ "record", "alpha" },
         Decor => &.{ "alpha", "parent" },
-        Transform => &.{ "role", "makes_context", "outer", "plane" },
+        Transform => &.{ "role", "rests", "makes_context", "outer", "plane" },
         Grid => &.{ "role", "layout", "first", "last" },
         RareLayout => &.{"padding_added"},
         Clip => &.{ "rect", "content", "is_round" },
