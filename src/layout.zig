@@ -589,6 +589,7 @@ fn forgetLast(tape: *Tape) Allocator.Error!void {
     scratch.is_ordered = false;
     scratch.has_block = false;
     scratch.has_spill = false;
+    scratch.spills = .unknown;
     scratch.end_margin = null;
     if (tape.grids.items.len != 0) {
         @branchHint(.unlikely);

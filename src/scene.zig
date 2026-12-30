@@ -28,6 +28,7 @@ pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
 const changes = @import("scene/changes.zig");
+const covering = @import("scene/covering.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
 pub const group_stamp = @import("scene/group_stamp.zig");
 const ImageStore = @import("image/Store.zig");
@@ -7940,9 +7941,9 @@ noinline fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
 noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect, segment: *const Segment, drawn: *const Drawn) bool {
     const records = segment.records.items;
     const before = drawn.records.items;
-    if (segment.clips.items.len != drawn.clips.items.len or !std.meta.eql(covered, drawn.covered)) return false;
+    if (segment.clips.items.len != drawn.clips.items.len) return changes.damage(scene, index, covered);
     for (segment.clips.items, drawn.clips.items) |a, b| {
-        if (!std.meta.eql(a, b)) return false;
+        if (!std.meta.eql(a, b)) return changes.damage(scene, index, covered);
     }
     // A repaint that changed nothing is the common case, a body that ran
     // because its parent did, and finds no record.
@@ -8415,8 +8416,8 @@ pub const Spatial = struct {
     /// that a sticky element moves, so that `reaches_out` holds whatever a pass
     /// finds.
     may_reach_out: bool = false,
-    /// Whether a paint found an element that a transform moves over one after
-    /// it.
+    /// Whether a paint found an element with a transform that draws over one
+    /// after it.
     is_covering: bool = false,
     /// The allocator that grows these lists, which paint hands over, so
     /// that `movePlane` sorts again with it.
@@ -8561,15 +8562,17 @@ fn orderLiftedLook(target: u32, look: LiftedLook) std.math.Order {
 /// Adds to the damage what segment `held`, which `heldLook` found for the
 /// view whose segment is `index`, showed, after a look rewrote its record
 /// `record`: where the 3D context that draws the record shows, for the view's
-/// plane segment, and where the segment showed, for one of what the view
-/// hands, which no paint set aside for `compose` to compare. The context
-/// takes a new stamp, by which a renderer finds that the texture of an effect
-/// group around it is out of date. A null `record` stands for one in each
-/// context, as an element that columns break may have.
+/// plane segment, and where the segment showed and the record shows, for one of
+/// what the view hands, whose records a paint to come sets aside as they are
+/// now. The context takes a new stamp, by which a renderer finds that the
+/// texture of an effect group around it is out of date. A null `record` stands
+/// for one in each context, as an element that columns break may have.
 pub fn damageHeld(scene: *Scene, index: u32, held: u32, record: ?u32) void {
     if (index < scene.spatial.items.len and scene.spatial.items[index].segment == held) return stampContext(scene, index, record);
-    if (!scene.has_damage) return;
-    if (held < scene.drawn.items.len) scene.damageRect(scene.drawn.items[held].covered);
+    if (!scene.has_damage or held >= scene.drawn.items.len) return;
+    scene.damageRect(scene.drawn.items[held].covered);
+    const len: u32 = @intCast(scene.segments.items[held].records.items.len);
+    scene.damageRect(if (record) |at| shownComposed(scene, held, at) else shownRecords(scene, held, 0, len));
 }
 
 /// Gives the 3D context of the view whose segment is `index` that draws
@@ -8614,7 +8617,7 @@ noinline fn paintSpatial(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
-    const is_covering = placePlanes(&scene.animations, tape) and coversLater(scene, tape, index);
+    const is_covering = placePlanes(&scene.animations, tape) and covering.coversLater(scene, tape, index);
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (is_covering or (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape)))) {
         if (!is_stacked) try tape.markStepped(gpa);
@@ -8694,8 +8697,8 @@ noinline fn paintSpatial(
 ///
 /// An element inside an element whose `display` is `none`, or that is one,
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
-/// Returns whether an element comes after one that a transform moves, which it
-/// may then lie under.
+/// Returns whether an element comes after one with a transform, which it may
+/// then lie under.
 /// Inline, since each copy of `paintSpatial` calls it and a frame with a
 /// plane pays for the call.
 inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
@@ -8739,6 +8742,8 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         // (css-transforms-2 §3d-rendering-contexts), even where it moves
         // nothing.
         const has_transform = declared.matrix != null or declared.individual.isSet();
+        // At rest it makes a stacking context too, though it has no plane.
+        if (has_transform) ends_early |= ends[declared.node] ^ count;
         const moves = has_transform or declared.movesTransform();
         declared.rests = moves and !(is_participant and has_transform) and animation.restsFlat(motions, tape, declared);
         const is_transformed = moves and !declared.rests;
@@ -8755,87 +8760,6 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
     }
     return ends_early != 0;
 }
-
-/// Whether an element of `tape`, that of view `index`, that a transform moves may
-/// reach over one after it, which it then paints over, as the stacking context it
-/// is does (CSS 2.2 Appendix E). `placePlanes` has placed the planes.
-noinline fn coversLater(scene: *const Scene, tape: *const Tape, index: u32) bool {
-    if (tape.declaredPositions().len != 0) return false;
-    // One that lies over an element after it stays there until it has moved
-    // back, though it rests clear of it.
-    if (index < scene.spatial.items.len and scene.spatial.items[index].is_covering) return true;
-    // An origin on its way may take what turns or is seen about it anywhere.
-    if (animation.movesOrigins(&scene.animations, index)) return true;
-    const nodes = tape.nodes.slice();
-    const parents = nodes.items(.parent);
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
-    for (tape.declaredTransforms(), 0..) |*declared, i| {
-        if (declared.role != .root and declared.role != .flattened) continue;
-        if (ends[declared.node] == nodes.len) continue;
-        // Keyframes may take it anywhere.
-        if (declared.animation) |list| if (list.setsPlane()) return true;
-        const reach = Reach.of(tape, @intCast(i)) orelse return true;
-        var at = declared.node;
-        while (parents[at] != at) {
-            var next = ends[at];
-            at = parents[at];
-            while (next < ends[at]) : (next = ends[next]) if (reach.isOver(rects[next])) return true;
-        }
-    }
-    return false;
-}
-
-/// The least rectangle around the box of an element and where its transform
-/// puts it.
-const Reach = struct {
-    /// The right and the bottom edge, and the left and the top one negated, so
-    /// that one comparison of all four says whether a box is under it.
-    edges: @Vector(4, f32),
-
-    /// That of the element of 3D record `index` of `tape` once no transition
-    /// moves it, or null when a part of it lands behind the eye.
-    fn of(tape: *const Tape, index: u32) ?Reach {
-        const declared = &tape.declaredTransforms()[index];
-        const rect = tape.nodes.items(.rect)[declared.node];
-        const pivot = declared.origin.in(animation.referenceBox(tape, declared));
-        const rest = animation.restOf(tape, declared);
-        const start: @Vector(2, f32) = .{ rect.x, rect.y };
-        const size: @Vector(2, f32) = .{ rect.w, rect.h };
-        var low = start;
-        var high = start + size;
-        if (rest.isPlanar()) {
-            // A perspective leaves what stays in the plane where it is.
-            const half = size * @as(@Vector(2, f32), @splat(0.5));
-            const about: @Vector(2, f32) = .{ pivot.x, pivot.y };
-            const middle = start + half - about;
-            const x: @Vector(2, f32) = .{ rest.r0.x, rest.r1.x };
-            const y: @Vector(2, f32) = .{ rest.r0.y, rest.r1.y };
-            const z: @Vector(2, f32) = .{ rest.r0.z, rest.r1.z };
-            const moved: @Vector(2, f32) = .{ rest.r0.w, rest.r1.w };
-            const place = about + moved + (x * @as(@Vector(2, f32), @splat(middle[0]))) + (y * @as(@Vector(2, f32), @splat(middle[1]))) - (z * @as(@Vector(2, f32), @splat(pivot.z)));
-            const extent = (@abs(x) * @as(@Vector(2, f32), @splat(half[0]))) + (@abs(y) * @as(@Vector(2, f32), @splat(half[1])));
-            low = @min(low, place - extent);
-            high = @max(high, place + extent);
-        } else {
-            const matrix = perspectiveOf(false, tape, index).times(rest.about(pivot));
-            for ([_]f32{ low[0], high[0], low[0], high[0] }, [_]f32{ low[1], low[1], high[1], high[1] }) |x, y| {
-                const corner = matrix.timesVec4(.{ .x = x, .y = y, .z = 0, .w = 1 });
-                if (corner.w <= 0) return null;
-                const place: @Vector(2, f32) = .{ corner.x / corner.w, corner.y / corner.w };
-                low = @min(low, place);
-                high = @max(high, place);
-            }
-        }
-        // More than a rounding of an edge lies over a box.
-        const slack: @Vector(4, f32) = @splat(0.01);
-        return .{ .edges = @as(@Vector(4, f32), .{ high[0], high[1], -low[0], -low[1] }) - slack };
-    }
-
-    fn isOver(reach: Reach, rect: Rect) bool {
-        return @reduce(.And, reach.edges > @Vector(4, f32){ rect.x, rect.y, -(rect.x + rect.w), -(rect.y + rect.h) });
-    }
-};
 
 /// The parent of element `node` in the box tree, which has no box of an element
 /// whose `display` is `contents`, or `node` for the first of its view.
@@ -9283,7 +9207,7 @@ pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *Spatial, index: u
 /// context. Each is `perspective()` about the element's
 /// `perspective_origin`, and a length under one pixel takes one, as CSS's
 /// used value of `perspective` does.
-fn perspectiveOf(comptime opens: bool, tape: *const Tape, index: u32) space.Mat4 {
+pub fn perspectiveOf(comptime opens: bool, tape: *const Tape, index: u32) space.Mat4 {
     // Each caller has a copy of its own, which the compiler then inlines.
     _ = opens;
     const nodes = tape.nodes.slice();
@@ -10250,6 +10174,7 @@ test {
     _ = @import("scene/ink_test.zig");
     _ = @import("scene/nested_planes_test.zig");
     _ = @import("scene/changes_test.zig");
+    _ = @import("scene/covering_test.zig");
     _ = @import("scene/damage_test.zig");
     _ = @import("scene/look_damage_test.zig");
     _ = @import("scene/view_groups_test.zig");

@@ -437,6 +437,66 @@ test "rows that come or go together damage the rectangle around them" {
     }
 }
 
+/// A bar over a box, and over a view that something may cut, which stand lower
+/// by `down`.
+const Lowered = struct {
+    pub const Props = struct { down: *const f32 };
+
+    const bar: PixelRect = .{ .w = 60, .h = 10 };
+
+    pub fn render(_: *Lowered, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .{ .fixed = bar.w }, .height = .{ .fixed = bar.h }, .background = .rgb(0x0000ff) }));
+        ui.close(ui.open(.{ .height = .{ .fixed = 15 + props.down.* } }));
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 8 }, .background = .rgb(0xff0000), .classes = classesOf(&.{"box"}) }));
+        const cut = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 8 }, .classes = classesOf(&.{"cut"}) });
+        defer ui.close(cut);
+        _ = ui.mount(Held, .{}, .{ .width = .fill, .height = .fill });
+    }
+
+    const Held = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Held, ui: *Ui, _: Held.Props) !void {
+            ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .fill, .background = .rgb(0x00ff00) }));
+        }
+    };
+};
+
+test "a view that has as many records and covers another part of the window damages what moved in it" {
+    for ([_][]const u8{
+        ".cut { display: none }",
+        "",
+        ".cut { overflow: hidden }",
+        ".box { display: none } .cut { overflow: hidden }",
+        ".box { box-shadow: 0 0 2px black } .cut { overflow: auto }",
+    }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var down: f32 = 0;
+        var window: Kept = try .init(testing.allocator, testing.io, Lowered, .{ .down = &down }, .{ .size = .{ .w = 80, .h = 60 }, .has_damage = true, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        var drawn: Window = try .init(testing.allocator, testing.io, Lowered, .{ .down = &down }, .{ .size = .{ .w = 80, .h = 60 }, .sheet = sheet });
+        defer drawn.deinit();
+        try drawn.frame();
+        for ([_]f32{ 1, 0, 5, 4 }) |next| {
+            down = next;
+            window.core.scene.damage.clear();
+            window.invalidate();
+            try window.frame();
+            try testing.expect(!window.core.scene.damage.isEmpty());
+            for (window.core.scene.damage.rects()) |rect| try testing.expect(rect.y > Lowered.bar.h);
+            drawn.invalidate();
+            try drawn.frame();
+            var renewed: Window = try .init(testing.allocator, testing.io, Lowered, .{ .down = &down }, .{ .size = .{ .w = 80, .h = 60 }, .sheet = sheet });
+            defer renewed.deinit();
+            try renewed.frame();
+            try testing.expectEqualSlices(u8, renewed.renderer.pixels(), drawn.renderer.pixels());
+        }
+    }
+}
+
 test "a scroll container that goes in the frame that scrolls it damages what it showed before" {
     var states: [Kind.len]State = @splat(.gone);
     states[@backingInt(Kind.scrolled)] = .plain;

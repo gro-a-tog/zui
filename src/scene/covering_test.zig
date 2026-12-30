@@ -1,0 +1,190 @@
+//! Tests that an element with a transform goes over all that is in flow around
+//! it, as the stacking context it is does (CSS 2.2 Appendix E,
+//! css-transforms-1 §transform-rendering), by the picture of the same element
+//! with a position in place of the transform.
+
+const std = @import("std");
+const testing = std.testing;
+const PixelRect = @import("../scene.zig").PixelRect;
+const Tape = @import("../Tape.zig");
+const Ui = @import("../Ui.zig");
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("../software/Renderer.zig");
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+/// Keeps the damage of a frame, which `Window` draws and clears.
+const Kept = @import("../testing.zig").Window;
+
+fn named(comptime name: []const u8) []const Tape.Class {
+    return comptime &.{.named(name)};
+}
+
+/// Three boxes 20 pixels square in a row that is 30 from the top left of the
+/// window, of the classes `before`, `box` and `after`. Each holds an element of
+/// the class `inner` and a text. An element of the class `foot` is under the row.
+const Page = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Page, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(30), .classes = named("root") });
+        defer ui.close(root);
+        {
+            const around = ui.open(.{ .classes = named("around") });
+            defer ui.close(around);
+            inline for (.{ "before", "box", "after" }) |name| {
+                const box = ui.open(.{ .direction = .column, .classes = named(name) });
+                defer ui.close(box);
+                ui.close(ui.open(.{ .classes = named("inner") }));
+                const words = ui.open(.{ .classes = named("words") });
+                defer ui.close(words);
+                ui.write("a wide text", .{});
+            }
+        }
+        ui.close(ui.open(.{ .classes = named("foot") }));
+    }
+};
+
+const base =
+    \\.root { background: white } .around { flex-direction: row } .before, .box, .after { width: 20px; height: 20px }
+    \\.inner { width: 20px; height: 5px; background: yellow } .words { width: 20px; height: 5px; overflow: hidden; font-size: 8px; line-height: 8px; white-space: nowrap; color: transparent }
+    \\.box { background: red } .after { background: blue }
+    \\
+;
+
+fn open(sheet: []const u8) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, Page, .{}, .{ .size = .{ .w = 120, .h = 80 }, .sheet = sheet });
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+fn hasPicture(window: *const Window, comptime sheet: []const u8) !bool {
+    var other = try open(sheet);
+    defer other.deinit();
+    return std.mem.eql(u8, other.renderer.pixels(), window.renderer.pixels());
+}
+
+/// Sheets by which the element of class X draws past its box, into the ones
+/// beside it.
+const reaching = [_][]const u8{
+    ".X { box-shadow: 0 0 0 6px green }",
+    ".X { box-shadow: 0 0 12px black }",
+    ".X { box-shadow: 0 0 0 1px yellow, 0 0 0 6px green }",
+    ".X { outline: 6px solid green }",
+    ".X .inner { box-shadow: 0 0 0 6px green }",
+    ".X .inner { width: 32px; margin-left: -6px; background: green }",
+    ".X .words { overflow: visible; color: black; margin-left: -8px }",
+    ".X .words { overflow: visible; font-size: 3px; line-height: 5px; color: black; text-shadow: -9px 0 2px green, 9px 0 2px green }",
+};
+
+fn of(comptime sheet: []const u8, comptime name: []const u8) []const u8 {
+    comptime {
+        var result: []const u8 = sheet;
+        while (std.mem.findScalar(u8, result, 'X')) |at| result = result[0..at] ++ name ++ result[at + 1 ..];
+        return base ++ result;
+    }
+}
+
+test "an element with a transform at rest goes over what a later one draws past its box" {
+    @setEvalBranchQuota(100_000);
+    inline for (reaching) |sheet| {
+        const page = comptime of(sheet, "after");
+        errdefer std.log.err("{s}", .{page});
+        inline for (.{ "perspective(180px) translateZ(0)", "translateX(0)", "rotate(0deg)" }) |list| {
+            var window = try open(page ++ ".box { transform: " ++ list ++ " }");
+            defer window.deinit();
+            try testing.expect(try hasPicture(&window, page ++ ".box { position: relative; z-index: 0 }"));
+            try testing.expect(!try hasPicture(&window, page));
+        }
+        var turned = try open(page ++ ".box { rotate: 0deg }");
+        defer turned.deinit();
+        try testing.expect(try hasPicture(&turned, page ++ ".box { position: relative; z-index: 0 }"));
+    }
+}
+
+test "what an element with a transform draws past its box goes over a later one" {
+    @setEvalBranchQuota(100_000);
+    inline for (reaching) |sheet| {
+        const page = comptime of(sheet, "box");
+        errdefer std.log.err("{s}", .{page});
+        var window = try open(page ++ ".box { transform: perspective(180px) translateZ(0) }");
+        defer window.deinit();
+        try testing.expect(try hasPicture(&window, page ++ ".box { position: relative; z-index: 0 }"));
+        try testing.expect(!try hasPicture(&window, page));
+        var moved = try open(page ++ ".box { transform: translateY(2px) }");
+        defer moved.deinit();
+        try testing.expect(try hasPicture(&moved, page ++ ".box { position: relative; z-index: 0; top: 2px }"));
+    }
+}
+
+test "a view walks its elements in tree order while nothing after a transform reaches what it draws" {
+    const placed = ".box { transform: translateX(0) }";
+    for ([_][]const u8{
+        placed,
+        placed ++ ".after { box-shadow: 0 0 0 6px green; margin-left: 6px }",
+        placed ++ ".after { box-shadow: inset 0 0 0 6px green }",
+        placed ++ ".after { overflow: hidden } .after .inner { margin-left: -6px }",
+        placed ++ ".before { box-shadow: 0 0 0 6px green }",
+        // One that makes a stacking context of its own goes over it in any order.
+        placed ++ ".after { transform: rotate(0deg); box-shadow: 0 0 0 6px green }",
+        // What a scroll container holds shows inside of it alone.
+        placed ++ ".around { flex-direction: column; height: 20px; overflow: auto } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px }",
+    }) |sheet| {
+        const page = try std.mem.concat(testing.allocator, u8, &.{ base, sheet });
+        defer testing.allocator.free(page);
+        errdefer std.log.err("{s}", .{sheet});
+        var window = try open(page);
+        defer window.deinit();
+        try testing.expect(!window.core.scene.spatial.items[0].is_covering);
+    }
+    var window = try open(base ++ placed ++ ".around { flex-direction: column; height: 20px; overflow: visible } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px }");
+    defer window.deinit();
+    try testing.expect(window.core.scene.spatial.items[0].is_covering);
+}
+
+/// A box with a transform under the shadow of the box after it, and a view that
+/// hands on what is in it while `is_hung`.
+const Hanging = struct {
+    pub const Props = struct { is_hung: *const bool };
+
+    pub fn render(_: *Hanging, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .classes = named("box") }));
+        ui.close(ui.open(.{ .classes = named("after") }));
+        _ = ui.mount(Inner, .{ .is_hung = props.is_hung.* }, .{});
+    }
+
+    const Inner = struct {
+        pub const Props = struct { is_hung: bool };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            const inner = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } });
+            defer ui.close(inner);
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x00ff00), .position = if (props.is_hung) .relative else .static }));
+        }
+    };
+};
+
+test "a view that starts or stops to hand something on moves nothing beside it" {
+    const sheet =
+        \\.box, .after { width: 20px; height: 20px; background: red } .box { transform: perspective(180px) translateZ(0) }
+        \\.after { background: blue; box-shadow: 0 0 6px black; margin-right: 10px }
+    ;
+    var is_hung = false;
+    var window: Kept = try .init(testing.allocator, testing.io, Hanging, .{ .is_hung = &is_hung }, .{ .size = .{ .w = 100, .h = 40 }, .has_damage = true, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    const inner: PixelRect = .{ .x = 50, .w = 20, .h = 20 };
+    for ([_]bool{ true, false, true }) |next| {
+        is_hung = next;
+        window.core.scene.damage.clear();
+        window.invalidate();
+        try window.frame();
+        errdefer std.log.err("{any}", .{window.core.scene.damage.rects()});
+        for (window.core.scene.damage.rects()) |rect| try testing.expect(inner.contains(rect));
+    }
+}
