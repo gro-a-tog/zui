@@ -4153,6 +4153,14 @@ const Walk = struct {
         return if (keeps) .perfect else .violates_lines;
     }
 
+    /// Whether a break before line `i` of `count` leaves the orphans, which end
+    /// at line `least`, before it and the `widows` after it. Where none leaves
+    /// both, the one right after the orphans does, as browsers have it.
+    fn keepsLines(walk: *const Walk, i: u32, least: u32, count: u32, widows: u32) bool {
+        if (i < least or i >= count) return false;
+        return count - i >= widows or (i == least and walk.state.widows <= walk.state.orphans);
+    }
+
     /// Places the lines of `n`, moved by `shift`, from column `k` on, with no
     /// break that leaves fewer than `orphans` before it or `widows` after it
     /// where another keeps to them (css-break-3 §3.3). Null where the first
@@ -4194,7 +4202,7 @@ const Walk = struct {
                 }
                 const appeal = walk.appealOfLines(i >= first + orphans and all.count - i >= widows);
                 walk.offer(.{ .node = n, .line = all.base + i, .appeal = appeal, .y = line[0] + by, .column = column });
-                if (appeal == .perfect) walk.endRun(all.of(i - 1, walk.scale)[1] - all.below(i - 1, walk.scale) + by, line[0] + all.above(i, walk.scale) + by);
+                if (walk.keepsLines(i, first + orphans, all.count, widows) and !walk.state.is_avoiding) walk.endRun(all.of(i - 1, walk.scale)[1] - all.below(i - 1, walk.scale) + by, line[0] + all.above(i, walk.scale) + by);
             }
             if (float < all.floats.len) float = try walk.floatsAbove(n, all, float, line[0], by, column);
             const hang = all.below(i, walk.scale);
@@ -4233,7 +4241,9 @@ const Walk = struct {
             var at = i;
             // Lines move over to make the widows up.
             if (all.count - at < widows) at = all.count - @min(widows, all.count);
-            const keeps = at >= first + orphans and at > first;
+            const least = first + orphans;
+            if (at < least and i >= least and walk.keepsLines(least, least, all.count, widows)) at = least;
+            const keeps = at >= least and at > first;
             if (!keeps) {
                 if (i == 0 and line[0] > all.start + tolerance and line[0] + by > walk.startOf(column) + tolerance) {
                     // A float holds the line below the top of its box, and the
@@ -4254,8 +4264,8 @@ const Walk = struct {
                 // have theirs before those under it.
                 at = if (at < i and first + orphans <= i) first + orphans else i;
                 if (first == 0 and i != 0 and !walk.state.is_violating and !walk.state.is_avoiding) {
-                    const least = if (all.count < orphans + widows) all.count else @max(orphans, 1);
-                    if (try walk.higher(column, all.of(least - 1, walk.scale)[1] - all.of(0, walk.scale)[0], .violates_lines)) |higher_one| {
+                    const together = if (walk.keepsLines(least, least, all.count, widows)) least else all.count;
+                    if (try walk.higher(column, all.of(together - 1, walk.scale)[1] - all.of(0, walk.scale)[0], .violates_lines)) |higher_one| {
                         float = walk.takeBackFloats(n, all, float, all.of(0, walk.scale)[0]);
                         column = higher_one;
                         by = walk.shiftTo(all, 0, column);
@@ -6913,6 +6923,51 @@ test "a break leaves as many lines before it as orphans asks and after it as wid
     }
 }
 
+/// Lines in balanced columns.
+const FewLines = struct {
+    pub const Props = struct {
+        text: []const u8,
+        /// The lines of a paragraph under it.
+        after: []const u8 = "",
+        count: u16,
+        orphans: ?i32 = null,
+        widows: ?i32 = null,
+    };
+
+    pub fn render(_: *FewLines, ui: *Ui, props: Props) !void {
+        const columns = ui.open(.{ .id = .named("columns"), .display = .block, .width = .{ .fixed = 300 }, .lengths = &.{ .columns = .{ .column_count = props.count, .orphans = props.orphans, .widows = props.widows } } });
+        defer ui.close(columns);
+        for ([_][]const u8{ props.text, props.after }) |text| {
+            if (text.len == 0) continue;
+            const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write(text, .{ .size = 20, .line_height = 20 });
+        }
+    }
+};
+
+test "a paragraph with fewer lines than its orphans and widows breaks after the orphans, unless it asks for more widows, css-break-3 §3.3" {
+    const three = "a\nb\nc";
+    const five = "a\nb\nc\nd\ne";
+    for ([_]struct { FewLines.Props, f32 }{
+        .{ .{ .text = three, .count = 2 }, 40 },
+        .{ .{ .text = three, .count = 3 }, 40 },
+        .{ .{ .text = five, .count = 3 }, 40 },
+        // The first one breaks though a taller row would keep it whole.
+        .{ .{ .text = three, .after = "d", .count = 2 }, 40 },
+        .{ .{ .text = three, .count = 2, .orphans = 3, .widows = 1 }, 60 },
+        .{ .{ .text = three, .count = 2, .orphans = 4, .widows = 1 }, 60 },
+        .{ .{ .text = three, .count = 2, .orphans = 1, .widows = 3 }, 60 },
+        .{ .{ .text = three, .count = 3, .orphans = 1, .widows = 1 }, 20 },
+    }) |case| {
+        errdefer std.log.err("{any}", .{case[0]});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(FewLines, case[0], .{ .size = .{ .w = 400, .h = 200 } });
+        try testing.expectEqual(case[1], (try driver.find(.{ .id = .named("columns") })).rect.h);
+    }
+}
+
 /// Three lines in columns inside a column, which leaves the first row of them
 /// 40 of its 100 pixels.
 const ShortRow = struct {
@@ -6924,6 +6979,7 @@ const ShortRow = struct {
         /// Whether no break may go before the columns.
         is_held: bool = false,
         line_height: f32 = 20,
+        orphans: ?i32 = null,
     };
 
     pub fn render(_: *ShortRow, ui: *Ui, props: Props) !void {
@@ -6933,7 +6989,7 @@ const ShortRow = struct {
         const columns = ui.open(.{ .display = .block, .lengths = &.{ .columns = .{ .column_count = 3, .column_fill = .auto, .break_before = if (props.is_held) .avoid else .auto } } });
         defer ui.close(columns);
         if (props.above != 0) ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = props.above }, .lengths = if (props.is_kept) &.{ .columns = .{ .break_inside = .avoid } } else null }));
-        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        const paragraph = ui.openParagraph(.{ .display = .block, .lengths = &.{ .columns = .{ .orphans = props.orphans } } }, .{});
         defer ui.closeParagraph(paragraph);
         ui.write("aa\nbb\ncc", .{ .size = 20, .line_height = props.line_height });
     }
@@ -6943,11 +6999,16 @@ test "lines go to the next column around where a short row keeps too few of them
     const Case = struct { props: ShortRow.Props, pieces: []const [3]u32, first_row: f32 };
     for ([_]Case{
         // A break before the columns keeps every rule.
-        .{ .props = .{}, .pieces = &.{}, .first_row = 100 },
+        .{ .props = .{ .orphans = 3 }, .pieces = &.{}, .first_row = 100 },
+        .{ .props = .{ .orphans = 4 }, .pieces = &.{}, .first_row = 100 },
         // The row goes on without lines to its third column.
-        .{ .props = .{ .above = 30 }, .pieces = &.{.{ 0, 3, 3 }}, .first_row = 40 },
+        .{ .props = .{ .orphans = 3, .above = 30 }, .pieces = &.{.{ 0, 3, 3 }}, .first_row = 40 },
         // No column holds three of these.
-        .{ .props = .{ .line_height = 40 }, .pieces = &.{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 2, 3, 2 } }, .first_row = 40 },
+        .{ .props = .{ .orphans = 3, .line_height = 40 }, .pieces = &.{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 2, 3, 2 } }, .first_row = 40 },
+        // Two orphans stay together, and the one line that is left goes on.
+        .{ .props = .{}, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 3, 1 } }, .first_row = 40 },
+        .{ .props = .{ .above = 30 }, .pieces = &.{ .{ 0, 2, 1 }, .{ 2, 3, 2 } }, .first_row = 40 },
+        .{ .props = .{ .line_height = 40 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 3, 1 } }, .first_row = 100 },
         // No break between the rows keeps the rule that the box above broke.
         .{ .props = .{ .above = 50, .is_kept = true, .is_held = true }, .pieces = &.{ .{ 0, 2, 2 }, .{ 2, 3, 3 } }, .first_row = 40 },
     }) |case| {
