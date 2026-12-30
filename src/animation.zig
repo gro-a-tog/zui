@@ -81,8 +81,9 @@ pub const Key = struct {
 
 /// One animated property of one element, or one animation of one element.
 pub const Entry = struct {
-    /// The segment of the element's view.
-    segment: u32,
+    /// The segment of the element's view. Aligned past the keys, so that the
+    /// table holds the entries before them, where a frame finds them at once.
+    segment: u32 align(16),
     /// For a transition of `transform`, the `generation` of the segment after
     /// the paint that last found the element declaring it. For the others,
     /// the `Table.pass` of the take-in that last found it.
@@ -108,14 +109,12 @@ pub const Entry = struct {
     }
 };
 
-/// What an entry keeps, by its kind. Each stands in a pool of the table but for
-/// the one that most elements at rest have, so that its entry has no room for the
-/// others.
+/// What an entry keeps, by its kind, in a pool of the table.
 pub const Value = union(enum) {
     transform: *Transform,
     property: *Moving,
     keyframes: *Keyframed,
-    unmoved: Unmoved,
+    unmoved: *Unmoved,
 
     /// Where the last take-in found an element.
     pub const Place = struct { view: u32, node: u32, renders: u32 };
@@ -127,7 +126,7 @@ pub const Value = union(enum) {
             .transform => null,
             .property => |moving| .{ .view = moving.view, .node = moving.node, .renders = moving.renders },
             .keyframes => |keyframed| .{ .view = keyframed.view, .node = keyframed.node, .renders = keyframed.renders },
-            .unmoved => |*unmoved| unmoved.place,
+            .unmoved => |unmoved| unmoved.place,
         };
     }
 };
@@ -894,6 +893,7 @@ pub const Table = struct {
     transforms: std.heap.MemoryPool(Transform) = .empty,
     moving: std.heap.MemoryPool(Moving) = .empty,
     animated: std.heap.MemoryPool(Keyframed) = .empty,
+    at_rest: std.heap.MemoryPool(Unmoved) = .empty,
     /// The entries for which `Entry.isActive` holds, by index, with room for
     /// all. Those at rest cost a frame and a restyle of others nothing.
     active: std.ArrayList(u32) = .empty,
@@ -983,6 +983,7 @@ pub const Table = struct {
         table.transforms.deinit(gpa);
         table.moving.deinit(gpa);
         table.animated.deinit(gpa);
+        table.at_rest.deinit(gpa);
         table.active.deinit(gpa);
         table.held.deinit(gpa);
         table.declared.deinit(gpa);
@@ -1082,7 +1083,7 @@ pub const Table = struct {
                 .transform => .{ .transform = try table.transforms.create(gpa) },
                 .property => .{ .property = try table.moving.create(gpa) },
                 .keyframes => .{ .keyframes = try table.animated.create(gpa) },
-                .unmoved => .{ .unmoved = undefined },
+                .unmoved => .{ .unmoved = try table.at_rest.create(gpa) },
             };
             table.held.items[segment].countOf(kind).* += 1;
             table.keyframed += @intFromBool(kind == .keyframes);
@@ -1131,7 +1132,10 @@ pub const Table = struct {
         switch (entry.value) {
             .transform => |transform| table.transforms.destroy(transform),
             .property => |moving| table.moving.destroy(moving),
-            .unmoved => table.unmoved -= 1,
+            .unmoved => |unmoved| {
+                table.unmoved -= 1;
+                table.at_rest.destroy(unmoved);
+            },
             .keyframes => |keyframed| {
                 timelines.leave(&table.timelines, keyframed);
                 table.keyframed -= 1;
@@ -2466,11 +2470,12 @@ fn takeInResting(core: *Core, row: u32, motions: Motions, moved: Property.Set, i
     const views = core.views.slice();
     const put = try table.put(core.gpa, .ofUnmoved(key), views.items(.segment)[row]);
     table.found += @intFromBool(!put.found_existing or put.value_ptr.seen != table.pass);
-    put.value_ptr.* = .{ .segment = views.items(.segment)[row], .seen = table.pass, .value = .{ .unmoved = .{
+    put.value_ptr.* = .{ .segment = views.items(.segment)[row], .seen = table.pass, .value = put.value_ptr.value };
+    put.value_ptr.value.unmoved.* = .{
         .place = .{ .view = row, .node = node, .renders = views.items(.renders)[row] },
         .properties = found.is,
         .is_hidden = is_hidden,
-    } } };
+    };
     return found;
 }
 
@@ -3108,10 +3113,13 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
         if (initial.count() != 0) {
             const views = core.views.slice();
             const found = try table.put(core.gpa, .ofUnmoved(key), views.items(.segment)[row]);
-            if (!found.found_existing) found.value_ptr.* = .{ .segment = views.items(.segment)[row], .seen = table.pass, .value = .{ .unmoved = .{
-                .place = .{ .view = row, .node = node, .renders = views.items(.renders)[row] },
-                .is_hidden = hidden,
-            } } };
+            if (!found.found_existing) {
+                found.value_ptr.* = .{ .segment = views.items(.segment)[row], .seen = table.pass, .value = found.value_ptr.value };
+                found.value_ptr.value.unmoved.* = .{
+                    .place = .{ .view = row, .node = node, .renders = views.items(.renders)[row] },
+                    .is_hidden = hidden,
+                };
+            }
             found.value_ptr.value.unmoved.properties.setUnion(initial);
             moved = moved.differenceWith(initial);
         }
@@ -4334,7 +4342,7 @@ fn count(table: *Table) void {
 fn recount(core: *Core) void {
     const table = &core.scene.animations;
     const values = table.entries.values();
-    if (table.keyframed != 0) for (table.active.items) |at| switch (values[at].value) {
+    for (table.active.items) |at| switch (values[at].value) {
         .keyframes => |keyframed| if (keyframed.timeline != null) timelines.sample(core, keyframed) else {
             keyframed.hidden = std.math.isInf(keyframed.timing.count) and !isShown(core, values[at].segment, keyframed.view, keyframed.node);
         },
@@ -4382,7 +4390,9 @@ pub fn step(core: *Core) Allocator.Error!void {
     // What moved at the last count takes this step too, so that an
     // animation that ends by now shows where it ends.
     const was_running = table.running;
-    recount(core);
+    // Time ends no transition before this step does, so without keyframes the
+    // last count holds.
+    if (table.keyframed != 0) recount(core);
     if (table.running == 0 and was_running == 0) return;
     const now = table.now;
     const none = std.math.maxInt(u32);
@@ -4693,8 +4703,9 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
     const segment = views.items(.segment)[element.view];
     const table = &core.scene.animations;
     // A step that moves the transform alone draws the plane with these.
-    if (table.entries.getPtr(.{ .element = tape.nodes.items(.key)[element.node], .property = .transform })) |entry| {
-        if (entry.value == .transform) entry.value.transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
+    if (declared.transition != null) {
+        if (table.entries.getPtr(.{ .element = tape.nodes.items(.key)[element.node], .property = .transform })) |entry|
+            entry.value.transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
     }
     if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared))) return null;
     return segment;
