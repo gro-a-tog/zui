@@ -20,8 +20,6 @@ const Rect = geometry.Rect;
 /// `scratch.outlines`, until `release`. One of a box that columns break or
 /// that has a contour stays, and paints with its element.
 pub noinline fn hold(scratch: *position.Scratch, tape: *Tape) Allocator.Error!void {
-    // `isBroken` asks for the position of what is around an element.
-    if (scratch.records.items.len == 0) try position.forgetLayout(scratch, tape);
     scratch.outlines.clearRetainingCapacity();
     try scratch.outlines.ensureTotalCapacity(scratch.gpa, tape.decors.items.len);
     for (tape.decors.items, 0..) |*decor, i| {

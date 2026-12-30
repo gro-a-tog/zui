@@ -71,7 +71,7 @@ pub fn gather(scratch: *const position.Scratch, tape: *Tape) Allocator.Error!voi
     for (scratch.outs.items) |n| {
         const own = find(tape, n) orelse continue;
         if (isAuto(own.column) and isAuto(own.row)) continue;
-        const declared = scratch.positionOf(n);
+        const declared = tape.positionOf(n);
         if (declared != .absolute and declared != .fixed) continue;
         const around = position.containerAround(scratch, tape, n, declared) orelse continue;
         const container = find(tape, around) orelse continue;
@@ -170,7 +170,7 @@ pub fn markEmpty(positions: *const position.Scratch, tape: *Tape, n: u32) Alloca
     const scratch = &tape.layout_scratch.?.grid_areas;
     const found = std.sort.binarySearch(Area, scratch.areas.items, n, order) orelse return;
     if (scratch.areas.items[found].is_marked) return;
-    const around = position.containerAround(positions, tape, n, positions.positionOf(n)).?;
+    const around = position.containerAround(positions, tape, n, tape.positionOf(n)).?;
     const record = find(tape, around).?;
     const rect = tape.nodes.items(.rect)[around];
     const padding = tape.nodes.items(.layout)[around].padding;

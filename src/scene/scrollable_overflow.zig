@@ -171,7 +171,7 @@ fn farCornerOut(tape: *const Tape, n: u32, near: Point, far: Point, corner: anyt
     const outs = positions.outs.items;
     for (outs[std.sort.upperBound(u32, outs, n, orderNode)..]) |out| {
         if (out >= ends[n]) break;
-        const placed = positions.positionOf(out);
+        const placed = tape.positionOf(out);
         if (placed != .absolute and placed != .fixed) continue;
         if (!reachPast(nodes.items(.rect)[out..ends[out]], far)) continue;
         const limit = limitOut(tape, positions, n, out, corner) orelse continue;
@@ -191,7 +191,7 @@ fn limitOut(tape: *const Tape, positions: *const position.Scratch, n: u32, out: 
     var limit: Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
     var at = out;
     while (true) {
-        const placed = positions.positionOf(at);
+        const placed = tape.positionOf(at);
         at = if (placed.isOutOfFlow()) position.containerAround(positions, tape, at, placed) orelse return null else parents[at];
         if (at <= n) return if (at == n) limit else null;
         const clip = &tape.clips.items[tape.clipOf(at) orelse continue];
@@ -539,8 +539,7 @@ const Flow = struct {
 
     fn isInFlow(flow: Flow, child: Child) bool {
         if (child.record.display == .none) return false;
-        const positions = flow.positions orelse return true;
-        return !positions.positionOf(child.node).isOutOfFlow();
+        return flow.positions == null or !flow.tape.positionOf(child.node).isOutOfFlow();
     }
 };
 
@@ -607,10 +606,7 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
     const clips = tape.clips.items;
-    const positions = if (tape.positionScratch()) |scratch|
-        if (scratch.records.items.len != 0 and scratch.outs.items.len != 0) scratch else null
-    else
-        null;
+    const has_outs = tape.declaredPositions().len != 0 and tape.positionScratch().?.outs.items.len != 0;
     var reach: Reach(@TypeOf(corner)) = .{ .corner = corner, .near = near, .far = if (@TypeOf(corner) == Near) .{} else near };
     var map: ?space.Homography = null;
     var next = std.sort.lowerBound(Tape.Clip, clips, begin, orderClip);
@@ -626,10 +622,10 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
     const end = ends[root];
     var at = begin;
     while (at < end) {
-        if (positions) |scratch| if (at != root and scratch.positionOf(at).isOutOfFlow()) {
+        if (has_outs and at != root and tape.positionOf(at).isOutOfFlow()) {
             at = ends[at];
             continue;
-        };
+        }
         while (transforms.len != 0 and transforms[0].node < at) transforms = transforms[1..];
         const is_declared = transforms.len != 0 and transforms[0].node == at;
         if (moves and (at >= map_end or (is_declared and isMoving(tape, &transforms[0])))) {

@@ -215,11 +215,10 @@ const Clippers = struct {
     fn next(clippers: *Clippers) ?u32 {
         const tape = clippers.tape;
         const parents = tape.nodes.items(.parent);
-        const positions = tape.positionScratch();
         while (clippers.at != 0) {
             const at = clippers.at;
-            const declared = if (positions) |scratch| scratch.positionOf(at) else .static;
-            clippers.at = if (declared.isOutOfFlow()) position.containerPastSpans(positions.?, tape, at, declared) orelse return null else parents[at];
+            const declared = tape.positionOf(at);
+            clippers.at = if (declared.isOutOfFlow()) position.containerPastSpans(tape.positionScratch().?, tape, at, declared) orelse return null else parents[at];
             if (tape.clipOf(clippers.at) != null) return clippers.at;
         }
         return null;
