@@ -4233,7 +4233,7 @@ pub noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fade
     }
     const isInside = struct {
         fn isInside(of: *const Tape, text: u32, from: u32, to: u32, of_source: u32) bool {
-            return text >= from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= of_source;
+            return text >= from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= of_source and !scene.isHeld(of, text);
         }
     }.isInside;
     if (tape.decorations != null) for (text_decoration.drawnOf(tape)) |drawn| {
@@ -4242,7 +4242,9 @@ pub noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fade
             .first_line => |paragraph| paragraph + 1,
             .decor, .first_letter => drawn.text,
         };
-        if (isInside(tape, text, first, end, source)) shown.add(drawn.first, drawn.end);
+        // An element draws them in its own color, whatever that of the text is.
+        const line_source = if (drawn.by == .decor) std.math.maxInt(u32) else source;
+        if (isInside(tape, text, first, end, line_source)) shown.add(drawn.first, drawn.end);
     };
     if (tape.text_shadows) |declared| for (declared.drawn.items) |drawn| {
         if (isInside(tape, drawn.text, first, end, source)) shown.add(drawn.first, drawn.end);
@@ -4488,7 +4490,7 @@ pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) Recolored {
             .icon => {
                 const drawn = tape.icons.items[payload];
                 if (drawn.color_source > node) continue;
-                if (drawn.record == Tape.Target.no_record) {
+                if (drawn.record & Tape.Text.held_flag != 0) {
                     is_lost = true;
                     continue;
                 }
@@ -4496,16 +4498,16 @@ pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) Recolored {
             },
         }
     }
-    if (tape.decorations != null) changed = recolorLines(tape, records, node) or changed;
+    if (tape.decorations != null) changed = recolorLines(tape, records, node, &is_lost) or changed;
     if (changed) segment.generation +%= 1;
     return .{ .is_changed = changed, .is_held = is_lost and scene.holdsElsewhere(&core.scene, index) };
 }
 
 /// Gives the lines in `currentcolor` that element `node` and those inside
 /// it drew across a text that takes its color from around it that text's
-/// color, and returns whether a record changed. Out of line, as few tapes
-/// decorate a text.
-noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) bool {
+/// color, and returns whether a record changed. Sets `is_lost` where the lines
+/// are in another segment. Out of line, as few tapes decorate a text.
+noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32, is_lost: *bool) bool {
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[node];
     var changed = false;
@@ -4518,6 +4520,10 @@ noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) 
         if (element < node or element >= end) continue;
         const run = tape.texts.items[nodes.items(.payload)[drawn.text]];
         if (run.color_source > node) continue;
+        if (scene.isHeld(tape, drawn.text)) {
+            is_lost.* = true;
+            continue;
+        }
         changed = drawn.recolor(records, run.color, looks.alphaOf(tape, drawn.text)) or changed;
     }
     return changed;
@@ -4580,7 +4586,10 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     if (target.record == Tape.Target.no_record) return (repaintHeld(core, at.view, at.target) orelse false) or recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor)) |changed| return changed or recolored;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor)) |changed| {
+        core.relit.has_parts = true;
+        return changed or recolored;
+    }
     return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
 }
 

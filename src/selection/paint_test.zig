@@ -108,6 +108,8 @@ const places = [_]Place{
     .{ .css = ".around { position: relative; z-index: 1 }" },
     // The view hands it to the stacking context around its slot.
     .{ .css = ".p { position: relative; z-index: 1 }", .is_mounted = true },
+    // It hands on each part of a word apart from the rest.
+    .{ .css = ".p, .struck { position: relative }", .is_mounted = true },
     .{ .css = ".around { filter: opacity(0.5) }" },
     .{ .css = ".around { transform: translate(8px, 6px) }", .from = .{ .x = 69, .y = 26 }, .to = .{ .x = 157, .y = 26 } },
     .{ .css = rotated, .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 } },

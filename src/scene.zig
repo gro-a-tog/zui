@@ -2802,6 +2802,7 @@ noinline fn paintSubstituteDecor(
         bare.effect.more_shadows_len = 0;
     }
     if (substitute.part == .column) bare.effect.outline = null;
+    if (has_look and bare.effect.more_shadows_len != 0) passLaterShadows(tape, n, bare.effect);
     look.border_color = .transparent;
     var drawn: ?Rect = null;
     if (substitute.kind == .background) {
@@ -6037,7 +6038,7 @@ noinline fn passLaterShadows(tape: *Tape, n: usize, effect: Tape.Effect) void {
 
 /// How many of `records` from the first are outer shadows after the first
 /// of their element's list, as `passLaterShadows` counts them.
-fn laterShadows(records: []const Record) usize {
+pub fn laterShadows(records: []const Record) usize {
     var count: usize = 0;
     while (count < records.len and records[count].kind == .shadow and records[count].padding & Record.later_flag != 0) count += 1;
     return count;
@@ -8499,6 +8500,28 @@ pub fn heldLook(scene: *const Scene, index: u32, target: u32) ?struct { u32, u32
     return null;
 }
 
+/// The segment that holds the records of text or icon `n` of `tape`, whose own
+/// segment is `index` and which are not there: that of the view's planes, or of
+/// what the view hands to the view around it. Null where the last paint left no
+/// note of it.
+pub fn heldSegment(scene: *const Scene, tape: *const Tape, index: u32, n: u32) ?u32 {
+    const ends = tape.nodes.items(.end);
+    if (position.planeAround(tape.declaredTransforms(), ends, n) != Tape.Transform.none) {
+        return if (index < scene.spatial.items.len) scene.spatial.items[index].segment else null;
+    }
+    const scratch = tape.positionScratch() orelse return null;
+    if (index >= scene.lifted.items.len) return null;
+    const hands = scene.lifted.items[index].hands.items;
+    const lift = scratch.liftOf(ends, n);
+    return if (lift < hands.len) hands[lift].segment else null;
+}
+
+/// Whether the records of text `n` of `tape`, and those of the lines and the
+/// shadows across it, are in the segment that `heldSegment` finds.
+pub fn isHeld(tape: *const Tape, n: u32) bool {
+    return tape.texts.items[tape.nodes.items(.payload)[n]].end_record & Tape.Text.held_flag != 0;
+}
+
 /// Forgets where the held records of the elements that `visibility.mute`
 /// found hidden in `tape` are, so that no look shows on one. `index` is the
 /// segment of the view of `tape`.
@@ -9147,7 +9170,7 @@ inline fn paintContent(
         },
         .icon => if (try paintIcon(scene, gpa, system, tape, out, n)) |drawn| {
             if (is_held) {
-                tape.icons.items[nodes.items(.payload)[n]].record = Tape.Target.no_record;
+                tape.icons.items[nodes.items(.payload)[n]].record |= Tape.Text.held_flag;
             } else {
                 low.* = @min(low.*, @Vector(2, f32){ drawn.x, drawn.y });
                 high.* = @max(high.*, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
@@ -9156,8 +9179,8 @@ inline fn paintContent(
     }
 }
 
-/// Forgets where the records of the decorated element `n` are, after a
-/// plane held them.
+/// Marks where the records of the decorated element `n` are as a place in the
+/// segment of a plane or of what the view hands, which `heldSegment` finds.
 fn forgetHeld(tape: *Tape, n: u32) void {
     const nodes = tape.nodes.slice();
     switch (nodes.items(.kind)[n]) {
@@ -9166,7 +9189,7 @@ fn forgetHeld(tape: *Tape, n: u32) void {
             run.first_record |= Tape.Text.held_flag;
             run.end_record |= Tape.Text.held_flag;
         },
-        .icon => tape.icons.items[nodes.items(.payload)[n]].record = Tape.Target.no_record,
+        .icon => tape.icons.items[nodes.items(.payload)[n]].record |= Tape.Text.held_flag,
         .box, .slot => {},
     }
 }
@@ -10228,6 +10251,7 @@ test {
     _ = @import("scene/nested_planes_test.zig");
     _ = @import("scene/changes_test.zig");
     _ = @import("scene/damage_test.zig");
+    _ = @import("scene/look_damage_test.zig");
     _ = @import("scene/view_groups_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
