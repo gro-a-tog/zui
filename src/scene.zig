@@ -6963,26 +6963,25 @@ noinline fn paintInlineBox(
     const paragraph = paragraphs.declared.items[p].node;
     const kept = &paragraphs.kept.items[p];
     const element: u32 = @intCast(n - paragraph);
-    const boxes = kept.shaped.boxes.items;
-    var b: u32 = 1;
-    while (b < boxes.len and boxes[b].element != element) b += 1;
-    if (b == boxes.len or !kept.is_shaped) {
+    const b = (if (kept.is_shaped) kept.boxOf(element) else null) orelse {
         if (always) forgetLook(tape, element + paragraph);
         return null;
-    }
+    };
     const lines: css_flows.Lines = .of(tape, paragraph);
     const origin = position.lineOrigin(tape, paragraph, kept.inset, @intCast(n));
     const at = kept.corner.offset();
     const scale = scene.scale;
 
+    const fragments = kept.lines.fragments.items;
+    const start, const end = try kept.fragmentsOf(paragraphs.gpa, b);
     var count: usize = 0;
-    for (kept.lines.fragments.items) |fragment| count += @intFromBool(fragment.box == b);
+    for (fragments[start..end]) |fragment| count += @intFromBool(fragment.box == b);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + count + nodes.len - n + tape.decors.items.len);
     // Where each quad goes, for `orderLines`.
-    try kept.fragment_records.resize(paragraphs.gpa, kept.lines.fragments.items.len);
+    try kept.fragment_records.resize(paragraphs.gpa, fragments.len);
     var drawn: ?Rect = null;
     var seen: usize = 0;
-    for (kept.lines.fragments.items, kept.fragment_records.items) |fragment, *record| {
+    for (fragments[start..end], kept.fragment_records.items[start..end]) |fragment, *record| {
         if (fragment.box != b) continue;
         const is_first = seen == 0;
         seen += 1;
@@ -7087,6 +7086,7 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
     try painted.resize(paragraphs.gpa, units.len);
     for (units, painted.items) |unit, *at| at.* = if (unit.is_atomic) 0 else tape.texts.items[payloads[paragraph + unit.element]].first_record;
     var f: usize = 0;
+    var on: inline_layout.OnLine = .start;
     for (kept.lines.lines.items) |line| {
         // A fragment's content area lies within its line box.
         while (f < fragments.len) : (f += 1) {
@@ -7097,7 +7097,8 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
             ordered.appendAssumeCapacity(records[record.*]);
             record.* = start + @as(u32, @intCast(ordered.items.len - 1));
         }
-        for (units, kept.unit_records.items, painted.items) |unit, range, at| {
+        on.advance(units, line);
+        for (units[on.first..on.end], kept.unit_records.items[on.first..on.end], painted.items[on.first..on.end]) |unit, range, at| {
             if (unit.is_atomic) continue;
             const first = @max(unit.first, line.first);
             const glyph_end = @min(unit.end, line.end);
@@ -7118,7 +7119,8 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
     segment.generation +%= 1;
     for (boxes[1..], 1..) |box, b| {
         const target = tape.targetOf(paragraph + box.element) orelse continue;
-        for (fragments, kept.fragment_records.items) |fragment, record| {
+        const range = try kept.fragmentsOf(paragraphs.gpa, @intCast(b));
+        for (fragments[range[0]..range[1]], kept.fragment_records.items[range[0]..range[1]]) |fragment, record| {
             if (fragment.box != b or record == Tape.Target.no_record) continue;
             tape.targets.items[target].record = record;
             break;
