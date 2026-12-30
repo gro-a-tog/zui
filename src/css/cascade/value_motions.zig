@@ -25,6 +25,7 @@ const classes = @import("../classes.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const CustomMotions = @import("CustomMotions.zig");
+const flips = @import("flips.zig");
 const font_sizes = @import("font_sizes.zig");
 const line_snap = @import("line_snap.zig");
 const Style = @import("Style.zig");
@@ -472,15 +473,8 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     const arena = styles.rare.allocator();
     const group = core.groups.get(groups[node]);
     var before: Style = try .declared(arena, tape, node);
-    if (before.lengths) |lengths| {
-        const columns = &lengths.columns;
-        try before.set(arena, .column_width, .{ .distance = columns.column_width });
-        try before.set(arena, .column_count, .{ .integer = columns.column_count });
-        try before.set(arena, .column_height, .{ .distance = columns.column_height });
-        if (columns.orphans) |count| try before.set(arena, .orphans, .{ .level = count });
-        if (columns.widows) |count| try before.set(arena, .widows, .{ .level = count });
-    }
-    if (styles.motions.value_steps.intersectWith(Stepped.flips).count() != 0) try setFlipsBefore(arena, &before, tape, node, computed);
+    if (before.lengths) |lengths| try before.setRare(arena, .columns, .of(&lengths.columns));
+    if (styles.motions.value_steps.intersectWith(Stepped.flips).count() != 0) try flips.setBefore(arena, &before, tape, node, computed);
     if (tape.decorOf(node)) |decor| {
         const effect = &tape.decors.items[decor].effect;
         if (effect.images) |images| {
@@ -495,55 +489,6 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     }
     var around: Around = .{ .core = core, .tape = tape, .element = .{ .view = element.view, .node = node }, .line_height = group.line_height, .font = group.font, .spacing = group.spacing };
     return try valuesOf(arena, styles.motions.value_steps, &before, &around);
-}
-
-/// Has `before`, what `Style.declared` read of the element at `node` of `tape`,
-/// say of each of `Stepped.flips` what the element showed, or what `computed`,
-/// its style now, does where that is the same to see.
-fn setFlipsBefore(arena: Allocator, before: *Style, tape: *const Tape, node: u32, computed: *const Style) Allocator.Error!void {
-    // A list item and its kin make the box of another display.
-    if (before.display.box() == computed.display.box() and before.display.isGrid() == computed.display.isGrid()) before.display = computed.display;
-    before.gradient = computed.gradient;
-    const own = computed.rare(.layers);
-    const empty: Tape.Decor = .{ .node = node, .shadow = null, .gradient = null, .opacity = 1 };
-    const decor: *const Tape.Decor = if (tape.decorOf(node)) |index| &tape.decors.items[index] else &empty;
-    // The body gives the layers where the sheet names no image.
-    const images = if (own.background_image.len == 0 and own.backgrounds.len != 0)
-        own.background_image
-    else if (decor.gradient != null and !std.meta.eql(decor.gradient, computed.gradient))
-        try simpleImage(arena, decor.gradient.?, own.background_image)
-    else
-        try imagesOf(arena, decor.effect.backgrounds, own.background_image);
-    try before.set(arena, .background_image, .{ .images = images });
-    const masks = if (own.mask_image.len == 0 and own.images != null) own.mask_image else masks: {
-        const held = decor.effect.images orelse break :masks try imagesOf(arena, &.{}, own.mask_image);
-        break :masks try imagesOf(arena, held.mask, own.mask_image);
-    };
-    try before.set(arena, .mask_image, .{ .images = masks });
-}
-
-/// The images that `layers` draw, or `own` where they are those. A layer of no
-/// image draws none, and no tape keeps it.
-fn imagesOf(arena: Allocator, layers: []const style.Background, own: []const style.paint.Image) Allocator.Error![]const style.paint.Image {
-    var images: std.ArrayList(style.paint.Image) = try .initCapacity(arena, layers.len);
-    for (layers) |*layer| if (layer.image != .none) images.appendAssumeCapacity(layer.unplaced());
-    var i: usize = 0;
-    for (own) |image| {
-        if (image == .none) continue;
-        if (i == images.items.len or !deep.eql(images.items[i], image)) return images.items;
-        i += 1;
-    }
-    return if (i == images.items.len) own else images.items;
-}
-
-/// The image that `gradient` draws, or `own` where it draws that
-/// (`classes.simpleGradient`).
-fn simpleImage(arena: Allocator, gradient: style.Gradient, own: []const style.paint.Image) Allocator.Error![]const style.paint.Image {
-    if (own.len == 1) if (classes.simpleGradient(&.{.{ .image = own[0] }})) |shown| if (std.meta.eql(shown, gradient)) return own;
-    const images = try arena.alloc(style.paint.Image, 1);
-    const stops = try arena.dupe(style.paint.Stop, &.{ .{ .color = gradient.from }, .{ .color = gradient.to } });
-    images[0] = .{ .linear = .{ .angle = gradient.angle, .stops = stops } };
-    return images;
 }
 
 /// Where each of `layers` lies, or where all do.

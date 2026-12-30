@@ -22,11 +22,18 @@ const Shown = struct {
     gradient: ?style.Gradient = null,
     layers: []const style.Background = &.{},
     masks: []const style.Background = &.{},
+    /// What the layout reads of it.
+    style: Style,
+    columns: Style.Columns = .{},
 
     fn of(window: *const TestWindow, arena: std.mem.Allocator) !Shown {
         const tape = &window.core.views.items(.tape)[Core.root];
         const node = examples.find(window, .named("card"));
-        var shown: Shown = .{ .display = examples.computed(window, .named("card")).display };
+        const computed = examples.computed(window, .named("card"));
+        var shown: Shown = .{ .display = computed.display, .style = try deep.dupe(arena, computed) };
+        if (Style.Records.of(tape, node).lengths) |lengths| shown.columns = .of(&lengths.columns);
+        // Read by one with columns alone.
+        shown.columns.column_em = 0;
         const decor = &tape.decors.items[tape.decorOf(node) orelse return shown];
         shown.gradient = decor.gradient;
         shown.layers = try deep.dupe(arena, decor.effect.backgrounds);
@@ -49,12 +56,37 @@ const flips = [_]Flip{
     .{ .css = "mask", .from = "radial-gradient(red, transparent)", .to = "none" },
     .{ .css = "display", .from = "block", .to = "grid" },
     .{ .css = "display", .from = "flex", .to = "inline-block" },
+    .{ .css = "float", .from = "left", .to = "right" },
+    .{ .css = "clear", .from = "none", .to = "both" },
+    .{ .css = "position", .from = "static", .to = "absolute" },
+    .{ .css = "position", .from = "sticky", .to = "relative" },
+    .{ .css = "box-sizing", .from = "content-box", .to = "border-box" },
+    .{ .css = "overflow", .from = "hidden", .to = "visible" },
+    .{ .css = "overflow", .from = "clip", .to = "scroll" },
+    .{ .css = "overflow-x", .from = "auto", .to = "hidden" },
+    .{ .css = "table-layout", .from = "auto", .to = "fixed" },
+    .{ .css = "column-fill", .from = "balance", .to = "auto" },
+    .{ .css = "column-wrap", .from = "wrap", .to = "nowrap" },
+    .{ .css = "column-span", .from = "none", .to = "all" },
+    .{ .css = "break-before", .from = "auto", .to = "column" },
+    .{ .css = "break-after", .from = "avoid", .to = "column" },
+    .{ .css = "break-inside", .from = "auto", .to = "avoid" },
+    .{ .css = "display: flex; flex-direction", .from = "row", .to = "column-reverse" },
+    .{ .css = "display: flex; flex-wrap", .from = "wrap", .to = "wrap-reverse" },
+    .{ .css = "display: flex; justify-content", .from = "start", .to = "space-between" },
+    .{ .css = "display: flex; align-items", .from = "center", .to = "end" },
+    .{ .css = "display: flex; align-content", .from = "center", .to = "end" },
+    .{ .css = "align-self", .from = "auto", .to = "center" },
+    .{ .css = "display: grid; justify-content", .from = "start", .to = "space-around" },
+    .{ .css = "display: grid; place-items", .from = "start", .to = "center" },
+    .{ .css = "display: grid; align-content", .from = "center", .to = "stretch" },
+    .{ .css = "justify-self", .from = "auto", .to = "end" },
 };
 
 test "a value flips half way through keyframes and through a transition that allows it, and at once in another (css-transitions-2 §transition-behavior)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    for (flips) |flip| for ([_]?i96{ null, 400, 600, 1100 }) |time| for ([_][]const u8{ "transition: all 1s linear allow-discrete", "transition: all 1s linear", "animation: go 1s linear forwards" }) |way| {
+    for (flips) |flip| for ([_]?i96{ null, 400, 600, 1100 }) |time| for ([_][]const u8{ "transition: all 1s linear allow-discrete", "transition: all 1s linear", "animation: go 1s linear forwards", "animation: go 1s linear forwards; order: 0" }) |way| {
         errdefer std.debug.print("{s}: {s} to {s}, {s} at {?d}\n", .{ flip.css, flip.from, flip.to, way, time });
         var ends: [2]Shown = undefined;
         for (&ends, [_][]const u8{ flip.from, flip.to }) |*end, value| {
@@ -65,10 +97,14 @@ test "a value flips half way through keyframes and through a transition that all
             end.* = try .of(&dial.window, arena.allocator());
         }
         const is_animated = std.mem.startsWith(u8, way, "animation");
+        // No rule sets it but the keyframes, which show the other value here.
+        const is_alone = std.mem.endsWith(u8, way, "order: 0");
+        if (is_alone and time != 600) continue;
         var buffer: [512]u8 = undefined;
         var dial: Dial = .{};
-        try dial.init(try std.mem.print(&buffer, "@keyframes go {{ from {{ {[css]s}: {[from]s} }} to {{ {[css]s}: {[to]s} }} }} .card {{ {[css]s}: {[from]s}; {[always]s} }} .on {{ {[css]s}: {[end]s}; {[way]s} }}", .{
+        try dial.init(try std.mem.print(&buffer, "@keyframes go {{ from {{ {[css]s}: {[from]s} }} to {{ {[css]s}: {[to]s} }} }} .card {{ {[own]s}: {[from]s}; {[always]s} }} .on {{ {[own]s}: {[end]s}; {[way]s} }}", .{
             .css = flip.css,
+            .own = if (is_alone) "--none" else flip.css,
             .from = flip.from,
             .to = flip.to,
             .end = if (is_animated) flip.from else flip.to,
@@ -175,7 +211,7 @@ test "keyframes that flip restyle their element where one turns and where they e
         for (1..121) |frame| {
             try dial.step(@as(i96, @intCast(frame)) * 10);
             const shown: Shown = try .of(&dial.window, arena.allocator());
-            if (!Style.eqlDeep(last, shown)) turns += 1;
+            if (!deep.eql(last, shown)) turns += 1;
             last = shown;
         }
         // The image comes and goes and the display turns once, and at the end the

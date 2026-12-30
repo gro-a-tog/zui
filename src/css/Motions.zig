@@ -385,7 +385,13 @@ pub const Stepped = struct {
     /// Those of which a motion shows one value or the other, for no value is
     /// between two (web-animations-1 §discrete). A transition moves one only where
     /// it has `allow-discrete` (css-transitions-2 §transition-behavior-property).
-    pub const flips: Set = .initMany(&.{ .display, .gradient, .background_image, .mask_image });
+    pub const flips: Set = .initMany(&.{
+        .display,      .gradient,             .background_image,   .mask_image,    .float,        .clear,
+        .position,     .box_sizing,           .overflow_x,         .overflow_y,    .direction,    .reverse,
+        .wrap,         .align_main,           .align_cross,        .align_content, .align_self,   .grid_align_items,
+        .justify_self, .grid_justify_content, .grid_align_content, .justify_items, .table_layout, .column_fill,
+        .column_wrap,  .column_span,          .break_before,       .break_after,   .break_inside,
+    });
     /// Those that `cascade/value_motions.zig` moves.
     pub const valued: Set = plain.unionWith(flips);
     /// Those of `valued` that CSS inherits.

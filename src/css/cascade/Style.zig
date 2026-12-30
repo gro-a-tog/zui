@@ -545,6 +545,26 @@ pub const Columns = struct {
     box_decoration_break: style.columns.Decoration = .slice,
     flex_line_count: i32 = 1,
 
+    /// What `held`, which a tape keeps, says of them.
+    pub fn of(held: *const style.columns.Columns) Columns {
+        return .{
+            .column_width = held.column_width,
+            .column_count = held.column_count,
+            .column_em = held.em,
+            .column_fill = held.column_fill,
+            .column_height = held.column_height,
+            .column_wrap = held.column_wrap,
+            .column_span = held.column_span,
+            .break_before = held.break_before,
+            .break_after = held.break_after,
+            .break_inside = held.break_inside,
+            .orphans = held.orphans,
+            .widows = held.widows,
+            .box_decoration_break = held.box_decoration_break,
+            .flex_line_count = held.flex_line_count,
+        };
+    }
+
     /// What a tape keeps of them, for a box whose `column-gap` is `gap` and
     /// whose `row-gap` is `row_gap`.
     fn declared(c: *const Columns, gap: style.Distance, row_gap: style.Distance) style.columns.Columns {
