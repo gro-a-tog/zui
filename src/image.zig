@@ -173,9 +173,9 @@ pub fn isDecoded(essence: []const u8) bool {
 ///
 /// An animated GIF, PNG, WebP, JPEG XL or PAM decodes to every frame, each
 /// the whole image as it shows, with how long it shows and how often the
-/// frames play. A GIF or a PNG whose frames would together take more than
-/// a gibibyte, which is zigimg's limit, is `error.InvalidData`, and so is
-/// an animated PNG with a broken frame.
+/// frames play. One whose frames would together take more than a gibibyte,
+/// which is zigimg's limit, is `error.InvalidData`, and so is an animated PNG
+/// with a broken frame.
 ///
 /// The picture is turned upright by the orientation its file's Exif data gives,
 /// and its colors are read by the file's color profile, as a browser shows it.
@@ -476,16 +476,6 @@ test "decode refuses an animated PNG with a broken frame, and survives one with 
     }
 }
 
-test "decode of an animated PNG frees what it holds when memory runs out" {
-    const Check = struct {
-        fn run(gpa: Allocator, bytes: []const u8) !void {
-            var image = try decode(gpa, bytes);
-            image.deinit(gpa);
-        }
-    };
-    try testing.checkAllAllocationFailures(testing.allocator, Check.run, .{@as([]const u8, fixtures.animated_png)});
-}
-
 /// Expects the opaque pattern and then stripes of black and white, each
 /// for a tenth of a second, played without end.
 fn expectTwoFrames(bytes: []const u8) !void {
@@ -545,26 +535,6 @@ test "decode counts how often a GIF plays as WebKitGTK does" {
     try testing.expectEqual(3, playsOf(3, false));
 }
 
-test "decode of an animated GIF returns an error wherever memory runs out" {
-    const Check = struct {
-        fn run(gpa: Allocator, bytes: []const u8) !void {
-            var image = try decode(gpa, bytes);
-            image.deinit(gpa);
-        }
-    };
-    // zigimg leaks when an allocation fails inside its GIF decoder, so an arena
-    // takes what it leaves, and the test shows only that each failure is an error.
-    var index: usize = 0;
-    var failed_in_decode = false;
-    while (true) : (index += 1) {
-        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = index });
-        var arena: std.heap.ArenaAllocator = .init(failing.allocator());
-        defer arena.deinit();
-        if (Check.run(arena.allocator(), fixtures.gif)) |_| break else |_| failed_in_decode = true;
-    }
-    try testing.expect(failed_in_decode);
-}
-
 test "decode reads a JPEG" {
     var image = try decode(testing.allocator, fixtures.jpeg);
     defer image.deinit(testing.allocator);
@@ -589,20 +559,15 @@ test "decode refuses bytes in no format it knows" {
     try testing.expectError(error.InvalidData, decode(testing.allocator, ""));
 }
 
-/// The length of the chunk that ends a PNG. zigimg leaks the pixels of a PNG
-/// that goes wrong inside that chunk, so the tests of bad input stop before it.
-const png_end_len = 12;
+/// A file of every format that the fixtures hold.
+const all_files = [_][]const u8{
+    fixtures.png,          fixtures.jpeg,          fixtures.qoi,
+    fixtures.bmp,          fixtures.webp,          fixtures.gif,
+    fixtures.animated_png, fixtures.animated_webp, fixtures.animated_jxl,
+};
 
 test "decode returns an error for a file that ends early" {
-    // zigimg panics on some truncated GIFs, so the GIF is left out.
-    const files = [_][]const u8{
-        fixtures.png[0 .. fixtures.png.len - png_end_len + 1],
-        fixtures.jpeg,
-        fixtures.qoi,
-        fixtures.bmp,
-        fixtures.webp,
-    };
-    for (files) |file| {
+    for (all_files) |file| {
         try testing.expectError(error.InvalidData, decode(testing.allocator, file[0 .. file.len / 2]));
         for (0..file.len) |len| {
             // A decoder may take a file that lacks only its last bytes, when
@@ -615,19 +580,13 @@ test "decode returns an error for a file that ends early" {
 }
 
 test "decode survives a file with a wrong byte" {
-    // zigimg panics on some corrupt files in the other four formats.
-    const files = [_]struct { []const u8, usize }{
-        .{ fixtures.png, fixtures.png.len - png_end_len },
-        .{ fixtures.webp, fixtures.webp.len },
-    };
-    for (files) |entry| {
-        const file, const end = entry;
-        var buffer: [128]u8 = undefined;
-        const corrupt = buffer[0..file.len];
+    for (all_files) |file| {
+        const corrupt = try testing.allocator.dupe(u8, file);
+        defer testing.allocator.free(corrupt);
         for ([_]u8{ 0xff, 0x01, 0x80 }) |mask| {
-            for (0..end) |index| {
-                @memcpy(corrupt, file);
-                corrupt[index] ^= mask;
+            for (corrupt) |*byte| {
+                byte.* ^= mask;
+                defer byte.* ^= mask;
                 var image = decode(testing.allocator, corrupt) catch continue;
                 defer image.deinit(testing.allocator);
                 try testing.expectEqual(@as(usize, image.width) * image.height * 4, image.pixels.len);
@@ -639,7 +598,7 @@ test "decode survives a file with a wrong byte" {
 test "decode refuses a PNG whose checksum is wrong" {
     var corrupt = fixtures.png.*;
     // The last byte of the image data, which the checksum after it covers.
-    corrupt[corrupt.len - png_end_len - 5] ^= 1;
+    corrupt[std.mem.find(u8, &corrupt, "IEND").? - 9] ^= 1;
     try testing.expectError(error.InvalidData, decode(testing.allocator, &corrupt));
 }
 
@@ -650,9 +609,7 @@ test "decode frees what it holds when memory runs out" {
             image.deinit(gpa);
         }
     };
-    // zigimg leaks when an allocation fails inside its JPEG, GIF and WebP
-    // decoders, so those three are left out.
-    for ([_][]const u8{ fixtures.png, fixtures.qoi, fixtures.bmp }) |file| {
+    for (all_files) |file| {
         try testing.checkAllAllocationFailures(testing.allocator, Check.run, .{file});
     }
 }
