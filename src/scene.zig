@@ -3168,7 +3168,8 @@ fn paintStacked(
     const scratch = tape.positionScratch().?;
     try gatherProxies(scene, gpa, tape, scratch, segments);
     scratch.is_nested = index != root_segment;
-    scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
+    scratch.hands = scratch.is_nested and position.rootLevel(tape) == null;
+    if (scratch.is_nested and !scratch.hands) scene.mounted.is_used = true;
     if (tape.hasOutline()) try late_outlines.hold(scratch, tape);
     defer if (scratch.outlines.items.len != 0) late_outlines.release(scratch, tape);
     try position.plan(scratch, tape);
@@ -3740,6 +3741,7 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
 /// `position.plan` paints. Out of line, as few elements fade.
 noinline fn paintFade(scene: *Scene, gpa: Allocator, tape: *Tape, view: u32, segment: *Segment, at: u32, index: u32, has_look: bool, alpha: *f32) Allocator.Error!bool {
     const decor = &tape.decors.items[index];
+    if (decor.node == 0 and view != root_segment) scene.mounted.is_used = true;
     if (isFirstGroup(tape, index) and try covering.groupsCoverLater(scene, gpa, tape, view, index)) return true;
     if (!fade.isWhole(tape, decor)) return false;
     const faded = alpha.*;
@@ -3915,7 +3917,7 @@ fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index:
         if (member == position.none) continue;
         const context = scratch.stacked.items[member].context;
         if (context == position.none) continue;
-        if (context == 0 and index != root_segment and !position.rootMakesContext(scratch, tape)) continue;
+        if (context == 0 and index != root_segment and position.rootLevel(tape) == null) continue;
         if (tape.decorOf(context)) |found| if (fade.isWhole(tape, &tape.decors.items[found])) continue;
         if (std.mem.findScalar(u32, out[0..len], context) != null or isOnOpaque(tape, decor.node, context)) continue;
         if (len == out.len) break;
@@ -9008,6 +9010,7 @@ noinline fn paintSpatial(
         if (!is_stacked) try tape.markStepped(gpa);
         is_stacked = true;
     }
+    if (index != root_segment and position.rootLevel(tape) != null) scene.mounted.is_used = true;
     if (is_stacked) {
         _ = try readyPositions(tape);
     } else {

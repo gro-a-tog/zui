@@ -1,7 +1,7 @@
-//! What each mounted view draws past its slot, which `covering` orders among the
+//! What each mounted view draws past its slot, and the level of the stacking context
+//! that its first element makes, which `covering` and `position.plan` order among the
 //! elements of the view around it. A view paints after the view around it, so that
-//! one paints once more where a view in it now draws over an element with a transform
-//! or an effect, or under one.
+//! one paints once more where that gives it another order than it painted in.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -9,13 +9,17 @@ const Core = @import("../Window.zig");
 const covering = @import("covering.zig");
 const scene = @import("../scene.zig");
 const Rect = @import("../geometry.zig").Rect;
+const position = @import("../layout/position.zig");
 const Slot = covering.Slot;
 const Tape = @import("../Tape.zig");
 
 /// What `settle` keeps from one frame to the next.
 pub const Kept = struct {
-    /// Whether the order of some view ever went by what the views in it draw.
+    /// Whether the order of some view ever went by what the views in it draw, or a
+    /// view had a first element that makes a stacking context.
     is_used: bool = false,
+    /// Whether some view ever had a `level`.
+    has_levels: bool = false,
     /// By the index of its segment.
     views: std.ArrayList(View) = .empty,
     /// The rows of the views to look at again.
@@ -27,12 +31,15 @@ pub const Kept = struct {
         /// Where it draws, which is known only while the order of a view around it
         /// goes by that.
         reach: enum { unknown, inside, past } = .unknown,
+        /// The level of the stacking context that its first element makes.
+        level: ?i32 = null,
         /// Whether `asked` has it.
         is_asked: bool = false,
-        /// Whether its tape has other slots noted than when it was last ordered.
-        has_news: bool = false,
-        /// Whether each view in it was found to draw inside of its slot, and none has
-        /// painted since.
+        /// What of the slots noted in its tape is otherwise than when it was last
+        /// ordered.
+        news: enum { none, extents, levels } = .none,
+        /// Whether each view in it was found to draw inside of its slot and has no
+        /// `level`, and none has painted since.
         is_tight: bool = false,
     };
 
@@ -78,13 +85,23 @@ pub noinline fn settle(core: *Core, overhang: f32) Allocator.Error!void {
         kept.views.items[segment].is_asked = false;
         try noteSlots(core, row, .own, overhang);
         const view = &kept.views.items[segment];
-        if (!view.has_news) continue;
-        view.has_news = false;
+        const news = view.news;
+        view.news = .none;
         const tape = &core.columns.items(.tape)[row];
-        if (tape.layout_scratch.?.awaits_views and try covering.isAnyOver(&core.scene, core.gpa, tape, segment)) {
-            try core.scene.hiding.changed.append(core.gpa, row);
-        }
+        const is_due = if (isPlanned(tape))
+            news == .levels
+        else if (kept.has_levels and covering.slotsCoverLater(&core.scene, tape)) due: {
+            try tape.markStepped(core.gpa);
+            break :due true;
+        } else news != .none and tape.layout_scratch.?.awaits_views and try covering.isAnyOver(&core.scene, core.gpa, tape, segment);
+        if (is_due) try core.scene.hiding.changed.append(core.gpa, row);
     }
+}
+
+/// Whether the last paint of `tape` followed the levels of its stacking contexts.
+fn isPlanned(tape: *const Tape) bool {
+    const positions = tape.positionScratch() orelse return false;
+    return positions.records.items.len != 0 or positions.is_planned;
 }
 
 /// Has the next `settle` look at view `row`, which has painted, and at each view
@@ -97,6 +114,16 @@ pub noinline fn ask(core: *Core, row: u32) Allocator.Error!void {
 inline fn askAround(core: *Core, views: *const @FieldType(Core, "columns"), row: u32) Allocator.Error!void {
     const painted = &views.items(.tape)[row];
     if (painted.layout_scratch) |scratch| covering.forgetContexts(scratch);
+    if (row != Core.root) {
+        const around = views.items(.parent)[row];
+        const view = &core.scene.mounted.views.items[views.items(.segment)[row]];
+        const level = position.rootLevel(painted);
+        const is_same = std.meta.eql(view.level, level);
+        // What it draws matters only while no level orders it.
+        if (!is_same or (level != null and !isPlanned(&views.items(.tape)[around]))) try list(core, around);
+        view.level = level;
+        if (level != null) core.scene.mounted.has_levels = true;
+    }
     if (views.items(.children)[row].items.len != 0 and goesByViews(painted) and !core.scene.mounted.views.items[views.items(.segment)[row]].is_tight) try list(core, row);
     var at = row;
     while (at != Core.root) {
@@ -133,6 +160,7 @@ fn goesByViews(tape: *const Tape) bool {
 /// `covering.mayReorder` for element `node` of view `row`, also over what the views
 /// in it draw.
 pub noinline fn mayReorder(core: *Core, row: u32, node: u32) bool {
+    if (node == 0 and row != Core.root and mayReorderView(core, row)) return true;
     const views = core.columns;
     const tape = &views.items(.tape)[row];
     const segment = views.items(.segment)[row];
@@ -153,6 +181,24 @@ noinline fn mayReorderAmong(core: *Core, row: u32, tape: *Tape, segment: u32, no
     if (covering.mayReorder(&core.scene, tape, segment, node)) return true;
     core.scene.mounted.is_used = true;
     scratch.awaits_views = true;
+    return false;
+}
+
+/// Whether view `row` goes over or under something in the view around it now that its
+/// first element makes a stacking context or no longer does.
+noinline fn mayReorderView(core: *Core, row: u32) bool {
+    ready(core) catch return true;
+    const views = core.columns;
+    const view = &core.scene.mounted.views.items[views.items(.segment)[row]];
+    const level = position.rootLevel(&views.items(.tape)[row]);
+    if (std.meta.eql(view.level, level)) return false;
+    const around = views.items(.parent)[row];
+    const tape = &views.items(.tape)[around];
+    const slot = views.items(.slot)[row];
+    if (isPlanned(tape) or slot >= tape.nodes.len or mayReorderAmong(core, around, tape, views.items(.segment)[around], slot)) return true;
+    view.level = level;
+    core.scene.mounted.has_levels = true;
+    noteSlots(core, around, .own, 0) catch return true;
     return false;
 }
 
@@ -206,7 +252,7 @@ fn withoutInk(tape: *const Tape, bounds: Rect, overhang: f32) Rect {
 }
 
 /// Notes in the tape of view `row` the `wanted` slots whose views draw past them, and
-/// says so in `View.has_news` where those are others than before.
+/// says so in `View.news` where those are others than before.
 fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Error!void {
     const views = core.columns;
     const tape = &views.items(.tape)[row];
@@ -223,18 +269,29 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
     const mounted = views.items(.children);
     const nodes = tape.nodes.slice();
     const clips = tape.clips.items;
+    const kept = &core.scene.mounted;
+    // A view with a level is a context too, and `isAfterContext` knows none of them
+    // before all are noted.
+    var first_level: u32 = std.math.maxInt(u32);
+    if (kept.has_levels) {
+        covering.forgetContexts(scratch);
+        for (mounted[row].items) |child| if (kept.views.items[segments[child]].level != null) {
+            first_level = @min(first_level, slots[child]);
+        };
+    }
+    defer if (kept.has_levels) covering.forgetContexts(scratch);
     // Most views are declared in order and beside each other, in one clip.
     var is_ordered = true;
     var last: u32 = 0;
     var next_clip: usize = 0;
     var around: u32 = 0;
-    var clip: u32 = 0;
+    var clip_around: u32 = 0;
     var is_tight = true;
     for (mounted[row].items) |child| {
         const segment = segments[child];
-        const view = &core.scene.mounted.views.items[segment];
-        if (view.reach == .inside) continue;
-        defer is_tight = is_tight and view.reach == .inside;
+        const view = &kept.views.items[segment];
+        if (view.reach == .inside and view.level == null) continue;
+        defer is_tight = is_tight and view.reach == .inside and view.level == null;
         const slot = slots[child];
         if (slot >= nodes.len) continue;
         const rect = nodes.items(.rect)[slot];
@@ -245,7 +302,7 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
         const is_alone = view.reach == .unknown and mounted[child].items.len == 0 and !dirty[child].layout and isAlone(core, inner, segment);
         if (is_alone and covering.isNear(withoutInk(inner, bounds, overhang), room)) {
             view.reach = .inside;
-            continue;
+            if (view.level == null) continue;
         }
         if (slot < last) {
             is_ordered = false;
@@ -253,32 +310,54 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
         }
         last = slot;
         while (next_clip < clips.len and clips[next_clip].node < slot) next_clip += 1;
-        // A clip cuts its own view, and leaves nothing of one for the elements past it.
-        if (slot != 0 and next_clip < clips.len and clips[next_clip].node == slot and clips[next_clip].edge.isPlain()) continue;
+        const cuts_itself = slot != 0 and next_clip < clips.len and clips[next_clip].node == slot and clips[next_clip].edge.isPlain();
         if (nodes.items(.parent)[slot] != around) {
             around = nodes.items(.parent)[slot];
-            clip = clipAround(tape, around);
+            clip_around = clipAround(tape, around);
         }
-        if ((wanted != .whole or clip != 0) and !covering.isAfterContext(tape, clip, slot, with)) continue;
-        if (is_alone and isPlain(core, inner, segment)) {
-            view.extent = .ofRect(bounds);
-            view.reach = .past;
-        } else if (view.reach == .unknown) {
-            const extent = try measure(core, child, segment, room, overhang);
+        const clip = if (cuts_itself) slot else clip_around;
+        if (view.level == null) {
+            // A clip cuts its own view, and leaves nothing of one for the elements past it.
+            if (cuts_itself) continue;
+            if ((wanted != .whole or clip != 0) and slot < first_level and !covering.isAfterContext(tape, clip, slot, with)) continue;
+        }
+        if (view.reach == .unknown) {
+            const extent = if (is_alone and isPlain(core, inner, segment)) Slot.Extent.ofRect(bounds) else try measure(core, child, segment, room, overhang);
             view.reach = if (extent == null) .inside else .past;
-            view.extent = extent orelse continue;
+            if (extent) |past| view.extent = past else if (view.level == null) continue;
         }
-        try noted.append(scratch.gpa, .{ .node = slot, .clip = clip, .extent = view.extent.from(origin) });
+        try noted.append(scratch.gpa, .{
+            .node = slot,
+            .clip = clip,
+            .extent = if (view.reach == .past) view.extent.from(origin) else .nothing,
+            .level = view.level,
+        });
     }
-    core.scene.mounted.views.items[segments[row]].is_tight = is_tight;
+    kept.views.items[segments[row]].is_tight = is_tight;
     // The children of a view may be in any order.
     if (!is_ordered) std.mem.sort(Slot, noted.items, {}, isBefore);
-    if (noted.items.len == scratch.last_passed_slots.items.len) {
-        for (noted.items, scratch.last_passed_slots.items) |now, before| {
-            if (before.node != now.node or before.clip != now.clip or !before.extent.eql(now.extent)) break;
+    const before = scratch.last_passed_slots.items;
+    if (noted.items.len == before.len) {
+        for (noted.items, before) |now, was| {
+            if (was.node != now.node or was.clip != now.clip or !std.meta.eql(was.level, now.level) or !was.extent.eql(now.extent)) break;
         } else return;
     }
-    core.scene.mounted.views.items[views.items(.segment)[row]].has_news = true;
+    const news = &kept.views.items[segments[row]].news;
+    if (kept.has_levels and !haveSameLevels(noted.items, before)) news.* = .levels else if (news.* == .none) news.* = .extents;
+}
+
+/// Whether the same slots of `a` and `b` have a level, and each has the same.
+fn haveSameLevels(a: []const Slot, b: []const Slot) bool {
+    var at: usize = 0;
+    for (a) |*slot| {
+        if (slot.level == null) continue;
+        while (at < b.len and b[at].level == null) at += 1;
+        if (at == b.len or b[at].node != slot.node or b[at].level.? != slot.level.?) return false;
+        at += 1;
+    }
+    return for (b[at..]) |*slot| {
+        if (slot.level != null) break false;
+    } else true;
 }
 
 /// The innermost element that cuts what is in it, of element `node` of `tape` and
