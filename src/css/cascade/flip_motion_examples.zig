@@ -5,6 +5,8 @@ const std = @import("std");
 const testing = std.testing;
 const style = @import("../../style.zig");
 const deep = @import("../../style/deep.zig");
+const image = @import("../../image.zig");
+const text_decoration = @import("../../scene/text_decoration.zig");
 const Core = @import("../../Window.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Harness = @import("../../testing.zig").Harness;
@@ -15,6 +17,7 @@ const Motions = @import("../Motions.zig");
 const examples = @import("examples.zig");
 const Style = @import("Style.zig");
 const Dial = @import("font_size_examples.zig").Dial;
+const stepTo = @import("font_size_examples.zig").stepTo;
 
 /// What the card shows of the properties that flip.
 const Shown = struct {
@@ -25,6 +28,7 @@ const Shown = struct {
     /// What the layout reads of it.
     style: Style,
     columns: Style.Columns = .{},
+    lines: ?style.TextDecoration = null,
 
     fn of(window: *const TestWindow, arena: std.mem.Allocator) !Shown {
         const tape = &window.core.views.items(.tape)[Core.root];
@@ -34,7 +38,10 @@ const Shown = struct {
         if (Style.Records.of(tape, node).lengths) |lengths| shown.columns = .of(&lengths.columns);
         // Read by one with columns alone.
         shown.columns.column_em = 0;
+        // Those of a side that gets a style move by themselves.
+        shown.style.border_widths = .{};
         const decor = &tape.decors.items[tape.decorOf(node) orelse return shown];
+        if (text_decoration.Declared.get(tape, tape.decorOf(node).?)) |entry| shown.lines = entry.declared;
         shown.gradient = decor.gradient;
         shown.layers = try deep.dupe(arena, decor.effect.backgrounds);
         if (decor.effect.images) |images| shown.masks = try deep.dupe(arena, images.mask);
@@ -81,13 +88,50 @@ const flips = [_]Flip{
     .{ .css = "display: grid; place-items", .from = "start", .to = "center" },
     .{ .css = "display: grid; align-content", .from = "center", .to = "stretch" },
     .{ .css = "justify-self", .from = "auto", .to = "end" },
+    .{ .css = "border: 3px solid red; border-style", .from = "none", .to = "dotted" },
+    .{ .css = "border: 3px solid red; border-style", .from = "double", .to = "dashed" },
+    .{ .css = "border: 3px solid red; border-style", .from = "solid", .to = "none" },
+    .{ .css = "background: radial-gradient(red, blue); background-repeat", .from = "repeat", .to = "round" },
+    .{ .css = "background: radial-gradient(red, blue), conic-gradient(red, blue); background-repeat", .from = "no-repeat, space", .to = "round" },
+    .{ .css = "background: none, radial-gradient(red, blue), conic-gradient(red, blue); background-clip", .from = "text, content-box, padding-box", .to = "border-box" },
+    .{ .css = "background-color: red; background-clip", .from = "border-box", .to = "content-box" },
+    .{ .css = "background: radial-gradient(red, blue); background-origin", .from = "content-box", .to = "border-box" },
+    .{ .css = "background: radial-gradient(red, blue); background-attachment", .from = "scroll", .to = "fixed" },
+    .{ .css = "background: radial-gradient(red, blue); background-blend-mode", .from = "multiply", .to = "screen" },
+    .{ .css = "mask: radial-gradient(red, transparent); mask-repeat", .from = "repeat-x", .to = "space" },
+    .{ .css = "mask: radial-gradient(red, transparent); mask-clip", .from = "border-box", .to = "content-box" },
+    .{ .css = "mask: radial-gradient(red, transparent); mask-origin", .from = "content-box", .to = "border-box" },
+    .{ .css = "mask: radial-gradient(red, transparent); mask-mode", .from = "alpha", .to = "luminance" },
+    .{ .css = "mask: radial-gradient(red, transparent), conic-gradient(red, transparent); mask-composite", .from = "add", .to = "intersect" },
+    .{ .css = "mix-blend-mode", .from = "normal", .to = "multiply" },
+    .{ .css = "isolation", .from = "auto", .to = "isolate" },
+    .{ .css = "backface-visibility", .from = "visible", .to = "hidden" },
+    .{ .css = "transform-style", .from = "preserve-3d", .to = "flat" },
+    .{ .css = "perspective: 100px; transform-box", .from = "border-box", .to = "content-box" },
+    .{ .css = "text-decoration-color: red; text-decoration-line", .from = "none", .to = "underline" },
+    .{ .css = "text-decoration: underline red; text-decoration-style", .from = "solid", .to = "wavy" },
+    .{ .css = "overflow: clip; overflow-clip-margin", .from = "content-box", .to = "20px" },
+};
+
+/// How a value of the card goes to another.
+const Way = enum {
+    /// By a transition that the card has from the start.
+    transition,
+    /// By one that comes with the change, for which nothing kept the value before.
+    late_transition,
+    /// By a transition that has no `allow-discrete`.
+    plain_transition,
+    keyframes,
+    /// By keyframes that set what no rule does.
+    keyframes_alone,
 };
 
 test "a value flips half way through keyframes and through a transition that allows it, and at once in another (css-transitions-2 §transition-behavior)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    for (flips) |flip| for ([_]?i96{ null, 400, 600, 1100 }) |time| for ([_][]const u8{ "transition: all 1s linear allow-discrete", "transition: all 1s linear", "animation: go 1s linear forwards", "animation: go 1s linear forwards; order: 0" }) |way| {
-        errdefer std.debug.print("{s}: {s} to {s}, {s} at {?d}\n", .{ flip.css, flip.from, flip.to, way, time });
+    for (flips) |flip| for (std.enums.values(Way)) |way| for ([_]?i96{ null, 400, 600, 1100 }) |time| {
+        if (way == .keyframes_alone and time != 600) continue;
+        errdefer std.debug.print("{s}: {s} to {s}, {t} at {?d}\n", .{ flip.css, flip.from, flip.to, way, time });
         var ends: [2]Shown = undefined;
         for (&ends, [_][]const u8{ flip.from, flip.to }) |*end, value| {
             var buffer: [512]u8 = undefined;
@@ -96,29 +140,68 @@ test "a value flips half way through keyframes and through a transition that all
             defer dial.window.deinit();
             end.* = try .of(&dial.window, arena.allocator());
         }
-        const is_animated = std.mem.startsWith(u8, way, "animation");
-        // No rule sets it but the keyframes, which show the other value here.
-        const is_alone = std.mem.endsWith(u8, way, "order: 0");
-        if (is_alone and time != 600) continue;
-        var buffer: [512]u8 = undefined;
+        var buffer: [1024]u8 = undefined;
         var dial: Dial = .{};
-        try dial.init(try std.mem.print(&buffer, "@keyframes go {{ from {{ {[css]s}: {[from]s} }} to {{ {[css]s}: {[to]s} }} }} .card {{ {[own]s}: {[from]s}; {[always]s} }} .on {{ {[own]s}: {[end]s}; {[way]s} }}", .{
+        try dial.init(try std.mem.print(&buffer, "@keyframes go {{ from {{ {[css]s}: {[from]s} }} to {{ {[css]s}: {[to]s} }} }} .card {{ {[own]s}: {[from]s}; {[always]s} }} .on {{ {[own]s}: {[end]s}; {[on]s} }}", .{
             .css = flip.css,
-            .own = if (is_alone) "--none" else flip.css,
+            .own = if (way == .keyframes_alone) "--none" else flip.css,
             .from = flip.from,
             .to = flip.to,
-            .end = if (is_animated) flip.from else flip.to,
-            .always = if (is_animated) "" else way,
-            .way = if (is_animated) way else "",
+            .end = if (way == .keyframes) flip.from else flip.to,
+            .always = switch (way) {
+                .transition => "transition: all 1s linear allow-discrete",
+                .plain_transition => "transition: all 1s linear",
+                else => "",
+            },
+            .on = switch (way) {
+                .late_transition => "transition: all 1s linear allow-discrete",
+                .keyframes, .keyframes_alone => "animation: go 1s linear forwards",
+                else => "",
+            },
         }));
         defer dial.window.deinit();
+        // As for an event, whose handler changes what the view shows.
+        dial.window.core.allowKeep(Core.root);
         try dial.turn(true);
         // What a frame shows outlives the lists of the one before it.
         if (time) |at| for (0..3) |i| try dial.step(at + @as(i96, @intCast(i)));
-        const waits = is_animated or std.mem.endsWith(u8, way, "allow-discrete");
-        const has_turned = !waits or (time orelse 0) >= 500;
+        const has_turned = way == .plain_transition or (time orelse 0) >= 500;
         try testing.expectEqualDeep(ends[@intFromBool(has_turned)], try Shown.of(&dial.window, arena.allocator()));
     };
+}
+
+/// A picture whose class the props turn on.
+const Photo = struct {
+    pub const Props = struct { is_on: *const bool, bytes: []const u8 };
+
+    pub fn render(_: *Photo, ui: *Ui, props: Props) !void {
+        _ = ui.image(.{ .bytes = props.bytes }, .{ .id = .named("photo"), .classes = if (props.is_on.*) examples.classes(&.{ "photo", "on" }) else examples.classes(&.{"photo"}) }, .{});
+    }
+};
+
+test "a picture is fitted another way half way through the transition" {
+    const bytes = try image.encodePng(testing.allocator, 2, 1, &@as([8]u8, @splat(255)));
+    defer testing.allocator.free(bytes);
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Photo, .{ .is_on = &is_on, .bytes = bytes }, .{ .sheet = ".photo { width: 40px; height: 40px } .on { object-fit: cover; transition: object-fit 1s linear allow-discrete }" });
+    defer window.deinit();
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const fitted = struct {
+        fn of(shown: *const Tape) @FieldType(Tape.Image, "fit") {
+            return shown.decors.items[0].image.?.fit;
+        }
+    }.of;
+    const before = fitted(tape);
+    try testing.expect(before != .cover);
+    is_on = true;
+    window.core.allowKeep(Core.root);
+    window.invalidate();
+    try window.frame();
+    for ([_]i96{ 1, 499, 501, 1001 }) |time| {
+        try stepTo(&window, time);
+        try testing.expectEqual(if (time < 500) before else .cover, fitted(tape));
+    }
 }
 
 test "an element on its way to no display shows until the end, beside the opacity that fades it (css-display-4 §display-animation)" {

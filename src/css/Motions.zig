@@ -386,11 +386,16 @@ pub const Stepped = struct {
     /// between two (web-animations-1 §discrete). A transition moves one only where
     /// it has `allow-discrete` (css-transitions-2 §transition-behavior-property).
     pub const flips: Set = .initMany(&.{
-        .display,      .gradient,             .background_image,   .mask_image,    .float,        .clear,
-        .position,     .box_sizing,           .overflow_x,         .overflow_y,    .direction,    .reverse,
-        .wrap,         .align_main,           .align_cross,        .align_content, .align_self,   .grid_align_items,
-        .justify_self, .grid_justify_content, .grid_align_content, .justify_items, .table_layout, .column_fill,
-        .column_wrap,  .column_span,          .break_before,       .break_after,   .break_inside,
+        .display,                   .gradient,              .background_image,      .mask_image,               .float,                      .clear,
+        .position,                  .box_sizing,            .overflow_x,            .overflow_y,               .direction,                  .reverse,
+        .wrap,                      .align_main,            .align_cross,           .align_content,            .align_self,                 .grid_align_items,
+        .justify_self,              .grid_justify_content,  .grid_align_content,    .justify_items,            .table_layout,               .column_fill,
+        .column_wrap,               .column_span,           .break_before,          .break_after,              .break_inside,               .border_top_style,
+        .border_right_style,        .border_bottom_style,   .border_left_style,     .background_repeat,        .background_clip,            .background_origin,
+        .background_attachment,     .background_blend_mode, .mask_repeat,           .mask_clip,                .mask_origin,                .mask_mode,
+        .mask_composite,            .blend,                 .isolation,             .object_fit,               .backface_visibility,        .transform_style,
+        .transform_box,             .text_decoration_line,  .text_decoration_style, .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom,
+        .overflow_clip_margin_left,
     });
     /// Those that `cascade/value_motions.zig` moves.
     pub const valued: Set = plain.unionWith(flips);

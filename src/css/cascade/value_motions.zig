@@ -474,6 +474,10 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     const group = core.groups.get(groups[node]);
     var before: Style = try .declared(arena, tape, node);
     if (before.lengths) |lengths| try before.setRare(arena, .columns, .of(&lengths.columns));
+    // The clips of the render before stay in the tape of this one.
+    if (kept != null) for (core.views.items(.tape)[element.view].last_clips.items) |*clip| {
+        if (clip.key == key) before.putClip(clip);
+    };
     if (styles.motions.value_steps.intersectWith(Stepped.flips).count() != 0) try flips.setBefore(arena, &before, tape, node, computed);
     if (tape.decorOf(node)) |decor| {
         const effect = &tape.decors.items[decor].effect;

@@ -2716,13 +2716,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
             .z_index = record.z_index,
         });
     }
-    // The clip of an element whose `display` is `none` keeps the pointer
-    // out, and clips nothing that shows.
     if (records.clip) |clip| {
-        if (clip.scroll == .none and result.display != .none) {
-            result.overflow_x = if (clip.edge.is_open_across) .visible else if (clip.edge.is_fixed_across) .clip else .hidden;
-            result.overflow_y = if (clip.edge.is_open_down) .visible else if (clip.edge.is_fixed_down) .clip else .hidden;
-        }
+        result.putClip(clip);
         // The width of the bars that `Ui.styleScrollbar` asked of the clip.
         if (clip.scrollbar != .auto) try result.set(arena, .scrollbar_width, .{ .scrollbar_width = clip.scrollbar });
     }
@@ -2736,6 +2731,14 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
         if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
         if (records.handed.pointer_events.unwrap()) |pointer_events| try result.set(arena, .pointer_events, .{ .pointer_events = pointer_events });
     }
+}
+
+/// Puts the overflow that `clip` keeps over this style. The clip of an element
+/// whose `display` is `none` keeps the pointer out, and clips nothing that shows.
+pub inline fn putClip(result: *Style, clip: *const Tape.Clip) void {
+    if (clip.scroll != .none or result.display == .none) return;
+    result.overflow_x = if (clip.edge.is_open_across) .visible else if (clip.edge.is_fixed_across) .clip else .hidden;
+    result.overflow_y = if (clip.edge.is_open_down) .visible else if (clip.edge.is_fixed_down) .clip else .hidden;
 }
 
 /// Puts what `record` holds over this style, as `putRecords` does. Out of
