@@ -422,6 +422,7 @@ const Splitter = struct {
         hasher.update(std.mem.asBytes(&[_]u32{ item.segment, splitter.scene.segments.items[item.segment].generation, item.first + cut.first, cut.len }));
         hasher.update(std.mem.asBytes(&item.matrix));
         hasher.update(std.mem.asBytes(&item.opacity));
+        hasher.update(std.mem.asBytes(&item.letter_shift));
         hasher.update(std.mem.sliceAsBytes(item.half_planes));
     }
 
@@ -520,7 +521,7 @@ pub const Map = struct {
     }
 
     /// How far the map moves a point when it does nothing more, or null.
-    fn shift(map: Map) ?Point {
+    pub fn shift(map: Map) ?Point {
         const h = map.points.h;
         const s = map.scale;
         if (h[0][0] != s or h[1][1] != s or h[0][1] != 0 or h[1][0] != 0) return null;
