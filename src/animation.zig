@@ -4997,15 +4997,14 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     if (shown.decor.shadow) |shadow| {
         if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) {
-        return segment.effect_looks.items.len == 0 or !scene.recolorsPast(segment, target.record, tape, element.node, &shown.paint, shown.decor.shadow);
-    }
+    if (segment.effect_looks.items.len != 0 and scene.recolorsPast(segment, target.record, tape, element.node, &shown.paint, shown.decor.shadow)) return false;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return true;
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
         own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)), .fades = fades };
         // A shadow may reach less far than it did.
         if (has_shadow and core.scene.has_damage and index < core.scene.drawn.items.len) damageOwn(&core.scene, index, own.*.?);
-    } else if (scene.recolorsPast(segment, target.record, tape, element.node, &shown.paint, shown.decor.shadow)) return false;
+    }
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
 }

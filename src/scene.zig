@@ -4872,11 +4872,17 @@ noinline fn paintPieces(
 /// `segment` and whose decor `paintDecorated` just painted there without
 /// one.
 fn keepLook(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: Tape.Decor, first: usize, scale: f32) Allocator.Error!void {
-    const quad: u32 = @intCast(first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset));
-    const look = &tape.nodes.items(.paint)[n];
+    const quad = first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset);
+    try keepQuad(gpa, segment, quad, &.of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale), &tape.nodes.items(.paint)[n]);
+}
+
+/// Keeps a look for an element that `drawn` drew in the colors of `look`, whose
+/// quad is the record `quad` of `segment` and draws its border. Out of line, so
+/// that an element that casts one shadow or none pays nothing for it.
+noinline fn keepQuad(gpa: Allocator, segment: *Segment, quad: usize, drawn: *const EffectQuad, look: *const Tape.Paint) Allocator.Error!void {
     try segment.effect_looks.append(gpa, .{
-        .quad = quad,
-        .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale),
+        .quad = @intCast(quad),
+        .geometry = drawn.*,
         .painted = segment.records.items[quad],
         .background = look.background,
         .border = look.border_color,
@@ -5000,13 +5006,8 @@ fn appendEffect(
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect.*, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
-    // Whether its colors reach past the quad, as `recolorsPast` asks.
-    var reaches_past = more.len != 0;
-    if (layer_paint != .plain) {
-        reaches_past = true;
-        quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
-        if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
-    }
+    quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
+    if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .decor = decor, .tape = tape };
     if (effect.images) |images| if (images.border) |*border| {
         quad.is_imaged = border_image.isReady(pictures, border.*);
@@ -5018,7 +5019,7 @@ fn appendEffect(
     // A look rewrites the quad of an element whose border goes apart in
     // the boxes this paint drew it in, and leaves out the border that an
     // image draws in place of, as `repaint` reads this.
-    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged or reaches_past)) .{
+    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged)) .{
         .quad = @intCast(records.items.len),
         .geometry = quad,
         .painted = undefined,
@@ -5028,7 +5029,15 @@ fn appendEffect(
     if (always or shows) {
         const record = quad.record(rect, look, decor.gradient);
         records.appendAssumeCapacity(record);
-        if (looked) |*found| found.painted = record;
+        if (always) {
+            if (looked) |*found| {
+                found.painted = record;
+            } else if (more.len != 0) {
+                // A copy, so that `quad` itself stays in registers.
+                const kept = quad;
+                try keepQuad(gpa, segment, records.items.len - 1, &kept, &look);
+            }
+        }
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and !border_apart and effect.border_colors != null) {
@@ -9004,8 +9013,11 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         // nothing.
         const has_transform = declared.matrix != null or declared.individual.isSet();
         // At rest it makes a stacking context too, though it has no plane.
-        if (has_transform or mayBeContext(declared)) ends_early |= ends[declared.node] ^ count;
-        const moves = has_transform or declared.movesTransform();
+        if (has_transform) ends_early |= ends[declared.node] ^ count;
+        const moves = has_transform or moves: {
+            if (mayBeContext(declared)) ends_early |= ends[declared.node] ^ count;
+            break :moves declared.movesTransform();
+        };
         declared.rests = moves and !(is_participant and has_transform) and animation.restsFlat(motions, tape, declared);
         const is_transformed = moves and !declared.rests;
         declared.outer = innermost;
