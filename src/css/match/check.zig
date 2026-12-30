@@ -391,7 +391,6 @@ pub const Context = struct {
     }
 
     fn matchesCompound(context: *Context, compound: Index.Compound, element: tree.Element, scope: Scope) bool {
-        const parts = context.index.sheet.selectors;
         var declared: ?Tape.Declared = null;
         var i = compound.start;
         while (i < compound.end) {
@@ -414,7 +413,7 @@ pub const Context = struct {
                         },
                         .attribute => {
                             if (declared == null) declared = context.declaredOf(element);
-                            if (!context.matchesAttribute(parts[i].attribute, prepared.*, declared.?)) return false;
+                            if (!context.matchesAttribute(context.index.sheet.selectors[i].attribute, prepared.*, declared.?)) return false;
                         },
                         .state => {
                             if (declared == null) declared = context.declaredOf(element);
@@ -435,7 +434,7 @@ pub const Context = struct {
                     }
                     break :tested;
                 }
-                if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false;
+                if (!context.matchesPseudo(context.index.sheet.selectors[i].pseudo_class, i, element, scope)) return false;
             }
             i = prepared.next;
         }
