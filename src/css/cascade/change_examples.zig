@@ -868,6 +868,44 @@ test "a part of a line as high as its item takes the height that the item has af
     }
 }
 
+test "an animation that a hover gives with a transform lays out what its keyframes move" {
+    const declare = struct {
+        fn declare(ui: *Ui, _: bool) void {
+            const port = ui.open(.{ .classes = classesOf(&.{"port"}) });
+            defer ui.close(port);
+            const box = ui.open(.{ .classes = classesOf(&.{"box"}) });
+            defer ui.close(box);
+            ui.write("in it", .{});
+            ui.close(ui.open(.{ .classes = classesOf(&.{"inside"}) }));
+        }
+    }.declare;
+    const is_changed = false;
+    const props: Page.Props = .{ .declare = declare, .is_changed = &is_changed };
+    for ([_][]const u8{
+        "width: 10px",
+        "padding: 3px",
+        "margin-left: 10%",
+        "font-size: 30px",
+        "border-left: 4px solid green",
+        "transform: translateX(9px)",
+        "opacity: 0.5",
+    }) |moved| {
+        errdefer std.debug.print("{s}\n", .{moved});
+        const base = ".port { width: 90px; height: 60px; flex-direction: row } .box { width: 40px; height: 40px; background: red } .inside { width: 5px; height: 5px; background: blue } ";
+        var sheets: [2][512]u8 = undefined;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, props, .{ .sheet = try std.mem.print(&sheets[0], "{s} @keyframes moved {{ from, to {{ {s} }} }} .box:hover {{ transform: translate(4px, 4px); animation: moved 1s paused }}", .{ base, moved }) });
+        defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .pointer_move = .{ .x = 12, .y = 12 } });
+        try window.frame();
+        var still: TestWindow = try .init(testing.allocator, testing.io, Page, props, .{ .sheet = try std.mem.print(&sheets[1], "{s} .box {{ transform: translate(4px, 4px); {s} }}", .{ base, moved }) });
+        defer still.deinit();
+        try still.frame();
+        const rects = [_][]const geometry.Rect{ still.core.views.items(.tape)[0].nodes.items(.rect), window.core.views.items(.tape)[0].nodes.items(.rect) };
+        for (rects[0], rects[1]) |a, b| try testing.expectEqual(a, b);
+    }
+}
+
 test "a transform that a hover gives shows as one that stood there before, and lays out only what stands by it (css-transforms-1 §2)" {
     const declare = struct {
         fn declare(ui: *Ui, _: bool) void {
