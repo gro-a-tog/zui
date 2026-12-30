@@ -199,9 +199,9 @@ pub const Clamp = bitpack struct(u22) {
     /// declaration over an element's own fields. A normal one ranks under
     /// them.
     is_important: bool = false,
-    /// Whether it clamps only a box whose `display` is `-webkit-box`, as
-    /// `-webkit-line-clamp` asks for. The cascade takes the mark off a clamp
-    /// that applies (css-overflow-4 §webkit-line-clamp).
+    /// Whether `-webkit-line-clamp` set it, which clamps only a box whose
+    /// `display` is `-webkit-box` (css-overflow-4 §webkit-line-clamp). Its
+    /// ellipsis may stand inside a word, as browsers have it.
     is_legacy: bool = false,
     /// Whether the block shows no more than its height holds, as the `auto` of
     /// `max-lines` asks.

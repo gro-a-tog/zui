@@ -683,7 +683,6 @@ pub noinline fn settleBox(s: *Style, arena: Allocator) Allocator.Error!void {
     var applies = false;
     if (group.line_clamp) |*clamp| if (clamp.isCutting()) {
         applies = if (is_box) orient == .vertical else !clamp.is_legacy;
-        clamp.is_legacy = false;
         if (!applies) group.line_clamp = null;
     };
     if (is_box) {

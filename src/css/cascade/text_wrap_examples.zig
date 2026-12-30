@@ -235,6 +235,22 @@ test "line-clamp's ellipsis ends the last row shown at its last soft wrap opport
     try testing.expectEqual(64, second[1]);
 }
 
+test "the ellipsis of -webkit-line-clamp cuts the last row at any letter, but not before the first letter, as browsers have it" {
+    const clamp = ".p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1 }\n";
+    // "aa bbbb cc" takes all of 80, and its last letter gives way.
+    const word = try lastGlyph("aa bbbb cc dd", clamp);
+    try testing.expectEqual(7 + 1, word[0]);
+    try testing.expectEqual(72, word[1]);
+    // The ellipsis stands beside "bbbbb", with no space between.
+    const space = try lastGlyph("aa bbbbb c dd", clamp);
+    try testing.expectEqual(7 + 1, space[0]);
+    try testing.expectEqual(64, space[1]);
+    // The ellipsis has no room beside the first letter, which stays.
+    const narrow = try lastGlyph("aaaa bb", clamp ++ ".p { width: 10px }");
+    try testing.expectEqual(1 + 1, narrow[0]);
+    try testing.expectEqual(8, narrow[1]);
+}
+
 test "text-wrap-style: balance balances what line-clamp and its ellipsis leave of a paragraph (css-overflow-4 5.3)" {
     // In 73, "1 2 3 4 5", "6 7 8 9", "aa" and "bbbbbbbb" are cut, and the
     // clamp keeps the first three and ends "aa" in the ellipsis. Balanced,
