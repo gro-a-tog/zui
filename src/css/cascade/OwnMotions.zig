@@ -1,5 +1,5 @@
 //! The declarations of `transition` and `animation` whose value needs the
-//! element: `var()`, `if()`, `attr()` or `sibling-index()`. One is written out
+//! element: `var()`, `if()`, `attr()`, `sibling-index()` or `1em`. One is written out
 //! with what the element knows in place, and read as the sheet's own are. A
 //! memo keyed by what was written keeps each, so that a steady frame
 //! allocates nothing.
@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const css_values = @import("../values.zig");
 const Core = @import("../../Window.zig");
 const Customs = @import("Customs.zig");
+const Measured = @import("Measured.zig");
 const Rules = @import("Rules.zig");
 const Styles = @import("Styles.zig");
 const Token = @import("../tokenizer.zig").Token;
@@ -27,6 +28,10 @@ limit: u32 = 4096,
 
 const CustomsKey = struct { read: u32, customs: Customs.Map };
 const TextKey = struct { read: u32, digest: u64 };
+
+/// What `writtenFor` does with the lengths in a value: it writes what they are
+/// for the element, or keeps them as written.
+pub const Lengths = enum { computes, keeps };
 
 pub fn deinit(kept: *OwnMotions, gpa: Allocator) void {
     kept.by_customs.deinit(gpa);
@@ -59,9 +64,9 @@ pub fn read(gpa: Allocator, core: *const Core, element: tree.Element, waiting: u
     const by_customs: CustomsKey = .{ .read = waiting, .customs = customs };
     if (kept.by_customs.get(by_customs)) |found| return found;
     const asked = motions.reads.items[waiting];
-    var counts_siblings = false;
+    var reads_element = false;
     const reads = try readsOf(gpa, styles, customs, asked.needs);
-    const written = try writtenFor(gpa, core, element, reads, asked.declaration, asked.needs, &counts_siblings);
+    const written = try writtenFor(gpa, core, element, reads, asked.declaration, asked.needs, .computes, &reads_element);
     const by_text: TextKey = .{ .read = waiting, .digest = std.hash.Wyhash.hash(0, written orelse "") };
     const found = kept.by_text.get(by_text) orelse found: {
         try kept.by_text.ensureUnusedCapacity(gpa, 1);
@@ -70,7 +75,7 @@ pub fn read(gpa: Allocator, core: *const Core, element: tree.Element, waiting: u
         break :found made;
     };
     // The bytes of a live value change while its map stays the same.
-    if (!asked.needs.contains(.attributes) and !counts_siblings and !styles.customs.isLive(reads)) try kept.by_customs.put(gpa, by_customs, found);
+    if (!asked.needs.contains(.attributes) and !reads_element and !styles.customs.isLive(reads)) try kept.by_customs.put(gpa, by_customs, found);
     return found;
 }
 
@@ -78,18 +83,27 @@ pub fn read(gpa: Allocator, core: *const Core, element: tree.Element, waiting: u
 /// window's sheet computes to for `element`, of which its value needs
 /// `needs`, with the custom properties `reads`, which `readsOf` gives, or
 /// null where it is invalid at computed-value time. It holds until the next
-/// call. Notes in `counts_siblings` whether it counts them.
-pub fn writtenFor(gpa: Allocator, core: *const Core, element: tree.Element, reads: Customs.Map, declaration: u32, needs: Rules.Needs, counts_siblings: *bool) Allocator.Error!?[:0]const u8 {
+/// call. Notes in `reads_element` whether it counts the element's siblings or
+/// computes a length of it.
+pub fn writtenFor(gpa: Allocator, core: *const Core, element: tree.Element, reads: Customs.Map, declaration: u32, needs: Rules.Needs, lengths: Lengths, reads_element: *bool) Allocator.Error!?[:0]const u8 {
     const styles = core.styles.?;
     const text = &styles.own_motions.text;
     const sheet = &styles.rules.sheet;
     const declared_value = sheet.declarations[declaration].value;
     var value: []const Token = sheet.tokens[declared_value.start..declared_value.end];
     if (needs.contains(.customs)) value = try styles.substituteFor(core, element, reads, value) orelse return null;
+    if (lengths == .computes) {
+        const computed = try Measured.compute(styles, core, element, value) orelse {
+            reads_element.* = true;
+            return null;
+        };
+        if (computed.ptr != value.ptr) reads_element.* = true;
+        value = computed;
+    }
     text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, text);
     defer text.* = out.toArrayList();
-    write(&out.writer, core, element, styles.customs.sourceOf(sheet.source), sheet.propertyName(sheet.declarations[declaration]), value, counts_siblings) catch return error.OutOfMemory;
+    write(&out.writer, core, element, styles.customs.sourceOf(sheet.source), sheet.propertyName(sheet.declarations[declaration]), value, reads_element) catch return error.OutOfMemory;
     const written = out.written();
     return written[0 .. written.len - 1 :0];
 }
@@ -124,8 +138,8 @@ pub fn readsOf(gpa: Allocator, styles: *Styles, customs: Customs.Map, needs: Rul
 
 /// Writes a rule that sets `property` to `tokens` of `source`, and a NUL, with
 /// the number that each `sibling-index()` and `sibling-count()` is for
-/// `element`. Notes in `counts_siblings` whether there is one.
-fn write(writer: *std.Io.Writer, core: *const Core, element: tree.Element, source: []const u8, property: []const u8, tokens: []const Token, counts_siblings: *bool) std.Io.Writer.Error!void {
+/// `element`. Notes in `reads_element` whether there is one.
+fn write(writer: *std.Io.Writer, core: *const Core, element: tree.Element, source: []const u8, property: []const u8, tokens: []const Token, reads_element: *bool) std.Io.Writer.Error!void {
     try writer.print("x {{ {s}: ", .{property});
     var i: usize = 0;
     while (i < tokens.len) : (i += 1) {
@@ -141,7 +155,7 @@ fn write(writer: *std.Io.Writer, core: *const Core, element: tree.Element, sourc
                     .index => position.index,
                     .count => position.count,
                 }});
-                counts_siblings.* = true;
+                reads_element.* = true;
                 i = end;
                 continue;
             }
