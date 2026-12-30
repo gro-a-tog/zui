@@ -4978,8 +4978,13 @@ fn appendEffect(
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect.*, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
-    quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
-    if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
+    // Whether its colors reach past the quad, as `recolorsPast` asks.
+    var reaches_past = more.len != 0;
+    if (layer_paint != .plain) {
+        reaches_past = true;
+        quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
+        if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
+    }
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .decor = decor, .tape = tape };
     if (effect.images) |images| if (images.border) |*border| {
         quad.is_imaged = border_image.isReady(pictures, border.*);
@@ -4990,9 +4995,8 @@ fn appendEffect(
     const boxes: layers.Boxes = if (has_layers) quad.boxesOf(rect, look) else undefined;
     // A look rewrites the quad of an element whose border goes apart in
     // the boxes this paint drew it in, and leaves out the border that an
-    // image draws in place of, as `repaint` reads this. What the colors
-    // reach past the quad, `recolorsPast` reads.
-    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged or has_layers or more.len != 0)) .{
+    // image draws in place of, as `repaint` reads this.
+    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged or reaches_past)) .{
         .quad = @intCast(records.items.len),
         .geometry = quad,
         .painted = undefined,
@@ -6334,7 +6338,7 @@ inline fn repaintDecorated(
 /// The index of the effect look of the element whose records start at
 /// `first` in `segment` and whose shadow is `shadow`, when the record of its
 /// quad is still the one that look last wrote, or null.
-fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usize {
+inline fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usize {
     const outer = if (shadow) |cast| !cast.inset else false;
     const quad = first + @intFromBool(outer);
     const looks = segment.effect_looks.items;

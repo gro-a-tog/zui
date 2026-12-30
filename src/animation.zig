@@ -4921,14 +4921,15 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     if (shown.decor.shadow) |shadow| {
         if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
-    if (segment.effect_looks.items.len != 0 and scene.recolorsPast(segment, target.record, tape, element.node, &shown.paint, shown.decor.shadow)) return false;
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return true;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) {
+        return segment.effect_looks.items.len == 0 or !scene.recolorsPast(segment, target.record, tape, element.node, &shown.paint, shown.decor.shadow);
+    }
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
         own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)), .fades = fades };
         // A shadow may reach less far than it did.
         if (has_shadow and core.scene.has_damage and index < core.scene.drawn.items.len) damageOwn(&core.scene, index, own.*.?);
-    }
+    } else if (scene.recolorsPast(segment, target.record, tape, element.node, &shown.paint, shown.decor.shadow)) return false;
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
 }
@@ -6993,6 +6994,13 @@ noinline fn writeBorderShape(table: *const Table, tape: *Tape, node: u32, shown:
     return true;
 }
 
+/// Whether element `node` of `tape` has background layers, which keep inside an
+/// opaque border and go under any other.
+noinline fn hasLayers(tape: *const Tape, node: u32) bool {
+    const index = tape.decorOf(node) orelse return false;
+    return tape.decors.items[index].effect.backgrounds.len != 0;
+}
+
 /// Whether the corners of element `node` of `tape` shape more than its box and its
 /// first shadow, whose records a move rewrites.
 noinline fn shapesMore(tape: *const Tape, node: u32) bool {
@@ -7075,8 +7083,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .transform => unreachable,
         .background => paint.background = colorOf(v, 0),
         .border_color => {
-            if (table.stored.count() != 0) if (writeSideColors(table, tape, node, shown)) |is_reshaped| return is_reshaped;
-            paint.border_color = colorOf(v, 0);
+            const was_opaque = paint.border_color.a == 255;
+            const is_reshaped = if (table.stored.count() != 0) writeSideColors(table, tape, node, shown) else null;
+            if (is_reshaped == null) paint.border_color = colorOf(v, 0);
+            return (is_reshaped orelse false) or (was_opaque != (paint.border_color.a == 255) and hasLayers(tape, node));
         },
         .radius => {
             if (table.stored.count() != 0 or shown.class != .number) if (writeRadii(table, tape, node, shown)) |is_reshaped| return is_reshaped;
