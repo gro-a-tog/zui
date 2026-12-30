@@ -1266,12 +1266,12 @@ fn appendPicture(records: *std.ArrayList(Record), level: Store.Level, rect: Rect
         for (0..columns) |column| {
             const across = cut(rect.x, rect.w, scale_x, column, level.width, shown.x, shown.w) orelse continue;
             const cell = level.tiles[row * columns + column];
-            const record: Record = .image(
+            const record = Record.image(
                 .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },
                 .{ .x = cell.rect.x + across.first, .y = cell.rect.y + down.first, .w = across.texels, .h = down.texels },
                 cell.page,
                 .rgb(0xffffff),
-            );
+            ).withSerial(cell.serial);
             records.appendAssumeCapacity(if (is_round) record.cutBy(painted, radii) else record);
         }
     }
