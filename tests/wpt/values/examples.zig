@@ -173,6 +173,33 @@ test "what lies between two values" {
     });
 }
 
+test "what lies between two values of a property that shows only with others" {
+    const body = "<template id=target-template><div class=target></div></template>";
+    // The property, its two ends, what lies halfway and what does not, each as
+    // near as a page asks.
+    const cases = [_]struct { []const u8, []const u8, []const u8, []const u8, []const u8 }{
+        .{ "background-position", "0px 0px", "10px 20px", "5px 10px", "5px 11px" },
+        .{ "offset-distance", "100px", "200px", "150px", "151px" },
+        .{ "offset-distance", "-200px", "100px", "-50px", "0px" },
+        .{ "offset-rotate", "10deg", "30deg", "20deg", "21deg" },
+        .{ "offset-rotate", "auto 10deg", "auto 30deg", "auto 20deg", "20deg" },
+        .{ "shape-margin", "10px", "20px", "15px", "16px" },
+        .{ "shape-image-threshold", "0.2", "0.4", "0.3", "0.32" },
+        .{ "text-shadow", "red 1px 2px 3px", "red 3px 4px 5px", "red 2px 3px 4px", "red 2px 3px 5px" },
+        .{ "text-shadow", "rgb(0, 0, 0) 1px 1px", "rgb(100, 0, 0) 1px 1px", "rgb(50, 0, 0) 1px 1px", "rgb(60, 0, 0) 1px 1px" },
+        .{ "top", "10px", "20px", "15px", "16px" },
+        .{ "right", "10px", "20px", "15px", "16px" },
+        .{ "bottom", "10%", "20%", "15%", "17%" },
+        .{ "left", "10px", "-20px", "-5px", "0px" },
+    };
+    for (cases) |case| for ([_]Verdict{ .pass, .wrong }, [_][]const u8{ case[3], case[4] }) |verdict, expected| {
+        var buffer: [256]u8 = undefined;
+        const script = try std.mem.print(&buffer, "test_interpolation({{ property: '{s}', from: '{s}', to: '{s}' }}, [{{ at: 0.5, expect: '{s}' }}])", .{ case[0], case[1], case[2], expected });
+        errdefer std.debug.print("in {s}\n", .{script});
+        try expectOf(body, script, &.{ verdict, verdict, verdict, .unread });
+    };
+}
+
 test "a value that means what saying nothing does passes only beside one that means something" {
     try expectEach(target, &.{
         .{ "test_computed_value('opacity', '1')", &.{.untold} },
