@@ -68,8 +68,7 @@ fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *S
     const settled = styled.computed;
     try Styles.cascade(&styles.rules, resting, &sized, up, &styled.computed);
     const moving = step orelse return;
-    var steps = moving.transitions.moves.differenceWith(.initOne(.font_size)).iterator();
-    while (steps.next()) |property| try keep(&styled.computed, up.arena, &settled, property);
+    if (styles.rules.features.intersectWith(comptime .initMany(&.{ .float_shape_motions, .value_motions })).count() != 0) try keepStepped(&styled.computed, up.arena, &settled, moving.transitions);
     var moved: style.Animatable.Set = .empty;
     var at = moving.transition;
     while (at) |item| : (at = item.next) moved.setUnion(item.properties);
@@ -78,6 +77,13 @@ fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *S
         const animatable = Motions.animatableOf(property) orelse if (property == .background_position) .background_position_x else continue;
         if (moved.contains(animatable)) try keep(&styled.computed, up.arena, &settled, property);
     }
+}
+
+/// Gives `computed` what `settled` has of each property but the size that
+/// `transitions` move. Out of line, as few sheets move another.
+noinline fn keepStepped(computed: *Style, arena: Allocator, settled: *const Style, transitions: *const Motions.StepTransitions) Allocator.Error!void {
+    var steps = transitions.moves.differenceWith(.initOne(.font_size)).iterator();
+    while (steps.next()) |property| try keep(computed, arena, settled, property);
 }
 
 /// Gives `computed` the value that `settled` has of `property`.
