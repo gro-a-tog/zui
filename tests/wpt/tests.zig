@@ -77,6 +77,8 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "unfonted.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><style id=face>@font-face { font-family: a; src: url(face.ttf) }</style><body><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => face.remove())))</script>" },
     .{ .name = "scrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { writing-mode: vertical-rl; width: 50px; height: 50px; overflow: scroll } p { width: 100px; height: 50px; margin: 0; background: red } p + p { width: 50px; background: green } p + p + p { width: 100px; background: red }</style><body><section id=list><p></p><p></p><p></p></section><script>list.scrollLeft = -90; list.scrollBy(-10, 0)</script>" },
     .{ .name = "hidden.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { width: 50px; height: 50px; overflow: hidden } p { height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollTop = 40; box.scrollBy(0, 10)</script>" },
+    .{ .name = "hidden-and-more.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { width: 50px; height: 50px; overflow: hidden } p { height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollTop = 40; box.scrollBy(0, 10)</script><b></b>" },
+    .{ .name = "hidden-from-right.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { display: flex; direction: rtl; width: 50px; height: 50px; overflow: hidden } p { flex: none; width: 50px; height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollLeft = -50</script><b></b>" },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "unbroken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span style='position: relative; z-index: 2'>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
@@ -214,9 +216,13 @@ test "a script scrolls from where the content of a container starts (cssom-view-
 }
 
 test "a page whose script scrolls a box of overflow: hidden shows it there" {
-    const outcome = try runPage("hidden.html");
-    defer outcome.deinit(testing.allocator);
-    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+    // What stands after the script comes in a layout of its own, which a new window
+    // shows scrolled too.
+    for ([_][]const u8{ "hidden.html", "hidden-and-more.html", "hidden-from-right.html" }) |name| {
+        const outcome = try runPage(name);
+        defer outcome.deinit(testing.allocator);
+        try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+    }
 }
 
 test "a page whose script takes a font away is not run" {
