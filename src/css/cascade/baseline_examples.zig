@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const examples = @import("examples.zig");
+const TestWindow = @import("../../testing.zig").Window;
 const Element = examples.Element;
 
 /// An element with the class `name`, holding `children`.
@@ -457,4 +458,111 @@ test "an inline block has the first baseline of a flex or a grid container in it
     try expectOnLine(&.{held}, ".held { display: flex; flex-direction: column }", .{ 10, 20 });
     try expectOnLine(&.{held}, ".held { display: grid }", .{ 10, 20 });
     try expectOnLine(&.{held}, ".held { display: grid } .subject { baseline-source: last }", .{ 20, 20 });
+}
+
+test "a table on a line has the baseline of the cells in its first row that align by theirs, and else its lowest content edge (CSS 2.2 §17.5.3)" {
+    const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{ "cell", "text" }) }, .is_paragraph = true, .text = "a" };
+    const low: Element = comptime .{ .box = .{ .classes = examples.classes(&.{ "cell", "low" }) }, .children = &.{box("ten", &.{})} };
+    const row = comptime box("row", &.{ text, low });
+    const rows = comptime [_]Element{ row, row };
+    const sheet =
+        \\.row { display: table-row }
+        \\.cell { display: table-cell; vertical-align: middle; padding: 10px 0 5px; font-size: 10px; line-height: 10px }
+        \\.low { height: 50px; padding-bottom: 2px; box-sizing: border-box }
+        \\
+    ;
+    const on_line = sheet ++ ".subject { display: inline-table; border-spacing: 0 }";
+    try expectOnLine(&rows, on_line, .{ 48, 100 });
+    try expectOnLine(&rows, on_line ++ ".subject { baseline-source: last }", .{ 98, 100 });
+    try expectOnLine(&rows, on_line ++ ".text { vertical-align: baseline }", .{ 17, 100 });
+    // A cell without a line has the bottom of what it holds.
+    try expectOnLine(&rows, on_line ++ ".low { vertical-align: baseline }", .{ 20, 100 });
+    // Half of a collapsed border is the cell's.
+    const collapsed = on_line ++ ".subject { border-collapse: collapse } .cell { border: 4px solid }";
+    try expectOnLine(&rows, collapsed, .{ 48, 104 });
+    try expectOnLine(&rows, collapsed ++ ".line { position: absolute }", .{ 48, 104 });
+    // A table inside a flex or a grid container of the line is no other.
+    const held = comptime box("held", &rows);
+    const inside = sheet ++ ".held { display: table; border-spacing: 0 }";
+    try expectOnLine(&.{held}, inside ++ ".subject { display: inline-flex }", .{ 48, 100 });
+    try expectOnLine(&.{held}, inside ++ ".subject { display: inline-grid; baseline-source: last }", .{ 98, 100 });
+}
+
+test "a text right inside an inline block has its last line on the baseline around it, whatever the line height" {
+    inline for (.{ "a", "a\nb" }, .{ 0, 1 }) |words, above| {
+        const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+            named("mark", "mark", &.{}),
+            .{ .box = .{ .id = .named("subject"), .classes = examples.classes(&.{"subject"}) }, .text = words },
+        } }});
+        for ([_]struct { []const u8, f32, f32 }{
+            .{ "", 16, 12 },
+            .{ "line-height: 0", 0, 4 },
+            .{ "line-height: 19px", 19, 13.5 },
+            .{ "line-height: 20.4px", 20.4, 14.2 },
+            .{ "line-height: 20.4px; height: 60px", 20.4, 14.2 },
+        }) |case| {
+            const sheet = try testing.allocator.print(
+                \\.root, .line {{ display: block }}
+                \\.mark, .subject {{ display: inline-block }}
+                \\.mark {{ width: 10px; height: 100px }}
+                \\.subject {{ font-size: 16px; {s} }}
+            , .{case[0]});
+            defer testing.allocator.free(sheet);
+            errdefer std.log.err("{s} {s}", .{ words, case[0] });
+            var window = try examples.open(&root, sheet);
+            defer window.deinit();
+            const mark = examples.rect(&window, .named("mark"));
+            const subject = examples.rect(&window, .named("subject"));
+            try testing.expectApproxEqAbs(above * case[1] + case[2], mark.y + mark.h - subject.y, 0.5);
+        }
+    }
+}
+
+test "a line of columns whose line height is 0 is as high as the box on it" {
+    const box_on_line: Element = comptime .{ .box = .{ .id = .named("block"), .classes = examples.classes(&.{"block"}) }, .text = "" };
+    const root = comptime box("root", &.{.{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{box_on_line} }});
+    // A line without an end would fill the columns for ever.
+    const buffer = try testing.allocator.alloc(u8, 1 << 26);
+    defer testing.allocator.free(buffer);
+    var bounded: std.heap.FixedBufferAllocator = .init(buffer);
+    var window: TestWindow = try .init(bounded.allocator(), testing.io, examples.Page, .{ .root = &root }, .{ .sheet =
+        \\.root { display: block; columns: 2; font-size: 20px; line-height: 0 }
+        \\.line { display: block }
+        \\.block { display: inline-block; width: 20px; height: 20px }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(20, examples.rect(&window, .named("block")).h);
+    try testing.expectEqual(20, examples.rect(&window, .named("line")).h);
+}
+
+test "a table without a cell has the baseline of the text in it" {
+    const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"text"}) }, .is_paragraph = true, .text = "a" };
+    const sheet = ".text { font-size: 16px; line-height: 16px; padding-bottom: 5px } ";
+    try expectOnLine(&.{text}, sheet ++ ".subject { display: inline-table }", .{ 12, 21 });
+    try expectOnLine(&.{ text, text }, sheet ++ ".subject { display: inline-table; baseline-source: last }", .{ 33, 42 });
+    const held = comptime box("held", &.{text});
+    try expectOnLine(&.{held}, sheet ++ ".subject { display: inline-flex } .held { display: table }", .{ 12, 21 });
+    try expectOnLine(&.{held}, sheet ++ ".subject { display: inline-flex; baseline-source: last } .held { display: table }", .{ 12, 21 });
+    // A caption is no row, and gives the table box under it no baseline.
+    try expectOnLine(&.{text}, sheet ++ ".subject { display: inline-table } .text { display: table-caption }", .{ 0, 0 });
+}
+
+test "a table without a cell in a flex container that asks for its last baseline ends the search for one (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("mark", "mark", &.{}),
+        named("subject", "subject", &.{box("table", &.{})}),
+    } }});
+    var window = try examples.open(&root,
+        \\.root, .line { display: block }
+        \\.mark { display: inline-block; width: 10px; height: 100px }
+        \\.subject { display: inline-flex; baseline-source: last }
+        \\.table { display: table; width: 10px; height: 20px }
+        \\
+    );
+    defer window.deinit();
+    const mark = examples.rect(&window, .named("mark"));
+    const subject = examples.rect(&window, .named("subject"));
+    try testing.expectEqual(20, subject.h);
+    try testing.expectEqual(mark.y + mark.h, subject.y + subject.h);
 }

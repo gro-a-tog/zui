@@ -684,3 +684,90 @@ test "a box as wide as its content is as wide as an inline block without the sha
     try testing.expectEqual(200, examples.rect(&window, .named("outer")).w);
     try testing.expectEqual(100, examples.rect(&window, .named("part")).w);
 }
+
+test "a table in a grid is no smaller than its cells, and its column makes room for them unless its minimum says otherwise (css-tables-3 §computing-the-table-width)" {
+    const table = comptime box("table", &.{box("row", &.{box("cell", &.{box("held", &.{})})})});
+    const root = comptime box("root", &.{ table, box("after", &.{}) });
+    const plain =
+        \\.root { display: grid; width: 60px; grid-template: 10px / 30px 20px }
+        \\.table { display: table; border-spacing: 0 }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell }
+        \\.held { width: 50px; height: 20px }
+        \\
+    ;
+    const Case = struct { sheet: []const u8, x: f32 = 0, after: f32 = 30 };
+    for ([_]Case{
+        .{ .sheet = "" },
+        .{ .sheet = ".table { width: 20px; height: 5px }" },
+        .{ .sheet = ".table { justify-self: center }", .x = -10 },
+        .{ .sheet = ".table { justify-self: end; max-width: 20px; max-height: 5px }", .x = -20 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr }", .after = 50 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr } .table { max-width: 20px }", .after = 50 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr } .table { min-width: 0 }" },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case.sheet });
+        defer testing.allocator.free(sheet);
+        errdefer std.log.err("{s}", .{case.sheet});
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectEqual(geometry.Rect{ .x = case.x, .y = 0, .w = 50, .h = 20 }, examples.rect(&window, .named("table")));
+        try testing.expectEqual(case.after, examples.rect(&window, .named("after")).x);
+    }
+}
+
+test "a line that runs out of its cell takes its view to the layers of CSS 2.2 Appendix E, which put it over the next cell" {
+    const words: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"cell"}) }, .is_paragraph = true, .text = "aaaaaaaa" };
+    const root = comptime box("root", &.{box("table", &.{box("row", &.{ words, words })})});
+    const plain =
+        \\.root { display: block; font-size: 10px; line-height: 14px }
+        \\.table { display: table; width: 40px }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell }
+        \\
+    ;
+    for ([_]struct { []const u8, bool }{
+        // The columns are as wide as the words in them.
+        .{ "", false },
+        .{ ".table { table-layout: fixed }", true },
+        .{ ".table { table-layout: fixed; width: 200px }", false },
+        .{ ".table { table-layout: fixed } .cell { overflow: hidden }", false },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectEqual(case[1], isLayered(&window));
+    }
+}
+
+test "a line that ends in an ellipsis is as wide at the least as all of it, since text-overflow changes no layout (css-overflow-4 §4.1)" {
+    const line: Element = comptime .{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .text = "aaaa bbbb cccc" };
+    const root = comptime box("root", &.{ box("item", &.{line}), box("after", &.{}) });
+    const plain =
+        \\.root { display: flex; width: 80px; font-size: 10px; line-height: 14px }
+        \\.item { display: block }
+        \\.line { display: block; white-space: nowrap; overflow: hidden }
+        \\.after { width: 10px; height: 10px; flex: none }
+        \\
+    ;
+    const ellipsis = ".line { text-overflow: ellipsis }";
+    for ([_][]const u8{ "", ".item { width: min-content; flex: none }", ".line { width: min-content }" }) |case| {
+        var widths: [2]f32 = undefined;
+        for (&widths, [_][]const u8{ "", ellipsis }) |*width, last| {
+            const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case, last });
+            defer testing.allocator.free(sheet);
+            var window = try examples.open(&root, sheet);
+            defer window.deinit();
+            width.* = examples.rect(&window, .named("line")).w;
+        }
+        errdefer std.log.err("{s}", .{case});
+        try testing.expectEqual(70, widths[0]);
+        try testing.expectEqual(widths[0], widths[1]);
+    }
+    // A line that shrinks by itself still ends in one.
+    var window = try examples.open(&root, plain ++ ellipsis ++ ".item { min-width: 0; flex: 1 }");
+    defer window.deinit();
+    try testing.expectEqual(70, examples.rect(&window, .named("line")).w);
+}

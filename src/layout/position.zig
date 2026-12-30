@@ -4919,8 +4919,8 @@ pub fn hasTableSteps(tape: *const Tape) bool {
 
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS
 /// 2.2 Appendix E, by `plan`: as `isLayeredInFlow` says, or a block reaches
-/// over the collapsed borders around it, a cell cuts what it holds, or a
-/// column comes after the cells it lies under.
+/// over the collapsed borders around it, a line over the cell after its own, a
+/// cell cuts what it holds, or a column comes after the cells it lies under.
 pub fn isLayered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.has_tables and isTableLayered(scratch)) return true;
@@ -4969,7 +4969,7 @@ pub const Strays = struct {
 /// layers.
 noinline fn isTableLayered(scratch: *const Tape.LayoutScratch) bool {
     const tables = scratch.tables orelse return false;
-    return tables.has_covered_borders or tables.cut.items.len != 0 or tables.late.items.len != 0;
+    return tables.has_covered_borders or tables.has_wide_lines or tables.cut.items.len != 0 or tables.late.items.len != 0;
 }
 
 fn hasFloat(tape: *const Tape) bool {

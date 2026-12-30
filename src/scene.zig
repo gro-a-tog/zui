@@ -2528,19 +2528,29 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     if (glyph.kind != .glyph) return null;
     const metrics = try text_element.alphabeticMetrics(system, gpa, tape, run, scene.scale);
     const box = nodes.items(.parent)[n];
-    const mode = css_flows.Lines.of(tape, n).mode;
-    const axes = vertical.axesOf(mode);
-    const rect = axes.flowRect(nodes.items(.rect)[box], .{});
+    const lines: css_flows.Lines = .of(tape, n);
+    const axes = vertical.axesOf(lines.mode);
     const reads_left = run.bidi.direction == .right_to_left;
     // One out of flow may stand in a later column than its item starts in.
     const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
+    // The cascade displays an outside marker as an inline block. A float
+    // beside its line may leave it inside its item's box.
+    const is_inside = !is_out and !inline_layout.isAtomic(tape, box);
+    const rect = axes.flowRect(nodes.items(.rect)[box], .{});
+    const held = axes.flowRect(nodes.items(.rect)[n], .{});
+    var off = if (is_inside) offInLine(tape, box) else lines.cornerFromTape(tape.cornerOf(n)).offset();
+    // An outside one goes by the end and the middle of its line, which is as
+    // large as its text before layout rounds it.
+    if (!is_inside and run.has_content) {
+        if (!reads_left) off.x += (run.content.w - rect.w) * scene.scale;
+        off.y += (run.content.h - held.h) / 2 * scene.scale;
+    }
     const drawn = bulletRecord(bullet.shape, .{
-        .mode = mode,
+        .mode = lines.mode,
         .rect = rect,
-        .text = axes.flowRect(nodes.items(.rect)[n], .{}),
-        // The cascade displays an outside marker as an inline block. A float
-        // beside its line may leave it inside its item's box.
-        .is_inside = !is_out and !inline_layout.isAtomic(tape, box),
+        .text = held,
+        .off = .{ .x = off.x / scene.scale, .y = off.y / scene.scale },
+        .is_inside = is_inside,
         .reads_left = reads_left,
         .metrics = metrics,
         .scale = scene.scale,
@@ -2550,15 +2560,30 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     return drawn.rect;
 }
 
+/// How far inline box `n` of `tape` starts from the device pixel its rectangle
+/// is on, in device pixels in the flow of its line.
+fn offInLine(tape: *const Tape, n: u32) geometry.Point {
+    const scratch = tape.paragraphScratch() orelse return .{};
+    const fragments = scratch.fragmentsOf(tape, n) orelse return .{};
+    for (fragments.all) |fragment| {
+        if (fragment.box != fragments.box) continue;
+        const x = fragment.rect.x + fragments.at.x;
+        const y = fragment.rect.y + fragments.at.y;
+        return .{ .x = x - @floor(x + 0.5), .y = y - @floor(y + 0.5) };
+    }
+    return .{};
+}
+
 /// Where a bullet goes: the mode of its line, its `::marker` box and the
-/// box's text in the flow of `vertical.axesOf` of that, whether the marker is
-/// inside its item, whether the item reads right to left, the metrics of the
-/// text's font as a line rounds them in device pixels, and the scale they are
-/// at.
+/// box's text in the flow of `vertical.axesOf` of that, how far the two stood
+/// from there before layout rounded them, whether the marker is inside its
+/// item, whether the item reads right to left, the metrics of the text's font
+/// as a line rounds them in device pixels, and the scale they are at.
 const BulletPlace = struct {
     mode: style.WritingMode,
     rect: Rect,
     text: Rect,
+    off: geometry.Point,
     is_inside: bool,
     reads_left: bool,
     metrics: inline_layout.Box,
@@ -2579,11 +2604,12 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
     const side = (offset + 1) / 2;
     // The text of an outside marker is as high as its line, and that of an
     // inside one as its font.
-    const leading = @floor((place.text.h * place.scale - metrics.ascent - metrics.descent) / 2);
-    const baseline = (place.text.y * place.scale + leading + metrics.ascent) / place.scale;
-    const top = baseline - ascent + 3 * (ascent - offset) / 2;
+    const leading = (place.text.h * place.scale - metrics.ascent - metrics.descent) / 2;
+    const baseline = (place.text.y * place.scale + @floor(leading) + metrics.ascent) / place.scale;
+    // WebKit rounds where text stands, and not where a shape does.
+    const top = place.text.y + place.off.y + (leading + metrics.ascent) / place.scale - ascent + 3 * (ascent - offset) / 2;
     const hang: f32 = @floor(offset) + 7;
-    const x = if (place.reads_left)
+    const x = place.off.x + if (place.reads_left)
         (if (place.is_inside) place.rect.x + place.rect.w else place.rect.x + hang) - @floor(side)
     else if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - hang;
     const rect = vertical.axesOf(place.mode).rectOf(.{ .x = x, .y = top, .w = side, .h = side }, .{});

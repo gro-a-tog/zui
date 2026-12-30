@@ -6458,6 +6458,7 @@ css/css-align/blocks/align-content-block-and-update-baselines.html
 css/css-align/blocks/align-content-block-break-content-010.html
 css/css-align/blocks/align-content-block-break-content-020.html
 css/css-align/blocks/align-content-block-break-overflow-010.html
+css/css-align/blocks/align-content-block-break-overflow-020.html
 css/css-align/blocks/align-content-block-dynamic-content.html
 css/css-align/blocks/align-content-block-float-001.html # positions
 css/css-align/blocks/align-content-block-in-inline-001.html
@@ -10795,6 +10796,9 @@ css/css-flexbox/relayout-align-items.html # positions
 css/css-flexbox/relayout-intrinsic-block-size.html
 css/css-flexbox/remove-wrapped-001.html
 css/css-flexbox/remove-wrapped-002.html
+css/css-flexbox/scrollbars-auto.html
+css/css-flexbox/scrollbars-no-margin.html
+css/css-flexbox/scrollbars.html
 css/css-flexbox/shrinking-column-flexbox.html # positions
 css/css-flexbox/stretch-after-sibling-size-change.html # positions
 css/css-flexbox/stretch-obeys-min-max-001.html
@@ -12329,6 +12333,8 @@ css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-004.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-005.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-006.html
 css/css-grid/alignment/self-baseline/grid-self-baseline-vertical-rl-007.html
+css/css-grid/animation/grid-template-columns-001.html
+css/css-grid/animation/grid-template-rows-001.html
 css/css-grid/anonymous-grid-items-001.html
 css/css-grid/anonymous-grid-items-002.html
 css/css-grid/child-border-box-and-max-content-001.html
@@ -12834,6 +12840,8 @@ css/css-grid/grid-lanes/alignment/row-track-reverse-align-content-001.tentative.
 css/css-grid/grid-lanes/alignment/row-track-reverse-align-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-dense-packing-justify-items-multi-span-001.tentative.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-dense-packing-justify-self-multi-span-001.tentative.html
+css/css-grid/grid-lanes/animation/grid-template-columns-001.html
+css/css-grid/grid-lanes/animation/grid-template-rows-001.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-001a.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-001b.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-002a.html
@@ -14338,6 +14346,7 @@ css/css-inline/text-box-trim/text-box-trim-multicol-010.html
 css/css-inline/text-box-trim/text-box-trim-multicol-011.html
 css/css-inline/text-box-trim/text-box-trim-multicol-012.html
 css/css-inline/text-box-trim/text-box-trim-multicol-013.html # positions
+css/css-inline/text-box-trim/text-box-trim-multicol-014.html
 css/css-inline/text-box-trim/text-box-trim-not-ignore-nested-text-box-edge.html
 css/css-inline/text-box-trim/text-box-trim-pseudo-before-after-001.html
 css/css-inline/text-box-trim/text-box-trim-pseudo-before-after-002.html
@@ -21117,6 +21126,7 @@ css/mediaqueries/relative-units-002.html
 css/mediaqueries/scripting-print-noscript.html
 css/mediaqueries/scripting-print-script.html
 css/motion/animation/reftests/offset-distance-interpolation-001.html
+css/motion/animation/reftests/offset-path-path-interpolation-001.html
 css/motion/animation/reftests/offset-rotate-interpolation-001.html
 css/motion/change-offset-path-ray-coord-box.html
 css/motion/change-offset-path.html

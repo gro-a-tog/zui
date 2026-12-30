@@ -2055,6 +2055,10 @@ pub const Scratch = struct {
     /// the collapsed borders of its table, which then paint in the order of
     /// CSS 2.2 Appendix E.
     has_covered_borders: bool = false,
+    /// Written by `preparePaint`: whether a line in a table of fixed layout is
+    /// wider than its box, and so paints over the background of the next cell
+    /// (CSS 2.2 Appendix E).
+    has_wide_lines: bool = false,
     /// Written by `position.plan`: whether it has a step for the borders of
     /// each collapsing table, which the last cell then leaves to it.
     has_border_steps: bool = false,
@@ -2339,6 +2343,25 @@ pub const Scratch = struct {
         return false;
     }
 
+    /// Whether a line of a paragraph in `table`, which an element makes, is wider
+    /// than its box, which does not clip it.
+    fn hasWideLines(tape: *const Tape, table: *const Table) bool {
+        const paragraphs = tape.paragraphScratch() orelse return false;
+        const nodes = tape.nodes.slice();
+        const end = nodes.items(.end)[table.node];
+        const declared = tape.declaredParagraphs();
+        const len = @min(declared.len, paragraphs.kept.items.len);
+        for (declared[0..len], paragraphs.kept.items[0..len]) |paragraph, *kept| {
+            const n = paragraph.node;
+            if (n <= table.node or n >= end or tape.clipOf(n) != null) continue;
+            const padding = nodes.items(.layout)[n].padding;
+            const width = nodes.items(.rect)[n].w - padding.left - padding.right;
+            // The box is on whole device pixels, and its lines need not be.
+            if (kept.lines.size.w > width * kept.shaped.scale + 1) return true;
+        }
+        return false;
+    }
+
     /// Finds the tables of `tape`, which layout has placed at `scale`, and writes what
     /// their elements paint in place of what they declared: the collapsed
     /// borders of each edge of a collapsing table, from the edges of its
@@ -2349,6 +2372,7 @@ pub const Scratch = struct {
         scratch.segments.clearRetainingCapacity();
         scratch.borders.clearRetainingCapacity();
         scratch.has_covered_borders = false;
+        scratch.has_wide_lines = false;
         scratch.has_border_steps = false;
         scratch.pieces.clearRetainingCapacity();
         scratch.collapsed.clearRetainingCapacity();
@@ -2433,6 +2457,8 @@ pub const Scratch = struct {
             const found: ?css_fragments.Breaks = if (table.node != none) .of(tape, table.node, scale) else null;
             const breaks: ?*const css_fragments.Breaks = if (found) |*columns| columns else null;
             if (breaks) |columns| try scratch.placeInFlow(&source, index, columns) else try scratch.placeCells(table, rects);
+            // Any other table is as wide as the words in it.
+            if (table.options.layout == .fixed and !scratch.has_wide_lines) scratch.has_wide_lines = hasWideLines(tape, table);
             if (table.collapsed_columns + table.collapsed_rows != 0) {
                 for (table.cells.items) |*cell| {
                     if (cell.node == none) continue;
@@ -3562,7 +3588,8 @@ fn contentAlign(alignment: style.AlignContent) VerticalAlign {
     return if (share == 0) .top else if (share == 1) .bottom else .middle;
 }
 
-fn alignOf(cell: *const Tape.RareLayout) VerticalAlign {
+/// Where a cell that declares `cell` puts its content.
+pub fn alignOf(cell: *const Tape.RareLayout) VerticalAlign {
     return if (cell.align_content == .stretch) cell.vertical_align else contentAlign(cell.align_content);
 }
 
