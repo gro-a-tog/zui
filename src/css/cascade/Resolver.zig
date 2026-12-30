@@ -351,7 +351,7 @@ noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, ra
     const source = customs.sourceOf(sheet.source);
     // A CSS-wide keyword alone acts as if it had been written
     // (css-variables-1 §substitute-a-var).
-    const keyword = if (has_customs) Customs.keywordFor(contextual.property, found, source) else null;
+    const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
     // What `normal` is in a gap is of the element itself, whatever it inherits.
     const is_em = contextual.property == .column_em or contextual.property == .lanes_em;
     var outcome: Outcome = if (is_em) .{ .value = .{ .length = @floatCast(context.font.size) } } else if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
@@ -514,6 +514,7 @@ fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// `has_substituted` says that a `var()` made the tokens, which makes a
 /// value the property does not take invalid at computed-value time.
 fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
+    if (Customs.isMatchParent(contextual.property, tokens, source)) return .{ .value = .match_parent };
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();

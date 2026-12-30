@@ -1050,14 +1050,11 @@ pub fn keywordOf(tokens: []const Token, source: []const u8) ?Style.Value {
     return Style.Value.keyword(wordOf(tokens, source) orelse return null);
 }
 
-/// `keywordOf` for a value of `property`, which may be a `match-parent` too
-/// (css-text-3 §text-align-property).
-pub fn keywordFor(property: Style.Property, tokens: []const Token, source: []const u8) ?Style.Value {
-    const word = wordOf(tokens, source) orelse return null;
-    if (property == .text_align or property == .text_align_last) {
-        if (tokenizer.eqlKeyword(word, "match-parent")) return .match_parent;
-    }
-    return Style.Value.keyword(word);
+/// Whether `tokens`, a value of `property`, are the `match-parent` that aligns a
+/// text as the element around it does (css-text-3 §text-align-property).
+pub fn isMatchParent(property: Style.Property, tokens: []const Token, source: []const u8) bool {
+    if (property != .text_align and property != .text_align_last) return false;
+    return tokenizer.eqlKeyword(wordOf(tokens, source) orelse return false, "match-parent");
 }
 
 /// The identifier that `tokens` are alone, or null.

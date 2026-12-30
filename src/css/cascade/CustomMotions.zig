@@ -241,7 +241,7 @@ pub const Animated = struct {
         return motion.css.sample(animated.timing, animated.elapsed(now));
     }
 
-    fn isPast(animated: *const Animated, now: Io.Timestamp) bool {
+    inline fn isPast(animated: *const Animated, now: Io.Timestamp) bool {
         return animated.timing.phaseOf(animated.elapsed(now)) == .after;
     }
 };
