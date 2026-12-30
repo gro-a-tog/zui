@@ -362,8 +362,8 @@ test "a decoration may be thinner than none, and a ray has an angle with a unit"
 }
 
 test "a size of an anchor, a clamp and a picture of content as CSS writes them" {
-    try expectTaken(&.{ "width: anchor-size(width, 10px)", "width: anchor-size()", "content: -webkit-image-set(\"a.png\" 1x)", "max-lines: 2 auto" });
-    try expectRefused(&.{ "width: anchor-size(, 10px)", "max-lines: auto auto" });
+    try expectTaken(&.{ "width: anchor-size(width, 10px)", "width: anchor-size()", "width: anchor-size(10px)", "width: anchor-size(calc(1px + 10%))", "margin-left: anchor-size(anchor-size(5px))", "content: -webkit-image-set(\"a.png\" 1x)", "max-lines: 2 auto" });
+    try expectRefused(&.{ "width: anchor-size(, 10px)", "width: anchor-size(10px,)", "width: anchor-size(10px width)", "width: anchor-size(--a 10px)", "width: anchor-size(1)", "left: anchor(10px)", "max-lines: auto auto" });
 }
 
 test "a basis that flex leaves out is the content where the height is not definite (css-flexbox-1 §7.2)" {

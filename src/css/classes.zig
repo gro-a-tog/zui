@@ -1030,6 +1030,7 @@ pub const Longhands = struct {
             .is_fill_reversed = direction.is_fill_reversed,
             .is_track_reversed = direction.is_track_reversed,
             .is_dense = l.grid_lanes_pack == .dense,
+            .is_tolerance_normal = l.fit_tolerance == null or l.fit_tolerance.? == .normal,
             .tolerance = switch (l.fit_tolerance orelse FitTolerance.normal) {
                 .normal => .{ .fixed = l.lanes_em orelse 16 },
                 .infinite => .auto,
@@ -1098,7 +1099,30 @@ pub const GapRules = struct {
 /// left, and whether its middle fills, as `border-image-slice` gives them.
 pub const Slice = struct {
     sides: [4]style.Distance = @splat(.share(1)),
+    /// Which sides are a percentage, of which one of 0 tells nothing.
+    shares: std.bit_set.Integer(4) = .full,
     fill: bool = false,
+
+    /// What `mask-border-slice` is where nothing says.
+    pub const none: Slice = .{ .sides = @splat(.{}), .shares = .empty };
+
+    /// Whether a motion between `a` and `b` goes through slices of their kind,
+    /// and not from one to the other half way.
+    pub fn isMovable(a: *const Slice, b: *const Slice) bool {
+        return a.fill == b.fill and a.shares == b.shares;
+    }
+
+    /// The sum of `a` and `b`, which `isMovable` says are of one kind, each as
+    /// often as its weight says. No side is below zero (css-values-4
+    /// §combining-range).
+    pub fn sum(a: *const Slice, a_weight: f32, b: *const Slice, b_weight: f32) Slice {
+        var result = a.*;
+        for (&result.sides, a.sides, b.sides) |*side, x, y| side.* = .{
+            .px = @max(a_weight * x.px + b_weight * y.px, 0),
+            .percent = @max(a_weight * x.percent + b_weight * y.percent, 0),
+        };
+        return result;
+    }
 };
 
 /// The four widths of a border image or of its outset, top, right, bottom
@@ -1228,11 +1252,12 @@ pub fn maskLists(images: []const style.paint.Image, l: Longhands) LayerLists {
 pub fn borderImageOf(source: style.paint.Image, slice: ?Slice, width: ?ImageWidths, outset: ?ImageWidths, repeat: ?ImageRepeats, mode: ?style.paint.MaskMode, is_mask: bool) style.BorderImage {
     // css-masking-1 §the-mask-border: a border of a mask is sliced at none
     // and as wide as its slices where nothing says.
-    const cut = slice orelse if (is_mask) Slice{ .sides = @splat(.{}) } else Slice{};
+    const cut = slice orelse if (is_mask) Slice.none else Slice{};
     const tiling = repeat orelse ImageRepeats{};
     return .{
         .source = source,
         .slice = cut.sides,
+        .slice_shares = cut.shares,
         .fill = cut.fill,
         .width = width orelse if (is_mask) @as(ImageWidths, @splat(.auto)) else @splat(.{ .times = 1 }),
         .outset = outset orelse @splat(.{ .times = 0 }),
@@ -6988,6 +7013,9 @@ const Values = struct {
             out[len] = switch (kind) {
                 .blur => .{ .blur = if (empty) 0 else (v.length() orelse return null) },
                 .hue_rotate => .{ .hue_rotate = if (empty) 0 else (v.angle() orelse return null) },
+                // More than the whole of these four is the whole
+                // (filter-effects-1 §supported-filter-functions).
+                inline .grayscale, .invert, .opacity, .sepia => |tag| @unionInit(style.Filter, @tagName(tag), if (empty) 1 else @min(v.amount() orelse return null, 1)),
                 inline else => |tag| @unionInit(style.Filter, @tagName(tag), if (empty) 1 else (v.amount() orelse return null)),
             };
             if (!empty and !v.isClose()) return null;
@@ -7750,20 +7778,10 @@ const Values = struct {
         }
     }
 
-    /// Whether the next token is a color written in a syntax past the
-    /// legacy ones of sRGB, which css-color-4 §12.1 names: hex, a name,
-    /// `rgb()`, `hsl()` and `hwb()`, none of them relative to another color.
+    /// Whether the next token is a color for which `colors.isModern` holds.
     fn isModernColor(v: *Values) bool {
-        const token = v.peek() orelse return false;
-        if (token.tag != .function) return false;
-        v.index += 1;
-        const is_relative = v.isAtKeyword("from");
-        v.index -= 1;
-        if (is_relative) return true;
-        for ([_][]const u8{ "lab(", "lch(", "oklab(", "oklch(", "color(", "color-mix(" }) |name| {
-            if (tokenizer.eqlKeyword(v.textOf(token), name)) return true;
-        }
-        return false;
+        _ = v.peek() orelse return false;
+        return colors.isModern(v.all()[v.index..v.end], v.sheet.source);
     }
 
     /// The rest of a `<color-interpolation-method>` after `in`: a color
@@ -8105,16 +8123,19 @@ const Values = struct {
         var result: Slice = .{};
         if (v.isKeyword("fill")) result.fill = true;
         var read: [4]style.Distance = undefined;
+        var shares: [4]bool = undefined;
         var len: usize = 0;
         while (len < 4) : (len += 1) {
             if (!v.isAtShareOrNumber()) break;
             v.index += 1;
             const numeric = v.numericOf(css_values.Accepts.number_percentage.nonNegative(), null) orelse return null;
-            read[len] = if (numeric.unit == .percent) .{ .percent = @floatCast(numeric.value / 100) } else .pixels(@floatCast(numeric.value));
+            shares[len] = numeric.unit == .percent;
+            read[len] = if (shares[len]) .{ .percent = @floatCast(numeric.value / 100) } else .pixels(@floatCast(numeric.value));
         }
         if (len == 0) return null;
         if (!result.fill and v.isKeyword("fill")) result.fill = true;
         result.sides = fourSides(style.Distance, read[0..len]);
+        for (fourSides(bool, shares[0..len]), 0..) |is_share, side| result.shares.setValue(side, is_share);
         return result;
     }
 
@@ -8194,7 +8215,7 @@ const Values = struct {
     /// its mode. What it leaves out takes its initial value, which for a
     /// border of a mask is a slice of none and widths of `auto`.
     fn borderImageShorthand(v: *Values, is_mask: bool) ?BorderImageParts {
-        var parts: BorderImageParts = if (is_mask) .{ .slice = .{ .sides = @splat(.{}) }, .width = @splat(.auto) } else .{ .slice = .{}, .width = @splat(.{ .times = 1 }) };
+        var parts: BorderImageParts = if (is_mask) .{ .slice = .none, .width = @splat(.auto) } else .{ .slice = .{}, .width = @splat(.{ .times = 1 }) };
         var has_source = false;
         var has_slice = false;
         var has_repeat = false;
@@ -11812,7 +11833,7 @@ test "a container of grid-lanes takes its direction, packing and tolerance (css-
     // The size of a font that the class does not know is the cascade's.
     try expectReasons(app, &.{ .context, .context });
     const plain = app.class("plain").box.grid.?.?;
-    try std.testing.expectEqualDeep(grid.Lanes{ .tolerance = .{ .fixed = 20 } }, plain.lanes.?);
+    try std.testing.expectEqualDeep(grid.Lanes{ .tolerance = .{ .fixed = 20 }, .is_tolerance_normal = true }, plain.lanes.?);
     try std.testing.expectEqual(grid.Axis.horizontal, plain.stackingAxis(.{}).?);
     try std.testing.expectEqual(grid.Axis.vertical, plain.stackingAxis(.{ .columns = true }).?);
     const turned = plain.turned(.{}, false);
@@ -12323,8 +12344,9 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     const far = comptime sheet(".far { filter: url(filters.svg#neck) }");
     try std.testing.expectEqual(0, far.unmapped.len);
     try std.testing.expectEqualStrings("", far.class("far").box.filter.?[0].url);
-    const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .below { filter: grayscale(-1) }");
+    const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .over { filter: grayscale(150%) invert(2) opacity(300%) sepia(calc(2)) contrast(2) } .below { filter: grayscale(-1) }");
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .invert = 0.3 }, .{ .contrast = 3 }, .{ .sepia = 0.25 }, .{ .saturate = 0 } }, amounts.class("whole").box.filter.?);
+    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .grayscale = 1 }, .{ .invert = 1 }, .{ .opacity = 1 }, .{ .sepia = 1 }, .{ .contrast = 2 } }, amounts.class("over").box.filter.?);
     try expectReasons(amounts, &.{.value});
 }
 

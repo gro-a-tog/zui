@@ -3,8 +3,10 @@
 
 const std = @import("std");
 const testing = std.testing;
+const Color = @import("../../geometry.zig").Color;
 const space = @import("../../space.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("examples.zig");
 const Dial = @import("font_size_examples.zig").Dial;
 const origins = @import("origin_motion_examples.zig");
 const Case = origins.Case;
@@ -110,4 +112,20 @@ test "a list with a matrix that cannot be decomposed flips whole, with the funct
     );
     defer dial.window.deinit();
     try testing.expectEqual(305, drawnAt(&dial.window));
+}
+
+test "a color that adds is opaque at most, and moves on from what both give (web-animations-1 §the-effect-value-of-a-keyframe-animation-effect)" {
+    for ([_][]const u8{ "add", "accumulate" }) |way| {
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        // The easing gives six fifths half way.
+        try dial.init(try std.mem.print(&buffer,
+            \\@keyframes move {{ from {{ background-color: #0a0a0a; border-color: #0a0a0a; animation-composition: {s} }} to {{ background-color: #1e1e1e; border-color: #1e1e1e }} }}
+            \\.card {{ background-color: #323232; border: 1px solid #323232; animation: move 1s cubic-bezier(0, 1.4333, 1, 1.4333) -0.5s paused }}
+        , .{way}));
+        defer dial.window.deinit();
+        const paint = dial.window.core.views.items(.tape)[0].nodes.items(.paint)[examples.find(&dial.window, .named("card"))];
+        try testing.expectEqual(@as(?Color, .rgb(0x181818)), paint.background);
+        try testing.expectEqual(@as(Color, .rgb(0x181818)), paint.border_color);
+    }
 }
