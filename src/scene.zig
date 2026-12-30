@@ -2575,7 +2575,7 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     const axes = vertical.axesOf(lines.mode);
     const reads_left = run.bidi.direction == .right_to_left;
     // One out of flow may stand in a later column than its item starts in.
-    const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
+    const is_out = tape.positionOf(box).isOutOfFlow();
     // The cascade displays an outside marker as an inline block. A float
     // beside its line may leave it inside its item's box.
     const is_inside = !is_out and !inline_layout.isAtomic(tape, box);

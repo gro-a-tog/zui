@@ -373,7 +373,7 @@ fn moveInside(tape: *Tape, n: u32, by: geometry.Point) void {
     var next = n + 1;
     for (positions.outs.items) |out| {
         if (out < next or out >= ends[n]) continue;
-        const around = position.containerAround(positions, tape, out, positions.positionOf(out));
+        const around = position.containerAround(positions, tape, out, tape.positionOf(out));
         if (around != null and around.? >= n) continue;
         move(tape, out, ends[out], .{ .x = -by.x, .y = -by.y });
         next = ends[out];

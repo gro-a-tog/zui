@@ -840,7 +840,7 @@ const Finder = struct {
     /// The default anchor element of `n` (§2.4), whose `position-anchor` is
     /// `default` and which has an area where `has_area`, or null for none.
     fn defaultOf(finder: *const Finder, n: u32, default: style.anchor.Default, has_area: bool) Allocator.Error!?u32 {
-        if (!finder.scratch.positionOf(n).isOutOfFlow()) return null;
+        if (!finder.tape.positionOf(n).isOutOfFlow()) return null;
         return switch (default) {
             .none => null,
             .normal => if (has_area) finder.implicitOf(n) else null,
@@ -859,7 +859,7 @@ const Finder = struct {
     /// The implicit anchor element of `n`: the one that an element of the top
     /// layer opens beside, and the one that a pseudo-element is of (§2.4.1).
     fn implicitOf(finder: *const Finder, n: u32) ?u32 {
-        switch (finder.scratch.positionOf(n)) {
+        switch (finder.tape.positionOf(n)) {
             .anchored => |anchored| return position.anchorOf(finder.tape, n, anchored),
             else => {},
         }
@@ -929,7 +929,7 @@ const Finder = struct {
         const around = finder.containerOf(n);
         var at = anchor;
         while (true) {
-            if (at != 0 and finder.scratch.positionOf(at).isOutOfFlow()) {
+            if (at != 0 and finder.tape.positionOf(at).isOutOfFlow()) {
                 const own = finder.containerOf(at);
                 if (own == around) return at < n;
                 at = own orelse return false;
@@ -952,7 +952,7 @@ const Finder = struct {
     }
 
     fn containerOf(finder: *const Finder, n: u32) ?u32 {
-        const placed = finder.scratch.positionOf(n);
+        const placed = finder.tape.positionOf(n);
         // Nothing of the tape holds an element of the top layer.
         if (placed == .anchored) return null;
         if (finder.scratch.is_cut) return position.containerPastSpans(finder.scratch, finder.tape, n, placed);
@@ -1175,7 +1175,7 @@ fn listAround(declared: *Declared, finder: *const Finder, n: u32) Allocator.Erro
     const outs = finder.scratch.outs.items;
     var at = n;
     while (at != 0) : (at = finder.parents[at]) {
-        if (!finder.scratch.positionOf(at).isOutOfFlow()) continue;
+        if (!finder.tape.positionOf(at).isOutOfFlow()) continue;
         if (std.sort.binarySearch(u32, outs, at, orderU32)) |found| return list(declared, finder, found);
     }
 }
@@ -1360,9 +1360,9 @@ test Aligned {
 
 /// Whether element `n` of `tape` takes something from an anchor or tries more
 /// than one position, for which `hold` then has to be called.
-pub fn isHeld(declared: *const Declared, scratch: *const position.Scratch, n: u32) bool {
+pub fn isHeld(declared: *const Declared, tape: *const Tape, n: u32) bool {
     const entry = declared.find(n) orelse return false;
-    return entry.takes and switch (scratch.positionOf(n)) {
+    return entry.takes and switch (tape.positionOf(n)) {
         .absolute, .fixed => true,
         .anchored => |anchored| !anchored.is_fixed,
         else => false,
@@ -1375,7 +1375,7 @@ pub fn isHeld(declared: *const Declared, scratch: *const position.Scratch, n: u3
 /// `release` puts back what it declared.
 pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32, space: layout.Space, option: u8) Allocator.Error!void {
     const entry = declared.find(n).?;
-    const placed = scratch.positionOf(n);
+    const placed = tape.positionOf(n);
     const beside: ?style.Anchor = if (placed == .anchored) placed.anchored else null;
     const finder: Finder = .init(declared, scratch, tape, space.scale);
     const container = finder.containerOf(n);
@@ -1616,7 +1616,7 @@ fn keepUses(declared: *Declared) Allocator.Error!void {
 fn followDefault(declared: *Declared, scratch: *position.Scratch, tape: *const Tape) Allocator.Error!void {
     const held = &declared.held.?;
     // The top layer moves what it holds.
-    if ((!held.follows[0] and !held.follows[1]) or scratch.positionOf(held.node) == .anchored) return;
+    if ((!held.follows[0] and !held.follows[1]) or tape.positionOf(held.node) == .anchored) return;
     const default = held.default orelse return;
     const finder: Finder = .init(declared, scratch, tape, 1);
     const use = declared.useOf(finder.keyOf(default)) orelse return;
@@ -1665,7 +1665,7 @@ fn besideBy(declared: *Declared, tape: *const Tape, placed: *const Entry.Placed,
 /// How far the element of `entry`, which the last layout put where `placed`
 /// says, has gone with its default anchor since.
 fn movedSince(declared: *Declared, tape: *const Tape, entry: *const Entry, placed: *const Entry.Placed, scale: f32) Point {
-    if (tape.positionScratch().?.positionOf(entry.node) == .anchored) return besideBy(declared, tape, placed, scale);
+    if (tape.positionOf(entry.node) == .anchored) return besideBy(declared, tape, placed, scale);
     for (declared.followers.items) |*follower| {
         if (follower.node == entry.node) return follower.follow.?.offset(tape, scale);
     }
@@ -1686,7 +1686,7 @@ pub fn settle(declared: *Declared, core: *const Core, tape: *const Tape) enum { 
         const default = placed.default orelse continue;
         const by = movedSince(declared, tape, entry, placed, scale);
         if (@max(@abs(by.x), @abs(by.y)) * scale < 0.5) continue;
-        var moves: Moves = .init(scratch, tape, default, if (scratch.positionOf(entry.node) == .anchored) null else placed.container);
+        var moves: Moves = .init(scratch, tape, default, if (tape.positionOf(entry.node) == .anchored) null else placed.container);
         while (moves.next()) |move| if (isScrolling(core, tape, move)) {
             has_waiting = true;
             continue :entries;

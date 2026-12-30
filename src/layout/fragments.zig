@@ -655,7 +655,6 @@ const Walk = struct {
     parents: []const u32,
     layouts: []const Tape.Layout,
     rects: []const Rect,
-    positions: ?*const position.Scratch,
     paragraphs: ?*const inline_layout.Scratch,
     /// The writing modes of the elements where they have more than one.
     turned: ?*const css_flows.Scratch,
@@ -679,7 +678,6 @@ const Walk = struct {
             .parents = nodes.items(.parent),
             .layouts = nodes.items(.layout),
             .rects = nodes.items(.rect),
-            .positions = if (tape.declaredPositions().len != 0) tape.positionScratch() else null,
             .paragraphs = if (tape.declaredParagraphs().len != 0) tape.paragraphScratch() else null,
             .turned = position.turnedFlows(tape),
         };
@@ -717,8 +715,7 @@ const Walk = struct {
     }
 
     fn isOut(walk: *const Walk, n: u32) bool {
-        const positions = walk.positions orelse return false;
-        return positions.positionOf(n).isOutOfFlow();
+        return walk.tape.positionOf(n).isOutOfFlow();
     }
 
     fn floatOf(walk: *const Walk, n: u32) style.Float {
@@ -5348,11 +5345,10 @@ pub noinline fn isOn(tape: *const Tape, n: u32, point: Point, scale: f32, spot: 
 /// contain it.
 pub fn isRepeatedWith(tape: *const Tape, n: u32, head: u32) bool {
     if (n < head or n >= tape.nodes.items(.end)[head]) return false;
-    const positions = tape.positionScratch() orelse return true;
     var at = n;
     while (at > head) {
-        const declared = positions.positionOf(at);
-        at = if (declared.isOutOfFlow()) position.containerPastSpans(positions, tape, at, declared) orelse return false else tape.nodes.items(.parent)[at];
+        const declared = tape.positionOf(at);
+        at = if (declared.isOutOfFlow()) position.containerPastSpans(tape.positionScratch().?, tape, at, declared) orelse return false else tape.nodes.items(.parent)[at];
     }
     return at == head;
 }

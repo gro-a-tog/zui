@@ -362,7 +362,7 @@ test "a press finds each text where it stands while a rule for the pointer waits
         for (0..2) |_| {
             try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = true } });
             const is_out = std.mem.find(u8, rules, "absolute") != null;
-            try testing.expectEqual(is_out, window.core.tapeOf(0).positionScratch().?.positionOf(2).isOutOfFlow());
+            try testing.expectEqual(is_out, window.core.tapeOf(0).positionOf(2).isOutOfFlow());
             try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = 50 }, .button = .left, .pressed = false } });
         }
         try window.frame();
@@ -453,9 +453,8 @@ test "a view that a click runs again or a rule for the pointer colors keeps how 
         var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{}, .{ .sheet = sheet });
         defer window.deinit();
         try window.frame();
-        const scratch = window.core.tapeOf(1).positionScratch().?;
         var placed: [4]style.Position = undefined;
-        for (&placed, 0..) |*position, n| position.* = scratch.positionOf(@intCast(n));
+        for (&placed, 0..) |*position, n| position.* = window.core.tapeOf(1).positionOf(@intCast(n));
         const at: geometry.Point = .{ .x = 50, .y = 50 };
         for ([_]input.Event{
             .{ .pointer_move = at },
@@ -466,7 +465,7 @@ test "a view that a click runs again or a rule for the pointer colors keeps how 
             errdefer std.debug.print("{t}\n", .{event});
             try window.dispatch(event);
             try window.frame();
-            for (placed, 0..) |position, n| try testing.expectEqual(position, scratch.positionOf(@intCast(n)));
+            for (placed, 0..) |position, n| try testing.expectEqual(position, window.core.tapeOf(1).positionOf(@intCast(n)));
         }
         window.core.scene.damageAll();
         window.core.is_stale = true;
@@ -515,9 +514,9 @@ test "a rule for the pointer that positions an element of a view with no other f
             try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 80 } });
             const tape = window.core.tapeOf(0);
             try testing.expectEqual(1, tape.declaredPositions().len);
-            for (0..tape.nodes.len) |n| try testing.expectEqual(.static, tape.positionScratch().?.positionOf(@intCast(n)));
+            for (0..tape.nodes.len) |n| try testing.expectEqual(.static, tape.positionOf(@intCast(n)));
             try window.frame();
-            try testing.expectEqual(.relative, tape.positionScratch().?.positionOf(2));
+            try testing.expectEqual(.relative, tape.positionOf(2));
             try window.dispatch(.pointer_leave);
             try window.frame();
             try testing.expect(!window.core.tapeOf(0).hasPositions());
@@ -555,7 +554,7 @@ test "a view has the room to let go of each element that a sheet positions, howe
     for ([_]input.Event{ .pointer_leave, .{ .pointer_move = at } }) |event| {
         try window.dispatch(event);
         try window.frame();
-        for (1..101) |n| try testing.expectEqual(.relative, scratch.positionOf(@intCast(n)));
+        for (1..101) |n| try testing.expectEqual(.relative, window.core.tapeOf(0).positionOf(@intCast(n)));
     }
 }
 

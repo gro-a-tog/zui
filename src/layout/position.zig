@@ -335,8 +335,10 @@ pub const Scratch = struct {
         }
     }
 
-    /// How element `n` is placed, by the last layout.
-    pub fn positionOf(scratch: *const Scratch, n: u32) style.Position {
+    /// How element `n` is placed, as `run` last found it. Outside of what `run` does,
+    /// `Tape.positionOf` answers, since `run` leaves out a tape that positions
+    /// nothing.
+    fn positionOf(scratch: *const Scratch, n: u32) style.Position {
         const record = scratch.recordOf(n) orelse return .static;
         return record.position;
     }
@@ -1482,7 +1484,7 @@ noinline fn runCut(
     try moveRelative(true, scratch, tape, 0, @intCast(tape.nodes.len), space);
     const anchors = css_anchor.Declared.taking(scratch);
     for (if (anchors) |declared| try css_anchor.sequence(declared, scratch, tape, space.scale) else scratch.outs.items) |n| {
-        const is_held = if (anchors) |declared| css_anchor.isHeld(declared, scratch, n) else false;
+        const is_held = if (anchors) |declared| css_anchor.isHeld(declared, tape, n) else false;
         const own_space = if (turned != null) base.turnFor(scratch, tape, n, is_held) else space;
         if (has_grid) try grid_area.markEmpty(scratch, tape, n);
         if (is_held) {
@@ -2211,7 +2213,7 @@ noinline fn placeInAreas(
     const anchors = css_anchor.Declared.taking(scratch);
     if (anchors != null) clearOuts(scratch, tape);
     for (if (anchors) |declared| try css_anchor.sequence(declared, scratch, tape, space.scale) else scratch.outs.items) |n| {
-        const is_held = if (anchors) |declared| css_anchor.isHeld(declared, scratch, n) else false;
+        const is_held = if (anchors) |declared| css_anchor.isHeld(declared, tape, n) else false;
         const own_space = if (turned != null) base.turnFor(scratch, tape, n, is_held) else space;
         try grid_area.markEmpty(scratch, tape, n);
         holdBlockOverLines(scratch, tape, n, space.scale);
@@ -2233,7 +2235,7 @@ noinline fn placeInAreas(
 /// (css-anchor-position-1 §6.6).
 noinline fn hideAnchored(declared: *const css_anchor.Declared, scratch: *Scratch, tape: *Tape) Allocator.Error!void {
     for (declared.entries.items) |*entry| {
-        if (entry.is_hidden and css_anchor.isHeld(declared, scratch, entry.node)) try hide(scratch, tape, entry.node);
+        if (entry.is_hidden and css_anchor.isHeld(declared, tape, entry.node)) try hide(scratch, tape, entry.node);
     }
 }
 
@@ -3693,8 +3695,7 @@ pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
 /// Whether inline box `n` of `tape` is painted in a layer above what is in flow
 /// around it (CSS 2.2 Appendix E, steps 8 and 9).
 pub fn isLayer(tape: *const Tape, n: u32) bool {
-    // A layout of a tape that positions nothing leaves the scratch as it was.
-    if (tape.declaredPositions().len != 0 and tape.positionScratch().?.positionOf(n) != .static) return true;
+    if (tape.positionOf(n) != .static) return true;
     return isFaded(&tape.decors.items[tape.decorOf(n) orelse return false]);
 }
 
@@ -3864,7 +3865,7 @@ pub noinline fn forgetRecords(scratch: *Scratch, len: usize) Allocator.Error!voi
 /// Leaves in the scratch what layout leaves of a tape that positions
 /// nothing, which `run` did not lay out: no record for any element, no
 /// sticky element, and the hidden elements that `layout.run` found.
-pub fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     try forgetRecords(scratch, tape.nodes.len);
     scratch.stickies.clearRetainingCapacity();
     scratch.hidden.clearRetainingCapacity();
@@ -4296,10 +4297,10 @@ fn isOrdering(tape: *const Tape, n: u32) bool {
 /// The `order` that paint gives child `n` of a flex or a grid container: a
 /// box out of flow is no item, and counts as 0 (css-flexbox-1 section 5.4).
 fn paintOrder(tape: *const Tape, n: u32) i32 {
-    if (tape.positionScratch()) |scratch| if (scratch.records.items.len != 0) switch (scratch.positionOf(n)) {
+    switch (tape.positionOf(n)) {
         .absolute, .fixed, .anchored => return 0,
         .static, .relative, .sticky => {},
-    };
+    }
     return rareLayoutOf(tape, n).order;
 }
 
