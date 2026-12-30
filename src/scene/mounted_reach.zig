@@ -31,6 +31,9 @@ pub const Kept = struct {
         is_asked: bool = false,
         /// Whether its tape has other slots noted than when it was last ordered.
         has_news: bool = false,
+        /// Whether each view in it was found to draw inside of its slot, and none has
+        /// painted since.
+        is_tight: bool = false,
     };
 
     /// Whether the views around that of segment `index` know that it may draw in
@@ -94,15 +97,17 @@ pub noinline fn ask(core: *Core, row: u32) Allocator.Error!void {
 inline fn askAround(core: *Core, views: *const @FieldType(Core, "columns"), row: u32) Allocator.Error!void {
     const painted = &views.items(.tape)[row];
     if (painted.layout_scratch) |scratch| covering.forgetContexts(scratch);
-    if (views.items(.children)[row].items.len != 0 and goesByViews(painted)) try list(core, row);
+    if (views.items(.children)[row].items.len != 0 and goesByViews(painted) and !core.scene.mounted.views.items[views.items(.segment)[row]].is_tight) try list(core, row);
     var at = row;
     while (at != Core.root) {
         core.scene.mounted.views.items[views.items(.segment)[at]].reach = .unknown;
         const slot = views.items(.slot)[at];
         at = views.items(.parent)[at];
         const tape = &views.items(.tape)[at];
+        const around = &core.scene.mounted.views.items[views.items(.segment)[at]];
+        around.is_tight = false;
         if (slot >= tape.nodes.len) return;
-        const is_asked = core.scene.mounted.views.items[views.items(.segment)[at]].is_asked;
+        const is_asked = around.is_asked;
         if (is_asked and at == Core.root) return;
         const clip = clipAround(tape, slot);
         if (!is_asked and goesByViews(tape) and covering.isAfterContext(tape, clip, slot, null)) try list(core, at);
@@ -140,9 +145,11 @@ noinline fn mayReorderAmong(core: *Core, row: u32, tape: *Tape, segment: u32, no
     ready(core) catch return true;
     tape.ensureLayoutScratch(core.gpa) catch return true;
     const scratch = tape.layout_scratch.?;
-    covering.forgetContexts(scratch);
-    defer covering.forgetContexts(scratch);
-    noteSlots(core, row, .{ .with = node }, 0) catch return true;
+    if (!core.scene.mounted.views.items[segment].is_tight) {
+        covering.forgetContexts(scratch);
+        defer covering.forgetContexts(scratch);
+        noteSlots(core, row, .{ .with = node }, 0) catch return true;
+    }
     if (covering.mayReorder(&core.scene, tape, segment, node)) return true;
     core.scene.mounted.is_used = true;
     scratch.awaits_views = true;
@@ -150,10 +157,13 @@ noinline fn mayReorderAmong(core: *Core, row: u32, tape: *Tape, segment: u32, no
 }
 
 /// Makes room for every view of the window.
-fn ready(core: *Core) Allocator.Error!void {
-    const kept = &core.scene.mounted;
-    const missing = core.scene.segments.items.len - kept.views.items.len;
-    if (missing != 0) try kept.views.appendNTimes(core.gpa, .{}, missing);
+inline fn ready(core: *Core) Allocator.Error!void {
+    if (core.scene.segments.items.len != core.scene.mounted.views.items.len) return grow(core);
+}
+
+noinline fn grow(core: *Core) Allocator.Error!void {
+    const views = &core.scene.mounted.views;
+    return views.appendNTimes(core.gpa, .{}, core.scene.segments.items.len - views.items.len);
 }
 
 /// What view `row`, whose segment is `segment` and whose slot is `room` in its own
@@ -219,10 +229,12 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
     var next_clip: usize = 0;
     var around: u32 = 0;
     var clip: u32 = 0;
+    var is_tight = true;
     for (mounted[row].items) |child| {
         const segment = segments[child];
         const view = &core.scene.mounted.views.items[segment];
         if (view.reach == .inside) continue;
+        defer is_tight = is_tight and view.reach == .inside;
         const slot = slots[child];
         if (slot >= nodes.len) continue;
         const rect = nodes.items(.rect)[slot];
@@ -258,6 +270,7 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
         }
         try noted.append(scratch.gpa, .{ .node = slot, .clip = clip, .extent = view.extent.from(origin) });
     }
+    core.scene.mounted.views.items[segments[row]].is_tight = is_tight;
     // The children of a view may be in any order.
     if (!is_ordered) std.mem.sort(Slot, noted.items, {}, isBefore);
     if (noted.items.len == scratch.last_passed_slots.items.len) {

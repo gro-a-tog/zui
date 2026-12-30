@@ -347,18 +347,32 @@ const View = struct {
         if (view.overlaps != .none) return null;
         const declared = view.tape.declaredTransforms();
         var found: std.ArrayList(Ink) = .initBuffer(buffer);
-        var inks: Inks = .init(view, 0, @intCast(view.ends.len), null, .whole);
+        var inks: Inks = .init(view, 0, @intCast(view.ends.len));
         var at: usize = 0;
-        while (inks.next()) |ink| {
-            // Each kind of ink starts from the first element on.
-            if (declared[at].node > ink.node) at = 0;
-            while (at + 1 < declared.len and declared[at + 1].node <= ink.node) at += 1;
-            const around = &declared[at];
-            if (around.makes_context and around.role == .none and around.node <= ink.node and ink.node < view.ends[around.node] and
-                Reach.ofRect(ink.rect).isInside(view.rects[around.node])) continue;
-            found.appendBounded(ink) catch return null;
+        while (inks.next()) |ink| if (view.isStray(declared, &at, ink)) found.appendBounded(ink) catch return null;
+        if (view.has_passed) {
+            @branchHint(.unlikely);
+            view.findSlotStrays(declared, &found) catch return null;
         }
         return found.items;
+    }
+
+    noinline fn findSlotStrays(view: *const View, declared: []const Tape.Transform, found: *std.ArrayList(Ink)) error{OutOfMemory}!void {
+        var inks: SlotInks = .init(view, 0, @intCast(view.ends.len), null, .whole);
+        var at: usize = 0;
+        while (inks.next()) |ink| if (view.isStray(declared, &at, ink)) try found.appendBounded(ink);
+    }
+
+    /// Whether `ink` shows past the stacking context at rest that is the innermost
+    /// around it. `at` is the 3D record of the last element before the ink that was
+    /// asked about before this one.
+    inline fn isStray(view: *const View, declared: []const Tape.Transform, at: *usize, ink: Ink) bool {
+        // Each kind of ink starts from the first element on.
+        if (declared[at.*].node > ink.node) at.* = 0;
+        while (at.* + 1 < declared.len and declared[at.* + 1].node <= ink.node) at.* += 1;
+        const around = &declared[at.*];
+        return !(around.makes_context and around.role == .none and around.node <= ink.node and ink.node < view.ends[around.node] and
+            Reach.ofRect(ink.rect).isInside(view.rects[around.node]));
     }
 
     /// Whether one of `strays` is in the stacking context at rest of `node`, or
@@ -387,9 +401,10 @@ const View = struct {
                 if (reach.isOver(view.rects[next]) and !view.isStacked(next, node)) return true;
             }
             if (first != end) {
-                var inks: Inks = .init(view, first, end, at, .low);
+                var inks: Inks = .init(view, first, end);
                 if (view.isSpent(inks.length(first))) return true;
                 while (inks.next()) |ink| if (reach.isOver(ink.rect) and !view.isStacked(ink.node, node)) return true;
+                if (view.has_passed and view.isReachedBySlot(node, reach, first, at)) return true;
             }
             // Past a clip it shows nowhere else, wherever a scroll moves it.
             if (tape.clips.items.len != 0) if (tape.clipOf(at)) |clip| {
@@ -397,6 +412,17 @@ const View = struct {
             };
         }
         return false;
+    }
+
+    /// `isReached` for what the views in the slots from element `first` on draw, inside
+    /// of `around`.
+    noinline fn isReachedBySlot(view: *View, node: u32, reach: Reach, first: u32, around: u32) bool {
+        @branchHint(.unlikely);
+        var inks: SlotInks = .init(view, first, view.ends[around], around, .low);
+        if (view.isSpent(inks.slots.len)) return true;
+        return while (inks.next()) |ink| {
+            if (reach.isOver(ink.rect) and !view.isStacked(ink.node, node)) break true;
+        } else false;
     }
 
     /// Counts `len` more, and returns whether it has looked at as many as it may.
@@ -424,9 +450,20 @@ const View = struct {
         var ink = view.rects[node];
         const clip = if (view.tape.clips.items.len != 0) view.tape.clipOf(node) else null;
         const cuts = if (clip) |at| view.tape.clips.items[at].edge.isPlain() else false;
-        var inks: Inks = .init(view, node, if (cuts) node + 1 else view.ends[node], node, .whole);
+        const end = if (cuts) node + 1 else view.ends[node];
+        var inks: Inks = .init(view, node, end);
         while (inks.next()) |inner| ink = scene.hull(ink, inner.rect);
-        return ink;
+        return if (view.has_passed) view.withSlots(ink, node, end) else ink;
+    }
+
+    /// `ink` with what the views in the slots from element `node` up to `end` draw,
+    /// inside of `node`.
+    noinline fn withSlots(view: *const View, ink: Rect, node: u32, end: u32) Rect {
+        @branchHint(.unlikely);
+        var whole = ink;
+        var inks: SlotInks = .init(view, node, end, node, .whole);
+        while (inks.next()) |inner| whole = scene.hull(whole, inner.rect);
+        return whole;
     }
 };
 
@@ -618,41 +655,31 @@ const Ink = struct {
     rect: Rect,
 };
 
-/// The ink of the elements of a view from one up to another, which are inside
-/// `around`. What a view draws past a slot in a clip of that shows inside of the clip.
+/// The ink of the elements of a view from one up to another, without that of the
+/// views in slots.
 const Inks = struct {
     view: *const View,
     end: u32,
     decors: []const Tape.Decor,
     shadows: []const Tape.TextShadows.Entry,
-    slots: []const Slot,
-    around: ?u32,
-    /// Whether it takes in what the stacking contexts of the views in slots draw.
-    of: Of,
     spills: ?Spills,
 
-    const Of = enum { low, whole };
-
-    fn init(view: *const View, first: u32, end: u32, around: ?u32, of: Of) Inks {
+    fn init(view: *const View, first: u32, end: u32) Inks {
         const tape = view.tape;
         const decors = tape.decors.items;
         const shadows = if (view.has_text_shadows) tape.text_shadows.?.entries.items else &.{};
-        const slots = view.passedSlots();
         return .{
             .view = view,
             .end = end,
             .decors = if (view.has_decors) decors[std.sort.lowerBound(Tape.Decor, decors, first, orderNode(Tape.Decor))..] else &.{},
             .shadows = shadows[std.sort.lowerBound(Tape.TextShadows.Entry, shadows, first, orderNode(Tape.TextShadows.Entry))..],
-            .slots = if (slots.len != 0) slots[std.sort.lowerBound(Slot, slots, first, orderNode(Slot))..] else &.{},
-            .around = around,
-            .of = of,
             .spills = if (view.overlaps == .spills) .init(view, @max(first, 1), end) else null,
         };
     }
 
     /// How many elements it looks at, the first of which is `first`.
     fn length(inks: *const Inks, first: u32) usize {
-        return inks.decors.len + inks.shadows.len + inks.slots.len + if (inks.spills != null) inks.end - first else 0;
+        return inks.decors.len + inks.shadows.len + if (inks.spills != null) inks.end - first else 0;
     }
 
     fn next(inks: *Inks) ?Ink {
@@ -667,6 +694,28 @@ const Inks = struct {
             inks.shadows = inks.shadows[1..];
             return .{ .node = entry.node, .rect = textShadowInk(entry, inks.view.rects[entry.node]) };
         }
+        return if (inks.spills) |*spills| spills.next() else null;
+    }
+};
+
+/// The ink of the views in the slots of a view from one element up to another, which
+/// are inside `around`. What one draws past a slot in a clip of that shows inside of
+/// the clip.
+const SlotInks = struct {
+    end: u32,
+    slots: []const Slot,
+    around: ?u32,
+    /// Whether it takes in what the stacking contexts of the views draw.
+    of: Of,
+
+    const Of = enum { low, whole };
+
+    fn init(view: *const View, first: u32, end: u32, around: ?u32, of: Of) SlotInks {
+        const slots = view.passedSlots();
+        return .{ .end = end, .slots = slots[std.sort.lowerBound(Slot, slots, first, orderNode(Slot))..], .around = around, .of = of };
+    }
+
+    fn next(inks: *SlotInks) ?Ink {
         while (inks.slots.len != 0 and inks.slots[0].node < inks.end) {
             const slot = &inks.slots[0];
             inks.slots = inks.slots[1..];
@@ -674,7 +723,7 @@ const Inks = struct {
             const edges = if (inks.of == .low) slot.extent.low else Walk.around(slot.extent.low, slot.extent.contexts);
             if (edges[0] != Walk.nowhere[0]) return .{ .node = slot.node, .rect = rectOf(edges) };
         }
-        return if (inks.spills) |*spills| spills.next() else null;
+        return null;
     }
 };
 
