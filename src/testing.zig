@@ -47,6 +47,7 @@ test Backend {
 test {
     // Naming only the type would leave the harness's own tests out.
     _ = @import("testing/Harness.zig");
+    _ = @import("testing/Renderer.zig");
     _ = @import("testing/allocation_failures.zig");
     _ = random_trees;
     _ = schedule;

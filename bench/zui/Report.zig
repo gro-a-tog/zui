@@ -85,7 +85,8 @@ pub fn write(report: Report, writer: *Io.Writer) Io.Writer.Error!void {
 /// rectangle in window coordinates. The testing renderer lists them for the
 /// scene it holds, whichever window drew it. The caller frees the result.
 fn drawnRecords(gpa: Allocator, scene: *const zui.scene.Scene) Allocator.Error![]zui.scene.Record {
-    const reader: zui.testing.Backend.Renderer = .{ .scene = scene, .size = .{ 0, 0 } };
+    var reader: zui.testing.Backend.Renderer = .{ .size = .{ 0, 0 } };
+    try reader.draw(scene);
     return reader.records(gpa);
 }
 
