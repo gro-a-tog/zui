@@ -2006,9 +2006,10 @@ pub const Substitution = struct {
     /// source, such as a custom property an app declared, which the
     /// window's customs read when they keep each value.
     declared_tests: []const Test = &.{},
-    /// Whose registrations give the values of a `style()` test their syntax,
-    /// and whose text holds what an `env()` gives. With none, the tokens are
-    /// compared, and an `env()` waits.
+    /// Whose registrations give the values of a `style()` test their syntax
+    /// and a property that `properties` lack its initial value, and whose text
+    /// holds what an `env()` gives. With none, the tokens are compared, and an
+    /// `env()` waits.
     customs: ?*const Customs = null,
     len: u32 = 0,
     stack: [max_stack]u16 = undefined,
@@ -2254,7 +2255,7 @@ pub const Substitution = struct {
     /// The computed value of a custom property: its value with each
     /// `var()` substituted, guarded against cycles.
     fn property(s: *Substitution, name: []const u8) Error!Range {
-        const index = s.find(name) orelse return error.Invalid;
+        const index = s.find(name) orelse return s.initialOf(name);
         const tokens = s.properties[index].value orelse return error.Context;
         const memo = &s.memo[index];
         switch (memo.state) {
@@ -2290,6 +2291,16 @@ pub const Substitution = struct {
         };
         memo.* = .{ .state = .done, .start = range.start, .len = range.len };
         return range;
+    }
+
+    /// The initial value of the registered property `name`, which holds nothing
+    /// to substitute.
+    noinline fn initialOf(s: *Substitution, name: []const u8) Error!Range {
+        const customs = s.customs orelse return error.Invalid;
+        const registration = customs.registrationOf(name) orelse return error.Invalid;
+        const start = s.len;
+        try s.append(customs.tokensOf(registration.initial orelse return error.Invalid));
+        return .{ .start = start, .len = s.len - start };
     }
 
     /// The last property of `name`, compared code point by code point, as

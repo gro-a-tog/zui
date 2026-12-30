@@ -61,9 +61,6 @@ by_bytes: std.hash_map.Custom(u32, Sheet.Range, std.hash_map.StringIndexContext,
 sheet_len: u32 = 0,
 /// The properties the sheet registers, with their initial values.
 registrations: []Registration = &.{},
-/// Room for what a substitution reads: the initial values of the
-/// registered properties a map lacks, and then the map's properties.
-with_initials: std.ArrayList(values.Custom) = .empty,
 /// How many maps the customs keep before `isFull`, and how many bytes of
 /// values past the sheet's source are 16 times as many.
 limit: usize = 4096,
@@ -245,7 +242,6 @@ pub fn deinit(customs: *Customs, gpa: Allocator) void {
     customs.tokens.deinit(gpa);
     customs.by_bytes.deinit(gpa);
     gpa.free(customs.registrations);
-    customs.with_initials.deinit(gpa);
     customs.live.deinit(gpa);
     customs.places.deinit(gpa);
     customs.computes.deinit(gpa);
@@ -973,22 +969,6 @@ fn readOf(customs: *const Customs, syntax: registered.Syntax, tokens: []const To
     return .{ .start = start, .end = end, .syntax = syntax };
 }
 
-/// `properties` with the initial value of each registered property they
-/// lack before them, which a substitution then finds for a property no
-/// element declared.
-fn withInitials(customs: *Customs, gpa: Allocator, properties: []const values.Custom) Allocator.Error![]const values.Custom {
-    if (customs.registrations.len == 0) return properties;
-    customs.with_initials.clearRetainingCapacity();
-    try customs.with_initials.ensureTotalCapacity(gpa, customs.registrations.len + properties.len);
-    for (customs.registrations) |registration| {
-        const run = registration.initial orelse continue;
-        if (valueIn(properties, registration.name) != null) continue;
-        customs.with_initials.appendAssumeCapacity(.{ .name = registration.name, .value = customs.tokensOf(run) });
-    }
-    customs.with_initials.appendSliceAssumeCapacity(properties);
-    return customs.with_initials.items;
-}
-
 /// The value a `var()` of `name` reads in `map`: the property's, or the
 /// initial value of a registered property that `map` lacks, as
 /// `substitute` finds it, or null.
@@ -1053,13 +1033,11 @@ noinline fn substituteLate(customs: *Customs, gpa: Allocator, sheet_source: []co
     return customs.substitute(gpa, sheet_source, map, tokens);
 }
 
-/// A substitution over `properties` and the initial values of the
-/// registered properties they leave out, with a memo of its own.
+/// A substitution over `properties`, with a memo of its own.
 fn substitutionOver(customs: *Customs, gpa: Allocator, sheet_source: []const u8, properties: []const values.Custom) Allocator.Error!values.Substitution {
-    const all = try customs.withInitials(gpa, properties);
-    try customs.memo.resize(gpa, all.len);
+    try customs.memo.resize(gpa, properties.len);
     @memset(customs.memo.items, .{});
-    return .{ .source = customs.sourceOf(sheet_source), .properties = all, .has_unique_names = true, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests, .declared_tests = customs.declared_tests.items, .customs = customs };
+    return .{ .source = customs.sourceOf(sheet_source), .properties = properties, .has_unique_names = true, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests, .declared_tests = customs.declared_tests.items, .customs = customs };
 }
 
 fn ensureRoom(customs: *Customs, gpa: Allocator) Allocator.Error!void {
@@ -1336,6 +1314,10 @@ test "a registered property that does not inherit resets inside its element, has
     const read = (try customs.declare(testing.allocator, sheet.source, "var(--r)")).?;
     const initial = (try customs.substitute(testing.allocator, sheet.source, child, customs.tokensOf(read))).?;
     try testing.expectEqualStrings("4px", initial[0].loc.slice(customs.sourceOf(sheet.source)));
+    // So does a value of the element's own, each time and before its fallback.
+    const twice = (try customs.declare(testing.allocator, sheet.source, "var(--r, 1px) var(--r)")).?;
+    const own = try customs.step(testing.allocator, sheet.source, child, &.{.{ .name = "--own", .value = customs.tokensOf(twice) }});
+    try expectValue(customs.sourceOf(sheet.source), &customs, own, "--own", "4px 4px");
     // A value its syntax does not take inherits a property that inherits.
     const wrong = (try customs.declare(testing.allocator, sheet.source, "12px")).?;
     const inner = try customs.step(testing.allocator, sheet.source, parent, &.{.{ .name = "--c", .value = customs.tokensOf(wrong) }});
