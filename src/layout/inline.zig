@@ -835,8 +835,6 @@ pub const Line = struct {
     /// which `Lines.isHidden` tells. Otherwise `end` comes before those it
     /// takes the place of.
     hides_glyphs: bool = false,
-    /// Whether it was too wide for its room before the mark cut it.
-    is_wide: bool = false,
     /// Its top, from the top of the paragraph's content box, and its
     /// height.
     top: f32,
@@ -1044,6 +1042,8 @@ pub const Lines = struct {
     /// `text/element.zig` sets with them, so that `layOut` tells a plain
     /// paragraph from one that needs any of them by one load.
     is_rare: bool = false,
+    /// Whether the line that `endLine` ended last was too wide for its room.
+    is_too_wide: bool = false,
     /// The most lines the clamp of a block around the paragraph leaves it
     /// once the texts before it took theirs, and whether that block goes on
     /// past them, so that the last line kept ends in the clamp's ellipsis,
@@ -1185,7 +1185,7 @@ pub const Lines = struct {
             on.advance(content.units, line.*);
             @call(.always_inline, stack, .{ lines, content, line, lines.lines.items[0..index], index == last, on, false });
             @call(.always_inline, alignLine, .{ content, line, limit, side, index == last });
-            try @call(.always_inline, place, .{ lines, gpa, content, line.*, line, index == last, on });
+            try @call(.always_inline, place, .{ lines, gpa, content, line.*, {}, index == last, on });
             top += line.height;
             widest = @max(widest, line.width);
         }
@@ -1531,10 +1531,10 @@ pub const Lines = struct {
     /// `ends_clamp` says.
     fn endLine(lines: *Lines, gpa: Allocator, content: Content, line: *Line, room: f32, ends_clamp: bool) Allocator.Error!void {
         const wrapping = lines.wrapping;
+        lines.is_too_wide = false;
         if (ends_clamp and wrapping.clamp.has_ellipsis) return lines.endAt(content, line, lines.blockEllipsisEnd(content, line.*, room), .ellipsis);
-        const is_wide = wrapping.overflow == .ellipsis and line.width > room + wrap.tolerance;
-        if (is_wide or (ends_clamp and wrapping.overflow == .ellipsis)) try lines.endInOverflow(gpa, content, line, room);
-        line.is_wide = is_wide;
+        lines.is_too_wide = wrapping.overflow == .ellipsis and line.width > room + wrap.tolerance;
+        if (lines.is_too_wide or (ends_clamp and wrapping.overflow == .ellipsis)) try lines.endInOverflow(gpa, content, line, room);
     }
 
     /// Aligns `line` within `room` as `text-align` and the paragraph's
@@ -1571,10 +1571,10 @@ pub const Lines = struct {
         } else if (content.levels.len != 0) {
             try lines.placeReordered(gpa, content, line.*, is_last, on, .all);
         } else {
-            try lines.place(gpa, content, line.*, line, is_last, on);
+            try lines.place(gpa, content, line.*, {}, is_last, on);
         }
         if (lines.clones.items.len != 0 and !is_cut) lines.placeClones(content, line.*, first_fragment);
-        if (spreads and !line.is_wide and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
+        if (spreads and !(is_cut and lines.is_too_wide) and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
         if (lines.is_flipped) lines.flipLine(content, line, first_fragment);
     }
 
@@ -1589,7 +1589,7 @@ pub const Lines = struct {
     /// that was too wide starts where it did, and the boxes on it reach as far as
     /// they did.
     noinline fn placeCut(lines: *Lines, gpa: Allocator, content: Content, line: *Line, left: f32, room: f32, end: u32, is_last: bool, on: OnLine) Allocator.Error!void {
-        if (line.is_wide) {
+        if (lines.is_too_wide) {
             line.offset = left + if (content.isRightToLeft(line.first)) room - line.width else 0;
             line.stretch = 0;
         }
@@ -1599,7 +1599,7 @@ pub const Lines = struct {
         whole.hides_glyphs = false;
         if (content.levels.len == 0) {
             const first_fragment = lines.fragments.items.len;
-            try lines.place(gpa, content, line.*, &whole, is_last, on);
+            try lines.place(gpa, content, line.*, whole, is_last, on);
             if (lines.clones.items.len == 0) return;
             whole.width = lastRight(content, line.first, contentEnd(content, whole)) - line.x + Clone.after(lines.clones.items, end);
             return lines.placeClones(content, whole, first_fragment);
@@ -2542,9 +2542,9 @@ pub const Lines = struct {
 
     /// Writes where each glyph of `line` goes, grows the rectangles of the
     /// units and boxes on it, and appends the fragments of its boxes, which
-    /// stand as they do on `whole`, the line before a mark cut it. `on` holds
-    /// every unit on the line.
-    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, whole: *const Line, is_last: bool, on: OnLine) Allocator.Error!void {
+    /// stand as they do on `uncut`, the line before a mark cut it, or `{}`.
+    /// `on` holds every unit on the line.
+    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, uncut: anytype, is_last: bool, on: OnLine) Allocator.Error!void {
         const glyphs = content.glyphs;
         const baseline = line.top + line.baseline;
         const boxes = content.boxes.len;
@@ -2599,6 +2599,7 @@ pub const Lines = struct {
         // edge when it ends here and to the line's content otherwise.
         for (content.boxes[1..], 1..) |box, b| {
             if (!lines.is_present.items[b]) continue;
+            const whole = if (@TypeOf(uncut) == void) &line else &uncut;
             // Found here, since few lines hold a box.
             const end = removedFrom(content, whole.*);
             const starts = box.first >= whole.first and (box.first < whole.end or (box.first == whole.end and (is_last or box.first == box.end)));

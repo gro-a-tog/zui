@@ -3380,13 +3380,15 @@ pub fn paintRun(
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target, mode, is_vertical);
         if (target.has_damage) noteOverhang(system, kept, mode);
     }
-    // A shadow counts the records of a text from before them.
-    if (paragraphs.paints_anchors and n == kept.raising_run and tape.text_shadows == null) {
-        try raiseMarks(gpa, tape, p, out);
-        run.first_record = @intCast(out.items.len);
-        run.end_record = run.first_record;
+    if (paragraphs.paints_anchors) {
+        // A shadow counts the records of a text from before them.
+        if (n == kept.raising_run and tape.text_shadows == null) {
+            try raiseMarks(gpa, tape, p, out);
+            run.first_record = @intCast(out.items.len);
+            run.end_record = run.first_record;
+        }
+        if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, .{ .target = target, .atlas = &system.atlas }, out);
     }
-    if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, .{ .target = target, .atlas = &system.atlas }, out);
     const element = n - paragraphs.declared.items[p].node;
     const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];
