@@ -57,9 +57,12 @@ fn shownOf(window: *const TestWindow, id: Tape.Id, property: Style.Property) Val
     const group = examples.inherited(window, id);
     switch (property) {
         .line_height => return .{ .length = group.line_height },
-        .font_size_adjust, .letter_spacing, .word_spacing, .text_indent, .tab_size => {
+        .font_weight => return .{ .weight = group.font.weight },
+        .font_style, .font_stretch, .font_size_adjust, .letter_spacing, .word_spacing, .text_indent, .tab_size => {
             const spacing = window.core.groups.spacingOf(group.spacing);
             return switch (property) {
+                .font_style => .{ .font_style = .{ .italic = group.font.italic, .oblique = spacing.variant.oblique } },
+                .font_stretch => .{ .font_stretch = spacing.variant.stretch },
                 .font_size_adjust => .{ .font_size_adjust = spacing.variant.size_adjust },
                 .letter_spacing => .{ .word_spacing = spacing.letterSpacing() },
                 .word_spacing => .{ .word_spacing = spacing.word_spacing },
@@ -113,10 +116,27 @@ fn adjusted(share: f32) Value {
     return .{ .font_size_adjust = .of(.ex_height, share) };
 }
 
+fn weighed(weight: f32) Value {
+    return .{ .weight = .of(weight) };
+}
+
+fn slanted(degrees: f32) Value {
+    return .{ .font_style = .ofAngle(degrees) };
+}
+
+fn stretched(percent: f32) Value {
+    return .{ .font_stretch = .of(percent) };
+}
+
 const ways = [_]Way{
     .{ .css = "line-height", .property = .line_height, .from = "10px", .to = "30px", .quarter = .{ .length = 15 }, .half = .{ .length = 20 }, .end = .{ .length = 30 } },
     .{ .css = "line-height", .property = .line_height, .from = "1", .to = "2", .quarter = number(1.25), .half = number(1.5), .end = number(2) },
     .{ .css = "font-size-adjust", .property = .font_size_adjust, .from = "0.4", .to = "0.8", .quarter = adjusted(0.5), .half = adjusted(0.6), .end = adjusted(0.8) },
+    .{ .css = "font-weight", .property = .font_weight, .from = "normal", .to = "800", .quarter = weighed(500), .half = weighed(600), .end = weighed(800) },
+    .{ .css = "font-style", .property = .font_style, .from = "normal", .to = "oblique 20deg", .quarter = slanted(5), .half = slanted(10), .end = slanted(20) },
+    .{ .css = "font-style", .property = .font_style, .from = "oblique -20deg", .to = "oblique 20deg", .quarter = slanted(-10), .half = slanted(0), .end = slanted(20) },
+    .{ .css = "font-stretch", .property = .font_stretch, .from = "condensed", .to = "175%", .quarter = stretched(100), .half = stretched(125), .end = stretched(175) },
+    .{ .css = "font-width", .property = .font_stretch, .from = "100%", .to = "condensed", .quarter = stretched(93.75), .half = stretched(87.5), .end = stretched(75) },
     .{ .css = "flex-grow", .property = .flex_grow, .from = "1", .to = "3", .quarter = .{ .length = 1.5 }, .half = .{ .length = 2 }, .end = .{ .length = 3 } },
     .{ .css = "flex-shrink", .property = .flex_shrink, .from = "3", .to = "1", .quarter = .{ .length = 2.5 }, .half = .{ .length = 2 }, .end = .{ .length = 1 } },
     .{ .css = "order", .property = .order, .from = "-2", .to = "3", .quarter = .{ .integer = -1 }, .half = .{ .integer = 1 }, .end = .{ .integer = 3 } },
@@ -669,6 +689,8 @@ test "a value of no kind that moves changes at once, and half way where the tran
         .{ "line-height", .line_height, "20px", "2", .{ .length = 20 }, number(2) },
         .{ "font-size-adjust", .font_size_adjust, "none", "0.5", .{ .font_size_adjust = .none }, adjusted(0.5) },
         .{ "font-size-adjust", .font_size_adjust, "0.4", "cap-height 0.5", adjusted(0.4), .{ .font_size_adjust = .of(.cap_height, 0.5) } },
+        .{ "font-style", .font_style, "normal", "italic", slanted(0), .{ .font_style = .{ .italic = true } } },
+        .{ "font-style", .font_style, "italic", "oblique 20deg", .{ .font_style = .{ .italic = true } }, slanted(20) },
         .{ "text-indent", .text_indent, "0px", "5px hanging", .{ .text_indent = .{} }, indented(5) },
         .{ "tab-size", .tab_size, "4", "4px", tabbed(4, false), tabbed(4, true) },
         .{ "text-decoration-thickness", .text_decoration_thickness, "auto", "4px", .{ .decoration_thickness = .auto }, .{ .decoration_thickness = .{ .length = 4 } } },
@@ -733,6 +755,12 @@ test "a number of a keyframe adds to the one under it, and a keyword takes what 
         .{ "line-height: 10px", "line-height: 20px", "add", .line_height, .{ .length = 30 } },
         .{ "line-height: 1", "line-height: 20px", "add", .line_height, .{ .length = 20 } },
         .{ "font-size-adjust: 0.2", "font-size-adjust: 0.3", "add", .font_size_adjust, adjusted(0.5) },
+        .{ "font-weight: 200", "font-weight: 500", "add", .font_weight, weighed(700) },
+        .{ "font-weight: 700", "font-weight: 600", "add", .font_weight, weighed(1000) },
+        .{ "font-weight: 200", "font-weight: bolder", "replace", .font_weight, weighed(700) },
+        .{ "font-style: oblique 10deg", "font-style: oblique 20deg", "add", .font_style, slanted(30) },
+        .{ "font-style: italic", "font-style: oblique 20deg", "add", .font_style, slanted(20) },
+        .{ "font-stretch: 50%", "font-stretch: 75%", "accumulate", .font_stretch, stretched(125) },
         .{ "letter-spacing: 1px", "letter-spacing: calc(2px + 50%)", "add", .letter_spacing, spaced(3, 0.5) },
         .{ "word-spacing: 1px", "word-spacing: 2px", "accumulate", .word_spacing, spaced(3, 0) },
         .{ "text-indent: 1px hanging", "text-indent: 2px hanging", "add", .text_indent, indented(3) },
@@ -800,11 +828,64 @@ test "a value that an element inherits moves in its own transition, and goes alo
     }
 }
 
+test "a weight, a slant and a width that an element inherits move in its own transition, and go along with those around it (css-transitions-1 §3)" {
+    const Shown = struct { Style.Property, [3]Value };
+    for ([_][2][]const u8{ .{ "none", "all 1s linear" }, .{ "font 1s linear", "none" }, .{ "font 1s linear", "all 0.1s linear 5s" } }) |transitions| {
+        errdefer std.debug.print("{s}, {s}\n", .{ transitions[0], transitions[1] });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ transition: {s} }} .on {{ font-weight: 800; font-style: oblique 20deg; font-stretch: 200% }} .inner {{ transition: {s} }}", .{ transitions[0], transitions[1] }));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        for ([_]i96{ 0, 500, 1001 }, 0..) |at, i| {
+            try dial.step(at);
+            for ([_]Shown{
+                .{ .font_weight, .{ weighed(400), weighed(600), weighed(800) } },
+                .{ .font_style, .{ slanted(0), slanted(10), slanted(20) } },
+                .{ .font_stretch, .{ stretched(100), stretched(150), stretched(200) } },
+            }) |shown| try expectShown(&dial.window, .named("inner"), shown[0], shown[1][i]);
+        }
+        try testing.expect(!isMoving(&dial.window));
+    }
+}
+
 /// `named`, a transition of `line-height`, as one of `css`.
 fn transitionOf(buffer: []u8, named: []const u8, css: []const u8) ![]const u8 {
     if (named.len == 0) return "none";
     const rest = std.mem.cutPrefix(u8, named, "line-height") orelse return named;
     return std.mem.print(buffer, "{s}{s}", .{ css, rest });
+}
+
+test "a weight bolder than one that moves takes its step where the weight around it does (css-fonts-4 §2.2.1)" {
+    var dial: Dial = .{};
+    try dial.init(".card { font-weight: 100; transition: font-weight 1s linear } .on { font-weight: 900 } .inner { font-weight: bolder }");
+    defer dial.window.deinit();
+    try dial.turn(true);
+    for ([_]i96{ 0, 250, 500, 1001 }, [_]f32{ 400, 400, 700, 900 }) |at, weight| {
+        try dial.step(at);
+        try expectShown(&dial.window, .named("inner"), .font_weight, weighed(weight));
+    }
+}
+
+test "an easing takes a weight, a slant and a width no further than CSS allows (css-fonts-4 §2.2, §2.3, §2.4)" {
+    for ([_]struct { []const u8, Style.Property, []const u8, []const u8, Value }{
+        .{ "font-weight", .font_weight, "300", "900", weighed(1000) },
+        .{ "font-weight", .font_weight, "900", "300", weighed(1) },
+        .{ "font-style", .font_style, "oblique 10deg", "oblique 80deg", slanted(90) },
+        .{ "font-style", .font_style, "oblique 10deg", "oblique -80deg", slanted(-90) },
+        .{ "font-stretch", .font_stretch, "100%", "200%", stretched(200) },
+        .{ "font-stretch", .font_stretch, "100%", "50%", stretched(50) },
+    }) |case| {
+        const css, const property, const from, const to, const expected = case;
+        errdefer std.debug.print("{s} {s}\n", .{ css, to });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ {s}: {s}; transition: {s} 1s cubic-bezier(0, 3, 1, 3) }} .on {{ {s}: {s} }}", .{ css, from, css, css, to }));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        try dial.step(500);
+        try expectShown(&dial.window, .named("card"), property, expected);
+    }
 }
 
 test "a line height in em that a transition moves goes to what the end size makes it, beside the size" {

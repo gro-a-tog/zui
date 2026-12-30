@@ -28,6 +28,9 @@ pub const Syntax = enum {
     color,
     angle,
     time,
+    /// `auto` or a color, as `caret-color` and `accent-color` take, which no
+    /// rule names (css-ui-4 §caret-color).
+    control_color,
 
     /// The syntax the string token `raw`, quotes and all, defines, or null
     /// for one zui does not read (§5.4).
@@ -144,8 +147,39 @@ pub const Typed = union(enum) {
     angle: f32,
     /// In seconds.
     time: f32,
+    /// A color of the syntax `control_color` that holds some of `currentcolor`.
+    tinted: Tint,
 
     pub const LengthPercentage = struct { px: f32, percent: f32 };
+
+    /// `current` times the color of the element's text plus `alpha` times `rest`,
+    /// whose own alpha stands for nothing, in sRGB with the alpha multiplied in.
+    /// An easing may take either past 0 and 1. No larger than a
+    /// `LengthPercentage`, so that the other values are copied as without it.
+    pub const Tint = struct {
+        current: f16,
+        alpha: f16,
+        rest: Color,
+
+        fn of(v: Vector) Tint {
+            const alpha = if (v[3] == 0) 1 else v[3];
+            return .{ .current = @floatCast(v[4]), .alpha = @floatCast(v[3]), .rest = .{ .r = level(v[0] / alpha), .g = level(v[1] / alpha), .b = level(v[2] / alpha), .a = 255 } };
+        }
+
+        fn vector(tint: Tint) Vector {
+            var v = (Typed{ .color = tint.rest }).vector() * @as(Vector, @splat(tint.alpha));
+            v[4] = tint.current;
+            return v;
+        }
+
+        /// The color where the text of the element is `current`.
+        pub fn over(tint: Tint, current: Color) Color {
+            return colorOf(tint.vector() + @as(Vector, @splat(tint.current)) * (Typed{ .color = current }).vector());
+        }
+    };
+
+    /// The vector of `currentcolor` alone, of the syntax `control_color`.
+    pub const current_color: Vector = .{ 0, 0, 0, 0, 1, 0, 0, 0 };
 
     /// Writes the value as CSS text that reads back as it.
     pub fn format(typed: Typed, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -159,6 +193,12 @@ pub const Typed = union(enum) {
                 try w.print("calc({d}px + {d}%)", .{ mixed.px, mixed.percent });
             },
             .color => |c| try w.print("#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ c.r, c.g, c.b, c.a }),
+            .tinted => |tint| {
+                try w.writeAll("color(from currentcolor srgb");
+                const v: [8]f32 = tint.vector();
+                for ("rgb", v[0..3]) |channel, rest| try w.print(" calc(({c} * alpha * {d} + {d}) / (alpha * {d} + {d}))", .{ channel, v[4], rest, v[4], v[3] });
+                try w.print(" / calc(alpha * {d} + {d}))", .{ v[4], v[3] });
+            },
             .angle => |degrees| try w.print("{d}deg", .{degrees}),
             .time => |seconds| try w.print("{d}s", .{seconds}),
         }
@@ -182,6 +222,7 @@ pub const Typed = union(enum) {
                 v[2] = @as(f32, @floatFromInt(c.b)) / 255 * alpha;
                 v[3] = alpha;
             },
+            .tinted => |tint| v = tint.vector(),
         }
         return v;
     }
@@ -199,12 +240,19 @@ pub const Typed = union(enum) {
             .angle => .{ .angle = v[0] },
             .time => .{ .time = v[0] },
             .color => .{ .color = colorOf(v) },
+            .control_color => controlColorOf(v),
         };
+    }
+
+    /// Out of line, since few sheets move a color of a control.
+    noinline fn controlColorOf(v: Vector) Typed {
+        return if (v[4] == 0) .{ .color = colorOf(v) } else .{ .tinted = .of(v) };
     }
 
     /// The syntax of the value.
     pub fn syntaxOf(typed: Typed) Syntax {
         return switch (typed) {
+            .tinted => .control_color,
             inline else => |_, tag| @field(Syntax, @tagName(tag)),
         };
     }
@@ -240,7 +288,8 @@ pub fn compute(syntax: Syntax, tokens: []const Token, source: []const u8) Comput
     if (syntax == .universal) return .kept;
     var reader: values.Reader = .{ .tokens = tokens, .source = source };
     if (reader.isEnd()) return .invalid;
-    if (syntax == .color) {
+    if (syntax == .color or syntax == .control_color) {
+        if (syntax == .control_color and reader.isKeyword("auto")) return if (reader.isEnd()) .kept else .invalid;
         const parsed = color.parse(&reader, .{}) orelse return .invalid;
         if (!reader.isEnd()) return .invalid;
         return switch (parsed) {
@@ -251,7 +300,7 @@ pub fn compute(syntax: Syntax, tokens: []const Token, source: []const u8) Comput
     var nodes: [32]values.Node = undefined;
     var table: values.Table = .{ .nodes = &nodes };
     const accepts: values.Accepts = switch (syntax) {
-        .universal, .color => unreachable,
+        .universal, .color, .control_color => unreachable,
         .length => .length,
         .number => .number,
         .integer => .{ .numbers = true, .integer = true },
@@ -277,7 +326,7 @@ pub fn compute(syntax: Syntax, tokens: []const Token, source: []const u8) Comput
     };
     const number: f32 = @floatCast(resolved.value);
     return .{ .typed = switch (syntax) {
-        .universal, .color => unreachable,
+        .universal, .color, .control_color => unreachable,
         .length => .{ .length = number },
         .number => .{ .number = number },
         .integer => .{ .integer = @round(number) },
@@ -374,4 +423,8 @@ test "the last valid @property rule of a name registers it, and an invalid one r
     try testing.expectEqualStrings("--any", found[2].name);
     try testing.expectEqual(null, found[2].initial);
     try testing.expectEqualStrings("--ink", found[3].name);
+}
+
+comptime {
+    std.safety.assert(@sizeOf(Typed.Tint) <= @sizeOf(Typed.LengthPercentage));
 }

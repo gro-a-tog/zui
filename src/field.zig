@@ -3684,6 +3684,33 @@ test "a sheet's caret-color and accent-color paint the caret and the selection, 
     try testing.expect(try quadOf(window, .rgb(0x00ff00)) != null);
 }
 
+test "a caret and a selection show each color of a transition in the frame that reaches it, with no body run (css-ui-4 §caret-color)" {
+    var log: Log = .{ .gpa = testing.allocator, .classes = &.{.named("field")} };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(Form, .{ .log = &log }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".field { caret-color: #ff0000; accent-color: #ff0000; transition: all 1s linear } .field:hover { caret-color: #0000ff; accent-color: #0000ff }",
+    });
+    try window.focus(name_field);
+    try window.typeText("abc");
+    try testing.expect(try quadOf(window, .rgb(0xff0000)) != null);
+    const runs = log.form_runs;
+    try window.hover(name_field);
+    try harness.advance(.fromMilliseconds(200));
+    try testing.expect(try quadOf(window, .rgb(0xcc0033)) != null);
+    try window.key("shift+left");
+    const shown = log.form_runs;
+    try testing.expect(try quadOf(window, .{ .r = 0xcc, .g = 0, .b = 0x33, .a = selection_alpha }) != null);
+    try harness.advance(.fromMilliseconds(200));
+    try testing.expect(try quadOf(window, .{ .r = 0x99, .g = 0, .b = 0x66, .a = selection_alpha }) != null);
+    try harness.advance(.fromMilliseconds(700));
+    try testing.expect(try quadOf(window, .{ .r = 0, .g = 0, .b = 0xff, .a = selection_alpha }) != null);
+    try testing.expectEqual(shown, log.form_runs);
+    try testing.expect(shown > runs);
+}
+
 test "the rule of a placeholder behind @media applies while its condition holds, and follows the desktop's scheme with no body run" {
     var log: Log = .{ .gpa = testing.allocator };
     defer log.deinit();

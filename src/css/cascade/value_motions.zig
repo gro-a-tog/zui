@@ -14,6 +14,7 @@ const motion = @import("../../motion.zig");
 const css = motion.css;
 const style = @import("../../style.zig");
 const deep = @import("../../style/deep.zig");
+const text = @import("../../text.zig");
 const track_motion = @import("../../layout/track_motion.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
 const Tape = @import("../../Tape.zig");
@@ -210,13 +211,14 @@ const Around = struct {
     tape: *const Tape,
     element: tree.Element,
     line_height: f32,
+    font: text.Font,
     spacing: style.text_spacing.Id,
     /// What `spacing` names, once a value of it was asked for.
     found: ?style.TextSpacing = null,
 
     /// For `element`, whose parent hands down `group`.
     fn of(core: *const Core, element: tree.Element, group: *const style.Inherited.Resolved) Around {
-        return .{ .core = core, .tape = &core.views.items(.tape)[element.view], .element = element, .line_height = group.line_height, .spacing = group.spacing };
+        return .{ .core = core, .tape = &core.views.items(.tape)[element.view], .element = element, .line_height = group.line_height, .font = group.font, .spacing = group.spacing };
     }
 
     fn ofParent(up: *const Styles.Parent) Around {
@@ -257,6 +259,9 @@ fn valueOf(computed: *const Style, around: *Around, property: Property) Value {
     if (value != .inherit and !(value == .underline_offset and value.underline_offset == null)) return value;
     return switch (property) {
         .line_height => .{ .length = around.line_height },
+        .font_weight => .{ .weight = around.font.weight },
+        .font_style => .{ .font_style = .{ .italic = around.font.italic, .oblique = around.textSpacing().variant.oblique } },
+        .font_stretch => .{ .font_stretch = around.textSpacing().variant.stretch },
         .text_underline_offset => .{ .underline_offset = around.underlineOffset() },
         .font_size_adjust => .{ .font_size_adjust = around.textSpacing().variant.size_adjust },
         .letter_spacing => .{ .word_spacing = around.textSpacing().letterSpacing() },
@@ -374,7 +379,7 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
             if (entry.declared.underline_offset) |offset| try before.set(arena, .text_underline_offset, .{ .underline_offset = offset });
         }
     }
-    var around: Around = .{ .core = core, .tape = tape, .element = .{ .view = element.view, .node = node }, .line_height = group.line_height, .spacing = group.spacing };
+    var around: Around = .{ .core = core, .tape = tape, .element = .{ .view = element.view, .node = node }, .line_height = group.line_height, .font = group.font, .spacing = group.spacing };
     return try valuesOf(arena, styles.motions.value_steps, &before, &around);
 }
 
@@ -541,7 +546,8 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
     return switch (a) {
         inline .rule_widths, .rule_colors => |from, tag| from.isMovable(&@field(b, @tagName(tag))),
         .rule_inset => |from| from == .distance and b.rule_inset == .distance,
-        .color, .integer => true,
+        .color, .integer, .weight, .font_stretch => true,
+        .font_style => |from| !from.?.isItalic() and !b.font_style.?.isItalic(),
         .length => |from| property != .line_height or isHeightMovable(from, b.length),
         .level => |from| from != null and b.level != null,
         .word_spacing => |from| from.?.isMovable() and b.word_spacing.?.isMovable(),
@@ -616,6 +622,9 @@ fn between(arena: Allocator, property: Property, ink: Color, a: Value, b: Value,
         },
         .integer => |from| .{ .integer = integerBetween(from, b.integer, t) },
         .level => |from| .{ .level = integerBetween(from.?, b.level.?, t) },
+        .weight => |from| .{ .weight = .of(std.math.lerp(from.number(), b.weight.number(), t)) },
+        .font_style => |from| .{ .font_style = .ofAngle(std.math.lerp(from.?.angle(), b.font_style.?.angle(), t)) },
+        .font_stretch => |from| .{ .font_stretch = .of(std.math.lerp(from.?.percent(), b.font_stretch.?.percent(), t)) },
         .word_spacing => |from| .{ .word_spacing = try style.Calculation.between(arena, from.?, b.word_spacing.?, t) },
         .text_indent => |from| .{ .text_indent = try .sum(arena, from.?, 1 - t, b.text_indent.?, t) },
         .tab_size => |from| .{ .tab_size = .{ .amount = @max(std.math.lerp(from.?.amount, b.tab_size.?.amount, t), 0), .is_length = from.?.is_length } },
@@ -668,6 +677,9 @@ fn sum(arena: Allocator, property: Property, under: Value, value: Value) Allocat
         .length => |length| .{ .length = if (property == .line_height) heightIn(under.length + length, under.length, length) else under.length + length },
         .integer => |integer| .{ .integer = under.integer +| integer },
         .level => |integer| .{ .level = under.level.? +| integer.? },
+        .weight => |weight| .{ .weight = .of(under.weight.number() + weight.number()) },
+        .font_style => |slant| .{ .font_style = .ofAngle(under.font_style.?.angle() + slant.?.angle()) },
+        .font_stretch => |stretch| .{ .font_stretch = .of(under.font_stretch.?.percent() + stretch.?.percent()) },
         .word_spacing => |length| .{ .word_spacing = try added(arena, under.word_spacing.?, length.?) },
         .text_indent => |indent| .{ .text_indent = try .sum(arena, under.text_indent.?, 1, indent.?, 1) },
         .tab_size => |size| .{ .tab_size = .{ .amount = under.tab_size.?.amount + size.?.amount, .is_length = size.?.is_length } },

@@ -13,6 +13,7 @@ const animation = zui.animation;
 const css = zui.css;
 const Style = css.cascade.Style;
 const Styles = css.cascade.Styles;
+const Rules = css.cascade.Rules;
 const Document = @import("../Document.zig");
 const Dom = @import("../Dom.zig");
 const Page = @import("../Page.zig");
@@ -79,12 +80,19 @@ pub const Copy = struct {
     shown: Style = undefined,
     handed: zui.style.Inherited.Resolved = undefined,
     matrix: zui.space.Mat4 = .identity,
+    /// The caret and the accent color that a control in it takes.
+    controls: Styles.ControlColors = .{},
     /// What it shows of the two that the layers of its parents say too.
     visibility: zui.style.Visibility = .visible,
     pointer_events: zui.style.PointerEvents = .auto,
     /// The radii that paint reads, as `cornersOf` gives them.
     corners: [4][4]f32 = undefined,
     basis: used.Basis = undefined,
+
+    /// The one of `controls` that `name`, one of `Rules.control_colors`, sets.
+    fn controlColor(copy: *const Copy, name: []const u8) ?zui.geometry.Color {
+        return if (std.mem.eql(u8, name, "caret-color")) copy.controls.caret else copy.controls.accent;
+    }
 };
 
 /// The properties that a motion writes where the layout and the paint read them.
@@ -137,7 +145,7 @@ pub fn Stage(comptime Backend: type) type {
         context: void = {},
         window: Window = undefined,
         /// Why the cascade skips each declaration, or null where it does not.
-        skips: []const ?css.cascade.Rules.Skipped.Reason = &.{},
+        skips: []const ?Rules.Skipped.Reason = &.{},
         /// Whether each declaration waits for an element to compute it.
         waits: []const bool = &.{},
 
@@ -387,7 +395,7 @@ pub fn Stage(comptime Backend: type) type {
             const sheet = &styles.rules.sheet;
             const page_document = &stage.page.document;
 
-            const skips = try arena.alloc(?css.cascade.Rules.Skipped.Reason, sheet.declarations.len);
+            const skips = try arena.alloc(?Rules.Skipped.Reason, sheet.declarations.len);
             @memset(skips, null);
             for (styles.rules.skipped) |skipped| skips[skipped.declaration] = skipped.reason;
             stage.skips = skips;
@@ -423,6 +431,9 @@ pub fn Stage(comptime Backend: type) type {
                 if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 const spacing = core.groups.spacingOf(copy.handed.spacing);
+                try copy.shown.set(arena, .font_weight, .{ .weight = copy.handed.font.weight });
+                try copy.shown.set(arena, .font_style, .{ .font_style = .{ .italic = copy.handed.font.italic, .oblique = spacing.variant.oblique } });
+                try copy.shown.set(arena, .font_stretch, .{ .font_stretch = spacing.variant.stretch });
                 try copy.shown.set(arena, .font_size_adjust, .{ .font_size_adjust = spacing.variant.size_adjust });
                 try copy.shown.set(arena, .letter_spacing, .{ .word_spacing = spacing.letterSpacing() });
                 try copy.shown.set(arena, .word_spacing, .{ .word_spacing = spacing.word_spacing });
@@ -437,6 +448,7 @@ pub fn Stage(comptime Backend: type) type {
                 if (tape.transforms) |transforms| for (transforms.items) |*transform| {
                     if (transform.node == node) copy.matrix = animation.shownOf(&core.scene.animations, tape, transform);
                 };
+                copy.controls = styles.controlColorsOf(core, 0, node, copy.handed.color);
                 copy.corners = cornersOf(tape, node);
                 const rect = nodes.items(.rect)[node];
                 const position = copy.computed.get(.position).position;
@@ -625,7 +637,7 @@ pub fn Stage(comptime Backend: type) type {
             const entry = try stage.known.getOrPut(arena, name);
             if (entry.found_existing) return entry.value_ptr.*;
             errdefer _ = stage.known.pop();
-            const rules = try arena.create(css.cascade.Rules);
+            const rules = try arena.create(Rules);
             try rules.init(arena, try arena.print("a {{ {s}: initial }}", .{name}), null);
             entry.value_ptr.* = for (rules.sheet.errors) |one| {
                 if (one.tag == .unmapped_property) break false;
@@ -642,7 +654,7 @@ pub fn Stage(comptime Backend: type) type {
             errdefer _ = stage.supported.pop();
             const source = try std.mem.concatWithSentinel(arena, u8, &.{ "@supports (", name, ":", value, ") { a { top: 0 } }" }, 0);
             const sheet: css.Sheet = try .parseRecovering(arena, source);
-            entry.value_ptr.* = sheet.rules.len == 2 and try css.cascade.Rules.isSupported(arena, &sheet, 1);
+            entry.value_ptr.* = sheet.rules.len == 2 and try Rules.isSupported(arena, &sheet, 1);
             return entry.value_ptr.*;
         }
 
@@ -683,6 +695,7 @@ pub fn Stage(comptime Backend: type) type {
                     return true;
                 },
                 .moved => {
+                    if (Rules.controlColorOf(property)) |name| return meaning.isNear(a.controlColor(name), b.controlColor(name), tolerance);
                     if (isTransform(property)) return meaning.isNear(a.matrix, b.matrix, .{ .absolute = @max(tolerance.absolute, 0.01) });
                     for (Style.propertiesOf(property)) |part| switch (part) {
                         .visibility => if (a.visibility != b.visibility) return false,
@@ -740,7 +753,7 @@ pub fn Stage(comptime Backend: type) type {
         /// Whether zui moves the property `name`, by a value between two or by a
         /// flip from one to the other.
         pub fn moves(name: []const u8) bool {
-            if (isTransform(name)) return true;
+            if (isTransform(name) or Rules.controlColorOf(name) != null) return true;
             for (Style.propertiesOf(name)) |part| if (moved_properties.contains(part)) return true;
             return false;
         }
@@ -816,6 +829,7 @@ pub fn Stage(comptime Backend: type) type {
         }
 
         fn writeDifference(stage: *Self, w: *Io.Writer, view: View, a: *const Copy, b: *const Copy, property: []const u8) !void {
+            if (view == .moved) if (Rules.controlColorOf(property)) |name| return w.print("{any} not {any}", .{ a.controlColor(name), b.controlColor(name) });
             if (view == .moved and isTransform(property)) return w.print("matrix {any} not {any}", .{ a.matrix, b.matrix });
             if (view == .moved) {
                 if (a.visibility != b.visibility) try w.print("{t} not {t} ", .{ a.visibility, b.visibility });
