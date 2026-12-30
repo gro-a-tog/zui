@@ -1273,11 +1273,9 @@ fn makeImage(renderer: *Renderer, options: vk.Image.Options) vk.Error!vk.Image {
     return .init(renderer.device, options);
 }
 
-/// Makes each layer of the effect groups that the plan of `frame` reaches
-/// past, as `Effects.growthOf` sizes it, and the backdrops' pipeline with
-/// their texture. A new layer holds nothing, so the worker draws each
-/// group's texture whole. The GPU finishes the frames in flight first. A
-/// failure leaves the layers as they were.
+/// Makes each layer of the effect groups that the plan of `frame` reaches past
+/// larger, as `Effects.growthOf` sizes it. Where it reaches past none, makes
+/// each that the last draws left much of smaller, as `Effects.shrinkageOf` does.
 fn makeLayers(renderer: *Renderer, frame: *Frame) !void {
     const effects = &renderer.effects;
     const extents = frame.plan.extents();
@@ -1287,7 +1285,25 @@ fn makeLayers(renderer: *Renderer, frame: *Frame) !void {
         size.* = effects.growthOf(@fromBackingInt(@intCast(index)), extent);
         if (size.* != null) is_growing = true;
     }
-    if (!is_growing) return;
+    if (is_growing) {
+        effects.roomy_draws = 0;
+        return renderer.replaceLayers(frame, sizes);
+    }
+    const smaller = effects.shrinkageOf(extents) orelse return;
+    // With no room for a smaller image beside the old, the old one stays.
+    renderer.replaceLayers(frame, smaller) catch |err| switch (err) {
+        error.OutOfDeviceMemory => {},
+        else => |other| return other,
+    };
+}
+
+/// Makes each layer that `sizes` gives a size at that size, or releases it
+/// where the size is zero, and the backdrops' pipeline with their texture. A
+/// new layer holds nothing, so the worker draws each group's texture whole.
+/// The GPU finishes the frames in flight first. A failure leaves the layers as
+/// they were.
+fn replaceLayers(renderer: *Renderer, frame: *Frame, sizes: [4]?[2]u32) !void {
+    const effects = &renderer.effects;
     const other = &renderer.frames[(renderer.handed +% 1) % frame_count];
     if (other.plan.draws.items.len != 0) try renderer.waitIdle();
     const device = renderer.device;
@@ -1295,6 +1311,7 @@ fn makeLayers(renderer: *Renderer, frame: *Frame) !void {
     errdefer for (&made) |*image| if (image.*) |*held| held.deinit(device);
     for (&made, sizes, 0..) |*image, size, index| {
         const extent = size orelse continue;
+        if (extent[0] == 0 or extent[1] == 0) continue;
         image.* = try renderer.makeImage(.{
             .format = effects.format,
             .size = extent,
@@ -1313,9 +1330,14 @@ fn makeLayers(renderer: *Renderer, frame: *Frame) !void {
     const names = renderer.context.names;
     for (made, sizes, 0..) |image, size, index| {
         const layer: Effects.Layer = @fromBackingInt(@intCast(index));
-        effects.useLayer(device, layer, .{ .image = image orelse continue, .size = size.? });
+        if (size == null) continue;
+        const new = image orelse {
+            effects.releaseLayer(device, layer);
+            continue;
+        };
+        effects.useLayer(device, layer, .{ .image = new, .size = size.? });
         frame.fresh_layers[index] = true;
-        if (names.isActive()) names.name(device, image.?, "zui layer {t}", .{layer});
+        if (names.isActive()) names.name(device, new, "zui layer {t}", .{layer});
     }
     frame.has_fresh = true;
 }

@@ -320,7 +320,13 @@ test "frames held upload to one place once, as an animated picture's do" {
 const Pane = struct {
     pub const Props = struct { state: *const State };
 
-    const State = struct { look: Look = .backdrop, menu_height: f32 = 60 };
+    const State = struct {
+        look: Look = .backdrop,
+        menu_height: f32 = 60,
+        /// How many boxes as large as the window lie over it, each with a
+        /// filter.
+        covers: u8 = 0,
+    };
     const Look = enum { none, backdrop, clipped, menu, small_filter };
 
     const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 60, .repeating = true, .stops = &.{
@@ -330,6 +336,7 @@ const Pane = struct {
     /// The chat client's shell's filter.
     const shell_filter = [_]style.Filter{ .{ .blur = 23 }, .{ .saturate = 1.25 } };
     const small_filter = [_]style.Filter{.{ .blur = 2 }};
+    const dim = [_]style.Filter{.{ .brightness = 0.9 }};
     const whole: style.ClipPath = .{ .shape = .{ .inset = .{ .top = .pixels(0), .right = .pixels(0), .bottom = .pixels(0), .left = .pixels(0) } } };
     const all: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } };
     const menu: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 60 } };
@@ -351,6 +358,7 @@ const Pane = struct {
         });
         ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 20 }, .background = .rgb(0x334155) }));
         ui.close(pane);
+        for (0..props.state.covers) |_| ui.close(ui.open(.{ .position = .absolute, .inset = &all, .background = .rgba(0x16a34a30), .filter = &dim }));
         if (look != .menu) return;
         ui.close(ui.open(.{ .position = .absolute, .inset = &menu, .width = .{ .fixed = 90 }, .height = .{ .fixed = props.state.menu_height }, .background = .rgba(0xffffff80), .backdrop_filter = &small_filter }));
     }
@@ -454,6 +462,85 @@ test "the texture of the backdrops grows for a menu over the window's glass by a
         try stage.renderer.waitIdle();
         try expectLayer(&stage.renderer, "a menu opened", .kept, .{ w, h + rows });
     }
+}
+
+test "textures over glass take a third height of the window only when the rest is full, and give back what no draw used for release_after draws" {
+    var state: Pane.State = .{};
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    const w: u32 = @intFromFloat(pane_size.w);
+    const h: u32 = @intFromFloat(pane_size.h);
+    try stage.draw();
+    // The filters of the glass, one texture below them, one in their place,
+    // and one below those.
+    for ([_]u8{ 0, 1, 2, 3 }, [_]u32{ 1, 2, 2, 3 }) |covers, heights| {
+        state.covers = covers;
+        try stage.draw();
+        try stage.renderer.waitIdle();
+        try expectLayer(&stage.renderer, "covers come", .first, .{ w, heights * h });
+        try expectLayer(&stage.renderer, "covers come", .second, .{ w, heights * h });
+    }
+    state.covers = 0;
+    state.look = .menu;
+    // The menu's kept picture grows a layer, so the draws after it count.
+    try stage.draw();
+    for (1..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try expectLayer(&stage.renderer, "a draw before release_after without the covers", .first, .{ w, 3 * h });
+    try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    // Many draws more find them as large as they need.
+    for (0..2) |_| {
+        try expectLayer(&stage.renderer, "after release_after draws without the covers", .first, .{ w, h });
+        try expectLayer(&stage.renderer, "after release_after draws without the covers", .second, .{ w, h });
+        try expectLayer(&stage.renderer, "after release_after draws without the covers", .third, .{ w, h });
+        try expectLayer(&stage.renderer, "after release_after draws without the covers", .kept, .{ w, h + 60 });
+        const pixels = try stage.renderer.readPixels(gpa);
+        defer gpa.free(pixels);
+        const expected = try stage.drawnWhole();
+        defer gpa.free(expected);
+        try testing.expectEqualSlices(u8, expected, pixels);
+        for (0..Effects.release_after + 1) |_| try stage.renderer.draw(&stage.window.core.scene);
+        try stage.renderer.waitIdle();
+    }
+
+    // A layer that nothing uses goes alone.
+    state.look = .small_filter;
+    try stage.draw();
+    for (0..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try expectLayer(&stage.renderer, "a small filter alone", .third, .{ 0, 0 });
+    try expectLayer(&stage.renderer, "a small filter alone", .kept, .{ 0, 0 });
+    if (!stage.renderer.effects.holdsLayers()) return error.TestUnexpectedResult;
+}
+
+test "a layer stays as large as it is while the GPU has no room for a smaller one beside it" {
+    var state: Pane.State = .{ .covers = 3 };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    const w: u32 = @intFromFloat(pane_size.w);
+    const h: u32 = @intFromFloat(pane_size.h);
+    try stage.draw();
+    state.covers = 0;
+    try stage.draw();
+    try stage.renderer.waitIdle();
+    var failures: std.atomic.Value(u32) = .init(1);
+    stage.renderer.image_failures = &failures;
+    for (0..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try testing.expectEqual(0, failures.load(.monotonic));
+    try expectLayer(&stage.renderer, "with no room for a smaller layer", .first, .{ w, 3 * h });
+    // The next as many draws try again.
+    for (0..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try expectLayer(&stage.renderer, "with room again", .first, .{ w, h });
+    const pixels = try stage.renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    const expected = try stage.drawnWhole();
+    defer gpa.free(expected);
+    try testing.expectEqualSlices(u8, expected, pixels);
 }
 
 test "a small filtered box makes layers as small as the box" {

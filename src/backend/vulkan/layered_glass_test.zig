@@ -275,6 +275,8 @@ test "glass whose records draw straight onto it shows what a texture of them sho
         // The faded box of each glass has a texture, inside that of the glass
         // or alone, and the round corners cut the pane's texture once.
         try testing.expectEqual(kept_textured, kept + @as(usize, if (is_round) 1 else 2));
+        // A texture rounds a second time. So does Chromium, which gives every
+        // element with a backdrop filter a render surface of its own.
         var largest: u8 = 0;
         for (straight, textured) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
         try testing.expect(largest <= 2);

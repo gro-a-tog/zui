@@ -49,10 +49,15 @@ backdrops: Backdrops = .{},
 /// How many draws in a row planned no group, up to `release_after`, and
 /// one past it once the renderer released the layers.
 idle_draws: u32 = 0,
+/// How many draws in a row left much of a layer unused, and by `Layer` the
+/// most that they reached of each.
+roomy_draws: u32 = 0,
+reached: [4][2]u32 = @splat(.{ 0, 0 }),
 
-/// The draws in a row that plan no group before the layers are released. A
-/// group drawn now and then, such as a menu's blurred backdrop, keeps them,
-/// while a window with none for a few seconds gives their memory back.
+/// The draws in a row that plan no group before the layers are released, and
+/// that leave much of a layer unused before it is made smaller. A group drawn
+/// now and then, such as a menu's blurred backdrop, keeps them, while a window
+/// with none for a few seconds gives their memory back.
 pub const release_after = 120;
 
 /// The image of a layer, and its size in device pixels.
@@ -521,16 +526,48 @@ pub fn growthOf(effects: *const Effects, layer: Layer, extent: [2]u32) ?[2]u32 {
     return grown;
 }
 
+/// Counts a draw whose plan reaches `extents` of the layers. At the
+/// `release_after`th in a row that leaves much of one unused, returns the size
+/// to make each such layer again at, which is the most that those draws reached
+/// of it, or zero where none used it.
+pub fn shrinkageOf(effects: *Effects, extents: [4][2]u32) ?[4]?[2]u32 {
+    if (effects.roomyOf(extents) == null) {
+        effects.roomy_draws = 0;
+        return null;
+    }
+    if (effects.roomy_draws == 0) effects.reached = @splat(.{ 0, 0 });
+    for (&effects.reached, extents) |*most, extent| most.* = .{ @max(most[0], extent[0]), @max(most[1], extent[1]) };
+    effects.roomy_draws += 1;
+    if (effects.roomy_draws < release_after) return null;
+    effects.roomy_draws = 0;
+    return effects.roomyOf(effects.reached);
+}
+
+/// `extents` for each layer that holds more pixels past it than an eighth of
+/// the target has, or null when none does.
+fn roomyOf(effects: *const Effects, extents: [4][2]u32) ?[4]?[2]u32 {
+    const spare = pixelsOf(effects.size) / 8;
+    var roomy: [4]?[2]u32 = @splat(null);
+    var has_roomy = false;
+    for (&roomy, extents, 0..) |*size, extent, index| {
+        if (pixelsOf(effects.sizeOf(@fromBackingInt(@intCast(index)))) <= pixelsOf(extent) + spare) continue;
+        size.* = extent;
+        has_roomy = true;
+    }
+    return if (has_roomy) roomy else null;
+}
+
+fn pixelsOf(size: [2]u32) u64 {
+    return @as(u64, size[0]) * size[1];
+}
+
 /// Takes `made` as layer `layer`, destroying the image it had, makes the
 /// pipelines read it, and forgets what the layers kept. A frame clears it
 /// before anything reads it. No frame in flight may draw a group, and the
 /// worker may record none.
 pub fn useLayer(effects: *Effects, device: vk.Device, layer: Layer, made: Image) void {
     effects.bindLayer(device, layer, made.image.view);
-    const held = switch (layer) {
-        .first, .second, .third => &effects.layers[@backingInt(layer)],
-        .kept => &effects.backdrops.texture,
-    };
+    const held = effects.imageOf(layer);
     if (held.*) |*old| old.image.deinit(device);
     held.* = made;
     effects.kept.clearRetainingCapacity();
@@ -542,19 +579,26 @@ pub fn useLayer(effects: *Effects, device: vk.Device, layer: Layer, made: Image)
 /// again. No frame in flight may draw a group, and the worker may record
 /// none.
 pub fn release(effects: *Effects, device: vk.Device) void {
-    for (&effects.layers, 0..) |*layer, index| {
-        var made = layer.* orelse continue;
-        effects.bindLayer(device, @fromBackingInt(@as(u2, @intCast(index))), effects.blank.view);
+    for (std.enums.values(Layer)) |layer| effects.releaseLayer(device, layer);
+}
+
+/// `release` for `layer` alone.
+pub fn releaseLayer(effects: *Effects, device: vk.Device, layer: Layer) void {
+    const held = effects.imageOf(layer);
+    if (held.*) |*made| {
+        effects.bindLayer(device, layer, effects.blank.view);
         made.image.deinit(device);
-        layer.* = null;
-    }
-    if (effects.backdrops.texture) |*made| {
-        effects.bindLayer(device, .kept, effects.blank.view);
-        made.image.deinit(device);
-        effects.backdrops.texture = null;
+        held.* = null;
     }
     effects.kept.clearRetainingCapacity();
-    effects.backdrops.held.clearRetainingCapacity();
+    if (layer == .kept) effects.backdrops.held.clearRetainingCapacity();
+}
+
+fn imageOf(effects: *Effects, layer: Layer) *?Image {
+    return switch (layer) {
+        .first, .second, .third => &effects.layers[@backingInt(layer)],
+        .kept => &effects.backdrops.texture,
+    };
 }
 
 /// Whether a layer or the texture of the backdrops is made.
