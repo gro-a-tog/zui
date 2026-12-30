@@ -36,6 +36,7 @@ test {
     _ = @import("cascade/shape_motion_examples.zig");
     _ = @import("cascade/filter_motion_examples.zig");
     _ = @import("cascade/oklab_motion_examples.zig");
+    _ = @import("cascade/resting_motion_examples.zig");
     _ = @import("cascade/size_motion_examples.zig");
     _ = @import("cascade/transform_motion_examples.zig");
     _ = @import("cascade/border_motion_examples.zig");
