@@ -797,6 +797,38 @@ test "each level halves the one before, rounded up, and a draw takes the finest 
     try testing.expectEqual(1, Store.levelFor(400, 400, 40, 199));
 }
 
+test "a picture by nearest texels keeps its own at every size, and one that the atlas has no room for takes the level its size samples" {
+    const gpa = testing.allocator;
+    var store: image.Store = .empty;
+    defer store.deinit(gpa, testing.io);
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    const records: std.ArrayList(scene.Record) = .empty;
+
+    const small = store.find(try store.add(gpa, try makePicture(gpa, 64, 64, gray))).?;
+    try testing.expectEqual(0, (try store.uploadNearest(gpa, &atlas, small, 16, 16, &target, &records)).?.index);
+    try testing.expectEqual(2, (try store.uploadFor(gpa, &atlas, small, 16, 16, &target, &records)).?.index);
+
+    // Five tiles, which no atlas has the pages for.
+    const long = store.find(try store.add(gpa, try makePicture(gpa, 5 * Atlas.max_glyph_size, 16, gray))).?;
+    try testing.expectEqual(3, (try store.uploadNearest(gpa, &atlas, long, 5 * Atlas.max_glyph_size / 8, 2, &target, &records)).?.index);
+    try testing.expect(!store.wants.is_starved);
+
+    // Other pictures leave 40 rows of the last page, too few for the picture
+    // itself. Each repeats one row of texels.
+    atlas.clear();
+    const row: [4 * Atlas.max_glyph_size]u8 = @splat(0xff);
+    for ([_]u16{ 0, 0, 0, 40 }) |free| {
+        try testing.expect(try atlas.addImage(gpa, .{ .width = Atlas.max_glyph_size, .height = Atlas.max_glyph_size - free, .stride = 0, .bytes = &row }, &target) != null);
+        target.upload_bytes.clearRetainingCapacity();
+        target.uploads.clearRetainingCapacity();
+    }
+    try testing.expectEqual(2, (try store.uploadNearest(gpa, &atlas, small, 16, 16, &target, &records)).?.index);
+    try testing.expect(store.wants.is_starved);
+}
+
 test "a mipmap's texel is the mean of the four under it, and a clear texel lends it no color" {
     const gpa = testing.allocator;
     var store: image.Store = .empty;
