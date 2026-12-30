@@ -67,6 +67,7 @@ const Tape = @import("Tape.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
+const text_faces = @import("text/faces.zig");
 const vertical = @import("text/vertical.zig");
 const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
@@ -737,39 +738,46 @@ fn updateChecked(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*
     return is_changed;
 }
 
+/// Tells the text stack what a restyle read that it may not know, and measures
+/// the fonts that a unit of the restyle needs, before a text is laid out in either.
+/// Out of line, so that a layout with neither pays only `Styles.hasNewFonts`.
+noinline fn learnFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const styles = core.styles.?;
+    if (styles.resolver.has_new_names) try core.nameFonts(system);
+    if (!styles.fonts.is_wanting) return;
+    try core.measureFonts(system);
+    if (styles.resolver.has_new_names) try core.nameFonts(system);
+}
+
 /// Measures with the text stack each font a restyle met that a unit of the
 /// sheet measures (`cascade.Styles.Fonts`), and restyles every view with them,
-/// which runs no body. Out of line, as it happens once for each font.
-noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
+/// which runs no body.
+fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     const styles = core.styles.?;
+    if (styles.fonts.isFull()) try styles.forgetFonts(core);
     styles.fonts.is_wanting = false;
     for (styles.fonts.list.items) |*entry| {
         if (entry.is_measured) continue;
         entry.proportions = proportionsOf(system, core.gpa, entry.font, entry.variant, entry.upright, styles.rules.has_water_unit);
         entry.is_measured = true;
     }
-    try styles.restyleAll(core);
+    try styles.restyleMeasured(core);
 }
 
 /// Tells the text stack each list of families and of features and each mix of
-/// palettes that a restyle read from custom properties, and lays out again when it learned
-/// one. Out of line, as it happens once for each list.
-noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+/// palettes that a restyle computed, and marks every text for layout when it
+/// learned a family, in which one may have been shaped before.
+fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const resolver = &core.styles.?.resolver;
     resolver.has_new_names = false;
+    if (system.hasManyNames()) try text_faces.forgetNames(core, system);
     var has_learned = false;
     for (resolver.named.?.lists.items) |list| {
         if (try system.addFamily(core.gpa, list.family, list.entries)) has_learned = true;
     }
-    for (resolver.named.?.feature_lists.items) |listed| {
-        if (try system.addFeatures(core.gpa, listed.list, listed.entries)) has_learned = true;
-    }
-    for (resolver.named.?.mixes.items) |mix| {
-        if (try system.addPaletteMix(core.gpa, mix)) has_learned = true;
-    }
-    if (!has_learned) return;
-    core.relayoutText();
-    try core.layoutAgain(system);
+    for (resolver.named.?.feature_lists.items) |listed| try system.nameFeatures(listed.list, listed.entries);
+    for (resolver.named.?.mixes.items) |mix| try system.namePaletteMix(mix);
+    if (has_learned) core.relayoutText();
 }
 
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
@@ -880,17 +888,20 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const width = core.scene.viewport.w;
     const height = core.scene.viewport.h;
     if (core.isLaidOut(&core.columns, root, width, height)) return;
+    if (core.styles) |styles| if (styles.hasNewFonts()) try core.learnFonts(system);
     const views = core.columns;
     core.scene.layouts +%= 1;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
     if (core.lists.states.count() != 0) measured_list.followScrolls(core);
+    if (system.isCrowded()) try text_faces.closeUnused(core, system);
 }
 
 /// Lays out the root view in the window where a view waits for it, after the
 /// layout of the frame or outside of one. Inlined, as each caller is rare.
 inline fn layoutAgain(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (core.styles) |styles| if (styles.hasNewFonts()) try core.learnFonts(system);
     core.scene.layouts +%= 1;
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
@@ -905,19 +916,11 @@ noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     try core.layoutAgain(system);
 }
 
-/// Measures the fonts that a restyle met where `cap` or `lh` measure them,
-/// and then restyles what the sheet's container queries reach, laying out
-/// again after each, the queries at most three times over. Out of line, so
-/// that a window with no sheet pays only the check before the call.
+/// Restyles what the sheet's container queries reach and lays out again, at most
+/// three times over. Out of line, so that a window with no sheet pays only the
+/// check before the call.
 noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const styles = core.styles.?;
-    if (styles.resolver.has_new_names) try core.nameFonts(system);
-    // The restyle styled such an element with the window's font, so the
-    // frame lays out again with the element's own.
-    if (styles.fonts.is_wanting) {
-        try core.measureFonts(system);
-        try core.layoutAgain(system);
-    }
     for (0..3) |_| {
         if (!try styles.requery(core)) break;
         try core.layoutAgain(system);
@@ -1159,9 +1162,13 @@ pub fn render(core: *Self) Allocator.Error!void {
         try core.renderRootFn(core.views.items(.header)[root], &ui);
         if (core.styles) |styles| {
             try styles.restyle(core);
-            if (is_forgetting) try styles.restyleAll(core);
+            if (is_forgetting) {
+                try styles.restyleAll(core);
+                try inherit.dropSpacings(core);
+            }
         } else if (is_forgetting) {
             try inherit.restyleAll(core);
+            try inherit.dropSpacings(core);
         } else if (core.restyles.queue.items.len != 0) {
             try inherit.restyleQueued(core);
         }

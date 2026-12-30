@@ -13,6 +13,7 @@ const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Atlas = @import("Atlas.zig");
 const LineCache = @import("LineCache.zig");
+const LineMarks = @import("line_marks.zig").LineMarks;
 const SelectionRows = @import("element.zig").SelectionRows;
 const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
@@ -62,18 +63,18 @@ pub fn System(comptime Stack: type) type {
         /// Room for the stretches of a line that the stack drew in another
         /// face, which `insertFallback` hands to the cache.
         fallback_runs: std.ArrayList(LineCache.Fallback) = .empty,
-        /// The ellipsis of each font at each size that a cut asked for. The
-        /// glyphs of the marks in this map and the next two are the system's.
+        /// The ellipsis of each font at each size that a cut asked for, whose
+        /// glyphs are the system's, as those of `emphases` are.
         ellipses: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
         /// The hyphen of each font at each size, for each string of
         /// `hyphenate-character`, that a line whose rows show one at a
         /// soft hyphen or at a break by the patterns asked for. A line
         /// names its own by its index here, `LineCache.Line.hyphen_mark`.
-        hyphens: std.array_hash_map.Auto(HyphenKey, wrap.Ellipsis) = .empty,
+        hyphens: LineMarks(HyphenKey, "hyphen_mark") = .empty,
         /// Each string of `text-overflow` in each font at each size, that a
         /// cut asked for in place of the ellipsis. A line names its own by
         /// its index here, `LineCache.Line.string_mark`.
-        strings: std.array_hash_map.Auto(StringKey, wrap.Ellipsis) = .empty,
+        strings: LineMarks(StringKey, "string_mark") = .empty,
         /// Each emphasis mark beside texts of each font at each size.
         emphases: std.array_hash_map.Auto(EmphasisKey, emphasis.Shaped) = .empty,
         /// Room for the stretches of a vertical run that stand one way.
@@ -527,17 +528,16 @@ pub fn System(comptime Stack: type) type {
             const line_key = system.lines.at(ref).key;
             const direction: bidi.Direction = .ofLevel(system.lines.at(ref).base_level);
             const key: StringKey = .{ .font = line_key.font, .size = line_key.size, .direction = direction, .string = string.*, .writing = writing };
-            const index = system.strings.getIndex(key) orelse shaped: {
-                try system.strings.ensureUnusedCapacity(gpa, 1);
+            const index = system.strings.find(key) orelse shaped: {
+                try system.strings.ensureUnusedCapacity(gpa, &system.lines);
                 const px = @as(f32, @floatFromInt(key.size)) / system.key_scale;
                 const mark = try system.shapeString(gpa, string.mark().string, key.font, px, direction, writing);
-                system.strings.putAssumeCapacity(key, .{ .glyphs = try gpa.dupe(text.ShapedGlyph, mark.glyphs), .width = mark.width });
-                break :shaped system.strings.count() - 1;
+                break :shaped system.strings.putAssumeCapacity(gpa, key, .{ .glyphs = try gpa.dupe(text.ShapedGlyph, mark.glyphs), .width = mark.width });
             };
             // Shaping the string may have moved the line.
             const cached = system.lines.at(ref);
-            cached.string_mark = std.math.cast(u16, index + 1) orelse return system.shapeEllipsis(gpa, ref);
-            cached.ellipsis_width = system.strings.values()[index].width;
+            cached.string_mark = @intCast(index + 1);
+            cached.ellipsis_width = system.strings.at(index).width;
         }
 
         /// The glyphs of `string` in `font` at `px` device pixels, as a
@@ -601,7 +601,7 @@ pub fn System(comptime Stack: type) type {
         /// The ellipsis that `shapeEllipsis` gave `cached`, or the string that
         /// `shapeOverflow` did, or a mark of no glyph for a line it gave none.
         inline fn ellipsisOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
-            if (cached.string_mark != 0) return system.strings.values()[cached.string_mark - 1];
+            if (cached.string_mark != 0) return system.strings.at(cached.string_mark - 1);
             return system.ellipses.get(.{ .font = cached.key.font, .size = cached.key.size }) orelse .empty;
         }
 
@@ -610,23 +610,23 @@ pub fn System(comptime Stack: type) type {
         /// for `auto` U+2010, or "-" when the font has no glyph for it, with its
         /// characters `letter` device pixels apart. The line is of `writing`.
         pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef, character: Character, letter: f32, writing: Writing) Error!void {
-            const cached = system.lines.at(ref);
-            if (cached.hyphen_mark != 0) return;
-            const key: HyphenKey = .{ .font = cached.key.font, .size = cached.key.size, .letter = @bitCast(letter), .character = character, .writing = writing };
-            const index = system.hyphens.getIndex(key) orelse shaped: {
-                try system.hyphens.ensureUnusedCapacity(gpa, 1);
+            const line_key = system.lines.at(ref).key;
+            if (system.lines.at(ref).hyphen_mark != 0) return;
+            const key: HyphenKey = .{ .font = line_key.font, .size = line_key.size, .letter = @bitCast(letter), .character = character, .writing = writing };
+            const index = system.hyphens.find(key) orelse shaped: {
+                try system.hyphens.ensureUnusedCapacity(gpa, &system.lines);
                 const mark = if (writing.mode.isVertical())
                     try system.turnedMarkOf(gpa, key.font, key.size, character.slice() orelse "\u{2010}", letter, writing)
                 else if (character.slice()) |string|
                     try system.markOf(gpa, key.font, key.size, &.{string}, letter)
                 else
                     try system.markOf(gpa, key.font, key.size, &.{ "\u{2010}", "-" }, letter);
-                system.hyphens.putAssumeCapacity(key, mark);
-                break :shaped system.hyphens.count() - 1;
+                break :shaped system.hyphens.putAssumeCapacity(gpa, key, mark);
             };
-            // Past as many marks as a line can name, it shows none.
-            cached.hyphen_mark = std.math.cast(u16, index + 1) orelse return;
-            cached.hyphen_width = system.hyphens.values()[index].width;
+            // Shaping the hyphen may have moved the line.
+            const cached = system.lines.at(ref);
+            cached.hyphen_mark = @intCast(index + 1);
+            cached.hyphen_width = system.hyphens.at(index).width;
             // A row ends at a soft hyphen only where the hyphen fits after
             // it, as at a break by the patterns, which `wrap.cutRows`
             // checks for a line that holds such a break.
@@ -637,7 +637,7 @@ pub fn System(comptime Stack: type) type {
         /// for a line it gave none.
         pub fn hyphenOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
             if (cached.hyphen_mark == 0) return .empty;
-            return system.hyphens.values()[cached.hyphen_mark - 1];
+            return system.hyphens.at(cached.hyphen_mark - 1);
         }
 
         /// The mark of `marks` for the font and the size of `line_key`,
@@ -911,6 +911,83 @@ pub fn System(comptime Stack: type) type {
             return system.matchFont(gpa, font);
         }
 
+        /// Whether so many faces are open that `closeFaces` may find some of no
+        /// use, which a stack that declares it says.
+        pub inline fn isCrowded(system: *const Self) bool {
+            return if (comptime @hasDecl(Stack, "closeFaces")) system.stack.isCrowded() else false;
+        }
+
+        /// Adds to `faces` the face that a text in `font` and `variant` asks for,
+        /// where it is open.
+        pub fn noteMatched(system: *const Self, faces: *text.FaceSet, font: text.Font, variant: *const text.Variant) void {
+            if (comptime !@hasDecl(Stack, "matched")) return;
+            if (system.stack.matched(font, variant)) |face| faces.set(@backingInt(face));
+        }
+
+        /// Adds to `faces` the face of each glyph of a line and of the marks that its
+        /// rows show.
+        pub fn noteLine(system: *const Self, faces: *text.FaceSet, cached: *const LineCache.Line) void {
+            for (system.shownBy(cached)) |glyphs| text.noteFaces(faces, glyphs);
+        }
+
+        /// Adds to `faces` those of the emphasis marks beside the texts in `font`.
+        pub fn noteEmphases(system: *const Self, faces: *text.FaceSet, font: text.Font) void {
+            for (system.emphases.keys(), system.emphases.values()) |key, mark| {
+                if (std.meta.eql(key.font, font)) text.noteFaces(faces, mark.glyphs);
+            }
+        }
+
+        fn shownBy(system: *const Self, cached: *const LineCache.Line) [3][]const text.ShapedGlyph {
+            const ellipsis: wrap.Ellipsis = if (cached.ellipsis_width != null) system.ellipsisOf(cached) else .empty;
+            return .{ cached.glyphs, ellipsis.glyphs, system.hyphenOf(cached).glyphs };
+        }
+
+        /// The lines that show nothing of a face outside `faces`.
+        const Open = struct {
+            system: *const Self,
+            faces: *const text.FaceSet,
+
+            fn keeps(open: Open, cached: *const LineCache.Line) bool {
+                for (open.system.shownBy(cached)) |glyphs| if (!text.hasFaces(open.faces, glyphs)) return false;
+                return true;
+            }
+        };
+
+        /// Closes the faces that nothing in `faces` and no face that stays needs, and
+        /// lets go of the lines, the marks and the glyphs drawn in one. A text whose
+        /// line went is shaped again when it is next drawn.
+        pub fn closeFaces(system: *Self, gpa: Allocator, faces: *text.FaceSet) Allocator.Error!void {
+            if (comptime !@hasDecl(Stack, "closeFaces")) return;
+            try system.stack.closeFaces(faces);
+            // A line names its marks, so it goes before them.
+            system.lines.retain(gpa, @as(Open, .{ .system = system, .faces = faces }), Open.keeps);
+            system.hyphens.retainFaces(gpa, faces);
+            system.strings.retainFaces(gpa, faces);
+            const ellipsis_count = system.ellipses.count();
+            var ellipses = system.ellipses.iterator();
+            while (ellipses.next()) |entry| {
+                if (text.hasFaces(faces, entry.value_ptr.glyphs)) continue;
+                gpa.free(entry.value_ptr.glyphs);
+                system.ellipses.removeByPtr(entry.key_ptr);
+            }
+            if (system.ellipses.count() != ellipsis_count) system.ellipses.rehash();
+            var i = system.emphases.count();
+            while (i > 0) {
+                i -= 1;
+                const mark = system.emphases.values()[i];
+                if (text.hasFaces(faces, mark.glyphs)) continue;
+                gpa.free(mark.glyphs);
+                system.emphases.swapRemoveAt(i);
+            }
+            system.atlas.retainFaces(faces);
+            const len = system.fonts.count();
+            var fonts = system.fonts.iterator();
+            while (fonts.next()) |entry| {
+                if (!faces.isSet(@backingInt(entry.value_ptr.*))) system.fonts.removeByPtr(entry.key_ptr);
+            }
+            if (system.fonts.count() != len) system.fonts.rehash();
+        }
+
         /// Shapes one run into `glyphs`: with the variant of `spaced` and
         /// whether it is letter spaced, where the stack declares
         /// `shapeWith`, and as the stack shapes any run otherwise. Inline,
@@ -1146,6 +1223,29 @@ pub fn System(comptime Stack: type) type {
             return true;
         }
 
+        /// Tells the stack the entries of a list of features that a value computed
+        /// to, before a text is shaped with it, so that no line is forgotten.
+        pub fn nameFeatures(system: *Self, list: text.FeatureList, entries: []const text.FeatureList.Entry) !void {
+            if (comptime @hasDecl(Stack, "nameFeatures")) try system.stack.nameFeatures(list, entries);
+        }
+
+        /// Tells the stack the parts of a `palette-mix()` that a value computed to,
+        /// before a text has it.
+        pub fn namePaletteMix(system: *Self, mix: text.PaletteMix) !void {
+            if (comptime @hasDecl(Stack, "namePaletteMix")) try system.stack.namePaletteMix(mix);
+        }
+
+        /// Whether `nameFeatures` and `namePaletteMix` told so much that
+        /// `retainNames` may find some of no use.
+        pub fn hasManyNames(system: *const Self) bool {
+            return if (comptime @hasDecl(Stack, "retainNames")) system.stack.hasManyNames() else false;
+        }
+
+        /// Has the stack forget what those two told it and `used` lacks.
+        pub fn retainNames(system: *Self, gpa: Allocator, used: *text.Names) !void {
+            if (comptime @hasDecl(Stack, "retainNames")) try system.stack.retainNames(gpa, used);
+        }
+
         /// Gives the stack one name of a sheet's `@font-feature-values`,
         /// where it declares `addFeatureValues`. Returns whether it learned
         /// something, after which the window forgets the lines it shaped.
@@ -1208,13 +1308,10 @@ pub fn System(comptime Stack: type) type {
         fn forgetMarks(system: *Self, gpa: Allocator) void {
             var ellipses = system.ellipses.valueIterator();
             while (ellipses.next()) |mark| gpa.free(mark.glyphs);
-            for ([_][]const wrap.Ellipsis{ system.hyphens.values(), system.strings.values() }) |marks| {
-                for (marks) |mark| gpa.free(mark.glyphs);
-            }
             system.ellipses.clearRetainingCapacity();
-            system.hyphens.clearRetainingCapacity();
+            system.hyphens.clearRetainingCapacity(gpa);
+            system.strings.clearRetainingCapacity(gpa);
             for (system.emphases.values()) |mark| gpa.free(mark.glyphs);
-            system.strings.clearRetainingCapacity();
             system.emphases.clearRetainingCapacity();
         }
 
@@ -1985,6 +2082,20 @@ test "the hyphen of a Hebrew word stands left of it in a line that reads left to
     try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 32 }, system.measure(ref, 40, .{}));
     try system.emit(gpa, ref, .{ .color = red, .width = 40 }, &target, &out);
     try expectLefts(&.{ 24, 16, 8, 32, 0, 8, 0 }, out.items);
+}
+
+test "hyphens of a letter spacing that moves on go with the lines that show them" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{ .line_budget = 1 << 16 });
+    defer system.deinit(gpa);
+    for (0..2000) |step| {
+        const letter = @as(f32, @floatFromInt(step)) / 1000;
+        const ref = try system.spacedLine(gpa, "ab\u{ad}cd", .{}, 16, null, .{}, .{ .letter = letter });
+        try system.shapeHyphen(gpa, ref, .auto, letter, .{});
+        try std.testing.expectEqual(8 + letter, system.hyphenOf(system.lines.at(ref)).width);
+    }
+    try std.testing.expect(system.lines.count() < 200);
+    try std.testing.expect(system.hyphens.entries.count() < 400);
 }
 
 test "a number in right-to-left text keeps its digits in order" {

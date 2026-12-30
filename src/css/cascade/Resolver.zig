@@ -73,7 +73,7 @@ place: Place = .{},
 filled: u64 = 0,
 /// How many times custom properties were put into a value.
 substituted: u64 = 0,
-/// The lists of families and of features that substituted values name,
+/// The lists of families and of features that the values computed last name,
 /// which no declaration of the sheet writes out.
 named: ?fonts.Found = null,
 /// Whether `named` may hold a list that the text stack was not told.
@@ -259,8 +259,8 @@ pub fn forgetSubstitutions(resolver: *Resolver) void {
     resolver.substitutions.clearRetainingCapacity();
 }
 
-/// Forgets the values computed at another scale, to which the width of a line
-/// snaps. The classes kept for them stay, as `trim` leaves them.
+/// Forgets the values, once those computed at another scale snap the width of a
+/// line to other pixels, or the text stack forgot the lists some name. The classes kept for them stay, as `trim` leaves them.
 pub fn forgetValues(resolver: *Resolver) void {
     resolver.memo.clearRetainingCapacity();
 }
@@ -538,6 +538,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     };
     if (names_fonts) {
         if (resolver.named == null) resolver.named = .init(gpa);
+        if (!resolver.has_new_names and resolver.named.?.nameCount() >= max_named) resolver.named.?.reset();
         try fonts.find(&parsed, &.{}, &resolver.named.?);
         resolver.has_new_names = true;
     }
@@ -563,6 +564,9 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     resolver.kept.appendAssumeCapacity(.{ .sheet = kept_sheet, .compiled = kept_compiled });
     return .{ .value = valueOf(&kept_compiled, contextual.property).? };
 }
+
+/// How many names `named` keeps once the text stack was told them.
+const max_named = 64;
 
 /// `writeValue` for no element in particular, which tells whether a property
 /// takes `tokens`, where they need no custom property.
