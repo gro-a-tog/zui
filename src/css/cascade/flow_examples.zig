@@ -240,6 +240,8 @@ test "a basis that is a length gives an item of a column a definite height, what
         .{ ".item { flex: 0 0 90px }", 45 },
         .{ ".item { flex: 1 1 90px }", 45 },
         .{ ".item { flex: 1 1 90px; height: 30px }", 45 },
+        .{ ".item { display: flex; flex-direction: row; flex: 1 1 90px }", 45 },
+        .{ ".item { display: flex; flex-direction: column; flex: 0 1 90px }", 45 },
         .{ ".item { flex: 1 1 content }", 0 },
     }) |case| {
         errdefer std.log.err("{s}", .{case[0]});

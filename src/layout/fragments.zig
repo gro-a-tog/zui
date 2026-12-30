@@ -7617,15 +7617,22 @@ test "a text stands in the first part of a box that goes on under it" {
     try testing.expectEqual(Point{ .x = 0, .y = 20 }, pieces[0].by);
 }
 
-/// Columns of three lines on a line of a paragraph, and a block under the line,
-/// as a sheet styles them.
+/// Columns of three boxes or lines on a line of a paragraph, and a box under
+/// the line, as a sheet styles them.
 const ColumnsOnLine = struct {
     pub const Props = struct {
         /// Whether a box on the line holds the columns.
         has_box: bool = false,
+        /// Whether lines of text are in the columns, whose baseline has layout run
+        /// again by itself.
+        has_text: bool = false,
+        /// Whether the box under the line is on one too.
+        has_line: bool = false,
     };
 
     pub fn render(_: *ColumnsOnLine, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .classes = &.{.named("root")} });
+        defer ui.close(root);
         const page = ui.open(.{ .classes = &.{.named("page")} });
         defer ui.close(page);
         const line = ui.openParagraph(.{ .classes = &.{.named("line")} }, .{});
@@ -7634,35 +7641,44 @@ const ColumnsOnLine = struct {
         {
             const held = if (props.has_box) ui.open(.{ .classes = &.{.named("held")} }) else null;
             defer if (held) |box| ui.close(box);
-            const columns = ui.openParagraph(.{ .id = .named("columns"), .classes = &.{.named("columns")} }, .{});
-            defer ui.closeParagraph(columns);
-            ui.write("a\nb\nc", .{ .size = 10, .line_height = 10 });
+            const spec: style.Box = .{ .id = .named("columns"), .classes = &.{.named("columns")} };
+            if (props.has_text) {
+                const columns = ui.openParagraph(spec, .{});
+                defer ui.closeParagraph(columns);
+                ui.write("a\nb\nc", .{ .size = 10, .line_height = 10 });
+            } else {
+                const columns = ui.open(spec);
+                defer ui.close(columns);
+                for (0..3) |_| ui.close(ui.open(.{ .classes = &.{.named("part")} }));
+            }
         }
-        ui.close(ui.open(.{ .id = .named("after"), .classes = &.{.named("after")} }));
+        if (props.has_line) ui.write("\n", .{ .size = 5, .line_height = 5 });
+        ui.close(ui.open(.{ .id = .named("after"), .classes = if (props.has_line) &.{.named("atomic")} else &.{.named("block")} }));
     }
 };
 
 test "a float whose display is inline and a box on a line of a column hold their own columns (css-multicol-1 §3, css-display-3 §2.7)" {
-    const plain = ".page, .line, .after { display: block; font-size: 5px; line-height: 5px } .after { height: 1px } .held { vertical-align: top } .columns { columns: 3; column-gap: 0; width: 60px; orphans: 1; widows: 1; font-size: 10px; line-height: 10px; vertical-align: top } ";
-    const Case = struct { sheet: []const u8, has_box: bool = false, after: f32 = 10 };
+    const plain = ".root, .page, .line, .block { display: block; font-size: 5px; line-height: 5px } .atomic { display: inline-block; width: 1px } .block, .atomic { height: 1px; clear: both } .held, .atomic { vertical-align: top } .columns { columns: 3; column-gap: 0; width: 60px; vertical-align: top } .part { display: block; height: 10px } ";
+    const Case = struct { sheet: []const u8, has_box: bool = false, has_text: bool = false, has_line: bool = false, after: f32 = 10 };
     inline for ([_]Case{
         .{ .sheet = ".columns { display: inline-block }" },
-        .{ .sheet = ".columns { display: inline; float: left }", .after = 5 },
+        .{ .sheet = ".columns { display: inline; float: left }" },
         .{ .sheet = ".columns { display: inline; position: absolute }", .after = 5 },
         .{ .sheet = ".held { display: inline-flex } .columns { display: inline }", .has_box = true },
         // In a column that the content does not make high.
-        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline-block }" },
-        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: inline-block } .columns { display: block }", .has_box = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline-block }", .has_line = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline-block; orphans: 1; widows: 1; font-size: 10px; line-height: 10px }", .has_text = true, .has_line = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: inline-block } .columns { display: block }", .has_box = true, .has_line = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: inline-flex } .columns { display: inline }", .has_box = true, .has_line = true },
         .{ .sheet = ".page { columns: 1; height: 100px } .held { display: block; overflow: hidden } .columns { display: block }", .has_box = true, .after = 15 },
-        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: inline-flex } .columns { display: inline }", .has_box = true },
-        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline; float: left } .after { clear: both }" },
-        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: block; float: left } .columns { display: block } .after { clear: both }", .has_box = true },
-        .{ .sheet = ".page { columns: 1; height: 100px; position: absolute } .columns { display: inline-block }" },
+        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline; float: left }" },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: block; float: left } .columns { display: block }", .has_box = true },
+        .{ .sheet = ".page { columns: 1; height: 100px; position: absolute } .columns { display: inline-block }", .has_line = true },
     }) |case| {
         errdefer std.log.err("{s}", .{case.sheet});
         var harness: Harness = .init(testing.allocator, testing.io, .{});
         defer harness.deinit();
-        const driver = try harness.openWindow(ColumnsOnLine, .{ .has_box = case.has_box }, .{ .size = .{ .w = 400, .h = 200 }, .sheet = plain ++ case.sheet });
+        const driver = try harness.openWindow(ColumnsOnLine, .{ .has_box = case.has_box, .has_text = case.has_text, .has_line = case.has_line }, .{ .size = .{ .w = 400, .h = 200 }, .sheet = plain ++ case.sheet });
         try testing.expectEqual(10, (try driver.find(.{ .id = .named("columns") })).rect.h);
         try testing.expectEqual(case.after, (try driver.find(.{ .id = .named("after") })).rect.y);
     }
