@@ -373,7 +373,7 @@ pub const Stepped = struct {
             .grid_template_rows,  .grid_template_areas,   .grid_auto_columns,         .grid_auto_rows,      .grid_auto_flow,      .grid_lanes_direction,
             .grid_lanes_pack,     .fit_tolerance,         .grid_column_start,         .grid_column_end,     .grid_row_start,      .grid_row_end,
             .offset_path,         .offset_anchor,         .offset_position,           .letter_spacing,      .word_spacing,        .text_indent,
-            .tab_size,            .text_underline_offset, .text_decoration_thickness,
+            .tab_size,            .text_underline_offset, .text_decoration_thickness, .font_weight,         .font_style,          .font_stretch,
         });
         for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Style.Property, name));
         break :of_plain set;
@@ -1865,6 +1865,7 @@ fn propertyItem(word: []const u8) Item {
     if (std.ascii.eqlIgnoreCase(word, "all")) return .{ .properties = .full };
     if (std.ascii.eqlIgnoreCase(word, "none")) return .{ .properties = .empty };
     if (std.mem.startsWith(u8, word, "--")) return .{ .custom = word };
+    if (Rules.controlColorOf(word)) |name| return .{ .custom = name };
     var stepping = Stepped.setBy(word);
     stepping.remove(.gap_ink);
     if (stepping.count() != 0) return .{ .stepped = .{ .moves = stepping, .properties = animatedBy(word) } };
@@ -2523,7 +2524,8 @@ const Builder = struct {
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
             if (d.important) continue;
             const name = sheet.propertyName(d);
-            if (!std.mem.startsWith(u8, name, "--")) continue;
+            if (!std.mem.startsWith(u8, name, "--") and
+                !(Rules.isControlColor(d) and Rules.isValidControlColor(sheet.tokens[d.value.start..d.value.end], sheet.source))) continue;
             const found: CustomFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .name = name, .value = sheet.tokens[d.value.start..d.value.end] };
             if (found.range != null) if (earlierOf(CustomFrame, b.custom_frames.items[start..], &found)) |k| {
                 _ = b.custom_frames.orderedRemove(start + k);

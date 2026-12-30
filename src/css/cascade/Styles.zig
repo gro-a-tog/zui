@@ -50,6 +50,7 @@ const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const anchors = @import("anchors.zig");
+const text_field = @import("../../field.zig");
 const timelines = @import("../../animation/timelines.zig");
 const view_transition = @import("../../view_transition.zig");
 const visibilities = @import("../../visibility.zig");
@@ -206,8 +207,8 @@ custom_entries: usize = 0,
 /// `Ui.setCustom`. Set for each view, so that an element of a view with
 /// neither pays one test.
 steps_customs: bool = false,
-/// Whether a rule or a keyframe of the sheet declares a custom property.
-declares_customs: bool = false,
+/// What the sheet does with custom properties.
+customs_use: CustomsUse = .none,
 /// The transitions of custom properties, and whether the sheet's
 /// transitions may move any: an item names one or allows discrete motion,
 /// or the sheet registers properties, which `all` moves.
@@ -226,6 +227,14 @@ rare: std.heap.ArenaAllocator,
 /// What restyling keeps for the first lines and the first letters of the
 /// view being restyled.
 firsts: firsts_cascade.Scratch = .{},
+
+const CustomsUse = enum {
+    none,
+    /// A rule or a keyframe declares one.
+    declared,
+    /// A transition may move one, which starts from what the element had.
+    moved,
+};
 
 /// An element whose `::after` box `Ui` declares once the element has
 /// closed, at the next append of its body or at the end of the body.
@@ -800,6 +809,7 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     errdefer styles.linear_points.deinit(gpa);
     styles.motions = try .init(gpa, &styles.rules, &styles.linear_points);
     errdefer styles.motions.deinit(gpa);
+    if (styles.rules.has_control_colors) try styles.registerControls(gpa);
     styles.noteMotions();
     styles.sets = try .init(gpa, &styles.rules.index);
     errdefer styles.sets.deinit(gpa);
@@ -1035,6 +1045,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
     try styles.customs.register(gpa, &styles.rules.sheet);
+    if (styles.rules.has_control_colors) try styles.registerControls(gpa);
     styles.customs.tests = styles.rules.tests;
     styles.custom_motions.reset(gpa);
     styles.live_readers.clear();
@@ -1214,11 +1225,19 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     }
 }
 
+/// Has the customs hold a caret and an accent color as a motion moves them,
+/// where something may move one.
+fn registerControls(styles: *Styles, gpa: Allocator) Allocator.Error!void {
+    if (!styles.motions.has_transitions and styles.motions.custom_frames.len == 0) return;
+    try styles.customs.registerControls(gpa, styles.rules.sheet.source, &Rules.control_colors);
+}
+
 /// Notes what the rules and the motions of a sheet that was just read ask of a
 /// restyle.
 fn noteMotions(styles: *Styles) void {
+    styles.custom_motions.maps_before = &.{};
     styles.moves_customs = styles.movesCustoms();
-    styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
+    styles.customs_use = if (styles.moves_customs and styles.motions.has_transitions) .moved else if (styles.declaresCustoms()) .declared else .none;
     if (styles.motions.stepping.len != 0) styles.noteStepping();
     if (styles.motions.mayMove(styles.handedDown())) styles.rules.features.insert(.moved_inherited);
     if (styles.motions.follows_flow) styles.rules.features.insert(.flow);
@@ -1353,7 +1372,8 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         styles.resolver.freeForgotten(gpa);
         styles.sweep(core);
         try styles.takeInMotions(core);
-        return styles.walkCounters(core);
+        try styles.walkCounters(core);
+        return if (styles.rules.has_control_colors) text_field.blinkCaret(core);
     }
     if (isCrowded(&styles.rules)) styles.sweep(core);
     if (motions.running.items.len != 0) try styles.followRunning(core);
@@ -1367,6 +1387,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.settle(core);
     try styles.takeInMotions(core);
     try styles.walkCounters(core);
+    if (styles.rules.has_control_colors) text_field.blinkCaret(core);
 }
 
 /// Whether values that moved left so many lists of layers, grid templates,
@@ -2410,7 +2431,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     const kinds = nodes.items(.kind);
     const parents = nodes.items(.parent);
     const payloads = nodes.items(.payload);
-    styles.steps_customs = styles.stepsCustoms(tape);
+    styles.steps_customs = try styles.stepsCustoms(gpa, view, tape, .whole);
     try core.restyles.reserve(gpa, nodes.len);
     try view.customs.resize(gpa, nodes.len);
     view.handed_customs = styles.handedCustoms(core, row);
@@ -3939,7 +3960,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     view.reach |= opened.reach;
     try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
     const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
-    styles.steps_customs = styles.stepsCustoms(tape);
+    styles.steps_customs = try styles.stepsCustoms(gpa, view, tape, .element);
     const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
     // A custom property inherits, so a change of the element's reaches
     // every element inside it.
@@ -4557,7 +4578,15 @@ pub fn controlColorsOf(styles: *const Styles, core: *const Core, row: u32, node:
     var colors: ControlColors = .{};
     for (properties) |property| {
         const field: *?Color = if (tokenizer.eqlKeyword(property.name, "caret-color")) &colors.caret else if (tokenizer.eqlKeyword(property.name, "accent-color")) &colors.accent else continue;
-        var reader: css_values.Reader = .{ .tokens = trimmed(property.value orelse &.{}), .source = source };
+        const tokens = trimmed(property.value orelse &.{});
+        if (styles.customs.typedOf(tokens)) |moved| {
+            field.* = switch (moved) {
+                .tinted => |tint| tint.over(current),
+                else => moved.color,
+            };
+            continue;
+        }
+        var reader: css_values.Reader = .{ .tokens = tokens, .source = source };
         field.* = css_color.parseColor(&reader, context);
     }
     return colors;
@@ -5251,6 +5280,10 @@ fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element
     const place = styles.placeOf(core, element);
     if (built.customs.len == 0 and built.custom_animations.len == 0 and !motions.hasElement(place.element)) return target;
     const was_moving = motions.transitionsOf(place.element).len != 0;
+    // The rule that changes a value may bring the first transition of it.
+    if (built.customs.len != 0 and !motions.showed.contains(place.element)) {
+        if (styles.mapBefore(core, element, place.element)) |map| try motions.noteShowed(gpa, place, map, null);
+    }
     const sheet_source = styles.rules.sheet.source;
     const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, built.custom_animations, outer, target, core.scene.animations.now);
     var map = target;
@@ -5295,9 +5328,45 @@ fn rebase(own: []Customs.Own, before: []const Token, after: []const Token) void 
     }
 }
 
-/// Whether the elements of `tape` may declare custom properties.
-fn stepsCustoms(styles: *const Styles, tape: *const Tape) bool {
-    return styles.declares_customs or Tape.CustomValues.entriesOf(tape.customs).len != 0;
+/// Whether the elements of `tape`, that of `view`, may declare custom
+/// properties, before a restyle of the view or of one element.
+inline fn stepsCustoms(styles: *Styles, gpa: Allocator, view: *const View, tape: *const Tape, reach: Reach) Allocator.Error!bool {
+    return switch (styles.customs_use) {
+        .none => Tape.CustomValues.entriesOf(tape.customs).len != 0,
+        .declared => true,
+        .moved => styles.keepMaps(gpa, view, tape, reach),
+    };
+}
+
+const Reach = enum { whole, element };
+
+/// `stepsCustoms` in a sheet that moves some, which keeps the maps that the
+/// restyle writes over. Out of line, as few sheets move one.
+noinline fn keepMaps(styles: *Styles, gpa: Allocator, view: *const View, tape: *const Tape, reach: Reach) Allocator.Error!bool {
+    const motions = &styles.custom_motions;
+    motions.maps_before = view.customs.items;
+    if (reach == .whole) {
+        motions.kept_maps.clearRetainingCapacity();
+        try motions.kept_maps.appendSlice(gpa, view.customs.items);
+        motions.maps_before = motions.kept_maps.items;
+    }
+    return styles.declaresCustoms() or Tape.CustomValues.entriesOf(tape.customs).len != 0;
+}
+
+/// Whether a rule or a keyframe of the sheet declares a custom property.
+fn declaresCustoms(styles: *const Styles) bool {
+    return styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
+}
+
+/// The map that `element`, whose key is `key`, had before the restyle under
+/// way, or null where it made no box (css-transitions-1 §3).
+fn mapBefore(styles: *const Styles, core: *const Core, element: tree.Element, key: Tape.Key) ?Customs.Map {
+    const maps = styles.custom_motions.maps_before;
+    const kept = animation.keptTape(core, element.view);
+    const tape = kept orelse &core.views.items(.tape)[element.view];
+    if (maps.len != tape.nodes.len) return null;
+    const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
+    return if (animation.isHidden(tape, node)) null else maps[node];
 }
 
 /// Offers the custom properties that `element` declared with

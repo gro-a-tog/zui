@@ -3659,8 +3659,17 @@ pub fn isColorScheme(d: Sheet.Declaration) bool {
 /// goes with the custom properties, as `color-scheme` does, and only a
 /// control reads it (`Styles.controlColorsOf`).
 pub fn isControlColor(d: Sheet.Declaration) bool {
-    const name = d.property.text() orelse return false;
-    return std.mem.eql(u8, name, "caret-color") or std.mem.eql(u8, name, "accent-color");
+    return controlColorOf(d.property.text() orelse return false) != null;
+}
+
+/// The two properties that `isControlColor` tells.
+pub const control_colors = [_][]const u8{ "caret-color", "accent-color" };
+
+/// The one of `control_colors` that `name` names in any case, or null.
+pub fn controlColorOf(name: []const u8) ?[]const u8 {
+    return for (control_colors) |color| {
+        if (tokenizer.eqlKeyword(name, color)) break color;
+    } else null;
 }
 
 /// Whether declaration `d` sets `user-select` (css-ui-4 §6.2). zui keeps no
@@ -3719,7 +3728,7 @@ fn isAligningLast(sheet: *const Sheet, d: Sheet.Declaration) bool {
 /// Whether `tokens` are a value `caret-color` or `accent-color` takes:
 /// `auto`, a CSS-wide keyword, a color, or a value with a `var()`, which
 /// its element decides.
-fn isValidControlColor(tokens: []const tokenizer.Token, source: []const u8) bool {
+pub fn isValidControlColor(tokens: []const tokenizer.Token, source: []const u8) bool {
     var start: usize = 0;
     var end = tokens.len;
     while (start < end and tokens[start].tag == .whitespace) start += 1;

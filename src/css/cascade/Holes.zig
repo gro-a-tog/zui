@@ -209,7 +209,7 @@ fn probesOf(syntax: registered.Syntax) []const f64 {
     return switch (syntax) {
         .number => &.{ 0.375, 0.625, 0.8125, -65536.5, -2.25, -0.5, 0, 0.125, 1, 1.5, 65536.5 },
         .integer => &.{ 3, 5, 6, -65536, -2, -1, 0, 1, 2, 65536 },
-        .universal, .color => unreachable,
+        .universal, .color, .control_color => unreachable,
         else => &.{ 7.5, 11.25, 13.5, -65536.5, -2.25, -0.5, 0, 0.25, 1, 1.5, 65536.5 },
     };
 }
@@ -222,6 +222,7 @@ fn partsOf(syntax: registered.Syntax) u8 {
     return switch (syntax) {
         .length_percentage => 2,
         .color => 0,
+        .control_color => unreachable,
         else => 1,
     };
 }
@@ -265,6 +266,7 @@ fn typedOf(syntax: registered.Syntax, numbers: [2]f64, tint: Color) registered.T
         .percentage => .{ .percentage = first },
         .length_percentage => .{ .length_percentage = .{ .px = first, .percent = @floatCast(numbers[1]) } },
         .color => .{ .color = tint },
+        .control_color => unreachable,
         .angle => .{ .angle = first },
         .time => .{ .time = first },
     };
@@ -276,6 +278,7 @@ fn numbersOf(typed: registered.Typed) [2]f64 {
         .length, .number, .integer, .percentage, .angle, .time => |number| .{ number, 0 },
         .length_percentage => |mixed| .{ mixed.px, mixed.percent },
         .color => .{ 0, 0 },
+        .tinted => unreachable,
     };
 }
 
