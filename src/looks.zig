@@ -188,7 +188,10 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const nodes = tape.nodes.slice();
     const paint = resolve(nodes.items(.paint)[target.node], target.*, state);
     const decor = resolveDecor(.of(tape, target.node), target.*, state);
-    if (repaintParts(tape, segment, target, target.record, paint, &decor)) |changed| return changed;
+    if (repaintParts(tape, segment, target, target.record, paint, &decor)) |changed| {
+        core.relit.has_parts = true;
+        return changed;
+    }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
 }
 

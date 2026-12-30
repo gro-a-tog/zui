@@ -4586,7 +4586,10 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     if (target.record == Tape.Target.no_record) return (repaintHeld(core, at.view, at.target) orelse false) or recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor)) |changed| return changed or recolored;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor)) |changed| {
+        core.relit.has_parts = true;
+        return changed or recolored;
+    }
     return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
 }
 

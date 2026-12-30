@@ -4,6 +4,8 @@
 const std = @import("std");
 const testing = std.testing;
 const classesOf = @import("../css/cascade/examples.zig").classes;
+const edit = @import("../edit.zig");
+const field = @import("../field.zig");
 const Color = @import("../geometry.zig").Color;
 const icon_set = @import("../icon.zig").set;
 const input = @import("../input.zig");
@@ -19,6 +21,7 @@ const Software = struct {
 const Window = @import("../Window.zig").Window(Software);
 /// Keeps the damage of a frame, which `Window` draws and clears.
 const Kept = @import("../testing.zig").Window;
+const Harness = @import("../testing.zig").Harness;
 
 /// Three rows in a view. Each holds a text, an icon, a text in an element of
 /// its own and, with `has_views`, one in a view and one in a view in that view.
@@ -237,6 +240,24 @@ test "a row that takes a background and a color damages no other row" {
     };
 }
 
+test "a look draws each record it changes, beside shadows, borders and outlines of its element" {
+    const declared = "background: yellow; border-color: blue; box-shadow: ";
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "border: 2px solid red; box-shadow: 4px 9px red", "4px 9px blue" },
+        .{ "border: 2px solid red; box-shadow: 4px 9px red, -4px -5px green", "4px 9px blue, -4px -5px green" },
+        .{ "border: 2px dashed red; box-shadow: 4px 9px red, inset 1px 1px green; outline: 1px solid; outline-offset: 3px", "4px 9px blue, inset 1px 1px green" },
+        .{ "border: 2px solid red; box-shadow: inset 4px 2px red, 3px 9px green", "inset 4px 2px blue, 3px 9px green" },
+        .{ "border: 2px solid red; box-shadow: inset 4px 2px red; background: linear-gradient(90deg, #00f8, #0f08)", "inset 4px 2px blue; background-image: linear-gradient(90deg, #00f8, #0f08)" },
+        .{ "border: 2px double red; border-radius: 5px; box-shadow: 4px 9px red; outline: 2px dotted green", "4px 9px blue" },
+    }) |shadows| for ([_]bool{ false, true }) |is_nested| {
+        var buffer: [2][256]u8 = undefined;
+        const sheet = try std.mem.print(&buffer[0], ".row {{ {s} }}", .{shadows[0]});
+        const declarations = try std.mem.print(&buffer[1], "{s}{s}", .{ declared, shadows[1] });
+        const look: style.Look = .{ .background = .rgb(0xffff00), .border_color = .rgb(0x0000ff), .shadow_color = .rgb(0x0000ff) };
+        try expectChange(.{ .sheet = sheet, .declarations = declarations, .look = look, .is_nested = is_nested });
+    };
+}
+
 /// An element whose records do not follow one another, or that has no other
 /// record after its own, with a look under the pointer or at rest.
 const Parted = struct {
@@ -332,4 +353,38 @@ test "a look draws every part of an element in lines, in columns or under cells"
             try testing.expectEqualSlices(u8, picture, window.renderer.pixels());
         }
     };
+}
+
+/// A text field and a button beside it, whose record follows that of the caret.
+const Composer = struct {
+    pub const Props = struct { text: *std.ArrayList(u8), model: *edit.Field };
+
+    const box: Harness.Target = .{ .id = .named("message") };
+
+    pub fn render(_: *Composer, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .gap = 10 });
+        defer ui.close(row);
+        _ = ui.textField(.named("message"), props.model, .{ .text = props.text, .gpa = testing.allocator, .width = .{ .fixed = 100 } });
+        ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 30 }, .background = .rgb(0x0000ff), .clickable = true }));
+    }
+};
+
+test "a caret that blinks damages itself and not the button beside its field" {
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    var model: edit.Field = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const window = try harness.openWindow(Composer, .{ .text = &text, .model = &model }, .{ .size = window_size, .has_damage = true });
+    try window.click(Composer.box);
+    const look: field.Look = .{};
+    for (0..4) |_| {
+        const damage = &window.window.core.scene.damage;
+        damage.clear();
+        try harness.advance(.fromMilliseconds(look.blink.cycle_ms / 2));
+        try testing.expectEqual(1, window.lastFrame().stats.records_patched);
+        try testing.expectEqual(1, damage.rects().len);
+        try testing.expectEqual(look.caret_width, @as(f32, @floatFromInt(damage.rects()[0].w)));
+        try testing.expect(damage.rects()[0].h < 30);
+    }
 }
