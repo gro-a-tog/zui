@@ -716,7 +716,7 @@ fn lookColorFrom(core: *const Core, tape: *const Tape, from: u32, source: u32, l
             if (target.flags.tints) {
                 const key = nodes.items(.key)[at];
                 const around = if (at == looked) state else stateOf(core, key);
-                if (colorOf(target.*, around)) |color| return if (animation.isHeld(&core.scene.animations, key, .initOne(.color))) null else color;
+                if (colorOf(target.*, around)) |color| return if (animation.hidesLook(&core.scene.animations, key, .color)) null else color;
             }
         }
         // The root is its own parent.

@@ -1068,6 +1068,41 @@ test "a color that an animation holds shows over a look in the texts that take i
     }
 }
 
+test "a color on its way shows over a look in the texts of a plane or of a clip that turns" {
+    var window = try Linked.open(
+        \\.page { width: 80px; overflow: hidden; transform: rotate(3deg) }
+        \\.box { width: 50px; height: 20px }
+        \\.link { width: 40px; height: 20px; color: #ff0000; transition: color 1s linear }
+        \\.link:hover { color: #0000ff }
+    );
+    defer window.deinit();
+    for ([_]geometry.Point{ .{ .x = 30, .y = 30 }, .{ .x = 300, .y = 300 } }, [_][3]Color{
+        .{ .rgb(0xff0000), .rgb(0x800080), .rgb(0x0000ff) },
+        .{ .rgb(0x0000ff), .rgb(0x800080), .rgb(0xff0000) },
+    }, 0..) |at, colors, turn| {
+        try window.dispatch(.{ .pointer_move = at });
+        for ([_]i96{ 0, 500, 1000 }, colors) |ms, color| {
+            errdefer std.debug.print("turn {d} at {d} ms\n", .{ turn, ms });
+            try stepTo(&window, @as(i96, @intCast(turn)) * 1000 + ms);
+            try testing.expectEqual(0, glyphsOf(&window, Core.root));
+            var glyphs: usize = 0;
+            for (window.core.scene.segments.items) |segment| for (segment.records.items) |record| {
+                if (record.kind != .glyph) continue;
+                try testing.expectEqual(color, record.color);
+                glyphs += 1;
+            };
+            try testing.expect(glyphs != 0);
+        }
+    }
+}
+
+/// How many glyphs the segment of view `view` of `window` holds.
+fn glyphsOf(window: *const TestWindow, view: u32) usize {
+    var glyphs: usize = 0;
+    for (window.core.scene.segments.items[window.core.views.items(.segment)[view]].records.items) |record| glyphs += @intFromBool(record.kind == .glyph);
+    return glyphs;
+}
+
 /// Fails unless each glyph that the root of `window` paints has `color`.
 fn expectTextColor(window: *const TestWindow, color: Color) !void {
     var glyphs: usize = 0;
@@ -1456,7 +1491,7 @@ test "an element shows the color or the radius that a hover gives it in all that
             try window.dispatch(.{ .pointer_move = at });
             for ([_]i96{ 0, 250, 750, 1000 }) |ms| {
                 errdefer std.debug.print("turn {d} at {d} ms\n", .{ turn, ms });
-                try window.runTimers(.fromNanoseconds((@as(i96, @intCast(turn)) * 2000 + ms) * std.time.ns_per_ms));
+                try window.runTimers(.fromNanoseconds((@as(i96, @intCast(turn)) * 1000 + ms) * std.time.ns_per_ms));
                 try window.runFrameTimers();
                 try hovered.draw();
                 // Paint writes the records again as the hover left them.

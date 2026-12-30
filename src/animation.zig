@@ -5029,7 +5029,7 @@ noinline fn isHeldOf(table: *const Table, key: Tape.Key, properties: Property.Se
 
 /// Whether a transition or an animation shows `property` of the element with
 /// `key`, so that no look does.
-fn hidesLook(table: *const Table, key: Tape.Key, property: Property) bool {
+pub fn hidesLook(table: *const Table, key: Tape.Key, property: Property) bool {
     return table.hasTransition(key, property) or isHeld(table, key, .initOne(property));
 }
 
