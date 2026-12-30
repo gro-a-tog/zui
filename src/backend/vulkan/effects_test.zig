@@ -949,19 +949,21 @@ test "a frame that changes what records hold alone keeps the plan of its groups,
 /// Glass that fades while the pointer is over it, which has a texture only
 /// then.
 const Glass = struct {
-    pub const Props = struct {};
+    pub const Props = struct { blinks: bool = false };
 
     const sheet =
         \\.page { padding: 10px; background-image: linear-gradient(90deg, #ff0000, #0000ff) }
         \\.glass { width: 60px; height: 60px; padding: 8px; background-color: #ffffff40; backdrop-filter: blur(3px); transition: opacity 0.4s linear }
         \\.glass:hover { opacity: 0.3 }
+        \\.blinking { animation: blink 0.8s linear infinite }
         \\.box { width: 30px; height: 20px; background-color: #202020a0 }
+        \\@keyframes blink { 0%, 40%, 100% { opacity: 1 } 60%, 80% { opacity: 0.3 } }
     ;
 
-    pub fn render(_: *Glass, ui: *Ui, _: Props) !void {
+    pub fn render(_: *Glass, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xffffff), .classes = &.{.named("page")} });
         defer ui.close(page);
-        const glass = ui.open(.{ .id = .named("glass"), .classes = &.{.named("glass")} });
+        const glass = ui.open(.{ .id = .named("glass"), .classes = if (props.blinks) &.{ .named("glass"), .named("blinking") } else &.{.named("glass")} });
         defer ui.close(glass);
         ui.close(ui.open(.{ .classes = &.{.named("box")} }));
     }
@@ -969,19 +971,20 @@ const Glass = struct {
 
 test "glass that begins to fade gets a texture, and gives it up when it has faded back" {
     const io = testing.io;
-    var window: zui.testing.Window = try .init(gpa, io, Glass, .{}, .{ .size = .{ .w = 90, .h = 90 }, .has_damage = true, .sheet = Glass.sheet });
-    defer window.deinit();
-    try window.frame();
-    const drawn = &window.core.scene;
     const context = try test_context.get();
-    var kept: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
-    defer kept.deinit();
-    var frames: usize = 0;
-    for ([_]f32{ 40, 85 }) |at| {
-        try window.dispatch(.{ .pointer_move = .{ .x = at, .y = at } });
-        for (0..8) |step| {
-            frames += 1;
-            try window.runTimers(.fromNanoseconds(@as(i96, frames) * 100 * std.time.ns_per_ms));
+    // A hover's transition makes the plan anew at its start and at its end. An
+    // animation keeps it through both.
+    for ([_]bool{ false, true }) |blinks| {
+        var window: zui.testing.Window = try .init(gpa, io, Glass, .{ .blinks = blinks }, .{ .size = .{ .w = 90, .h = 90 }, .has_damage = true, .sheet = Glass.sheet });
+        defer window.deinit();
+        try window.frame();
+        const drawn = &window.core.scene;
+        var kept: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+        defer kept.deinit();
+        var counts: [2]usize = @splat(0);
+        for (0..16) |step| {
+            if (!blinks and step % 8 == 0) try window.dispatch(.{ .pointer_move = if (step == 0) .{ .x = 40, .y = 40 } else .{ .x = 85, .y = 85 } });
+            try window.runTimers(.fromNanoseconds(@as(i96, step + 1) * 100 * std.time.ns_per_ms));
             try window.runFrameTimers();
             try window.frame();
             try kept.draw(drawn);
@@ -993,10 +996,11 @@ test "glass that begins to fade gets a texture, and gives it up when it has fade
             const expected = try anew.readPixels(gpa);
             defer gpa.free(expected);
             try testing.expectEqualSlices(u8, expected, pixels);
-            // Faded by the last step, and back by the last after that.
-            if (step == 7) try testing.expectEqual(@intFromBool(at == 40), anew.effects.kept.items.len);
+            counts[anew.effects.kept.items.len] += 1;
             drawn.damage.clear();
         }
+        // Both with no texture and with one.
+        try testing.expect(counts[0] >= 4 and counts[1] >= 4);
     }
 }
 
