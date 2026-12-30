@@ -476,7 +476,10 @@ test "the text of an orthogonal box stands off its device pixel as the box does,
         try window.frame();
         const tape = window.core.tapeOf(Core.root);
         const text = std.mem.findScalarLast(Tape.Kind, tape.nodes.items(.kind), .text).?;
-        try testing.expectEqual(geometry.Point{ .x = 0, .y = case[1] }, tape.cornerOf(text).offset());
+        // Along lines that run up an edge leans a little, so that half a pixel goes down.
+        const corner = tape.cornerOf(text).offset();
+        try testing.expectApproxEqAbs(0, corner.x, 0.01);
+        try testing.expectApproxEqAbs(case[1], corner.y, 0.01);
     }
 }
 

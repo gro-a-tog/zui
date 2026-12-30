@@ -77,6 +77,14 @@ pub const Region = struct {
     /// the corner that its content starts from stands from its own.
     corner: LineCache.Corner = .{},
     start: geometry.Point = .{},
+    /// How far layout moved what is in one that is mirrored before it was rounded.
+    shift: geometry.Point = .{},
+
+    /// Whether it lies along the flow around it, and its lines or its blocks
+    /// start from the other end.
+    pub fn isMirrored(region: Region) bool {
+        return !region.is_orthogonal and @reduce(.Or, @as(@Vector(2, bool), css_flows.isReversed(region.mode, false, region.around)));
+    }
 
     fn orderLeaf(leaf: u32, region: Region) std.math.Order {
         return std.math.order(leaf, region.leaf);
@@ -160,6 +168,7 @@ pub const Level = struct {
                     .is_orthogonal = is_orthogonal,
                     .is_cell = is_cell,
                 });
+                if (level.regions.getLast().isMirrored()) tape.layout_scratch.?.flows.?.has_mirrored = true;
                 if (is_orthogonal) {
                     @memset(before[n + 1 .. ends[n]], @intCast(level.nodes.items.len));
                     n = ends[n];
@@ -562,22 +571,8 @@ pub fn run(
         region.start = start;
         try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
     }
-    if (comptime layout.keepsCorners(@TypeOf(context))) turnCorners(level, tape, context);
     place(level, tape, frames);
     return size;
-}
-
-/// Turns the corner of each text of a mirrored region into the flow of its
-/// lines, as the copy laid out in that around them.
-fn turnCorners(level: *const Level, tape: *const Tape, context: anytype) void {
-    const frame = tape.layout_scratch.?.flows.?.frame;
-    const parents = tape.nodes.items(.parent);
-    for (level.nodes.items, level.copy.nodes.items(.kind), 0..) |n, kind, i| {
-        if (kind != .text or (i != 0 and level.nodes.items[i - 1] == n)) continue;
-        const lines: css_flows.Lines = .{ .mode = level.modes.items[parents[n]], .frame = frame };
-        const corner = layout.leafCorner(context, @fromBackingInt(n));
-        corner.* = lines.mirroredCorner(corner.*);
-    }
 }
 
 /// The least width of `tape`, as `layout.leastWidth` finds that of one of one
@@ -1060,8 +1055,14 @@ pub fn Leaf(comptime Error: type, comptime Outer: type) type {
         const Context = Outer.Context;
 
         pub fn regionOf(leaf: @This(), node: Tape.Node) ?*Region {
+            const found = leaf.regionAt(node) orelse return null;
+            return if (found.is_orthogonal) found else null;
+        }
+
+        /// The region whose box is `node`, along the flow of the tape or across it.
+        pub fn regionAt(leaf: @This(), node: Tape.Node) ?*Region {
             const found = std.sort.binarySearch(Region, leaf.regions, @backingInt(node), Region.orderLeaf) orelse return null;
-            return if (leaf.regions[found].is_orthogonal) &leaf.regions[found] else null;
+            return &leaf.regions[found];
         }
 
         fn outer(leaf: @This(), node: Tape.Node) Tape.Node {

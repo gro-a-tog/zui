@@ -279,3 +279,41 @@ test "a warm frame and a scroll of boxes that stand against another view and of 
         }
     }
 }
+
+test "what stands against another view, and what a sheet places in the top layer, is measured where it stands once a scroll is over (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: Runs = .{};
+    const cases = .{
+        .{ Page, "tip", page_sheet ++ ".late { position-area: bottom span-right; align-self: stretch; height: auto }", 35, 45, 2 },
+        .{ Around, "menu", opened_sheet ++ ".menu { position-area: bottom span-right; align-self: stretch; height: auto }", 130, 190, 3 },
+    };
+    inline for (cases) |case| {
+        _, const name, const rules, const x, const y, const layouts = case;
+        runs = .{};
+        const driver = try harness.openWindow(case[0], .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = rules });
+        const before = runs;
+        const box: Harness.Target = .{ .id = .named(name) };
+        try expectAt(driver, name, .{ x, y });
+        try testing.expectEqual(300 - y, (try driver.find(box)).rect.h);
+        for ([_]f32{ 6, 12 }) |by| {
+            try driver.scroll(.{ .id = .named("list") }, .{ .x = 2, .y = 6 });
+            try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+            try expectAt(driver, name, .{ x - by / 3, y - by });
+            try testing.expectEqual(300 - y, (try driver.find(box)).rect.h);
+        }
+        try harness.advance(.fromMilliseconds(160));
+        // A layout of the box's view lays out those around it too.
+        try testing.expectEqual(layouts, driver.lastFrame().stats.layouts);
+        try testing.expectEqual(1, driver.lastFrame().frames);
+        try expectAt(driver, name, .{ x - 4, y - 12 });
+        try testing.expectEqual(300 - y + 12, (try driver.find(box)).rect.h);
+        driver.window.invalidate();
+        try driver.settle();
+        try expectAt(driver, name, .{ x - 4, y - 12 });
+        try testing.expectEqual(300 - y + 12, (try driver.find(box)).rect.h);
+        try testing.expectEqual(before.page + 1, runs.page);
+        try harness.advance(.fromSeconds(1));
+        try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    }
+}

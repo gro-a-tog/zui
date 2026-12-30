@@ -90,6 +90,20 @@ test "a counter counts by what its element measures, and again with no body run 
     }
 }
 
+test "each of two siblings under the same rules counts by its own font" {
+    const siblings: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{
+        .{ .box = .{ .id = .named("first"), .classes = classes(&.{"item"}) }, .children = &.{
+            .{ .box = .{ .classes = classes(&.{"inner"}) } },
+        } },
+        .{ .box = .{ .id = .named("second"), .classes = classes(&.{"item"}) } },
+    } }} };
+    var window = try examples.open(&siblings, around ++
+        ".item { font-size: 20px; counter-reset: n calc(10 + sign(1em - 10px) * 5) } .item::before { content: counter(n) } .inner { font-size: 1px }");
+    defer window.deinit();
+    try testing.expectEqualStrings("15", shown(&window, .named("first")));
+    try testing.expectEqualStrings("15", shown(&window, .named("second")));
+}
+
 test "a counter has the window measure the font of its element" {
     for ([_][]const u8{
         ".item { font-family: monospace; counter-reset: n calc(10 + sign(1ch - 1px) * 5) }",

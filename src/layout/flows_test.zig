@@ -107,7 +107,7 @@ test "margins collapse along the blocks of each mode (css-writing-modes-4 §7.4)
     }),
         \\.page { display: flow-root; inline-size: 240px; block-size: 200px }
         \\.page div, .a, .b, .c, .empty, .inner { display: block }
-        \\.a { margin-block: 10px 20px; margin-inline: 5px 9px }
+        \\.a { margin-block: 10px 20px; margin-inline: 5px 11px }
         \\.inner { block-size: 12px; margin-block: 16px 24px; margin-inline-start: 25% }
         \\.b { block-size: 30px; inline-size: 50%; margin-block: -8px 6px; margin-inline: auto 0 }
         \\.empty { margin-block: 14px 3px }
