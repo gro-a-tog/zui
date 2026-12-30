@@ -286,7 +286,17 @@ pub const Mat4 = extern struct {
     /// about its `transform-origin` and a perspective about its
     /// `perspective-origin`: moved so that `origin` is where it turns.
     pub fn about(self: Mat4, origin: Vec3) Mat4 {
-        return translation(origin).times(self).times(translation(origin.scaled(-1)));
+        // The product of the three, less what a translation leaves as it is.
+        const V4 = @Vector(4, f32);
+        const last: V4 = .{ self.r3.x, self.r3.y, self.r3.z, self.r3.w };
+        var result: Mat4 = undefined;
+        inline for (.{ "r0", "r1", "r2", "r3" }, .{ origin.x, origin.y, origin.z, 0 }) |name, by| {
+            const own = @field(self, name);
+            const row = @as(V4, .{ own.x, own.y, own.z, own.w }) + @as(V4, @splat(by)) * last;
+            const w = @mulAdd(f32, row[0], -origin.x, @mulAdd(f32, row[1], -origin.y, @mulAdd(f32, row[2], -origin.z, row[3])));
+            @field(result, name) = .{ .x = row[0], .y = row[1], .z = row[2], .w = w };
+        }
+        return result;
     }
 };
 
@@ -424,6 +434,15 @@ test "a turn by right angles is exact, and one about an axis is that axis's own"
     try std.testing.expectApproxEqAbs(@as(f32, 1), m.r1.x, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 1), m.r2.y, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f32, 1), m.r0.z, 1e-6);
+}
+
+test "a matrix about a point is the product of it with a translation on each side" {
+    const origin: Vec3 = .{ .x = 31.7, .y = -12.3, .z = 5.1 };
+    const turned = Mat4.rotation(.{ .x = 1, .y = 2, .z = 3 }, 0.7);
+    for ([_]Mat4{ .identity, .translation(.{ .x = 0.3, .y = 7, .z = -2 }), turned, Mat4.perspective(180).times(turned) }) |matrix| {
+        const product = Mat4.translation(origin).times(matrix).times(.translation(origin.scaled(-1)));
+        try std.testing.expectEqual(product, matrix.about(origin));
+    }
 }
 
 test "a matrix that lays space onto a plane is singular, and an edge-on turn is not" {
