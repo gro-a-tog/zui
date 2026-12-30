@@ -232,6 +232,23 @@ test "an element goes over what comes after it while it fades, and under it once
     };
 }
 
+test "an element goes over what comes after it from the first step of its filter on" {
+    @setEvalBranchQuota(1_000_000);
+    inline for (reaching) |sheet| {
+        const page = comptime of(sheet, "after");
+        errdefer std.log.err("{s}", .{page});
+        const rest = page ++ ".box { filter: brightness(1) }";
+        var window = try open(rest ++ ".box { transition: filter 1s linear } .root:hover .box { filter: brightness(0) }");
+        defer window.deinit();
+        try testing.expect(try hasPicture(&window, rest));
+        try stepTo(&window, 0);
+        try point(&window, true);
+        try testing.expect(try hasPicture(&window, rest));
+        try stepTo(&window, 500);
+        try testing.expect(try hasPicture(&window, page ++ ".box { filter: brightness(0.5) }"));
+    }
+}
+
 test "the pointer is on what an element with an effect draws over a later one" {
     @setEvalBranchQuota(1_000_000);
     const page = base ++ ".box .inner { width: 32px } .inner:hover { background: black } .after:hover { background: orange } ";

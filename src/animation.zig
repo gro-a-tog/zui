@@ -6122,10 +6122,13 @@ fn listOf(shown: *const Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filt
 }
 
 /// Writes the list that the numbers of `shown` hold into `buffer`: each
-/// function that does something, in order.
+/// function that does something, in order, or all of them where none does, since
+/// any list makes the element a stacking context (filter-effects-1
+/// §FilterProperty).
 fn filtersOf(shown: Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) []const style.Filter {
+    const functions = functionsOf(shown, buffer);
     var len: usize = 0;
-    for (functionsOf(shown, buffer)) |filter| {
+    for (functions) |filter| {
         const does_nothing = switch (filter) {
             .color_matrix, .url => false,
             .drop_shadow => |cast| cast.color.a == 0,
@@ -6135,7 +6138,7 @@ fn filtersOf(shown: Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) 
         buffer[len] = filter;
         len += 1;
     }
-    return buffer[0..len];
+    return if (len == 0) functions else buffer[0..len];
 }
 
 /// `filtersOf` with the functions that do nothing, which pair with those of
@@ -10267,7 +10270,7 @@ test "a filter sent to a longer list and back mid-way goes on from what it shows
     const third = second.addDuration(.fromMilliseconds(500));
     try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 3 }, .{ .brightness = 1.5 } }, filtersOf(moving.at(third), &buffer));
     try testing.expect(moving.target.eql(filterShown(&.{})));
-    try testing.expectEqual(0, filtersOf(moving.at(second.addDuration(.fromSeconds(1))), &buffer).len);
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 0 }, .{ .brightness = 1 } }, filtersOf(moving.at(second.addDuration(.fromSeconds(1))), &buffer));
 }
 
 test "a filter that adds goes after the element's own, and one that accumulates adds to it past doing nothing (filter-effects-1 §addition)" {
