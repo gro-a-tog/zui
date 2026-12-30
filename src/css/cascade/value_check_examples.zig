@@ -494,3 +494,12 @@ test "a mark of a mistake stands alone (css-text-decor-4 §text-decoration-line-
     try expectTaken(&.{ "text-decoration-line: grammar-error", "text-decoration: spelling-error 3px blue" });
     try expectRefused(&.{ "text-decoration-line: spelling-error underline", "text-decoration-line: grammar-error spelling-error" });
 }
+
+test "the first names of the clamp are no values (css-overflow-4 §5)" {
+    try expectRefused(&.{ "block-ellipsis: auto", "block-ellipsis: none", "continue: auto", "max-lines: none", "line-clamp: 3 none" });
+}
+
+test "light-dark() takes images and no string for one (css-color-5 §light-dark)" {
+    try expectRefused(&.{ "background-image: light-dark(\"a.png\", \"b.png\")", "background-image: image-set(light-dark(\"a.png\", \"b.png\") 1x)" });
+    try expectTaken(&.{ "background-image: image-set(light-dark(url(a.png), url(b.png)) 1x)", "background-image: light-dark(none, linear-gradient(red, blue))" });
+}

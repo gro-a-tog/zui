@@ -3365,7 +3365,7 @@ const Builder = struct {
             }) orelse return false, at);
         } else if (eql(u8, property, "continue")) {
             setLonghand(entry, .continues, values.keyword(text_wrap.Continue, &.{
-                .{ "normal", .normal },    .{ "auto", .normal },           .{ "collapse", .collapse },
+                .{ "normal", .normal },    .{ "collapse", .collapse },
                 .{ "discard", .collapse }, .{ "-webkit-legacy", .legacy },
             }) orelse return false, at);
         } else if (eql(u8, property, "-webkit-box-orient")) {
@@ -7064,9 +7064,8 @@ const Values = struct {
     }
 
     /// A `max-lines`: a number of lines and `auto`, each at most once and in
-    /// either order (css-overflow-4 §5.2), or `none`, as it was first written.
+    /// either order (css-overflow-4 §5.2).
     fn maxLines(v: *Values) ?text_wrap.Clamp {
-        if (v.isKeyword("none")) return .none;
         const is_first = v.isKeyword("auto");
         if (is_first and v.isEnd()) return .{ .is_set = true, .is_auto = true };
         const count = v.integer() orelse return null;
@@ -7080,7 +7079,7 @@ const Values = struct {
     /// (css-overflow-4 §4.2).
     fn blockEllipsis(v: *Values) ?text_wrap.text_overflow.Side {
         const token = v.peek() orelse return null;
-        if (token.tag != .string) return v.maybeKeyword(text_wrap.text_overflow.Side, &.{ .{ "no-ellipsis", .clip }, .{ "ellipsis", .ellipsis }, .{ "none", .clip }, .{ "auto", .ellipsis } });
+        if (token.tag != .string) return v.maybeKeyword(text_wrap.text_overflow.Side, &.{ .{ "no-ellipsis", .clip }, .{ "ellipsis", .ellipsis } });
         var room: [256]u8 = undefined;
         return .of(v.stringOf(token, &room));
     }
@@ -7360,10 +7359,20 @@ const Values = struct {
         if (tokenizer.eqlKeyword(name, "filter(")) return v.filteredImage();
         if (tokenizer.eqlKeyword(name, "cross-fade(")) return v.crossFade();
         if (tokenizer.eqlKeyword(name, "light-dark(")) {
-            v.context = true;
+            v.context = v.isImagePair();
             return null;
         }
         return null;
+    }
+
+    /// Whether neither argument of the `light-dark()` just opened is a string,
+    /// which is no image, even where a string stands for a `url()`
+    /// (css-color-5 §light-dark).
+    fn isImagePair(v: *const Values) bool {
+        var rest = v.fontReader();
+        if ((rest.peek() orelse return false).tag == .string) return false;
+        rest.index += @intCast((css_values.atTop(rest.tokens[rest.index..rest.end], .comma) orelse return false) + 1);
+        return (rest.peek() orelse return false).tag != .string;
     }
 
     /// An image, or the string of a `url()`.

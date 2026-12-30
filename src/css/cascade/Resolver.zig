@@ -707,13 +707,14 @@ fn writeColor(writer: *std.Io.Writer, c: Color) std.Io.Writer.Error!void {
 
 /// Where the two arguments of the `light-dark()` whose name is at `open`
 /// lie in `tokens`, and the index of the `)` that closes it, or null when
-/// it has no comma at its top, which leaves it for the color parser to
-/// refuse.
+/// it has no comma at its top or an argument that is a string, which leaves
+/// it for the parser of the value to refuse.
 fn lightDarkArguments(tokens: []const Token, open: usize) ?struct { light: Sheet.Range, dark: Sheet.Range, end: usize } {
     var depth: usize = 0;
     var comma: ?usize = null;
     var i = open + 1;
     while (i < tokens.len) : (i += 1) switch (tokens[i].tag) {
+        .string => if (depth == 0) return null,
         .function, .l_paren, .l_bracket, .l_brace => depth += 1,
         .r_paren, .r_bracket, .r_brace => {
             if (depth == 0) {
