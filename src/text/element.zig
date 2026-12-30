@@ -2028,7 +2028,7 @@ fn buildParagraph(
     if (paragraphs.has_avoids) try paragraphs.gatherAvoids(p);
     kept.lines.clones.clearRetainingCapacity();
     if (paragraphs.has_clones) try paragraphs.gatherClones(p);
-    kept.lines.noteRare(shaped.tailored);
+    kept.lines.noteRare(shaped.tailored, shaped.boxes.items.len);
 }
 
 /// Keeps in the content of paragraph `p` each tab of a run that a sheet

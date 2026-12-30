@@ -943,6 +943,12 @@ pub const Lines = struct {
     roots: std.ArrayList(u32) = .empty,
     extents: std.ArrayList([2]f32) = .empty,
     is_present: std.ArrayList(bool) = .empty,
+    /// The boxes on the line in hand but the root, in their order, and those
+    /// of the content that hold no glyph, in the order of the glyph they stand
+    /// before. Every path but that of a plain paragraph goes over these, so
+    /// that a line asks nothing of the boxes on the other lines.
+    on_line: std.ArrayList(u32) = .empty,
+    empties: std.ArrayList(u32) = .empty,
     /// The margin boxes of the floats that the lines go around, from the
     /// corner of the content box, which layout sets before it asks for the
     /// paragraph's size. Empty for a paragraph with no float beside it.
@@ -1097,14 +1103,19 @@ pub const Lines = struct {
     /// takes the lines down the rare path at any width: a break after a
     /// solidus, a first line whose look changes the metrics of its boxes, a
     /// mark that hangs, a box that avoids a break inside, one whose edges every
-    /// line repeats, a block-level box, an ogham space mark, and lines that
-    /// `text-fit` scales.
-    pub fn noteRare(lines: *Lines, tailored: Tailored) void {
+    /// line repeats, a block-level box, an ogham space mark, lines that
+    /// `text-fit` scales, and more than `most_plain_boxes` of its `box_count`.
+    pub fn noteRare(lines: *Lines, tailored: Tailored, box_count: usize) void {
         lines.has_after_solidus = tailored.after_solidus;
         lines.is_content_rare = tailored.after_solidus or lines.first_boxes.items.len != 0 or lines.hangs.items.len != 0 or
             lines.start_hang != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0 or lines.has_ogham or
-            lines.blocks.items.len != 0 or lines.fitsOf().state != .off;
+            lines.blocks.items.len != 0 or lines.fitsOf().state != .off or box_count > most_plain_boxes;
     }
+
+    /// The most boxes of a plain paragraph. Each of its lines asks every box
+    /// whether it is there, which costs less than a list of those that are up to
+    /// about this many.
+    const most_plain_boxes = 32;
 
     pub fn deinit(lines: *Lines, gpa: Allocator) void {
         lines.lines.deinit(gpa);
@@ -1120,6 +1131,8 @@ pub const Lines = struct {
         lines.roots.deinit(gpa);
         lines.extents.deinit(gpa);
         lines.is_present.deinit(gpa);
+        lines.on_line.deinit(gpa);
+        lines.empties.deinit(gpa);
         lines.around.deinit(gpa);
         lines.row_levels.deinit(gpa);
         lines.row_xs.deinit(gpa);
@@ -1185,7 +1198,7 @@ pub const Lines = struct {
             on.advance(content.units, line.*);
             @call(.always_inline, stack, .{ lines, content, line, lines.lines.items[0..index], index == last, on, false });
             @call(.always_inline, alignLine, .{ content, line, limit, side, index == last });
-            try @call(.always_inline, place, .{ lines, gpa, content, line.*, {}, index == last, on });
+            try @call(.always_inline, place, .{ lines, gpa, content, line.*, {}, index == last, on, false });
             top += line.height;
             widest = @max(widest, line.width);
         }
@@ -1196,6 +1209,7 @@ pub const Lines = struct {
     /// indented, or wrap as its anchor's wrapping says.
     fn layOutRare(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         lines.is_spread = false;
+        try lines.listBoxes(gpa, content.boxes);
         if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) {
             try lines.layOutAround(gpa, content, limit, text_align);
         } else if (lines.fitsOf().isActive() and lines.canFit(limit)) {
@@ -1221,6 +1235,33 @@ pub const Lines = struct {
         if (lines.has_ogham) try lines.hideOgham(gpa, content);
         if (!lines.trim.isNone()) lines.trimEdges();
         if (lines.is_phantom) lines.flatten(content.boxes[0]);
+    }
+
+    /// Starts `on_line` with no box, and finds the `empties` among `boxes`.
+    fn listBoxes(lines: *Lines, gpa: Allocator, boxes: []const Box) Allocator.Error!void {
+        @memset(lines.is_present.items, false);
+        lines.on_line.clearRetainingCapacity();
+        try lines.on_line.ensureTotalCapacity(gpa, boxes.len);
+        lines.empties.clearRetainingCapacity();
+        for (boxes[1..], 1..) |box, b| {
+            if (box.first == box.end) try lines.empties.append(gpa, @intCast(b));
+        }
+        // They come in the order of the text, but for the box of a
+        // `::first-letter`.
+        std.sort.insertion(u32, lines.empties.items, boxes, startsEarlier);
+    }
+
+    fn startsEarlier(boxes: []const Box, a: u32, b: u32) bool {
+        return boxes[a].first < boxes[b].first;
+    }
+
+    /// Puts box `b` and the boxes around it on the line, and in `on_line`.
+    fn putOn(lines: *Lines, boxes: []const Box, b: u32) void {
+        var at = b;
+        while (!lines.is_present.items[at]) : (at = boxes[at].parent) {
+            lines.is_present.items[at] = true;
+            lines.on_line.appendAssumeCapacity(at);
+        }
     }
 
     /// Hides the ogham space marks that go at the end of a line, the one space
@@ -1571,7 +1612,7 @@ pub const Lines = struct {
         } else if (content.levels.len != 0) {
             try lines.placeReordered(gpa, content, line.*, is_last, on, .all);
         } else {
-            try lines.place(gpa, content, line.*, {}, is_last, on);
+            try lines.place(gpa, content, line.*, {}, is_last, on, true);
         }
         if (lines.clones.items.len != 0 and !is_cut) lines.placeClones(content, line.*, first_fragment);
         if (spreads and !(is_cut and lines.is_too_wide) and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
@@ -1599,7 +1640,7 @@ pub const Lines = struct {
         whole.hides_glyphs = false;
         if (content.levels.len == 0) {
             const first_fragment = lines.fragments.items.len;
-            try lines.place(gpa, content, line.*, whole, is_last, on);
+            try lines.place(gpa, content, line.*, whole, is_last, on, true);
             if (lines.clones.items.len == 0) return;
             whole.width = lastRight(content, line.first, contentEnd(content, whole)) - line.x + Clone.after(lines.clones.items, end);
             return lines.placeClones(content, whole, first_fragment);
@@ -1611,8 +1652,8 @@ pub const Lines = struct {
 
     /// Takes the boxes that start at glyph `end` or after it from the line.
     fn hideBoxes(lines: *Lines, content: Content, end: u32) void {
-        for (content.boxes[1..], lines.is_present.items[1..]) |box, *is_present| {
-            if (box.first >= end) is_present.* = false;
+        for (lines.on_line.items) |b| {
+            if (content.boxes[b].first >= end) lines.is_present.items[b] = false;
         }
     }
 
@@ -1989,6 +2030,7 @@ pub const Lines = struct {
     /// in the common loop costs the benchmark's warm paragraph 0.2% more
     /// instructions a frame.
     fn layOutReordered(lines: *Lines, gpa: Allocator, content: Content, limit: f32, side: TextAlign) Allocator.Error!void {
+        try lines.listBoxes(gpa, content.boxes);
         try cut(gpa, content.breaks, limit, &lines.lines);
         var top: f32 = 0;
         var widest: f32 = 0;
@@ -1997,7 +2039,7 @@ pub const Lines = struct {
         for (lines.lines.items, 0..) |*line, index| {
             line.top = top;
             on.advance(content.units, line.*);
-            lines.stack(content, line, lines.lines.items[0..index], index == last, on, false);
+            lines.stack(content, line, lines.lines.items[0..index], index == last, on, true);
             alignLine(content, line, limit, side, index == last);
             try lines.placeReordered(gpa, content, line.*, index == last, on, .all);
             top += line.height;
@@ -2336,21 +2378,35 @@ pub const Lines = struct {
         const roots = lines.roots.items;
         const extents = lines.extents.items;
         const is_present = lines.is_present.items;
-        @memset(is_present, false);
+        if (is_rare) {
+            for (lines.on_line.items) |b| is_present[b] = false;
+            lines.on_line.clearRetainingCapacity();
+        } else {
+            @memset(is_present, false);
+        }
         is_present[0] = true;
         for (units) |unit| {
             if (!touches(unit.first, unit.end, line.*)) continue;
+            if (is_rare) {
+                lines.putOn(boxes, unit.box);
+                continue;
+            }
             var b = unit.box;
             while (!is_present[b]) : (b = boxes[b].parent) is_present[b] = true;
         }
-        if (is_rare) for (content.fallbacks) |fallback| {
-            if (!isEndedBy(above, line.*, fallback)) continue;
-            var b = fallback.box;
-            while (!is_present[b]) : (b = boxes[b].parent) is_present[b] = true;
-        };
-        for (boxes, 0..) |box, b| {
+        if (is_rare) {
+            for (content.fallbacks) |fallback| {
+                if (isEndedBy(above, line.*, fallback)) lines.putOn(boxes, fallback.box);
+            }
+            const empties = lines.empties.items;
+            for (empties[std.sort.partitionPoint(u32, empties, Before{ .boxes = boxes, .glyph = line.first }, Before.holds)..]) |b| {
+                if (boxes[b].first > line.end) break;
+                if (holdsEmpty(boxes, b, line.*, above, is_last) and !content.isAroundBreak(b)) lines.putOn(boxes, b);
+            }
+            const on_line = lines.on_line.items;
+            if (!std.sort.isSorted(u32, on_line, {}, std.sort.asc(u32))) std.mem.sortUnstable(u32, on_line, {}, std.sort.asc(u32));
+        } else for (boxes, 0..) |box, b| {
             if (box.first == box.end and box.first >= line.first and box.first <= line.end and holdsEmpty(boxes, b, line.*, above, is_last)) {
-                if (is_rare and content.isAroundBreak(@intCast(b))) continue;
                 var at: u32 = @intCast(b);
                 while (!is_present[at]) : (at = boxes[at].parent) is_present[at] = true;
             }
@@ -2361,7 +2417,9 @@ pub const Lines = struct {
         shifts[0] = 0;
         roots[0] = 0;
         extents[0] = boxes[0].bounds();
-        for (boxes[1..], 1..) |box, b| {
+        for (if (is_rare) lines.on_line.items else boxes[1..], 1..) |entry, index| {
+            const b: usize = if (is_rare) entry else index;
+            const box = if (is_rare) boxes[entry] else entry;
             if (!is_present[b]) continue;
             const parent = boxes[box.parent];
             const own = box.bounds();
@@ -2412,7 +2470,7 @@ pub const Lines = struct {
         // middle on both sides.
         var high = extents[0][0];
         var low = extents[0][1];
-        var places = on.places(boxes.len);
+        var places = if (is_rare) on.placesAmong(lines.on_line.items, boxes.len) else on.places(boxes.len);
         while (places.next()) |r| {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
             const height = extents[r][1] - extents[r][0];
@@ -2430,7 +2488,7 @@ pub const Lines = struct {
         line.baseline = -high;
         // The offset of each such subtree from the root's baseline, which
         // takes the place of its extent from here on: see `shiftOf`.
-        places = on.places(boxes.len);
+        places = if (is_rare) on.placesAmong(lines.on_line.items, boxes.len) else on.places(boxes.len);
         while (places.next()) |r| {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
             const offset = switch (alignOf(content, r).shift) {
@@ -2448,6 +2506,16 @@ pub const Lines = struct {
             while (b != 0) : (b = boxes[b].parent) is_present[b] = is_present[b] and (boxes[b].first < line.end or boxes[b].first == boxes[b].end);
         };
     }
+
+    /// Whether a box starts before a glyph.
+    const Before = struct {
+        boxes: []const Box,
+        glyph: u32,
+
+        fn holds(before: Before, b: u32) bool {
+            return before.boxes[b].first < before.glyph;
+        }
+    };
 
     /// Whether box `b`, which holds no glyph and stands on `line` or at its end,
     /// is on it and not on the one before or after. Where a line wraps at its
@@ -2554,7 +2622,7 @@ pub const Lines = struct {
     /// units and boxes on it, and appends the fragments of its boxes, which
     /// stand as they do on `uncut`, the line before a mark cut it, or `{}`.
     /// `on` holds every unit on the line.
-    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, uncut: anytype, is_last: bool, on: OnLine) Allocator.Error!void {
+    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, uncut: anytype, is_last: bool, on: OnLine, comptime is_listed: bool) Allocator.Error!void {
         const glyphs = content.glyphs;
         const baseline = line.top + line.baseline;
         const boxes = content.boxes.len;
@@ -2607,7 +2675,9 @@ pub const Lines = struct {
         // A fragment of each box on the line, from its start edge when it
         // starts here and from the line's first glyph otherwise, to its end
         // edge when it ends here and to the line's content otherwise.
-        for (content.boxes[1..], 1..) |box, b| {
+        for (if (is_listed) lines.on_line.items else content.boxes[1..], 1..) |entry, index| {
+            const b: usize = if (is_listed) entry else index;
+            const box = if (is_listed) content.boxes[entry] else entry;
             if (!lines.is_present.items[b]) continue;
             const whole = if (@TypeOf(uncut) == void) &line else &uncut;
             // Found here, since few lines hold a box.
@@ -2686,7 +2756,7 @@ pub const Lines = struct {
         // The room on the left and on the right of each glyph for the edges
         // of the boxes that end beside it.
         @memset(gaps, .{ 0, 0 });
-        for (1..boxes) |b| {
+        for (lines.on_line.items) |b| {
             if (!lines.is_present.items[b]) continue;
             const part = lines.partOf(content.boxes, b, line, shown, is_last);
             if (part.left) |beside| if (!line.hides_glyphs or !lines.isHidden(line.first + beside.glyph)) {
@@ -2744,9 +2814,8 @@ pub const Lines = struct {
         @memset(gaps, .{ 0, 0 });
         const first_fragment = lines.fragments.items.len;
         var has_ended = false;
-        var b = boxes;
-        while (b > 1) {
-            b -= 1;
+        var from_inside = std.mem.reverseIterator(lines.on_line.items);
+        while (from_inside.next()) |b| {
             if (!lines.is_present.items[b]) continue;
             if (has_ended) lines.placeEnded(content, line, shown, is_last, b, first_fragment);
             const box = content.boxes[b];
@@ -3108,6 +3177,25 @@ pub const OnLine = struct {
     fn places(on: OnLine, boxes: usize) Places {
         return .{ .next_place = 1, .boxes = boxes, .end = boxes + on.end, .unit_start = boxes + on.first };
     }
+
+    /// `places` for a line whose boxes are `listed`.
+    fn placesAmong(on: OnLine, listed: []const u32, boxes: usize) PlacesAmong {
+        return .{ .listed = listed, .unit_start = boxes + on.first, .end = boxes + on.end };
+    }
+
+    const PlacesAmong = struct {
+        listed: []const u32,
+        unit_start: usize,
+        end: usize,
+        at: usize = 0,
+
+        fn next(it: *PlacesAmong) ?usize {
+            defer it.at += 1;
+            if (it.at < it.listed.len) return it.listed[it.at];
+            const unit = it.unit_start + it.at - it.listed.len;
+            return if (unit < it.end) unit else null;
+        }
+    };
 
     const Places = struct {
         next_place: usize,
@@ -6995,6 +7083,147 @@ test "bidi reordering cuts an inline box into the parts of its text that stand t
         try testing.expectEqual(2, count);
         try testing.expectEqual(parts[@intFromBool(second == .bold)].rect, rectsOf(&window)[3]);
     }
+}
+
+/// A paragraph of boxes in boxes and words, all drawn from a seed.
+const Drawn = struct {
+    pub const Props = struct { seed: u64, reads_both_ways: bool, breaks_inside: bool };
+
+    pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 160 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        var prng: std.Random.DefaultPrng = .init(props.seed);
+        for (0..12) |_| draw(ui, prng.random(), props, 0);
+    }
+
+    fn draw(ui: *Ui, random: std.Random, props: Props, depth: u32) void {
+        switch (random.uintLessThan(u32, if (depth < 4) 10 else 5)) {
+            0 => ui.write(if (depth == 0 or props.breaks_inside) "\n" else " ", .{}),
+            1 => ui.write(if (props.reads_both_ways) "\u{5d0}\u{5d1} \u{5d2}" else "a", .{}),
+            2 => ui.write(if (props.reads_both_ways) " \u{5d3}\u{5d4}" else " ", .{}),
+            3 => ui.write("bbb cc ", .{ .size = 20 }),
+            4 => ui.write("dd eeee", .{}),
+            else => |kind| {
+                const box = ui.open(.{
+                    .display = if (kind == 5) .inline_block else .@"inline",
+                    .background = blue,
+                    .padding = .symmetric(@floatFromInt(random.uintLessThan(u32, 4)), 2),
+                });
+                defer ui.close(box);
+                ui.alignInline(switch (random.uintLessThan(u32, 8)) {
+                    0 => .top,
+                    1 => .bottom,
+                    2 => .middle,
+                    3 => .super,
+                    else => .baseline,
+                });
+                if (kind == 5) return ui.write("f", .{});
+                for (0..random.uintLessThan(u32, 4)) |_| draw(ui, random, props, depth + 1);
+            },
+        }
+    }
+};
+
+/// Marks the boxes on line `index` of `lines` in `is_present`, by a look at
+/// every unit, forced break and box of the content.
+fn searchBoxes(content: Content, lines: []const Line, index: usize, is_present: []bool) void {
+    const line = lines[index];
+    @memset(is_present, false);
+    is_present[0] = true;
+    for (content.units) |unit| {
+        if (!touches(unit.first, unit.end, line)) continue;
+        var b = unit.box;
+        while (!is_present[b]) : (b = content.boxes[b].parent) is_present[b] = true;
+    }
+    for (content.fallbacks) |fallback| {
+        if (!Lines.isEndedBy(lines[0..index], line, fallback)) continue;
+        var b = fallback.box;
+        while (!is_present[b]) : (b = content.boxes[b].parent) is_present[b] = true;
+    }
+    for (content.boxes, 0..) |box, empty| {
+        if (box.first != box.end or box.first < line.first or box.first > line.end or content.isAroundBreak(@intCast(empty))) continue;
+        if (!Lines.holdsEmpty(content.boxes, empty, line, lines[0..index], index + 1 == lines.len)) continue;
+        var b = empty;
+        while (!is_present[b]) : (b = content.boxes[b].parent) is_present[b] = true;
+    }
+    // The boxes that start at the break start on the line after it.
+    for (content.fallbacks) |fallback| {
+        if (!Lines.isEndedBy(lines[0..index], line, fallback)) continue;
+        for (content.boxes[1..], 1..) |box, b| {
+            if (box.first == line.end and box.end != box.first and isAround(content.boxes, @intCast(b), fallback.box)) is_present[b] = false;
+        }
+    }
+}
+
+test "the lines that list their boxes hold those that a search of every box finds, and stand as the plain ones do" {
+    var is_present: std.ArrayList(bool) = .empty;
+    defer is_present.deinit(testing.allocator);
+    var fragment_count: usize = 0;
+    var plain_count: usize = 0;
+    for (0..400) |seed| {
+        const props: Drawn.Props = .{ .seed = seed, .reads_both_ways = seed & 1 != 0, .breaks_inside = seed & 2 != 0 };
+        errdefer std.debug.print("{}\n", .{props});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Drawn, props, .{});
+        defer window.deinit();
+        try window.frame();
+        const kept = &window.core.tapeOf(Core.root).paragraphScratch().?.kept.items[0];
+        const content = kept.shaped.content();
+        try is_present.resize(testing.allocator, content.boxes.len);
+
+        var listed: Lines = .empty;
+        defer listed.deinit(testing.allocator);
+        listed.is_rare = true;
+        try listed.layOut(testing.allocator, content, 160, .start);
+        var left: []const Fragment = listed.fragments.items;
+        for (0..listed.lines.items.len) |index| {
+            searchBoxes(content, listed.lines.items, index, is_present.items);
+            for (is_present.items[1..], 1..) |is_on, b| {
+                if (!is_on) continue;
+                try testing.expect(left.len != 0);
+                try testing.expectEqual(b, left[0].box);
+                left = left[1..];
+                // The other parts of the box on the line.
+                while (left.len != 0 and left[0].box == b and left[0].index != 0) left = left[1..];
+            }
+        }
+        try testing.expectEqual(0, left.len);
+        fragment_count += listed.fragments.items.len;
+
+        // A plain paragraph has no such break, and its lines search every box.
+        if (content.fallbacks.len != 0) continue;
+        var one_way = content;
+        one_way.levels = &.{};
+        var plain: Lines = .empty;
+        defer plain.deinit(testing.allocator);
+        try plain.layOut(testing.allocator, one_way, 160, .start);
+        try testing.expectEqual(plain.lines.items.len, listed.lines.items.len);
+        for (plain.lines.items, listed.lines.items) |expected, line| {
+            try testing.expectEqual([_]u32{ expected.first, expected.end }, [_]u32{ line.first, line.end });
+            try testing.expectEqual([_]f32{ expected.top, expected.height, expected.baseline }, [_]f32{ line.top, line.height, line.baseline });
+        }
+        plain_count += plain.fragments.items.len;
+        if (content.levels.len != 0) continue;
+        try testing.expectEqualSlices(Fragment, plain.fragments.items, listed.fragments.items);
+        try testing.expectEqualSlices(Rect, plain.box_rects.items, listed.box_rects.items);
+        try testing.expectEqualSlices(Rect, plain.unit_rects.items, listed.unit_rects.items);
+        try testing.expectEqualSlices(Point, plain.positions.items, listed.positions.items);
+    }
+    try testing.expect(fragment_count > 5000 and plain_count > 2000);
+}
+
+test "the boxes of a paragraph are painted alike in a frame that lays nothing out" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Drawn, .{ .seed = 1, .reads_both_ways = true, .breaks_inside = true }, .{});
+    defer window.deinit();
+    try window.frame();
+    const first = try shownRecords(&window, testing.allocator);
+    defer testing.allocator.free(first);
+    window.invalidate();
+    try window.frame();
+    const second = try shownRecords(&window, testing.allocator);
+    defer testing.allocator.free(second);
+    try testing.expect(first.len > 40);
+    try testing.expectEqualSlices(Shown, first, second);
 }
 
 fn declareAtomic(ui: *Ui, props: TestProps) void {
