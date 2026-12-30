@@ -227,6 +227,122 @@ test "an element that comes, goes or changes among others damages itself alone, 
     };
 }
 
+/// What surrounds the letter of a `Line` in each state.
+const surrounds = [_][]const u8{
+    "",
+    "clip-path: inset(1px)",
+    "clip-path: inset(4px 1px)",
+    "clip-path: circle(2px)",
+    "mask-image: linear-gradient(black, rgb(0 0 0 / 0.5))",
+    "mask-image: linear-gradient(black, black); mask-size: 100% 50%; mask-repeat: no-repeat",
+    "opacity: 0.5",
+    "opacity: 0.5; clip-path: inset(1px)",
+    "filter: blur(1px)",
+    "filter: grayscale(1)",
+    "mix-blend-mode: multiply",
+    "overflow: hidden; border-radius: 3px",
+    "overflow: hidden",
+};
+
+/// A line whose middle letter reaches past the box of its element. What gives the
+/// element a stacking context has the letter paint after those that follow it.
+const Line = struct {
+    pub const Props = struct { state: *const usize, after: []const u8 };
+
+    pub fn render(_: *Line, ui: *Ui, props: Props) !void {
+        const line = ui.openParagraph(.{ .width = .fill, .height = .fill, .classes = classesOf(&.{"line"}) }, .{});
+        defer ui.closeParagraph(line);
+        ui.write("a", .{});
+        const part = ui.open(.{ .classes = switch (props.state.*) {
+            inline 0...surrounds.len - 1 => |state| classesOf(&.{ "part", std.fmt.comptimePrint("in{d}", .{state}) }),
+            else => unreachable,
+        } });
+        ui.write("c", .{});
+        ui.close(part);
+        ui.write(props.after, .{});
+    }
+
+    const sheet = written: {
+        var rules: []const u8 = ".line { background: white; padding: 6px; font-size: 20px; line-height: 20px } .part { color: #c00000; letter-spacing: -6px; margin-right: 20px }\n";
+        for (surrounds, 0..) |surround, state| rules = rules ++ std.fmt.comptimePrint(".in{d} {{ {s} }}\n", .{ state, surround });
+        break :written rules;
+    };
+
+    fn open(props: Props, display: []const u8) !Window {
+        const rules = try std.mem.concat(testing.allocator, u8, &.{ sheet, ".part { display: ", display, " }" });
+        defer testing.allocator.free(rules);
+        var window: Window = try .init(testing.allocator, testing.io, Line, props, .{ .size = .{ .w = 100, .h = 32 }, .sheet = rules });
+        errdefer window.deinit();
+        try window.frame();
+        return window;
+    }
+};
+
+test "a letter past its box shows as in a new window, whatever comes, goes or changes around it" {
+    // Which record stands where a mark does depends on how many letters follow.
+    for ([_][]const u8{ "e", "eg", "egh", "eghi" }) |after| for ([_][]const u8{ "inline", "inline-block" }) |display| {
+        var pictures: [surrounds.len][]u8 = undefined;
+        var drawn: usize = 0;
+        defer for (pictures[0..drawn]) |picture| testing.allocator.free(picture);
+        while (drawn < pictures.len) : (drawn += 1) {
+            var renewed = try Line.open(.{ .state = &drawn, .after = after }, display);
+            defer renewed.deinit();
+            pictures[drawn] = try testing.allocator.dupe(u8, renewed.renderer.pixels());
+        }
+        var state: usize = 0;
+        var window = try Line.open(.{ .state = &state, .after = after }, display);
+        defer window.deinit();
+        for (0..surrounds.len) |from| for (0..surrounds.len) |to| for ([_]usize{ from, to }) |next| {
+            errdefer std.debug.print("{s} before {s}: from \"{s}\" to \"{s}\"\n", .{ display, after, surrounds[state], surrounds[next] });
+            const was = state;
+            errdefer state = was;
+            state = next;
+            window.invalidate();
+            try window.frame();
+            try testing.expectEqualSlices(u8, pictures[next], window.renderer.pixels());
+        };
+    };
+}
+
+/// Three boxes in a list that a class changes.
+const Boxes = struct {
+    pub const Props = struct { is_changed: *const bool };
+
+    pub fn render(_: *Boxes, ui: *Ui, props: Props) !void {
+        const list = ui.open(.{ .width = .fill, .height = .fill, .classes = if (props.is_changed.*) classesOf(&.{ "list", "changed" }) else classesOf(&.{"list"}) });
+        defer ui.close(list);
+        inline for (.{ "first", "second", "third" }) |name| ui.close(ui.open(.{ .classes = classesOf(&.{ "box", name }) }));
+    }
+};
+
+test "a box that loses its clip path shows whole, though its record stands where it did" {
+    // The shadow and the background of the second box are the third record and the
+    // fourth in both: after the mark of its own group, and then after the first box.
+    const sheet =
+        \\.list { position: relative; z-index: 0; background: white; padding: 4px; gap: 8px }
+        \\.box { width: 20px; height: 12px; background: teal }
+        \\.second { position: relative; z-index: -1; box-shadow: 0 0 0 3px red; clip-path: inset(3px) }
+        \\.changed .first { position: relative; z-index: -1 }
+        \\.changed .second { clip-path: none }
+        \\.changed .third { clip-path: inset(3px) }
+    ;
+    var is_changed = false;
+    var window: Window = try .init(testing.allocator, testing.io, Boxes, .{ .is_changed = &is_changed }, .{ .size = .{ .w = 60, .h = 70 }, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    for ([_]bool{ true, false }) |change| {
+        is_changed = change;
+        const was = window.core.scene.segments.items[0].records.items.len;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(was, window.core.scene.segments.items[0].records.items.len);
+        var renewed: Window = try .init(testing.allocator, testing.io, Boxes, .{ .is_changed = &is_changed }, .{ .size = .{ .w = 60, .h = 70 }, .sheet = sheet });
+        defer renewed.deinit();
+        try renewed.frame();
+        try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+    }
+}
+
 /// Boxes that a view hands on through what its sheet cuts, whose body runs with
 /// a new turn.
 const Panes = struct {

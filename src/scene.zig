@@ -7959,6 +7959,7 @@ noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect) bool {
         scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(records[record]))));
         scene.damageRect(intersect(drawn.covered, placeComposed(scene, index, record, drawnRect(before[record]))));
     }
+    if (count != 0 and index < scene.effects.items.len) changes.damageRegrouped(scene, index, covered, .{}, changed[0..count]);
     return true;
 }
 
