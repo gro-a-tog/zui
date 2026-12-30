@@ -6535,6 +6535,36 @@ test "an icon is an atomic inline whose box stands on the baseline, and a taller
     }
 }
 
+/// A paragraph with an icon that `raise` moves on its line.
+const Raised = struct {
+    pub const Props = struct { raise: *const f32 };
+
+    pub fn render(_: *Raised, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 200 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab", .{});
+        ui.icon(square_icon, .{ .size = 10 });
+        ui.alignInline(.length(props.raise.*));
+    }
+};
+
+test "a body that only moves a box on its line lays its paragraph out again" {
+    var raise: f32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Raised, .{ .raise = &raise }, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(2, rectsOf(&window)[4].y);
+    raise = 2;
+    // As an event pass does before a body that it runs.
+    window.core.allowKeep(0);
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(0, rectsOf(&window)[4].y);
+}
+
 test "a lowered box stands as far under where vertical-align puts it, to a 64th of a pixel" {
     const parent: Box = .{ .element = 0, .parent = 0, .ascent = 11, .descent = 4, .line_height = 15, .x_height = 7, .size = 14, .first = 0, .end = 0, .start_x = 0, .end_x = 0 };
     for ([_]f32{ 1, 1.5, 2 }) |scale| {
