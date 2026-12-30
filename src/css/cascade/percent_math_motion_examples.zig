@@ -262,13 +262,15 @@ test "a radius moves between a share of each side, two lengths and a function, a
 }
 
 test "a size that turns to a keyword on its way shows what it showed until half way" {
-    var pair: Pair = .{};
-    try pair.init(page ++ ".inner {{ transition: all 1s linear allow-discrete }} .on .inner {{ {[name]s}: {[on]s} }} .card:hover .inner {{ {[name]s}: {[hover]s} }}", &.{ "width", .{ .{ "min(50%, 120px)", "120px" }, .{ "max(10%, 90px)", "90px" }, .{ "auto", "auto" } } });
-    defer pair.deinit();
-    try pair.turn(true);
-    try pair.step(500);
-    try pair.point(5);
-    for ([_]i96{ 600, 700, 800, 900, 990, 1100, 1600 }) |milliseconds| try pair.step(milliseconds);
+    inline for (.{ "all", "width" }) |moved| {
+        var pair: Pair = .{};
+        try pair.init(page ++ ".inner {{ transition: " ++ moved ++ " 1s linear allow-discrete }} .on .inner {{ {[name]s}: {[on]s} }} .card:hover .inner {{ {[name]s}: {[hover]s} }}", &.{ "width", .{ .{ "min(50%, 120px)", "120px" }, .{ "max(10%, 90px)", "90px" }, .{ "auto", "auto" } } });
+        defer pair.deinit();
+        try pair.turn(true);
+        try pair.step(500);
+        try pair.point(5);
+        for ([_]i96{ 600, 700, 800, 900, 990, 1100, 1600 }) |milliseconds| try pair.step(milliseconds);
+    }
 }
 
 test "keyframes multiply the lengths in their functions by the zoom of the element that runs them (css-viewport-1 §zoom-property)" {

@@ -635,8 +635,9 @@ test "a transition of every property holds nothing of an outline that its elemen
     try dial.window.frame();
     try dial.step(500);
     try testing.expectEqual(0, countOutlineEntries(&dial.window));
+    // Its offset stays where it was.
     try dial.turn(true);
-    try testing.expectEqual(4, countOutlineEntries(&dial.window));
+    try testing.expectEqual(3, countOutlineEntries(&dial.window));
 }
 
 test "a transition of every property moves an outline that comes and goes as one of the outline alone does" {
