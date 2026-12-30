@@ -12,6 +12,7 @@ const zui = @import("zui");
 const geometry = zui.geometry;
 const scene = zui.scene;
 const filter_reach = scene.filter_reach;
+const group_stamp = scene.group_stamp;
 const space = zui.space;
 const style = zui.style;
 const Figure = style.shape.Figure;
@@ -25,7 +26,8 @@ layers: [3]?Image = @splat(null),
 blank: vk.Image,
 /// The size of the target, in device pixels, which bounds the layers: each
 /// is at most as wide and three times as tall, but for a group whose filter
-/// reads past the target, and the texture of the backdrops at most as large.
+/// reads past the target, and the texture of the backdrops at most twice as
+/// tall.
 size: [2]u32,
 /// The most pixels along a side of an image that the device makes.
 largest: u32,
@@ -47,10 +49,15 @@ backdrops: Backdrops = .{},
 /// How many draws in a row planned no group, up to `release_after`, and
 /// one past it once the renderer released the layers.
 idle_draws: u32 = 0,
+/// How many draws in a row left much of a layer unused, and by `Layer` the
+/// most that they reached of each.
+roomy_draws: u32 = 0,
+reached: [4][2]u32 = @splat(.{ 0, 0 }),
 
-/// The draws in a row that plan no group before the layers are released. A
-/// group drawn now and then, such as a menu's blurred backdrop, keeps them,
-/// while a window with none for a few seconds gives their memory back.
+/// The draws in a row that plan no group before the layers are released, and
+/// that leave much of a layer unused before it is made smaller. A group drawn
+/// now and then, such as a menu's blurred backdrop, keeps them, while a window
+/// with none for a few seconds gives their memory back.
 pub const release_after = 120;
 
 /// The image of a layer, and its size in device pixels.
@@ -63,8 +70,8 @@ pub const Layer = enum(u2) {
     first,
     second,
     third,
-    /// The texture of `Backdrops`, as large as the target, which a kept
-    /// backdrop's last filter draws into and its picture reads.
+    /// The texture of `Backdrops`, which a kept backdrop's last filter draws
+    /// into and its picture reads.
     kept,
 };
 
@@ -84,8 +91,13 @@ pub const Backdrops = struct {
     held: std.ArrayList(Held) = .empty,
 
     /// A picture the texture holds: a group's, by its segment and its
-    /// open record, drawn as `Backdrop.stamp` says, at `box`.
-    pub const Held = struct { segment: u32, record: u32, stamp: u64, box: scene.PixelRect };
+    /// open record, drawn as `Backdrop.stamp` says, at `place`.
+    pub const Held = struct { segment: u32, record: u32, stamp: u64, place: scene.PixelRect };
+
+    /// How many times as tall as the target the texture is at most: once for
+    /// the pictures where they show, and once more for those that show over
+    /// another.
+    const most_heights = 2;
 };
 
 /// A backdrop filter whose picture the texture of `Backdrops` keeps.
@@ -94,6 +106,8 @@ pub const Backdrop = struct {
     /// Its element's border box in device pixels of the window: what its
     /// filters read of the target, and where its picture shows.
     box: scene.PixelRect = .{},
+    /// Where the texture keeps its picture.
+    place: scene.PixelRect = .{},
     /// Where its filters draw in the first two layers, but for the last.
     home: scene.PixelRect = .{},
     /// How far a pixel of the picture reads across and down, in device
@@ -145,6 +159,11 @@ pub const Backdrop = struct {
         const top = rect.y -| down;
         const grown: scene.PixelRect = .{ .x = left, .y = top, .w = rect.x + rect.w + across - left, .h = rect.y + rect.h + down - top };
         return grown.intersect(backdrop.box);
+    }
+
+    /// Where `rect`, a part of `box`, is in a copy of the box at `at`.
+    pub fn movedTo(backdrop: Backdrop, at: scene.PixelRect, rect: scene.PixelRect) scene.PixelRect {
+        return .{ .x = rect.x - backdrop.box.x + at.x, .y = rect.y - backdrop.box.y + at.y, .w = rect.w, .h = rect.h };
     }
 };
 
@@ -309,8 +328,19 @@ pub const Draw = struct {
     /// draw: it has no filter, mask, blend mode or picture, each of which
     /// reads past a pixel or moves it. A clip path cuts each pixel alone.
     is_local: bool = false,
-    /// For a local group, a hash of its own effects and the box they are
-    /// measured in, which change what it draws though no record changes.
+    /// Whether its stamp says what its records are, and not only that some
+    /// record of their segment changed. A change costs all of the texture of a
+    /// group that is not local, of one inside another, and of one around
+    /// another.
+    is_exact: bool = false,
+    /// Whether it does nothing to what its records draw but fade it, as
+    /// `isPlain` says, and whether it has no texture then: a group that does
+    /// not fade draws its records over the picture of its backdrop filter.
+    is_plain: bool = false,
+    is_bare: bool = false,
+    /// A hash of its own effects and the box they are measured in. A paint may
+    /// change what they draw and no record, which the scene's damage does not
+    /// hold then.
     look: u64 = 0,
     /// Its backdrop filter, when the texture of `Backdrops` keeps its
     /// picture.
@@ -486,12 +516,49 @@ pub fn growthOf(effects: *const Effects, layer: Layer, extent: [2]u32) ?[2]u32 {
     if (extent[0] <= has[0] and extent[1] <= has[1]) return null;
     const w, const h = effects.size;
     const tall = Shelves.texture_heights * h;
-    const bound: [2]u32 = if (layer == .kept) effects.size else .{ w, if (extent[1] <= tall) tall else @min(Shelves.most_heights * h, extent[1] + h / 4) };
+    // A menu a little taller than the last one makes no larger texture.
+    const eighth = h / 8 + 1;
+    const bound: [2]u32 = if (layer == .kept) .{ w, @max(h, @min(Backdrops.most_heights * h, (extent[1] + eighth - 1) / eighth * eighth)) } else .{ w, if (extent[1] <= tall) tall else @min(Shelves.most_heights * h, extent[1] + h / 4) };
     var grown: [2]u32 = undefined;
     for (&grown, extent, has, bound) |*side, reach, had, most| {
         side.* = if (reach <= had) had else @max(reach, @min(most, 2 * had));
     }
     return grown;
+}
+
+/// Counts a draw whose plan reaches `extents` of the layers. At the
+/// `release_after`th in a row that leaves much of one unused, returns the size
+/// to make each such layer again at, which is the most that those draws reached
+/// of it, or zero where none used it.
+pub fn shrinkageOf(effects: *Effects, extents: [4][2]u32) ?[4]?[2]u32 {
+    if (effects.roomyOf(extents) == null) {
+        effects.roomy_draws = 0;
+        return null;
+    }
+    if (effects.roomy_draws == 0) effects.reached = @splat(.{ 0, 0 });
+    for (&effects.reached, extents) |*most, extent| most.* = .{ @max(most[0], extent[0]), @max(most[1], extent[1]) };
+    effects.roomy_draws += 1;
+    if (effects.roomy_draws < release_after) return null;
+    effects.roomy_draws = 0;
+    return effects.roomyOf(effects.reached);
+}
+
+/// `extents` for each layer that holds more pixels past it than an eighth of
+/// the target has, or null when none does.
+fn roomyOf(effects: *const Effects, extents: [4][2]u32) ?[4]?[2]u32 {
+    const spare = pixelsOf(effects.size) / 8;
+    var roomy: [4]?[2]u32 = @splat(null);
+    var has_roomy = false;
+    for (&roomy, extents, 0..) |*size, extent, index| {
+        if (pixelsOf(effects.sizeOf(@fromBackingInt(@intCast(index)))) <= pixelsOf(extent) + spare) continue;
+        size.* = extent;
+        has_roomy = true;
+    }
+    return if (has_roomy) roomy else null;
+}
+
+fn pixelsOf(size: [2]u32) u64 {
+    return @as(u64, size[0]) * size[1];
 }
 
 /// Takes `made` as layer `layer`, destroying the image it had, makes the
@@ -500,10 +567,7 @@ pub fn growthOf(effects: *const Effects, layer: Layer, extent: [2]u32) ?[2]u32 {
 /// worker may record none.
 pub fn useLayer(effects: *Effects, device: vk.Device, layer: Layer, made: Image) void {
     effects.bindLayer(device, layer, made.image.view);
-    const held = switch (layer) {
-        .first, .second, .third => &effects.layers[@backingInt(layer)],
-        .kept => &effects.backdrops.texture,
-    };
+    const held = effects.imageOf(layer);
     if (held.*) |*old| old.image.deinit(device);
     held.* = made;
     effects.kept.clearRetainingCapacity();
@@ -515,19 +579,26 @@ pub fn useLayer(effects: *Effects, device: vk.Device, layer: Layer, made: Image)
 /// again. No frame in flight may draw a group, and the worker may record
 /// none.
 pub fn release(effects: *Effects, device: vk.Device) void {
-    for (&effects.layers, 0..) |*layer, index| {
-        var made = layer.* orelse continue;
-        effects.bindLayer(device, @fromBackingInt(@as(u2, @intCast(index))), effects.blank.view);
+    for (std.enums.values(Layer)) |layer| effects.releaseLayer(device, layer);
+}
+
+/// `release` for `layer` alone.
+pub fn releaseLayer(effects: *Effects, device: vk.Device, layer: Layer) void {
+    const held = effects.imageOf(layer);
+    if (held.*) |*made| {
+        effects.bindLayer(device, layer, effects.blank.view);
         made.image.deinit(device);
-        layer.* = null;
-    }
-    if (effects.backdrops.texture) |*made| {
-        effects.bindLayer(device, .kept, effects.blank.view);
-        made.image.deinit(device);
-        effects.backdrops.texture = null;
+        held.* = null;
     }
     effects.kept.clearRetainingCapacity();
-    effects.backdrops.held.clearRetainingCapacity();
+    if (layer == .kept) effects.backdrops.held.clearRetainingCapacity();
+}
+
+fn imageOf(effects: *Effects, layer: Layer) *?Image {
+    return switch (layer) {
+        .first, .second, .third => &effects.layers[@backingInt(layer)],
+        .kept => &effects.backdrops.texture,
+    };
 }
 
 /// Whether a layer or the texture of the backdrops is made.
@@ -607,13 +678,13 @@ pub fn prepareBackdrops(effects: *Effects, gpa: Allocator, out: *Plan, is_whole:
         var i: usize = 0;
         while (i < backdrops.held.items.len) {
             const held = backdrops.held.items[i];
-            if ((held.segment == draw.segment and held.record == draw.open_record) or held.box.overlaps(backdrop.box)) {
+            if ((held.segment == draw.segment and held.record == draw.open_record) or held.place.overlaps(backdrop.place)) {
                 _ = backdrops.held.swapRemove(i);
                 continue;
             }
             i += 1;
         }
-        try backdrops.held.append(gpa, .{ .segment = draw.segment, .record = draw.open_record, .stamp = backdrop.stamp, .box = backdrop.box });
+        try backdrops.held.append(gpa, .{ .segment = draw.segment, .record = draw.open_record, .stamp = backdrop.stamp, .place = backdrop.place });
     }
 }
 
@@ -672,20 +743,45 @@ const Shelves = struct {
     size: [2]u32,
     /// The most pixels a layer may have along a side.
     largest: u32,
-    x: u32 = 0,
-    y: u32 = 0,
-    row: u32 = 0,
+    end: End = .{},
     /// The home that the filters of backdrops share, since each backdrop's
     /// picture is drawn before the next one's filters.
     shared: scene.PixelRect = .{},
+    /// The shared home that `spare` packs textures into, those that find no
+    /// room outside it.
+    spare_home: scene.PixelRect = .{},
+    spare: End = .{},
     /// Where the homes of what is inside the innermost open group begin, or
     /// null while none of them may give its home up.
     mark: ?Mark = null,
 
-    const Mark = struct { x: u32, y: u32, row: u32, shared: scene.PixelRect };
+    const Mark = struct { end: End, shared: scene.PixelRect };
 
-    /// How many times as tall as `size` the shelves are for the texture
-    /// of a group with none around it, which has its own rectangle to go to.
+    /// Where the next home of an area goes: from `x` on in the row that begins
+    /// at `y` and is `row` tall so far.
+    const End = struct {
+        x: u32 = 0,
+        y: u32 = 0,
+        row: u32 = 0,
+
+        /// A home of `rect`'s size in `area`, or null when none is left.
+        fn place(end: *End, area: scene.PixelRect, rect: scene.PixelRect) ?scene.PixelRect {
+            if (rect.w > area.w) return null;
+            if (end.x + rect.w > area.w) {
+                end.y += end.row;
+                end.x = 0;
+                end.row = 0;
+            }
+            if (end.y + rect.h > area.h) return null;
+            const home: scene.PixelRect = .{ .x = area.x + end.x, .y = area.y + end.y, .w = rect.w, .h = rect.h };
+            end.x += rect.w;
+            end.row = @max(end.row, rect.h);
+            return home;
+        }
+    };
+
+    /// How many times as tall as `size` the shelves are for the texture of a
+    /// group with none around it, before `placeTexture` looks further.
     const texture_heights = 2;
     /// How many for everything else.
     const most_heights = 3;
@@ -698,17 +794,26 @@ const Shelves = struct {
     /// and whether it fits. One that does not is `rect` itself, which
     /// overlaps other homes.
     fn place(shelves: *Shelves, rect: scene.PixelRect, heights: u32) struct { scene.PixelRect, bool } {
-        if (rect.w > shelves.size[0]) return .{ rect, false };
-        if (shelves.x + rect.w > shelves.size[0]) {
-            shelves.y += shelves.row;
-            shelves.x = 0;
-            shelves.row = 0;
-        }
-        if (shelves.y + rect.h > heights * shelves.size[1]) return .{ rect, false };
-        const home: scene.PixelRect = .{ .x = shelves.x, .y = shelves.y, .w = rect.w, .h = rect.h };
-        shelves.x += rect.w;
-        shelves.row = @max(shelves.row, rect.h);
+        const area: scene.PixelRect = .{ .x = 0, .y = 0, .w = shelves.size[0], .h = heights * shelves.size[1] };
+        const home = shelves.end.place(area, rect) orelse return .{ rect, false };
         return .{ home, true };
+    }
+
+    /// A home for the texture of a group with none around it. With no room in
+    /// its shelves it is a part of the home that the filters of backdrops
+    /// share, which keeps it until a backdrop is filtered again. With none there
+    /// it is as far below the shelves as that home is tall, and at last `rect`
+    /// itself.
+    fn placeTexture(shelves: *Shelves, rect: scene.PixelRect) scene.PixelRect {
+        const home, const is_own = shelves.place(rect, texture_heights);
+        if (is_own) return home;
+        if (!std.meta.eql(shelves.spare_home, shelves.shared)) {
+            shelves.spare_home = shelves.shared;
+            shelves.spare = .{};
+        }
+        if (shelves.spare.place(shelves.spare_home, rect)) |inside| return inside;
+        const area: scene.PixelRect = .{ .x = 0, .y = 0, .w = shelves.size[0], .h = texture_heights * shelves.size[1] + shelves.shared.h };
+        return shelves.end.place(area, rect) orelse rect;
     }
 
     /// A home for something inside a group, or for a step of the innermost
@@ -730,13 +835,11 @@ const Shelves = struct {
     }
 
     fn here(shelves: *const Shelves) Mark {
-        return .{ .x = shelves.x, .y = shelves.y, .row = shelves.row, .shared = shelves.shared };
+        return .{ .end = shelves.end, .shared = shelves.shared };
     }
 
     fn rewind(shelves: *Shelves, mark: Mark) void {
-        shelves.x = mark.x;
-        shelves.y = mark.y;
-        shelves.row = mark.row;
+        shelves.end = mark.end;
         shelves.shared = mark.shared;
     }
 
@@ -783,9 +886,9 @@ pub const Plan = struct {
     /// `record.frag` reads them from the buffer of planes, each from its
     /// first vector on.
     shapes: std.ArrayList([4]f32) = .empty,
-    /// The generation of the segment of each item of the scene that the
-    /// stamps are worked out for, or none before the first are.
-    generations: std.ArrayList(u32) = .empty,
+    /// The version of the segment of each item of the scene that the stamps
+    /// are worked out for, or none before the first are.
+    versions: std.ArrayList(Version) = .empty,
     /// Whether a draw keeps the picture of its backdrop filter.
     has_kept_backdrop: bool = false,
     /// Whether a run has an `opacity`, which `stamp` does not work out again.
@@ -793,8 +896,19 @@ pub const Plan = struct {
     /// Whether `stamp` changed a pass since the renderer last wrote them.
     has_new_pass: bool = false,
 
+    /// What moves on when the records of a segment, or texels that they draw,
+    /// change.
+    const Version = struct {
+        generation: u32,
+        texels: u32,
+
+        fn of(drawn: *const scene.Scene, segment: u32) Version {
+            return .{ .generation = drawn.segments.items[segment].generation, .texels = drawn.texelMovesOf(segment) };
+        }
+    };
+
     pub fn clear(planned: *Plan) void {
-        planned.generations.clearRetainingCapacity();
+        planned.versions.clearRetainingCapacity();
         planned.has_kept_backdrop = false;
         planned.has_faded_run = false;
         planned.has_new_pass = false;
@@ -811,7 +925,7 @@ pub const Plan = struct {
         planned.steps.deinit(gpa);
         planned.passes.deinit(gpa);
         planned.shapes.deinit(gpa);
-        planned.generations.deinit(gpa);
+        planned.versions.deinit(gpa);
         planned.* = undefined;
     }
 
@@ -833,6 +947,15 @@ pub const Plan = struct {
             .pass => if (step.to) |to| extend(&reach, to, step.rect),
         };
         return reach;
+    }
+
+    /// Whether each group still has a texture where it needs one: a plain one
+    /// that begins to fade does, and one that ends does not.
+    pub fn standsFor(planned: *const Plan, drawn: *const scene.Scene) bool {
+        for (planned.draws.items) |draw| {
+            if (draw.is_plain and draw.is_bare != (groupOf(drawn, draw).alpha == 1)) return false;
+        }
+        return true;
     }
 
     fn extend(reach: *[4][2]u32, layer: Layer, rect: scene.PixelRect) void {
@@ -870,6 +993,8 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
     // records the walk passes over.
     var faded: f32 = 1;
     var shelves: Shelves = .{ .size = size, .largest = largest };
+    // Where the pictures of backdrops that show over others are kept.
+    var pictures: Shelves = .{ .size = size, .largest = largest, .end = .{ .y = size[1] } };
     const has_videos = drawn.videos.entries.items.len != 0;
     for (items, 0..) |item, item_index| {
         if (item.len == 0) continue;
@@ -915,11 +1040,12 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     // filter's steps, which draw into both of the first two
                     // layers, draw at the top of them.
                     const is_backdrop_first = parent == none and group.backdrop_filter.len != 0;
-                    // A home that does not fit is the group's own
-                    // rectangle, whose texture the next group there takes
-                    // over, as `keep` says. A group inside another has no
-                    // such place, and draws with no effect.
-                    const home, const is_own = if (held.isEmpty() or is_backdrop_first) .{ held, false } else if (parent == none) shelves.place(held, Shelves.texture_heights) else shelves.placeInside(held);
+                    const is_plain = parent == none and isPlain(drawn, item_index, index, texture.shown);
+                    const is_bare = is_plain and group.alpha == 1;
+                    // A texture that finds no room overlaps others, and the
+                    // one drawn last stays, as `keep` says. A group inside
+                    // another cannot share one, and draws with no effect.
+                    const home, const is_own = if (held.isEmpty() or is_backdrop_first or is_bare) .{ held, false } else if (parent == none) .{ shelves.placeTexture(held), true } else shelves.placeInside(held);
                     // A picture has no step that draws into the layer of
                     // the group around it, so its own rectangle in the
                     // other layer serves it inside a group too. Its
@@ -957,12 +1083,19 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .parent = parent,
                         .in_mask = parent != none and masking[depth - 1],
                         .alpha = group.alpha,
+                        .is_plain = is_plain,
+                        .is_bare = is_bare,
                         .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
                     // The filters of its backdrop keep out of its home.
                     shelves.mark = null;
-                    try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &draw, @intCast(item_index));
-                    if (is_backdrop_first) draw.home = shelves.place(held, Shelves.texture_heights)[0];
+                    try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &pictures, &draw, @intCast(item_index));
+                    if (is_bare) {
+                        endWhereItOpens(out, group, &draw);
+                        try out.draws.append(gpa, draw);
+                        break :open;
+                    }
+                    if (is_backdrop_first) draw.home = shelves.placeTexture(held);
                     try placeHeldBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &draw);
                     try out.draws.append(gpa, draw);
                     open[depth] = draw_index;
@@ -975,6 +1108,9 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     if (skipping == 0) skipping = ignored;
                 } else if (depth != 0) {
                     const draw = &out.draws.items[open[depth - 1]];
+                    // No run holds the record, which says how the layer meets
+                    // those before it.
+                    draw.own_stamp = std.hash.Wyhash.hash(draw.own_stamp, std.mem.asBytes(&record.a));
                     const is_folded = draw.mask_look.is_folded;
                     if (draw.has_mask) {
                         if (is_folded) try planFold(gpa, out, drawn.scale, open[depth - 1], @intCast(item_index), false);
@@ -1023,7 +1159,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     const record_at = drawn.segments.items[open_item.segment].records.items[draw.open_record];
                     const group = &drawn.effects.items[open_item.segment].groups.items[record_at.groupOf().?.index];
                     draw.is_local = group.filter.len == 0 and group.blend == .normal and group.picture == null and !draw.has_mask;
-                    if (draw.is_local) draw.look = scene.group_stamp.look(group);
+                    draw.look = group_stamp.look(group);
                     try planSteps(gpa, out, drawn, group, drawn.placements.items[open_item.placement], size, shapes_base, &shelves, draw_index);
                     shelves.mark = if (depth == 0) null else marks[depth - 1];
                 },
@@ -1031,6 +1167,10 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             if (depth != 0 and skipping == 0) run_start = index + 1;
         }
         if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = item.first + item.len, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records, .opacity = faded });
+    }
+    for (out.draws.items) |*draw| {
+        if (draw.parent != none) out.draws.items[draw.parent].is_exact = true;
+        draw.is_exact = !draw.is_local or draw.parent != none;
     }
     try stamp(gpa, out, drawn, half_planes);
 }
@@ -1062,46 +1202,47 @@ fn ignore(out: *Plan, alpha: f32, ignored: u32, faded: *f32, skipping: *u32) voi
 pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_planes: *std.ArrayList(space.HalfPlane)) Allocator.Error!void {
     const items = drawn.items.items;
     const draws = planned.draws.items;
-    const is_first = planned.generations.items.len != items.len;
+    const is_first = planned.versions.items.len != items.len;
     for (draws) |*draw| {
         const item = items[draw.open_item];
-        const segment = &drawn.segments.items[item.segment];
-        if (!is_first and planned.generations.items[draw.open_item] == segment.generation) continue;
-        const Opened = extern struct { rect: geometry.Rect, scale: f32, segment: u32, generation: u32, placement: scene.Placement };
-        const opened = std.hash.Wyhash.hash(0, std.mem.asBytes(&Opened{
-            .rect = segment.records.items[draw.open_record].rect,
-            .scale = drawn.scale,
-            .segment = item.segment,
-            .generation = segment.generation,
-            .placement = drawn.placements.items[item.placement],
-        }));
+        const version: Plan.Version = .of(drawn, item.segment);
+        if (!is_first and std.meta.eql(planned.versions.items[draw.open_item], version)) continue;
+        var hasher: std.hash.Wyhash = .init(0);
+        hasher.update(std.mem.asBytes(&drawn.segments.items[item.segment].records.items[draw.open_record].rect));
+        hasher.update(std.mem.asBytes(&drawn.scale));
+        hasher.update(std.mem.asBytes(&item.segment));
+        hasher.update(std.mem.asBytes(&drawn.placements.items[item.placement]));
+        if (draw.is_exact) {
+            hasher.update(std.mem.asBytes(&draw.texture));
+            hasher.update(std.mem.asBytes(&group_stamp.lookOfTexture(groupOf(drawn, draw.*))));
+        } else hasher.update(std.mem.asBytes(&version));
+        const opened = hasher.final();
         draw.own_stamp = draw.own_stamp -% draw.open_stamp +% opened;
         draw.open_stamp = opened;
     }
     for (planned.runs.items) |*run| {
         const item = items[run.item];
         const segment = &drawn.segments.items[item.segment];
-        const is_changed = is_first or planned.generations.items[run.item] != segment.generation;
+        const version: Plan.Version = .of(drawn, item.segment);
+        const is_changed = is_first or !std.meta.eql(planned.versions.items[run.item], version);
         const hash: u64 = switch (run.part) {
             .records, .mask => hash: {
                 if (!is_changed) continue;
-                const Hashed = extern struct { segment: u32, generation: u32, first: u32, end: u32, is_mask: u32, placement: scene.Placement };
-                break :hash std.hash.Wyhash.hash(run.item, std.mem.asBytes(&Hashed{
-                    .segment = item.segment,
-                    .generation = segment.generation,
-                    .first = run.first,
-                    .end = run.end,
-                    .is_mask = @intFromBool(run.part == .mask),
-                    .placement = placementOf(drawn, item, run.*),
-                }));
+                var hasher: std.hash.Wyhash = .init(run.item - draws[run.owner].open_item);
+                hasher.update(std.mem.asBytes(&[_]u32{ item.segment, run.first, run.end, @intFromBool(run.part == .mask) }));
+                hasher.update(std.mem.asBytes(&placementOf(drawn, item, run.*)));
+                if (draws[run.owner].is_exact) {
+                    group_stamp.hashRecords(&hasher, drawn, item.segment, run.first, run.end, item.placement);
+                } else hasher.update(std.mem.asBytes(&version));
+                break :hash hasher.final();
             },
             .context, .mask_context => hash: {
                 const record = segment.records.items[run.record];
-                const version = scene.context_stamp.versionOf(drawn, item.segment, record);
-                if (!is_first and version != null and std.meta.eql(version, run.version)) continue;
-                run.version = version;
+                const planes = scene.context_stamp.versionOf(drawn, item.segment, record);
+                if (!is_first and planes != null and std.meta.eql(planes, run.version)) continue;
+                run.version = planes;
                 const Hashed = extern struct { stamp: u64, segment: u32, record: u32, is_mask: u32, placement: scene.Placement };
-                break :hash std.hash.Wyhash.hash(run.item, std.mem.asBytes(&Hashed{
+                break :hash std.hash.Wyhash.hash(run.item - draws[run.owner].open_item, std.mem.asBytes(&Hashed{
                     .stamp = try scene.context_stamp.of(drawn, gpa, half_planes, item.segment, record),
                     .segment = item.segment,
                     .record = run.record,
@@ -1113,7 +1254,7 @@ pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_pla
             .video => hash: {
                 const player = drawn.videos.playerAt(segment.records.items[run.record].videoIndex().?) orelse continue;
                 const shown = player.showing() orelse continue;
-                break :hash std.hash.Wyhash.hash(run.item, std.mem.asBytes(&shown.stamp));
+                break :hash std.hash.Wyhash.hash(run.item - draws[run.owner].open_item, std.mem.asBytes(&shown.stamp));
             },
             .nested, .fold, .folded, .backdrop => continue,
         };
@@ -1121,8 +1262,8 @@ pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_pla
         draw.own_stamp = draw.own_stamp -% run.stamp +% hash;
         run.stamp = hash;
     }
-    try planned.generations.resize(gpa, items.len);
-    for (planned.generations.items, items) |*generation, item| generation.* = drawn.segments.items[item.segment].generation;
+    try planned.versions.resize(gpa, items.len);
+    for (planned.versions.items, items) |*seen, item| seen.* = .of(drawn, item.segment);
     for (draws) |*draw| {
         draw.stamp = draw.own_stamp;
         const group = groupOf(drawn, draw.*);
@@ -1156,6 +1297,77 @@ fn placementOf(drawn: *const scene.Scene, item: scene.DrawItem, run: Run) scene.
     return placement;
 }
 
+/// Whether the group that record `open_record` of item `open_item` opens does
+/// nothing to what its records draw but fade it, and nothing inside it reads
+/// only what the group drew, as a backdrop filter or a blend mode does
+/// (filter-effects-2 §BackdropRoot). A group that draws nothing and holds only
+/// its own backdrop filter is one too. A curve that cuts the group cuts its
+/// texture once, and would cut each of its records alone.
+fn isPlain(drawn: *const scene.Scene, open_item: usize, open_record: u32, shown: filter_reach.Extent) bool {
+    const items = drawn.items.items;
+    const own_segment = items[open_item].segment;
+    const own_records = drawn.segments.items[own_segment].records.items;
+    const own = &drawn.effects.items[own_segment].groups.items[own_records[open_record].groupOf().?.index];
+    if (own.filter.len != 0 or own.blend != .normal or own.picture != null or own.has_mask) return false;
+    if (open_record + 1 < items[open_item].first + items[open_item].len) {
+        if (own_records[open_record + 1].groupOf()) |next| if (next.part == .close) return true;
+    }
+    if (own.clip_path != null or isCutRound(drawn, items[open_item].placement, shown)) return false;
+    var depth: u32 = 0;
+    for (items[open_item..], open_item..) |item, item_index| {
+        if (item.segment >= drawn.effects.items.len) continue;
+        const groups = drawn.effects.items[item.segment].groups.items;
+        if (groups.len == 0) continue;
+        const first = if (item_index == open_item) open_record else item.first;
+        for (drawn.segments.items[item.segment].records.items[first .. item.first + item.len]) |record| {
+            const mark = record.groupOf() orelse continue;
+            switch (mark.part) {
+                .open => {
+                    const group = &groups[mark.index];
+                    if (depth != 0 and (group.backdrop_filter.len != 0 or group.blend != .normal)) return false;
+                    depth += 1;
+                },
+                .mask => {},
+                .close => {
+                    depth -= 1;
+                    if (depth == 0) return true;
+                },
+            }
+        }
+    }
+    return true;
+}
+
+/// Whether a curve that cuts placement `placement` may cut something of
+/// `shown`, pixels of the window: a traced edge, or a corner that reaches it.
+fn isCutRound(drawn: *const scene.Scene, placement: u32, shown: filter_reach.Extent) bool {
+    const rect: geometry.Rect = .{ .x = @floatFromInt(shown.x), .y = @floatFromInt(shown.y), .w = @floatFromInt(shown.w), .h = @floatFromInt(shown.h) };
+    var at = drawn.curveOf(placement);
+    while (at != scene.Curve.none) : (at = drawn.curves.items[at].parent) {
+        const curve = drawn.curves.items[at];
+        if (curve.traced != scene.Curve.none or !curve.padding().scaled(drawn.scale).clears(rect, 1)) return true;
+    }
+    return false;
+}
+
+/// Makes `draw`, a bare group, end where it opens, with no texture: the walk of
+/// the items goes on with its records.
+fn endWhereItOpens(out: *const Plan, group: *const scene.Group, draw: *Draw) void {
+    draw.is_local = true;
+    draw.look = group_stamp.look(group);
+    draw.home = .{};
+    draw.close_item = draw.open_item;
+    draw.close_record = draw.open_record;
+    draw.mask_item = draw.open_item;
+    draw.mask_record = draw.open_record;
+    draw.mask_run = draw.first_run;
+    draw.end_run = draw.first_run;
+    draw.first_step = @intCast(out.steps.items.len);
+    draw.end_step = draw.first_step;
+    draw.first_composite = draw.first_step;
+    draw.end_composite = draw.first_step;
+}
+
 /// Gives the passes that draw `draw` from its texture the alpha that its
 /// group, `group`, has now.
 fn refade(planned: *Plan, drawn: *const scene.Scene, draw: *Draw, group: *const scene.Group) void {
@@ -1167,7 +1379,7 @@ fn refade(planned: *Plan, drawn: *const scene.Scene, draw: *Draw, group: *const 
         const placement = drawn.placements.items[drawn.items.items[draw.open_item].placement];
         planned.passes.items[steps[draw.end_backdrop - 1].pass].b[2] = unorm(1 - backdropAlpha(group, placement));
     }
-    if (draw.is_local) draw.look = scene.group_stamp.look(group);
+    draw.look = group_stamp.look(group);
 }
 
 /// How far the picture of `group`'s backdrop filter shows where it draws:
@@ -1444,8 +1656,9 @@ const line_tolerance = 0.025;
 /// into the third layer, the filters at a home of their own, and the
 /// picture's pass, cut to the box's rounded corners, into the target, the
 /// texture of the group around it, or the group's own, by a run of item
-/// `item`.
-fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, size: [2]u32, shapes_base: u32, shelves: *Shelves, draw: *Draw, item: u32) Allocator.Error!void {
+/// `item`. `pictures` holds the places of the kept pictures past the target's
+/// own.
+fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, size: [2]u32, shapes_base: u32, shelves: *Shelves, pictures: *Shelves, draw: *Draw, item: u32) Allocator.Error!void {
     draw.first_backdrop = @intCast(out.steps.items.len);
     draw.end_backdrop = draw.first_backdrop;
     const faded = 1 - backdropAlpha(group, placement);
@@ -1481,8 +1694,8 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     if (group.clip_path) |clip| pass.b[0] = (try appendShape(gpa, out, clip, group, placement, drawn.scale, shapes_base, shiftOf(around))) +% 1;
     pass.rect = logical(target, drawn.scale);
     var step: Step = .{ .what = .pass, .from = result, .to = to, .keeps = true, .rect = target };
-    if (around == null) if (keepBackdrop(out, drawn.scale, first_filter, out.shapes.items[first_shape..end_shape], target, home)) |backdrop| {
-        pass.a = texels(target, 0);
+    if (around == null) if (keepBackdrop(out, drawn.scale, first_filter, out.shapes.items[first_shape..end_shape], target, home, pictures)) |backdrop| {
+        pass.a = texels(backdrop.place, 0);
         step.from = .kept;
         draw.backdrop = backdrop;
         out.has_kept_backdrop = true;
@@ -1517,11 +1730,12 @@ fn placeHeldBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, grou
 }
 
 /// Turns the backdrop filters that the steps from `first_filter` on draw
-/// into those of a kept picture, whose last pass draws into the backdrops'
-/// texture at the window's pixels, in `box`. Returns the backdrop in mode
+/// into those of a kept picture of `box`, whose last pass draws into the
+/// backdrops' texture: at the window's pixels, or where `pictures` has room
+/// when it shows over another kept picture. Returns the backdrop in mode
 /// `whole`, or null and changes nothing unless the filters are blurs and
-/// color functions alone and no other kept picture overlaps `box`.
-fn keepBackdrop(out: *Plan, scale: f32, first_filter: u32, shapes: []const [4]f32, box: scene.PixelRect, home: scene.PixelRect) ?Backdrop {
+/// color functions alone and the texture has room.
+fn keepBackdrop(out: *Plan, scale: f32, first_filter: u32, shapes: []const [4]f32, box: scene.PixelRect, home: scene.PixelRect, pictures: *Shelves) ?Backdrop {
     const filters = out.steps.items[first_filter..];
     if (filters.len == 0) return null;
     var reach: [2]u32 = .{ 0, 0 };
@@ -1539,17 +1753,23 @@ fn keepBackdrop(out: *Plan, scale: f32, first_filter: u32, shapes: []const [4]f3
         }
         hasher.update(std.mem.asBytes(&pass));
     }
+    var place = box;
     for (out.draws.items) |draw| {
-        if (draw.backdrop.mode != .none and draw.backdrop.box.overlaps(box)) return null;
+        if (draw.backdrop.mode == .none or !draw.backdrop.place.overlaps(box)) continue;
+        const heights = @min(Backdrops.most_heights, pictures.largest / pictures.size[1]);
+        const below, const has_room = pictures.place(box, heights);
+        if (!has_room) return null;
+        place = below;
+        break;
     }
     hasher.update(std.mem.sliceAsBytes(shapes));
-    hasher.update(std.mem.asBytes(&box));
+    hasher.update(std.mem.asBytes(&[_]scene.PixelRect{ box, place }));
     hasher.update(std.mem.asBytes(&scale));
     const last = &out.steps.items[out.steps.items.len - 1];
     last.to = .kept;
-    last.rect = box;
-    out.passes.items[last.pass].rect = logical(box, scale);
-    return .{ .mode = .whole, .box = box, .home = home, .reach = reach, .stamp = hasher.final() };
+    last.rect = place;
+    out.passes.items[last.pass].rect = logical(place, scale);
+    return .{ .mode = .whole, .box = box, .place = place, .home = home, .reach = reach, .stamp = hasher.final() };
 }
 
 /// Plans the composite of a group that shows as a picture: the part of
