@@ -1502,6 +1502,13 @@ fn Leaf(comptime System: type) type {
             return text_element.measureAround(leaf.system, leaf.core.gpa, leaf.tape, leaf.payloads[n], n, leaf.core.scene.scale, leaf.core.frame, width, around);
         }
 
+        /// Whether a text has an alignment for its rows, as `layout.run` asks
+        /// a context for it.
+        pub fn alignsRows(leaf: @This(), node: Tape.Node) bool {
+            const n = @backingInt(node);
+            return leaf.kinds[n] == .text and text_element.alignOf(leaf.tape, leaf.tape.texts.items[leaf.payloads[n]]) != .start;
+        }
+
         /// Where the baselines of a text, or of the view a slot mounts, lie
         /// at a content box `width` wide, as `layout.run` asks a context
         /// for them.

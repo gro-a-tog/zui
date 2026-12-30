@@ -6633,6 +6633,7 @@ noinline fn paintLinedText(
     if (tape.text_shadows != null) if (paragraphs) |cursor| if (cursor.find(n)) |p| {
         if (tape.paragraphScratch().?.kept.items[p].raising_run == element) try text_element.raiseMarks(gpa, tape, p, &segment.records);
     };
+    if (if (paragraphs) |cursor| cursor.find(n) == null else true) try text_element.alignRows(system, gpa, tape, element, scene.scale, frame);
     const lines: u32 = @intCast(segment.records.items.len);
     const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under, null);
     var drawn = if (text_element.writingOf(tape, tape.texts.items[tape.nodes.items(.payload)[n]]).mode.isVertical())
@@ -6658,9 +6659,9 @@ noinline fn paintLinedText(
 }
 
 /// Whether a text of the tape's window may have marks beside it, stand in a
-/// vertical line or start with a first line or first letter that draws lines,
-/// which `paintLinedText` paints, so that a tape of any other window asks no
-/// text for them.
+/// vertical line, have an alignment of its own or start with a first line or
+/// first letter that draws lines, which `paintLinedText` paints, so that a tape
+/// of any other window asks no text for them.
 pub fn hasLinedTexts(tape: *const Tape) bool {
     return if (tape.spacings) |table| table.has_lined else false;
 }

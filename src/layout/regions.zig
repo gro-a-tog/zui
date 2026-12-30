@@ -1089,6 +1089,10 @@ pub fn Leaf(comptime Error: type, comptime Outer: type) type {
             return layout.leafSizeAround(Error, leaf.context, leaf.outer(node), width, around);
         }
 
+        pub fn alignsRows(leaf: @This(), node: Tape.Node) bool {
+            return leaf.regionOf(node) == null and layout.leafAlignsRows(leaf.context, leaf.outer(node));
+        }
+
         /// Whether the tape the boxes come from is a float or an atomic inline.
         pub fn isFloat(leaf: @This()) bool {
             return layout.isFloatLeaf(leaf.context);

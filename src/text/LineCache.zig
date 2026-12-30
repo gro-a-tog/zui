@@ -14,6 +14,7 @@ const trace = @import("../trace.zig");
 const bidi = @import("bidi.zig");
 const utf8 = @import("../edit/utf8.zig");
 const vertical = @import("vertical.zig");
+const TextAlign = @import("../layout/inline.zig").TextAlign;
 const wrap = @import("wrap.zig");
 const LineCache = @This();
 
@@ -134,10 +135,7 @@ pub const Line = struct {
     limit: f32,
     /// What the rows were cut with besides the limit.
     rule: wrap.Cut,
-    /// Whether `cutAround` cut the rows, each in its own band, so that a
-    /// row's `x` is its pen less how far into the rows it starts, and its
-    /// top is in `tops`.
-    is_around: bool = false,
+    standing: Standing = .start,
     /// Whether the line is one text's alone, under a key that no other finds, so
     /// that `cutAs` may file rows a clamp cut under the text's own rule. The
     /// system sets it after `insert`.
@@ -197,6 +195,19 @@ pub const Line = struct {
     /// a text's box stands on.
     records_corner: Corner = .{},
 
+    /// Where the rows stand.
+    pub const Standing = enum(u8) {
+        /// At the left, or at the right of the widest in text that reads right
+        /// to left.
+        start,
+        /// Where `alignRows` put each, so that a row's `x` is its pen less how
+        /// far into the box it starts.
+        aligned,
+        /// Each in the band `cutAround` gave it, with its `x` as `aligned` has
+        /// it and its top in `tops`.
+        around,
+    };
+
     /// Whether this is the line of these bytes in this font at this size,
     /// with rows this far apart, read this way.
     pub fn isFor(line: *const Line, bytes: []const u8, font: text.Font, size: u32, line_height: u32, reading: u64) bool {
@@ -211,24 +222,24 @@ pub const Line = struct {
 
     /// How far right of the left of the rows `row` starts: at the left in
     /// text that reads left to right, and so that it ends where the widest
-    /// row ends in text that reads right to left, or where `cutAround` put
-    /// it in its band.
+    /// row ends in text that reads right to left, or where `cutAround` or
+    /// `alignRows` put it.
     pub fn rowOffset(line: *const Line, row: wrap.Row) f32 {
-        if (line.is_around) return line.bandLeft(row);
+        if (line.standing != .start) return line.movedLeft(row);
         return if (line.isRightToLeft()) line.wrapped.w - row.width else 0;
     }
 
-    /// How far right of the left of the rows a row that `cutAround` cut
-    /// starts, since the row's `x` is its pen less that.
-    fn bandLeft(line: *const Line, row: wrap.Row) f32 {
+    /// How far right of the left of the rows a row that `cutAround` or
+    /// `alignRows` moved starts, since the row's `x` is its pen less that.
+    fn movedLeft(line: *const Line, row: wrap.Row) f32 {
         return line.rowPen(row) - row.x;
     }
 
-    /// The pen on the line where `row` starts. A row that `cutAround` cut
-    /// keeps its pen less the left of its band in its `x`, so its pen comes
-    /// from the break it starts at.
+    /// The pen on the line where `row` starts. A row that `cutAround` or
+    /// `alignRows` moved keeps its pen less how far it stands from the left in
+    /// its `x`, so its pen comes from the break it starts at.
     fn rowPen(line: *const Line, row: wrap.Row) f32 {
-        if (!line.is_around) return row.x;
+        if (line.standing == .start) return row.x;
         if (row.first == 0) return 0;
         const found = std.sort.binarySearch(wrap.Break, line.breaks, row.first, orderBreak) orelse return row.x;
         return line.breaks[found].x;
@@ -414,7 +425,25 @@ pub const Line = struct {
         // room an ellipsis leaves goes at their left.
         if (rule.ellipsis != .none and line.isRightToLeft() and !std.math.isInf(limit)) line.wrapped.w = @max(line.wrapped.w, limit);
         line.records_scale = 0;
-        line.is_around = false;
+        line.standing = .start;
+    }
+
+    /// Stands each row where `text_align` puts it in a box `width` device pixels
+    /// wide. A row wider than the box keeps to the box's start edge
+    /// (css-text-3 §6.1), and so does each where `text_align` opens room inside
+    /// a row. The rows stand until the next cut that changes them. Only for a
+    /// line whose key holds the alignment, and rows that `cutAround` cut, which
+    /// it aligned, stay.
+    pub fn alignRows(line: *Line, width: f32, text_align: TextAlign) void {
+        if (line.standing == .around) return;
+        const is_right_to_left = line.isRightToLeft();
+        for (line.rows[0..line.row_count]) |*row| {
+            const x = line.rowPen(row.*) - leftOf(text_align, width - row.width, is_right_to_left);
+            if (x == row.x) continue;
+            row.x = x;
+            line.records_scale = 0;
+        }
+        line.standing = .aligned;
     }
 
     /// Cuts the rows for a box `width` device pixels wide by `rule`, which a clamp
@@ -442,7 +471,7 @@ pub const Line = struct {
     /// stands: a line height a row, or where `cutAround` or a taller fallback face
     /// put it.
     pub fn rowTop(line: *const Line, index: usize) f32 {
-        if (line.is_around) return line.tops.?[index];
+        if (line.standing == .around) return line.tops.?[index];
         if (line.tall) |tall| return tall.marks[index];
         return line.line_height * @as(f32, @floatFromInt(index));
     }
@@ -451,7 +480,7 @@ pub const Line = struct {
     /// `index` stands: `baseline` below the row's top, or where the faces
     /// on the row put it in a line whose rows a fallback face makes taller.
     pub fn rowBaseline(line: *const Line, index: usize) f32 {
-        if (line.is_around) return line.baseline + line.tops.?[index];
+        if (line.standing == .around) return line.baseline + line.tops.?[index];
         if (line.tall) |tall| return tall.marks[tall.marks.len / 2 + index];
         return line.baseline + line.line_height * @as(f32, @floatFromInt(index));
     }
@@ -460,7 +489,7 @@ pub const Line = struct {
     /// whose ascenders point to the block's end.
     pub fn flippedBaseline(line: *const Line, index: usize) f32 {
         const top = line.rowTop(index);
-        const bottom = if (line.is_around or line.tall == null)
+        const bottom = if (line.standing == .around or line.tall == null)
             top + line.line_height
         else if (index + 1 < line.row_count) line.rowTop(index + 1) else line.wrapped.h;
         return top + bottom - line.rowBaseline(index);
@@ -955,11 +984,11 @@ pub fn reserveRecords(cache: *LineCache, gpa: Allocator, line: *Line, needed: us
 
 /// Cuts the rows of `line` for a box `width` wide by `rule`, as `Line.cut`
 /// does, but each in the band `around` gives it beside the floats, by
-/// `rowsAround`. A row starts at its band's left, or ends at its right in text
-/// that reads right to left, an ellipsis shortens a row to its band, and rows
-/// past `rule.max_rows` are dropped. The rows stand until `Line.forgetCut`.
-/// The line keeps the room for the rows' tops, so a steady frame allocates
-/// nothing. Asserts that a rule with an ellipsis finds the ellipsis shaped.
+/// `rowsAround`. A row stands in its band as `around.text_align` asks, an
+/// ellipsis shortens a row to its band, and rows past `rule.max_rows` are
+/// dropped. The rows stand until `Line.forgetCut`. The line keeps the room for
+/// the rows' tops, so a steady frame allocates nothing. Asserts that a rule with
+/// an ellipsis finds the ellipsis shaped.
 pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rule: wrap.Cut, around: anytype) Allocator.Error!void {
     const tops = (line.tops orelse room: {
         const room = try gpa.alloc(f32, line.breaks.len);
@@ -989,7 +1018,7 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
     var right: f32 = 0;
     for (kept, tops[0..kept.len]) |*row, top| {
         const band: Band = around.band(top, top + line_height);
-        const left = if (is_right_to_left) band.left + band.width - row.width else band.left;
+        const left = band.left + leftOf(around.text_align, band.width - row.width, is_right_to_left);
         row.x -= left;
         right = @max(right, left + row.width);
     }
@@ -998,7 +1027,21 @@ pub fn cutAround(cache: *LineCache, gpa: Allocator, line: *Line, width: f32, rul
     line.rule = rule;
     line.wrapped = .{ .w = right, .h = if (kept.len == 0) 0 else tops[kept.len - 1] + line_height };
     line.records_scale = 0;
-    line.is_around = true;
+    line.standing = .around;
+}
+
+/// How far from the left of a band a row starts that leaves `room` of it free,
+/// which is negative for a row wider than the band.
+fn leftOf(text_align: TextAlign, room: f32, is_right_to_left: bool) f32 {
+    const start: f32 = if (is_right_to_left) room else 0;
+    if (room < 0) return start;
+    return switch (text_align.physical(is_right_to_left)) {
+        .left => 0,
+        .right => room,
+        .center => room / 2,
+        .justify => start,
+        .start, .end => unreachable,
+    };
 }
 
 /// The widest stretch between two mandatory breaks, without the white space
@@ -1365,6 +1408,7 @@ const TestFloat = struct {
 const TestAround = struct {
     width: f32,
     floats: []const TestFloat,
+    text_align: TextAlign = .start,
 
     pub fn band(around: TestAround, top: f32, bottom: f32) Band {
         var result: Band = .{ .left = 0, .width = around.width, .has_beside = false };

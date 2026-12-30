@@ -1654,7 +1654,7 @@ pub fn System(comptime Stack: type) type {
             const cached = system.lines.at(ref);
             try system.placed.resize(gpa, cached.glyphs.len);
             @memcpy(system.placed.items, cached.glyphs);
-            const offset = if (cached.isRightToLeft() and !cached.is_around) cached.whole.w - cached.wrapped.w else 0;
+            const offset = if (cached.isRightToLeft() and cached.standing == .start) cached.whole.w - cached.wrapped.w else 0;
             var first: u32 = 0;
             var x: f32 = 0;
             for (cached.breaks) |b| {

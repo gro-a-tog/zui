@@ -103,6 +103,10 @@ pub fn StandIn(comptime Error: type, comptime Innermost: type) type {
             return layout.leafSizeAround(Error, leaf.context, node, width, around);
         }
 
+        pub fn alignsRows(leaf: @This(), node: Tape.Node) bool {
+            return layout.leafAlignsRows(leaf.context, node);
+        }
+
         pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
 
         fn cornerOf(leaf: @This(), node: Tape.Node) *LineCache.Corner {
@@ -166,6 +170,12 @@ pub fn Nested(comptime Error: type, comptime Innermost: type) type {
         pub fn sizeAround(leaf: Self, node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
             return switch (leaf) {
                 inline else => |wrapper| wrapper.sizeAround(node, width, around),
+            };
+        }
+
+        pub fn alignsRows(leaf: Self, node: Tape.Node) bool {
+            return switch (leaf) {
+                inline else => |wrapper| wrapper.alignsRows(node),
             };
         }
 

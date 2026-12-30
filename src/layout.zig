@@ -368,6 +368,14 @@ pub fn leafSizeAround(comptime Error: type, context: anytype, node: Tape.Node, w
     return context.sizeAround(node, width, around);
 }
 
+/// Whether leaf `node` is a text that aligns its rows itself in the width it
+/// is given, as a paragraph does its lines. False when the context has no
+/// `alignsRows` method.
+pub fn leafAlignsRows(context: anytype, node: Tape.Node) bool {
+    if (comptime !std.meta.hasMethod(@TypeOf(context), "alignsRows")) return false;
+    return context.alignsRows(node);
+}
+
 /// `run` for a tape some of whose slots stand in for what they mount, as
 /// `leaf_callback.StandIn` sizes them.
 pub fn runStandingIn(
@@ -3698,13 +3706,14 @@ fn Pass(
 
         /// How wide `c` is in block container `n`, `inner` wide, that reads
         /// from right to left, where it is a text of its own: its widest line,
-        /// which starts at the right (css-text-3 §6.1). Null for a paragraph,
-        /// which fills the container and aligns its own lines, and among
-        /// floats, whose room a text cuts and aligns its rows in.
+        /// which starts at the right (css-text-3 §6.1). Null for a paragraph
+        /// and a text with a `text-align`, which fill the container and align
+        /// their own rows, and among floats, whose room a text cuts and aligns
+        /// its rows in.
         noinline fn ownTextWidth(pass: *const Self, n: usize, c: usize, inner: f32, floats: *const css_float.Scratch) Error!?f32 {
             var root = n;
             while (root != 0 and pass.continuesContext(root)) root = pass.scratch.parents[root];
-            if (floats.roots.items[root]) return null;
+            if (floats.roots.items[root] or leafAlignsRows(pass.context, @fromBackingInt(@intCast(c)))) return null;
             const blocks = &pass.scratch.block;
             blocks.is_paragraph_heard = false;
             const held = try leafSize(pass.context, @fromBackingInt(@intCast(c)), inner);
@@ -9139,6 +9148,10 @@ pub fn FloatLeaf(comptime Error: type, comptime Outer: type) type {
             return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width, around);
         }
 
+        pub fn alignsRows(leaf: @This(), node: Tape.Node) bool {
+            return leafAlignsRows(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)));
+        }
+
         pub const keeps_rects = true;
 
         pub fn keepRect(leaf: @This(), comptime axis: Axis, node: Tape.Node, rect: geometry.Rect) void {
@@ -9352,6 +9365,10 @@ pub fn ParagraphLeaf(comptime Error: type, comptime Outer: type) type {
             const at = leaf.nodes[@backingInt(node)];
             if (leaf.kinds[at] == .box) return null;
             return leafSizeAround(Error, leaf.context, @fromBackingInt(at), width, around);
+        }
+
+        pub fn alignsRows(leaf: @This(), node: Tape.Node) bool {
+            return leafAlignsRows(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]));
         }
 
         pub const keeps_widths = true;
@@ -10119,6 +10136,10 @@ pub fn BoxLeaf(comptime Error: type, comptime Outer: type) type {
 
         pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
             return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width, around);
+        }
+
+        pub fn alignsRows(leaf: @This(), node: Tape.Node) bool {
+            return leafAlignsRows(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]));
         }
 
         pub const keeps_widths = keepsWidths(Context);
