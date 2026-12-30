@@ -4407,7 +4407,7 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 /// group, written into `arena`. Out of line, as few elements declare a
 /// spacing, so that `attach` stays small enough to be inlined where every
 /// element runs it.
-noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
+pub noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
     try declared.setRare(arena, .text_spacing, .of(spacing.*));
     try declared.setRare(arena, .text_wrap, .of(spacing.wrapping));
     if (spacing.emphasis) |emphasis| try declared.setRare(arena, .emphasis, .of(emphasis));

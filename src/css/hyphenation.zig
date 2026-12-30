@@ -143,6 +143,10 @@ pub fn isUsedBy(rules: *const Rules) bool {
             else => {},
         }
     };
+    // A value of keyframes stands there alone.
+    if (rules.sets.contains(.hyphens)) for (rules.contextual) |contextual| {
+        if (contextual.property == .hyphens) return true;
+    };
     // The cascade skips a declaration of either as a custom one where it
     // takes the value (`Rules.Builder.skipOfHyphenation`).
     for (rules.skipped) |skipped| {

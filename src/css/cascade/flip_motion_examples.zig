@@ -30,12 +30,17 @@ const Shown = struct {
     columns: Style.Columns = .{},
     lines: ?style.TextDecoration = null,
     anchoring: Style.Anchoring = .{},
+    /// What the texts inside it and inside the element in it take.
+    texts: [2]style.TextSpacing = undefined,
 
     fn of(window: *const TestWindow, arena: std.mem.Allocator) !Shown {
         const tape = &window.core.views.items(.tape)[Core.root];
         const node = examples.find(window, .named("card"));
         const computed = examples.computed(window, .named("card"));
         var shown: Shown = .{ .display = computed.display, .style = try deep.dupe(arena, computed) };
+        for (&shown.texts, [_]Tape.Id{ .named("card"), .named("inner") }) |*texts, id| {
+            texts.* = try deep.dupe(arena, window.core.groups.spacingOf(examples.inherited(window, id).spacing));
+        }
         if (Style.Records.of(tape, node).lengths) |lengths| shown.columns = .of(&lengths.columns);
         // Read by one with columns alone.
         shown.columns.column_em = 0;
@@ -114,6 +119,29 @@ const flips = [_]Flip{
     .{ .css = "perspective: 100px; transform-box", .from = "border-box", .to = "content-box" },
     .{ .css = "text-decoration-color: red; text-decoration-line", .from = "none", .to = "underline" },
     .{ .css = "text-decoration: underline red; text-decoration-style", .from = "solid", .to = "wavy" },
+    .{ .css = "white-space-collapse", .from = "collapse", .to = "preserve" },
+    .{ .css = "white-space", .from = "nowrap", .to = "pre-wrap" },
+    .{ .css = "text-wrap-style", .from = "auto", .to = "balance" },
+    .{ .css = "overflow-wrap", .from = "normal", .to = "anywhere" },
+    .{ .css = "word-break", .from = "normal", .to = "break-all" },
+    .{ .css = "line-break", .from = "auto", .to = "loose" },
+    .{ .css = "hyphens", .from = "manual", .to = "none" },
+    .{ .css = "text-align-last", .from = "auto", .to = "center" },
+    .{ .css = "text-justify", .from = "auto", .to = "inter-character" },
+    .{ .css = "text-transform", .from = "none", .to = "uppercase" },
+    .{ .css = "hanging-punctuation", .from = "none", .to = "first" },
+    .{ .css = "text-autospace", .from = "normal", .to = "no-autospace" },
+    .{ .css = "ruby-position", .from = "over", .to = "under" },
+    .{ .css = "ruby-align", .from = "space-around", .to = "center" },
+    .{ .css = "ruby-overhang", .from = "auto", .to = "none" },
+    .{ .css = "dominant-baseline", .from = "auto", .to = "hanging" },
+    .{ .css = "text-box-edge", .from = "text", .to = "cap alphabetic" },
+    .{ .css = "text-emphasis-style", .from = "none", .to = "open circle" },
+    .{ .css = "text-emphasis-style", .from = "'x'", .to = "'y'" },
+    .{ .css = "text-emphasis-position", .from = "over right", .to = "under left" },
+    .{ .css = "text-emphasis-skip", .from = "spaces", .to = "narrow" },
+    .{ .css = "text-decoration: underline red; text-underline-position", .from = "auto", .to = "under" },
+    .{ .css = "text-decoration: underline red; text-decoration-skip-ink", .from = "auto", .to = "none" },
     .{ .css = "anchor-name", .from = "none", .to = "--foo" },
     .{ .css = "anchor-name", .from = "--foo, --bar", .to = "--bar" },
     .{ .css = "anchor-scope", .from = "--foo", .to = "all" },
@@ -292,6 +320,28 @@ test "keyframes from no display show the other from their first moment on, and t
             try dial.step(time);
             try testing.expectEqual(display, examples.computed(&dial.window, .named("card")).display);
         }
+    }
+}
+
+/// A text in English inside a card that the class `on` moves.
+const English = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *English, ui: *Ui, _: Props) !void {
+        const card = ui.open(.{ .id = .named("card"), .classes = &.{.named("on")}, .attributes = &.{.{ .name = .named("lang"), .value = "en-us" }} });
+        defer ui.close(card);
+        ui.write("hyphenation", .{});
+    }
+};
+
+test "a text that keyframes alone hyphenate has the language of its element (css-text-3 §hyphens-property)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, English, .{}, .{ .sheet = "@keyframes go { from { hyphens: none } to { hyphens: auto } } .on { animation: go 1s linear }" });
+    defer window.deinit();
+    try window.frame();
+    for ([_]i96{ 400, 600 }, [_]bool{ false, true }) |time, hyphenates| {
+        try stepTo(&window, time);
+        const spacing = window.core.groups.spacingOf(examples.inherited(&window, .named("card")).spacing);
+        try testing.expectEqual(hyphenates, spacing.hyphenation.language != .none);
     }
 }
 

@@ -284,6 +284,8 @@ const Around = struct {
     spacing: style.text_spacing.Id,
     /// What `spacing` names, once a value of it was asked for.
     found: ?style.TextSpacing = null,
+    /// A style that sets each property of `spacing`, once another was.
+    texts: ?*const Style = null,
 
     /// For `element`, whose parent hands down `group`.
     fn of(core: *const Core, element: tree.Element, group: *const style.Inherited.Resolved) Around {
@@ -302,16 +304,28 @@ const Around = struct {
         return &around.found.?;
     }
 
-    /// What the nearest element that sets a `text-underline-offset` hands down,
-    /// which its tape keeps in its decor.
-    fn underlineOffset(around: *const Around) style.text_decoration.Offset {
+    /// What the group of the text has of `property`.
+    fn ofTexts(around: *Around, arena: Allocator, property: Property) Allocator.Error!Value {
+        if (around.texts == null) {
+            const texts = try arena.create(Style);
+            texts.* = .{};
+            try Styles.attachSpacing(texts, arena, around.textSpacing());
+            around.texts = texts;
+        }
+        return around.texts.?.get(property);
+    }
+
+    /// What the nearest element that sets `property`, one of the lines of a text,
+    /// hands down, which its tape keeps in its decor.
+    fn ofLines(around: *const Around, property: Property) Value {
         var above: Above = .{ .core = around.core, .tape = around.tape, .at = around.element };
         while (above.next()) |node| {
             const decor = above.tape.decorOf(node) orelse continue;
             const entry = text_decoration.Declared.get(above.tape, decor) orelse continue;
-            return entry.declared.underline_offset orelse continue;
+            const value = lineOf(&entry.declared, property);
+            if (!isLeft(value)) return value;
         }
-        return .auto;
+        return Style.initial.get(property);
     }
 
     /// What the nearest element that sets `property` hands down, which its tape
@@ -351,22 +365,42 @@ const Above = struct {
 
 /// The value that `computed`, the style of an element inside `around`, has of
 /// `property`.
-fn valueOf(computed: *const Style, around: *Around, property: Property) Value {
+fn valueOf(arena: Allocator, computed: *const Style, around: *Around, property: Property) Allocator.Error!Value {
     const value = computed.get(property);
-    // The offset stands in a group that may be there for another property.
-    if (value != .inherit and !(value == .underline_offset and value.underline_offset == null)) return value;
+    if (!isLeft(value)) return value;
     return switch (property) {
         .line_height => .{ .length = around.line_height },
         .font_weight => .{ .weight = around.font.weight },
         .font_style => .{ .font_style = .{ .italic = around.font.italic, .oblique = around.textSpacing().variant.oblique } },
         .font_stretch => .{ .font_stretch = around.textSpacing().variant.stretch },
-        .text_underline_offset => .{ .underline_offset = around.underlineOffset() },
+        .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => around.ofLines(property),
         .font_size_adjust => .{ .font_size_adjust = around.textSpacing().variant.size_adjust },
         .letter_spacing => .{ .word_spacing = around.textSpacing().letterSpacing() },
         .word_spacing => .{ .word_spacing = around.textSpacing().word_spacing },
         .text_indent => .{ .text_indent = around.textSpacing().text_indent },
         .tab_size => .{ .tab_size = around.textSpacing().tab_size },
         .orphans, .widows, .border_spacing => around.ofLayout(property),
+        else => around.ofTexts(arena, property),
+    };
+}
+
+/// Whether `value` is that of a property that its style leaves to the element
+/// around it. The lines of a text stand in a group that may be there for another
+/// property.
+fn isLeft(value: Value) bool {
+    return switch (value) {
+        .inherit => true,
+        inline .underline_offset, .underline_position, .skip_ink => |held| held == null,
+        else => false,
+    };
+}
+
+/// What `declared` says of `property`, which may be nothing.
+fn lineOf(declared: *const style.TextDecoration, property: Property) Value {
+    return switch (property) {
+        .text_underline_offset => .{ .underline_offset = declared.underline_offset },
+        .text_underline_position => .{ .underline_position = declared.underline_position },
+        .text_decoration_skip_ink => .{ .skip_ink = declared.skip_ink },
         else => unreachable,
     };
 }
@@ -375,7 +409,7 @@ fn valueOf(computed: *const Style, around: *Around, property: Property) Value {
 fn valuesOf(arena: Allocator, properties: Stepped.Set, computed: *const Style, around: *Around) Allocator.Error![]Value {
     const values = try arena.alloc(Value, properties.count());
     var each = properties.iterator();
-    for (values) |*value| value.* = valueOf(computed, around, each.next().?);
+    for (values) |*value| value.* = try valueOf(arena, computed, around, each.next().?);
     return values;
 }
 
@@ -432,9 +466,10 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
     };
     const properties = styles.motions.value_steps;
     if (moving.isMoving() or moving.known != properties.count()) return false;
+    const arena = styles.rare.allocator();
     var last: Moving.Last = .of(moving);
     var each = properties.iterator();
-    while (each.next()) |property| if (!eql(last.next(property), valueOf(computed, around, property))) return false;
+    while (each.next()) |property| if (!eql(last.next(property), try valueOf(arena, computed, around, property))) return false;
     if (!changes) {
         motions.dropValues(core.gpa, place.element);
         return true;
@@ -491,7 +526,10 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
         if (effect.clip_path) |clip| if (clip.is_clip) try before.set(arena, .clip, .{ .clip_path = clip });
         if (text_decoration.Declared.get(tape, decor)) |entry| {
             try before.set(arena, .text_decoration_thickness, .{ .decoration_thickness = entry.declared.thickness });
-            if (entry.declared.underline_offset) |offset| try before.set(arena, .text_underline_offset, .{ .underline_offset = offset });
+            for ([_]Property{ .text_underline_offset, .text_underline_position, .text_decoration_skip_ink }) |property| {
+                const line = lineOf(&entry.declared, property);
+                if (!isLeft(line)) try before.set(arena, property, line);
+            }
         }
     }
     var around: Around = .{ .core = core, .tape = tape, .element = .{ .view = element.view, .node = node }, .line_height = group.line_height, .font = group.font, .spacing = group.spacing };
@@ -728,7 +766,7 @@ fn keyframeValue(styles: *Styles, core: *const Core, up: *Styles.Parent, propert
     var around: Around = .of(core, up.element, &up.around);
     var frame: Style = .{};
     try frame.set(up.arena, property, if (inherits)
-        (if (passes) valueOf(&frame, &around, property) else Styles.inheritedByName(&styles.rules, property, up))
+        (if (passes) try valueOf(up.arena, &frame, &around, property) else Styles.inheritedByName(&styles.rules, property, up))
     else if (read.isKeyword())
         Style.initial.get(property)
     else
