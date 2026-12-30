@@ -97,6 +97,11 @@ test "a line that is cut at its left keeps its right end, and a box there goes o
     var hidden = try clamp_test.open(&words, cut ++ ".c { direction: rtl } .i { padding: 0 6px }");
     defer hidden.deinit();
     try expectDrawn(&hidden, &.{ .{ .box = .{ -40, 28 } }, .{ .glyph = 4 }, .{ .glyph = 12 }, .{ .glyph = 20 }, .{ .glyph = 28 }, .{ .glyph = 36 }, .{ .glyph = 44 }, .{ .glyph = 52 } });
+
+    const letters = [_]Item{ .{ .paragraph = "c" }, .{ .text = "bb aaaaaaaa" }, .close };
+    var lettered = try clamp_test.open(&letters, cut ++ ".c { direction: rtl } .c::first-letter { padding: 0 6px; background-color: red }");
+    defer lettered.deinit();
+    try expectDrawn(&lettered, &.{ .{ .glyph = 4 }, .{ .box = .{ -40, 20 } }, .{ .glyph = 12 }, .{ .glyph = 20 }, .{ .glyph = 28 }, .{ .glyph = 36 }, .{ .glyph = 44 }, .{ .glyph = 52 } });
 }
 
 test "the last line of -webkit-line-clamp keeps its boxes as they were, and line-clamp ends them before the ellipsis" {
