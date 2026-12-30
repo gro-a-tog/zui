@@ -2012,8 +2012,41 @@ pub const Scene = struct {
     /// Moves on with each layout of the window, which puts out of date what paint
     /// keeps of the one before.
     layouts: u32 = 0,
+    /// By a segment's index, how often texels that its records draw became
+    /// others in their place in the atlas. A segment past the end is at 0.
+    texel_moves: std.ArrayList(u32) = .empty,
+    /// The moves that count for every segment.
+    shared_texel_moves: u32 = 0,
 
     pub const empty: Scene = .{};
+
+    /// How often texels that records of segment `index` draw changed with none
+    /// of the records changed. A renderer that keeps what they drew asks it
+    /// beside the segment's generation.
+    pub fn texelMovesOf(scene: *const Scene, index: u32) u32 {
+        const moves = scene.texel_moves.items;
+        return (if (index < moves.len) moves[index] else 0) +% scene.shared_texel_moves;
+    }
+
+    /// Whether a renderer may keep what records of the scene drew, and texels
+    /// that move are counted by segment. While it keeps none, a frame counts
+    /// all that move as one with `countSharedTexelMove`.
+    pub fn countsBySegment(scene: *const Scene) bool {
+        return scene.effects.items.len != 0 or scene.spatial.items.len != 0;
+    }
+
+    /// Counts a change of texels that records of any segment may draw.
+    pub fn countSharedTexelMove(scene: *Scene) void {
+        scene.shared_texel_moves +%= 1;
+    }
+
+    /// Counts a change of texels that records of segment `index` draw. Out of
+    /// line, as only an animated picture's next frame makes one.
+    pub noinline fn countTexelMove(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+        const moves = &scene.texel_moves;
+        if (index >= moves.items.len) try moves.appendNTimes(gpa, 0, index + 1 - moves.items.len);
+        moves.items[index] +%= 1;
+    }
 
     /// The innermost curve that cuts placement `placement`, as an index
     /// into `curves`, or `Curve.none`.
@@ -2105,6 +2138,7 @@ pub const Scene = struct {
         scene.bars.shown.deinit(gpa);
         scene.curves.deinit(gpa);
         scene.placement_curves.deinit(gpa);
+        scene.texel_moves.deinit(gpa);
         scene.inserted.plane_groups.deinit(gpa);
         if (scene.inserted.highlight) |highlight| {
             highlight.deinit(gpa);
@@ -7216,6 +7250,22 @@ pub const PaddingCurve = struct {
         const x = past_x / @select(f32, is_near, across, ones);
         const y = past_y / @select(f32, is_near, down, ones);
         return !@reduce(.Or, is_near & (x * x + y * y > ones));
+    }
+
+    /// Whether no part of `rect` is within `margin` of the rectangle that a
+    /// corner's arc spans, so that the curve cuts none of it.
+    pub fn clears(curve: PaddingCurve, rect: Rect, margin: f32) bool {
+        const box = curve.box;
+        const across: Radii = curve.across;
+        const down: Radii = curve.down;
+        const zero: Radii = @splat(0);
+        const left = rect.x - margin;
+        const top = rect.y - margin;
+        const right = rect.x + rect.w + margin;
+        const bottom = rect.y + rect.h + margin;
+        const past_x: Radii = .{ box.x + across[0] - left, right - (box.x + box.w - across[1]), right - (box.x + box.w - across[2]), box.x + across[3] - left };
+        const past_y: Radii = .{ box.y + down[0] - top, box.y + down[1] - top, bottom - (box.y + box.h - down[2]), bottom - (box.y + box.h - down[3]) };
+        return !@reduce(.Or, (past_x > zero) & (past_y > zero) & (across > zero) & (down > zero));
     }
 
     /// The curve with every length times `scale`, as `fitRadii` scales

@@ -894,7 +894,10 @@ pub fn hasMoved(store: *const Store, target: *const scene.Scene) bool {
 /// leaves `playing`. Without damage, a picture moves while any record draws it.
 /// Allocates nothing once the upload lists have held a frame of each picture.
 pub fn step(store: *Store, gpa: Allocator, atlas: *const Atlas, target: *scene.Scene, now: Io.Timestamp) Allocator.Error!void {
-    if (target.uploads.items.len == 0) store.is_moved = false;
+    const uploaded = target.uploads.items.len;
+    if (uploaded == 0) store.is_moved = false;
+    const counts_by_segment = target.countsBySegment();
+    if (!counts_by_segment) target.countSharedTexelMove();
     var turn: usize = 0;
     while (turn < store.playing.items.len) {
         const picture = &store.pictures.items[store.playing.items[turn]];
@@ -917,10 +920,10 @@ pub fn step(store: *Store, gpa: Allocator, atlas: *const Atlas, target: *scene.S
             .shown => {},
         }
         try reserveUploads(gpa, picture, atlas, target);
+        if (counts_by_segment) for (playback.segments.items) |segment| try target.countTexelMove(gpa, segment);
         const next = (playback.frame + 1) % @as(u32, @intCast(playback.frames.len));
         showFrame(picture, playback, next);
         replaceResident(picture, atlas, target);
-        store.is_moved = true;
         if (next == playback.frames.len - 1) playback.played += 1;
         if (playback.isEnded()) {
             playback.due = null;
@@ -933,6 +936,8 @@ pub fn step(store: *Store, gpa: Allocator, atlas: *const Atlas, target: *scene.S
         playback.due = if (on_time.nanoseconds > now.nanoseconds) on_time else now.addDuration(duration);
         turn += 1;
     }
+    // A picture that a record draws has its texels in the atlas.
+    if (target.uploads.items.len != uploaded) store.is_moved = true;
 }
 
 /// What `findShown` found of a picture.
