@@ -379,3 +379,40 @@ test "turned items line up across the columns by the widths they take in them, u
         try testing.expectEqual(case[3], examples.rect(&window, .named("mark")).x);
     }
 }
+
+test "a box in a line of another writing mode has no baseline for it, whatever it holds, and stands on the edge under the line (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("mark", "mark", &.{}),
+        named("subject", "subject", &.{.{ .box = .{ .classes = examples.classes(&.{"held"}) }, .text = "a" }}),
+    } }});
+    const modes = [_][]const u8{ "horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr" };
+    // What makes the subject and what it holds, and which of them takes the mode.
+    for ([_][2][]const u8{
+        .{ ".subject { display: inline-block } .held { display: block }", ".subject" },
+        .{ ".subject { display: inline-block } .held { display: block }", ".held" },
+        .{ ".subject { display: inline-flex } .held { display: block }", ".subject" },
+        .{ ".subject { display: inline-flex } .held { display: block }", ".held" },
+        .{ ".subject { display: inline-table } .held { display: table-cell; padding: 0 }", ".subject" },
+    }) |case| for (modes) |around| for (modes) |mode| {
+        errdefer std.log.err("{s} in {s} within {s}: {s}", .{ case[1], mode, around, case[0] });
+        const sheet = try testing.allocator.print(
+            \\.root, .line {{ display: block }}
+            \\.line {{ text-orientation: sideways; line-height: 20px; writing-mode: {s} }}
+            \\.mark {{ display: inline-block; width: 10px; height: 10px }}
+            \\{s} {s} {{ writing-mode: {s} }}
+        , .{ around, case[0], case[1], mode });
+        defer testing.allocator.free(sheet);
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        const mark = examples.rect(&window, .named("mark"));
+        const subject = examples.rect(&window, .named("subject"));
+        const below = if (std.mem.eql(u8, around, "horizontal-tb"))
+            subject.y + subject.h - (mark.y + mark.h)
+        else if (std.mem.eql(u8, around, "sideways-lr"))
+            subject.x + subject.w - (mark.x + mark.w)
+        else
+            mark.x - subject.x;
+        // The mark stands on the baseline of the line, which the descent goes past.
+        try testing.expectEqual(!std.mem.eql(u8, around, mode), below == 0);
+    };
+}
