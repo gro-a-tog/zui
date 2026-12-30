@@ -1491,7 +1491,7 @@ noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
             i = 0;
             continue;
         };
-        if (reader) |at| if (try styles.followLive(core, &views, element, at, i)) |end| {
+        if (reader) |at| if (try styles.followLive(core, &views, element, at, i, null)) |end| {
             i = end;
             continue;
         };
@@ -1507,7 +1507,7 @@ noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
 noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
     const gpa = core.gpa;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < motions.animated.items.len) {
         const animated = &motions.animated.items[i];
         // `followRunning` may have moved it with the element's transitions.
@@ -1520,10 +1520,10 @@ noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
             i = 0;
             continue;
         };
-        i += 1;
+        defer i += 1;
         const key = animated.element;
         if (styles.live_readers.find(key)) |at| {
-            if (try styles.followLive(core, &core.views.slice(), element, at, motions.firstOf(key)) != null) continue;
+            if (try styles.followLive(core, &core.views.slice(), element, at, motions.firstOf(key), i) != null) continue;
         }
         const chain = motions.chains.getPtr(key).?;
         if (chain.noted == styles.pass) continue;
@@ -1536,17 +1536,18 @@ noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
     }
 }
 
-/// Steps the custom properties of `element`, whose reader is at `reader` and
-/// whose transitions begin at `first`, with no restyle, and returns where the
-/// next element's begin, or null, having forgotten a reader that is stale.
-inline fn followLive(styles: *Styles, core: *Core, views: *const Rows.Slice, element: tree.Element, reader: usize, first: usize) Allocator.Error!?usize {
+/// Steps the custom properties of `element`, whose reader is at `reader`, whose
+/// transitions begin at `first` and of whose animations one is at `animated`
+/// where it is known, with no restyle, and returns where the next element's
+/// begin, or null, having forgotten a reader that is stale.
+inline fn followLive(styles: *Styles, core: *Core, views: *const Rows.Slice, element: tree.Element, reader: usize, first: usize, animated: ?u32) Allocator.Error!?usize {
     const readers = &styles.live_readers;
     const end = end: {
         if (element.view >= styles.views.items.len) break :end null;
         const view = &styles.views.items[element.view];
         const renders = views.items(.renders)[element.view];
         if (view.renders != renders or !readers.holds(reader, views.items(.key)[element.view], element.node, renders, view.pass)) break :end null;
-        break :end styles.custom_motions.stepLive(&styles.customs, readers.readers.items[reader].element, first, core.scene.animations.now, styles.pass);
+        break :end styles.custom_motions.stepLive(&styles.customs, readers.readers.items[reader].element, first, animated, core.scene.animations.now, styles.pass);
     } orelse {
         readers.remove(reader);
         return null;
