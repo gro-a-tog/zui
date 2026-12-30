@@ -740,7 +740,16 @@ fn runAs(
     assert(ends[0] == nodes.len);
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, ends[0], context });
     try pass.placeRoot(.horizontal, space.corner.x, space.width, content, space.width);
-    try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, ends[0] });
+    // Whether a box laid out along the flow around it is turned in it later,
+    // which takes the elements in parts that each start at such a box.
+    const has_mirrored = P.can_turn and scratch.apart.has_modes and scratch.flows.?.has_mirrored;
+    var begin: usize = 0;
+    while (true) {
+        const end = if (has_mirrored) moveContent(.horizontal, tape, context, begin, pass.scale) else ends[0];
+        try @call(.always_inline, P.arrange, .{ pass, .horizontal, begin, end });
+        if (!has_mirrored or end == ends[0]) break;
+        begin = end;
+    }
 
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, ends[0], context });
     try pass.placeRoot(.vertical, space.corner.y, space.height, content, space.width);
@@ -752,12 +761,19 @@ fn runAs(
         pass.scale *= css_columns.detail;
         whole.scale = pass.scale;
     };
-    try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, ends[0] });
+    begin = 0;
+    while (true) {
+        const end = if (has_mirrored) moveContent(.vertical, tape, context, begin, pass.scale) else ends[0];
+        try @call(.always_inline, P.arrange, .{ pass, .vertical, begin, end });
+        if (!has_mirrored or end == ends[0]) break;
+        begin = end;
+    }
     if (flexible and is_marked) {
         @branchHint(.unlikely);
         if (has_share) try pass.whole.alignTexts();
         if (gridded) if (scratch.gaps != null) try pass.whole.noteEmptyGrids();
     }
+    if (has_mirrored) returnPadding(tape, context);
 
     if (flexible and gridded and scratch.waits_for_rows) {
         @branchHint(.unlikely);
@@ -768,6 +784,65 @@ fn runAs(
         }
     }
     return pass.rootSize(space.width);
+}
+
+/// Moves what is in the box at `begin` along `axis`, if it is mirrored, and
+/// returns where the next such box of `tape` starts, or the end. The passes round
+/// the edges in it along the flow around it and `regions.place` turns them
+/// afterwards, so its padding takes its content where each edge, once turned, is
+/// on the pixel it would be on had it been turned first.
+noinline fn moveContent(comptime axis: Axis, tape: *Tape, context: anytype, begin: usize, scale: f32) usize {
+    const nodes = tape.nodes.slice();
+    if (mirroredAt(context, begin)) |region| {
+        const frame = halvesOf(frameOf(tape.layout_scratch.?));
+        const around = halvesOf(region.around);
+        const own = halvesOf(region.mode);
+        const rect = &nodes.items(.rect)[begin];
+        const i = @backingInt(axis);
+        // Across, an edge leans before it is rounded, as `Pass.arrange` has the
+        // first of the elements it takes do, which one inside another has done.
+        const half = if (axis == .horizontal) 0.5 else frame[i];
+        const lean: f32 = if (axis == .horizontal) (0.5 - frame[i]) / scale else 0;
+        if (begin != 0) axis.position(rect).* += lean;
+        const start = axis.position(rect).* - lean;
+        const end = start + axis.extent(rect).*;
+        const turned = (@floor(start * scale + half) + @floor(end * scale + half) + around[i] + own[i] - 2 * half) / scale;
+        const by = if (css_flows.isReversed(region.mode, false, region.around)[i]) turned - start - end else 0;
+        const padding = &nodes.items(.layout)[begin].padding;
+        switch (axis) {
+            .horizontal => {
+                region.shift.x = by;
+                padding.left += by;
+                padding.right -= by;
+            },
+            .vertical => {
+                region.shift.y = by;
+                padding.top += by;
+                padding.bottom -= by;
+            },
+        }
+    }
+    for (begin + 1..nodes.len) |n| if (mirroredAt(context, n) != null) return n;
+    return nodes.len;
+}
+
+/// Gives each box that `moveContent` moved the content of its padding again.
+noinline fn returnPadding(tape: *Tape, context: anytype) void {
+    for (tape.nodes.items(.layout), 0..) |*layout, n| {
+        const by = (mirroredAt(context, n) orelse continue).shift;
+        layout.padding.left -= by.x;
+        layout.padding.right += by.x;
+        layout.padding.top -= by.y;
+        layout.padding.bottom += by.y;
+    }
+}
+
+/// The region that element `n` is the box of, where it is mirrored. The leaf
+/// that a cell gets for its lines is in that box.
+fn mirroredAt(context: anytype, n: usize) ?*css_regions.Region {
+    const region = context.regionAt(@fromBackingInt(@intCast(n))) orelse return null;
+    if (!region.isMirrored()) return null;
+    return if (n != 0 and context.regionAt(@fromBackingInt(@intCast(n - 1))) == region) null else region;
 }
 
 /// `runAs` for a tape with a picture whose height, or a limit of it, is a
@@ -4973,7 +5048,9 @@ fn Pass(
             var half: f32 = 0.5;
             if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) {
                 cornered.insert(.slot);
-                if (axis == .vertical) half = halfOf(frameOf(pass.scratch));
+                const halves = halvesOf(frameOf(pass.scratch));
+                // Every edge across follows from this one, so all of them lean with it.
+                if (axis == .vertical) half = halves[1] else columns.rect[begin].x -= (0.5 - halves[0]) * pixel;
             }
             if (comptime flexible and corners == .none and keepsWidths(Context) == false and keepsRects(Context) == false) {
                 var n = begin;
@@ -8513,7 +8590,11 @@ fn sizeFloat(
     const rects = paragraphs.float_part.nodes.items(.rect)[@intFromBool(is_block)..];
     // The root of its part stands at the corner of its margin box, and
     // `Kept.placePart` rounds the box's edge once, from where it stands.
-    if (!is_block) rects[0].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+    if (!is_block) {
+        rects[0].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+        // Its part leaned as every edge along its lines does.
+        if (tape.layout_scratch.?.apart.has_modes) rects[0].x -= (0.5 - halvesOf(tape.modeOf(paragraph))[0]) / scale;
+    }
     for (rects, kept.float_rects.items[n - paragraph - 1 ..][0..rects.len]) |rect, *held| {
         if (std.meta.eql(held.*, rect)) continue;
         // The box may stand on another baseline now, though it is no larger.
@@ -9494,9 +9575,10 @@ fn placeParagraphs(
                 // The passes kept the fractions of its height for the cut,
                 // which puts it on its pixel where it moves it.
                 const at = rect.y * scale;
-                Axis.vertical.setCornerPart(&kept.corner, at - @floor(at + 0.5));
+                const half = halvesOf(css_flows.frameOf(tape))[1];
+                Axis.vertical.setCornerPart(&kept.corner, at - @floor(at + half));
                 if (cut.isOutside(tape, n)) {
-                    snap(.vertical, &rect, scale, 1 / scale, 0.5);
+                    snap(.vertical, &rect, scale, 1 / scale, half);
                     rects[n] = rect;
                 }
             };
@@ -9513,6 +9595,14 @@ fn placeParagraphs(
             const shift = context.shiftOf(kept.shift);
             if (!shift.eql(.{})) kept.corner = shiftedCorner(kept.corner, shift);
         }
+        if (comptime keepsCorners(@TypeOf(context)) and leaf_callback.isNested(@TypeOf(context))) if (tape.layout_scratch.?.apart.has_modes) {
+            // From where its lines start, which `moveContent` found.
+            if (!found.is_table_part) if (mirroredAt(context, n)) |region| {
+                kept.corner = shiftedCorner(kept.corner, .fromParts(.{ @floatCast(region.shift.x * scale), @floatCast(region.shift.y * scale) }));
+            };
+            // So that a half pixel of an inline box goes where one of a block does.
+            kept.corner.y -= @floatCast(0.5 - halvesOf(css_flows.frameOf(tape))[1]);
+        };
         // The content box goes on a device pixel too, with what the padding
         // has of one in the corner.
         const Pair = @Vector(2, f32);
@@ -9520,10 +9610,6 @@ fn placeParagraphs(
         const stands = Pair{ off.x, off.y } + Pair{ padding.left, padding.top } * @as(Pair, @splat(scale));
         const whole = @floor(stands + @as(Pair, @splat(0.5)));
         if (comptime keepsCorners(@TypeOf(context))) kept.corner = .fromParts(@floatCast(stands - whole));
-        if (comptime keepsCorners(@TypeOf(context)) and leaf_callback.isNested(@TypeOf(context))) {
-            const lines: css_flows.Lines = .{ .mode = tape.modeOf(n), .frame = css_flows.frameOf(tape) };
-            kept.corner = lines.mirroredCorner(kept.corner);
-        }
         const x = rect.x + whole[0] / scale;
         const y = rect.y + whole[1] / scale;
         kept.inset = .{ .x = x - rects[n].x, .y = y - rects[n].y };
@@ -10325,11 +10411,16 @@ inline fn atMost(x: f32, most: f32) f32 {
     return if (x > most) most else x;
 }
 
-/// What to add to an edge along the vertical axis of a flow of `frame` before it is
-/// cut to a whole device pixel. An edge halfway between two goes to the right one
-/// on the screen, which is the one before where lines follow each other from there.
-pub fn halfOf(frame: style.WritingMode) f32 {
-    return if (frame == .vertical_rl or frame == .sideways_rl) 0.5 - wrap.tolerance / 2.0 else 0.5;
+/// What to add to an edge along each axis of a flow of `frame` before it is cut to a
+/// whole device pixel. An edge halfway between two goes to the right or the lower one
+/// on the screen, which is the one before where the axis runs the other way.
+pub fn halvesOf(frame: style.WritingMode) [2]f32 {
+    const before = 0.5 - wrap.tolerance / 4.0;
+    return switch (frame) {
+        .horizontal_tb, .vertical_lr => .{ 0.5, 0.5 },
+        .vertical_rl, .sideways_rl => .{ 0.5, before },
+        .sideways_lr => .{ before, 0.5 },
+    };
 }
 
 /// Puts the edges of `rect` along `axis` on device pixels, each `pixel` long.
