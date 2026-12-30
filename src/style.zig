@@ -277,14 +277,11 @@ pub const Display = enum(u5) {
     }
 
     /// Whether layout stacks its children as blocks where no table places
-    /// them: a block container, or a part of a table, which css-display-3
-    /// §2.7 makes a block where its parent is a flex or a grid container.
+    /// them: a block container, an `inline` and an `inline_block` outside a
+    /// paragraph, or a part of a table, which css-display-3 §2.7 makes a
+    /// block where its parent is a flex or a grid container.
     pub inline fn isBlockOrPart(display: Display) bool {
-        const set: std.EnumSet(Display) = comptime .initMany(&.{
-            .block,              .flow_root,          .table_cell, .table_caption,      .table_row_group,
-            .table_header_group, .table_footer_group, .table_row,  .table_column_group, .table_column,
-        });
-        return set.contains(display);
+        return isBetween(display, .block, .table_column);
     }
 
     /// Whether it makes a table: a box whose children `layout/table.zig`

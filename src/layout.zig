@@ -9140,7 +9140,7 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
         }
         var record = flexbox;
         record.node = before[flexbox.node];
-        if (record.display.isInlineContainer()) record.display = displayOutside(tape, flexbox.node, record.display);
+        if (record.display.isInlineContainer()) record.display = displayOutside(record.display);
         try copy.rare_layouts.append(gpa, record);
     }
     for (tape.grids.items) |grid| {
@@ -9152,15 +9152,10 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
     try copy.copyDirections(gpa, tape, .{ .nodes = kept.items });
 }
 
-/// What element `n` of `tape`, an inline kind that no paragraph holds, lays
+/// What an element of the inline kind `display` that no paragraph holds lays
 /// out as (css-display-3 §2.7).
-fn displayOutside(tape: *const Tape, n: u32, display: style.Display) style.Display {
+fn displayOutside(display: style.Display) style.Display {
     return switch (display) {
-        .@"inline" => switch (displayAround(tape, n)) {
-            // An item of a flex or a grid container.
-            .flex, .inline_flex => .flow_root,
-            else => |around| if (around.isBlockContainer()) .block else .@"inline",
-        },
         .inline_block, .ruby_text => .flow_root,
         else => .block,
     };
@@ -9182,22 +9177,6 @@ noinline fn noteFloat(paragraphs: *inline_layout.Scratch, tape: *const Tape, n: 
     if (records.len == 0 or records[records.len - 1].node != before[at]) return;
     records[records.len - 1].marks.holds_float = true;
     paragraphs.has_floats = true;
-}
-
-/// What holds element `n`, which is on no line of a paragraph, displays as. An
-/// inline box around it is on none either, and so is a block.
-noinline fn displayAround(tape: *const Tape, n: u32) style.Display {
-    const parents = tape.nodes.items(.parent);
-    var at = n;
-    while (at != 0) {
-        at = parents[at];
-        const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout) orelse return .flex;
-        const display = tape.rare_layouts.items[found].display;
-        if (display.isInlineBox()) return .block;
-        if (display != .contents) return display;
-    }
-    // The root is a block, whatever it displays as (css-display-3 §2.8).
-    return .block;
 }
 
 /// The leaf callback of the copy that `gatherParagraphs` makes, which hands

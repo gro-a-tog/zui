@@ -173,7 +173,8 @@ test "an inline item of a flex or a grid container stacks the blocks in it (css-
     const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"text"}) }, .is_paragraph = true, .text = "a" };
     const own = comptime box("root", &.{ box("item", &blocks), text });
     const held = comptime box("root", &.{ box("none", &.{box("item", &.{box("within", &blocks)})}), text });
-    inline for (.{ own, held }) |root| for ([_][]const u8{ "flex", "inline-flex", "grid" }) |display| {
+    const bare = comptime box("root", &.{box("item", &blocks)});
+    inline for (.{ own, held, bare }) |root| for ([_][]const u8{ "flex", "inline-flex", "grid" }) |display| {
         errdefer std.log.err("in {s}", .{display});
         const sheet = try testing.allocator.print(".root {{ display: {s} }} .none {{ display: contents }} .item, .within {{ display: inline; flex-direction: row }} .one, .two, .text {{ display: block; width: 20px; height: 10px }}", .{display});
         defer testing.allocator.free(sheet);
