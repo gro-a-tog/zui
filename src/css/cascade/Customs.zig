@@ -338,6 +338,15 @@ pub fn register(customs: *Customs, gpa: Allocator, sheet: *const Sheet) Allocato
     try customs.computeInitials(gpa, sheet);
 }
 
+/// Registers `names`, properties that take `auto` or a color and go with the
+/// custom ones, so that a motion moves them, beside what `register` took.
+pub fn registerControls(customs: *Customs, gpa: Allocator, sheet_source: []const u8, names: []const []const u8) Allocator.Error!void {
+    const auto = try customs.declare(gpa, sheet_source, "auto");
+    const first = customs.registrations.len;
+    customs.registrations = try gpa.realloc(customs.registrations, first + names.len);
+    for (customs.registrations[first..], names) |*registration, name| registration.* = .{ .name = name, .syntax = .control_color, .inherits = true, .sheet_initial = null, .initial = auto };
+}
+
 fn computeInitials(customs: *Customs, gpa: Allocator, sheet: *const Sheet) Allocator.Error!void {
     for (customs.registrations) |*registration| {
         const range = registration.sheet_initial orelse continue;
@@ -695,10 +704,15 @@ fn liveWidth(typed: registered.Typed) usize {
             .sum, .whole => "calc(".len + fixed_width + "px + ".len + fixed_width + "%)".len,
         },
         .color => "#rrggbbaa".len,
+        .tinted => current_word.len,
         .angle => fixed_width + "deg".len,
         .time => fixed_width + "s".len,
     };
 }
+
+/// The text of every `registered.Typed.tinted`, which no `var()` reads, since it
+/// is of a property that is no custom one, and whose readers take `typedOf`.
+const current_word = "currentcolor";
 
 /// A sign, a digit, a point, sixteen digits, an `e`, a sign and two
 /// digits: enough for the `f64` that a sheet reads a number as
@@ -738,6 +752,7 @@ fn writeLive(typed: registered.Typed, out: []u8) []const u8 {
             },
         },
         .color => typed.format(&w) catch unreachable,
+        .tinted => w.writeAll(current_word) catch unreachable,
     }
     return w.buffered();
 }
