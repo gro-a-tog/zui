@@ -158,7 +158,7 @@ const bordered_ways = [_]Way{
 fn sliced(share: f32, px: f32) Value {
     const across: style.Distance = .share(share);
     const down: style.Distance = .pixels(px);
-    return .{ .slice = .{ .sides = .{ across, down, across, down }, .shares = .{ true, false, true, false }, .fill = true } };
+    return .{ .slice = .{ .sides = .{ across, down, across, down }, .shares = .{ .mask = 0b0101 }, .fill = true } };
 }
 
 fn widened(px: f32, times: f32) Value {

@@ -1100,16 +1100,16 @@ pub const GapRules = struct {
 pub const Slice = struct {
     sides: [4]style.Distance = @splat(.share(1)),
     /// Which sides are a percentage, of which one of 0 tells nothing.
-    shares: [4]bool = @splat(true),
+    shares: std.bit_set.Integer(4) = .full,
     fill: bool = false,
 
     /// What `mask-border-slice` is where nothing says.
-    pub const none: Slice = .{ .sides = @splat(.{}), .shares = @splat(false) };
+    pub const none: Slice = .{ .sides = @splat(.{}), .shares = .empty };
 
     /// Whether a motion between `a` and `b` goes through slices of their kind,
     /// and not from one to the other half way.
     pub fn isMovable(a: *const Slice, b: *const Slice) bool {
-        return a.fill == b.fill and std.mem.eql(bool, &a.shares, &b.shares);
+        return a.fill == b.fill and a.shares == b.shares;
     }
 
     /// The sum of `a` and `b`, which `isMovable` says are of one kind, each as
@@ -8142,7 +8142,7 @@ const Values = struct {
         if (len == 0) return null;
         if (!result.fill and v.isKeyword("fill")) result.fill = true;
         result.sides = fourSides(style.Distance, read[0..len]);
-        result.shares = fourSides(bool, shares[0..len]);
+        for (fourSides(bool, shares[0..len]), 0..) |is_share, side| result.shares.setValue(side, is_share);
         return result;
     }
 
