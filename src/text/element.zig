@@ -3377,6 +3377,12 @@ pub fn paintRun(
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target, mode, is_vertical);
         if (target.has_damage) noteOverhang(system, kept, mode);
     }
+    // A shadow counts the records of a text from before them.
+    if (paragraphs.paints_anchors and tape.text_shadows == null) {
+        try raiseMarks(gpa, tape, p, n, out);
+        run.first_record = @intCast(out.items.len);
+        run.end_record = run.first_record;
+    }
     if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, .{ .target = target, .atlas = &system.atlas }, out);
     const element = n - paragraphs.declared.items[p].node;
     const u = paintedUnit(kept, element) orelse return;
@@ -3596,6 +3602,55 @@ pub noinline fn paintMarks(
         return;
     }
     return error.AtlasFull;
+}
+
+/// Draws the marks that `paintMarks` drew for paragraph `p` of `tape` again,
+/// and no more where they were, when run `n` stands in an inline box that goes on
+/// past one: a mark stands above the boxes of its line. A box that is painted in
+/// a layer of its own stays above it (CSS 2.2 Appendix E).
+pub noinline fn raiseMarks(gpa: Allocator, tape: *Tape, p: u32, n: u32, out: *std.ArrayList(scene.Record)) Allocator.Error!void {
+    const paragraphs = tape.paragraphScratch().?;
+    const kept = &paragraphs.kept.items[p];
+    if (!kept.marks.cutsOff()) return;
+    const declared = paragraphs.declared.items[p];
+    const parents = tape.nodes.items(.parent);
+    if (parents[n] == declared.node) return;
+    const anchor = &tape.texts.items[declared.anchor];
+    const held = anchor.first_record & Tape.Text.held_flag;
+    const first = anchor.first_record & ~Tape.Text.held_flag;
+    const end = anchor.end_record & ~Tape.Text.held_flag;
+    if (first == end) return;
+    // A mark that nothing covers yet stays where it is.
+    for (out.items[@min(end, out.items.len)..]) |record| {
+        if (record.kind != .glyph and record.rect.w > 0) break;
+    } else return;
+    const units = kept.shaped.units.items;
+    const boxes = kept.shaped.boxes.items;
+    const u = std.sort.binarySearch(inline_layout.Unit, units, n - declared.node, orderUnit) orelse return;
+    var outermost = boxes[units[u].box];
+    while (outermost.parent != 0) outermost = boxes[outermost.parent];
+    if (!goesPastMark(&kept.lines, outermost)) return;
+    var around = parents[n];
+    while (around != declared.node) : (around = parents[around]) {
+        if (position.isLayer(tape, around)) return;
+    }
+    try out.ensureUnusedCapacity(gpa, end - first);
+    anchor.first_record = @as(u32, @intCast(out.items.len)) | held;
+    out.appendSliceAssumeCapacity(out.items[first..end]);
+    anchor.end_record = @as(u32, @intCast(out.items.len)) | held;
+    for (out.items[first..end]) |*record| record.* = .quad(.{ .rect = .{} });
+}
+
+/// Whether `box` goes on under the mark of one of `lines`, as `Lines.placeCut`
+/// has it.
+fn goesPastMark(lines: *const inline_layout.Lines, box: inline_layout.Box) bool {
+    const all = lines.lines.items;
+    for (all, 1..) |line, next| {
+        if (!lines.isCut(line)) continue;
+        const from = if (line.hides_glyphs) line.first else line.end;
+        if (box.end > from and (next == all.len or box.first < all[next].first)) return true;
+    }
+    return false;
 }
 
 /// Appends the records of the glyphs of `line` that its mark did not take the

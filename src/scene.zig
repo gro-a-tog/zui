@@ -6525,6 +6525,7 @@ noinline fn paintLinedText(
     n: usize,
 ) @TypeOf(system.*).Error!Rect {
     const element: u32 = @intCast(n);
+    if (tape.text_shadows != null) if (paragraphs) |cursor| if (cursor.find(n)) |p| try text_element.raiseMarks(gpa, tape, p, element, &segment.records);
     const lines: u32 = @intCast(segment.records.items.len);
     const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under, null);
     var drawn = if (text_element.writingOf(tape, tape.texts.items[tape.nodes.items(.payload)[n]]).mode.isVertical())
