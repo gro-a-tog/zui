@@ -35,7 +35,7 @@ pub const Giver = enum {
 pub fn movedOf(table: *const animation.Table, tape: *const Tape, key: Tape.Key) ?Color {
     if (animation.isHeld(table, key, .initOne(.color))) return colorIn(animation.heldColor(table, tape, key));
     const entry = table.entries.getPtr(.{ .element = key, .property = .color }) orelse return null;
-    const moving = &entry.value.property;
+    const moving = entry.value.property;
     return if (moving.running == null) null else colorIn(moving.at(table.now));
 }
 
@@ -156,8 +156,8 @@ pub noinline fn takeDeclared(core: *Core) Allocator.Error!void {
     for (table.active.items) |at| {
         const entry = &table.entries.values()[at];
         const has_views = switch (entry.value) {
-            .transform => false,
-            .property => |*moving| moving.has_views,
+            .transform, .unmoved => false,
+            .property => |moving| moving.has_views,
             .keyframes => |keyframed| keyframed.has_views,
         };
         if (!has_views) continue;
