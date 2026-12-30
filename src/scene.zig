@@ -8482,11 +8482,10 @@ pub const Plane = struct {
         return if (plane.role == .flattened) own.flattened() else own;
     }
 
-    /// The outline by which context `which` sorts the plane, or null when the
+    /// The outline by which its context sorts the plane, or null when the
     /// context has nothing of it to draw. A plane that hides its back is not
     /// drawn while it shows it, and splits nothing.
-    fn sortedIn(plane: *const Plane, which: u32) ?Rect {
-        if (plane.context != which) return null;
+    fn sortedOutline(plane: *const Plane) ?Rect {
         const outline = if (plane.outline.w > 0 and plane.outline.h > 0) plane.outline else plane.mounted;
         if (!(outline.w > 0 and outline.h > 0) or plane.isHidden()) return null;
         return outline;
@@ -8554,6 +8553,8 @@ pub const Context = struct {
     /// Written by `plane_views.measure`: whether a view in its planes changed
     /// since the last `compose`.
     is_changed: bool = false,
+    /// Written by `openPlane`: whether its root is its only plane.
+    is_lone: bool = true,
 };
 
 /// One piece of a plane, after the sort: the half-planes that cut it from
@@ -9379,7 +9380,10 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
             spatial.contexts.appendAssumeCapacity(.{ .root = plane, .record = @intCast(view.records.items.len) });
             try view.records.append(gpa, .context(context, .{}, 0));
         },
-        .participant => context = spatial.planes.items[outer].context,
+        .participant => {
+            context = spatial.planes.items[outer].context;
+            spatial.contexts.items[context].is_lone = false;
+        },
         .flattened => {
             spatial.may_reach_out = true;
             spatial.reaches_out = true;
@@ -9545,7 +9549,8 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
     var bounds = spatial.flat_bounds;
     for (spatial.contexts.items, 0..) |*context, which| {
         context.first_piece = @intCast(spatial.pieces.items.len);
-        const low, const high = try placeLone(spatial, gpa, @intCast(which)) orelse try sortContext(spatial, gpa, @intCast(which));
+        const lone = if (context.is_lone) try placeLone(spatial, gpa, context.root) else null;
+        const low, const high = lone orelse try sortContext(spatial, gpa, @intCast(which));
         context.end_piece = @intCast(spatial.pieces.items.len);
         context.stamp +%= 1;
         // The corners are in device pixels, and an edge is smoothed over
@@ -9570,62 +9575,67 @@ const Corners = [2]@Vector(2, f32);
 
 const no_corners: Corners = .{ @splat(std.math.inf(f32)), @splat(-std.math.inf(f32)) };
 
-/// Appends the piece of context `which` when it draws one plane at most, seen
-/// through no perspective, so that nothing is sorted and nothing cut. Returns
-/// what holds the plane on the screen, or null when the context needs a sort.
-fn placeLone(spatial: *Spatial, gpa: Allocator, which: u32) Allocator.Error!?Corners {
-    const planes = spatial.planes.items;
-    var lone: ?u32 = null;
-    var outline: Rect = undefined;
-    for (planes, 0..) |*plane, p| {
-        const found = plane.sortedIn(which) orelse continue;
-        if (lone != null) return null;
-        lone = @intCast(p);
-        outline = found;
-    }
-    const p = lone orelse return no_corners;
-    const placed = &planes[p].placed;
-    if (placed.r3.x != 0 or placed.r3.y != 0 or placed.r3.w != 1) return null;
-    // One seen edge on may have no piece.
-    if (placed.r0.x * placed.r1.y == placed.r1.x * placed.r0.y) return null;
-    try spatial.pieces.append(gpa, .{ .plane = p, .first_half_plane = @intCast(spatial.half_planes.items.len), .half_plane_len = 0 });
+/// Appends the piece of a context whose only plane is `root`, which needs no
+/// sort. Returns what holds the plane on the screen, or null when the viewer may
+/// see a part of it only or its edge, which `sortContext` finds.
+fn placeLone(spatial: *Spatial, gpa: Allocator, root: u32) Allocator.Error!?Corners {
+    const plane = &spatial.planes.items[root];
+    const outline = plane.sortedOutline() orelse return no_corners;
+    const placed = &plane.placed;
     // Two corners at a time, the upper ones and the lower ones.
     const V4 = @Vector(4, f32);
+    const right = outline.x + outline.w;
+    const xs: V4 = .{ outline.x, outline.x, right, right };
+    const top: V4 = @splat(outline.y);
+    const bottom: V4 = @splat(outline.y + outline.h);
     const across: V4 = .{ placed.r0.x, placed.r1.x, placed.r0.x, placed.r1.x };
     const down: V4 = .{ placed.r0.y, placed.r1.y, placed.r0.y, placed.r1.y };
     const moved: V4 = .{ placed.r0.w, placed.r1.w, placed.r0.w, placed.r1.w };
-    const right = outline.x + outline.w;
-    const xs: V4 = .{ outline.x, outline.x, right, right };
-    const upper = @mulAdd(V4, across, xs, down * @as(V4, @splat(outline.y))) + moved;
-    const lower = @mulAdd(V4, across, xs, down * @as(V4, @splat(outline.y + outline.h))) + moved;
-    const low: [2]@Vector(2, f32) = @bitCast(@min(upper, lower));
-    const high: [2]@Vector(2, f32) = @bitCast(@max(upper, lower));
-    return .{ @min(low[0], low[1]), @max(high[0], high[1]) };
+    const last_across: V4 = @splat(placed.r3.x);
+    const last_down: V4 = @splat(placed.r3.y);
+    const last_moved: V4 = @splat(placed.r3.w);
+    const upper_w = @mulAdd(V4, last_across, xs, last_down * top) + last_moved;
+    const lower_w = @mulAdd(V4, last_across, xs, last_down * bottom) + last_moved;
+    const near: V4 = @splat(space.Bsp.near_w);
+    if (!@reduce(.And, upper_w > near) or !@reduce(.And, lower_w > near)) return null;
+    const upper = (@mulAdd(V4, across, xs, down * top) + moved) / upper_w;
+    const lower = (@mulAdd(V4, across, xs, down * bottom) + moved) / lower_w;
+    // The two diagonals of a plane seen edge on lie along each other.
+    const diagonals = @shuffle(f32, lower, undefined, @Vector(4, i32){ 2, 3, 0, 1 }) - upper;
+    if (diagonals[0] * diagonals[3] == diagonals[1] * diagonals[2]) return null;
+    try spatial.pieces.append(gpa, .{ .plane = root, .first_half_plane = @intCast(spatial.half_planes.items.len), .half_plane_len = 0 });
+    const low: [2]@Vector(2, f32) = @bitCast(@select(f32, upper < lower, upper, lower));
+    const high: [2]@Vector(2, f32) = @bitCast(@select(f32, upper > lower, upper, lower));
+    return .{ @select(f32, low[0] < low[1], low[0], low[1]), @select(f32, high[0] > high[1], high[0], high[1]) };
 }
 
 /// Appends the pieces of context `which` back to front, with every split they
 /// need, and returns what holds them on the screen.
-noinline fn sortContext(spatial: *Spatial, gpa: Allocator, which: u32) Allocator.Error!Corners {
+fn sortContext(spatial: *Spatial, gpa: Allocator, which: u32) Allocator.Error!Corners {
     const order = &spatial.order;
     order.clearRetainingCapacity();
     for (spatial.planes.items, 0..) |*plane, p| {
-        const outline = plane.sortedIn(which) orelse continue;
+        if (plane.context != which) continue;
+        const outline = plane.sortedOutline() orelse continue;
         _ = try order.addPlane(gpa, plane.placed, outline, @intCast(p));
     }
     try order.sort(gpa);
     var low, var high = no_corners;
+    try spatial.pieces.ensureUnusedCapacity(gpa, order.pieces.len);
     for (order.pieces) |piece| {
         const polygon = order.polygonOf(piece);
         const halves = order.halfPlanesOf(piece);
-        try spatial.pieces.append(gpa, .{
+        spatial.pieces.appendAssumeCapacity(.{
             .plane = polygon.paint,
             .first_half_plane = @intCast(spatial.half_planes.items.len),
             .half_plane_len = @intCast(halves.len),
         });
-        try spatial.half_planes.appendSlice(gpa, halves);
+        // Most planes cross no other.
+        if (halves.len != 0) try spatial.half_planes.appendSlice(gpa, halves);
         for (order.bsp.cornersOf(polygon)) |corner| {
-            low = @min(low, @Vector(2, f32){ corner.x, corner.y });
-            high = @max(high, @Vector(2, f32){ corner.x, corner.y });
+            const at: @Vector(2, f32) = .{ corner.x, corner.y };
+            low = @select(f32, at < low, at, low);
+            high = @select(f32, at > high, at, high);
         }
     }
     return .{ low, high };
@@ -10809,7 +10819,7 @@ test "a context of one plane places it where a sort would" {
     try spatial.planes.append(gpa, .{ .run = 0, .outer = Plane.none, .role = .participant, .transform = .identity, .origin = .zero, .perspective = .identity, .outline = wide, .context = 0 });
     const plane = &spatial.planes.items[0];
     const about: space.Vec3 = .{ .x = 18, .y = -2, .z = 0 };
-    for ([_]Mat4{ .identity, moved, .perspective(100), Mat4.rotationZ(0.4).about(about), moved.times(Mat4.rotationY(1.1).about(about)), .scaling(.{ .x = -2, .y = 0.3, .z = 1 }) }) |matrix| {
+    for ([_]Mat4{ .identity, moved, .perspective(100), Mat4.rotationZ(0.4).about(about), moved.times(Mat4.rotationY(1.1).about(about)), .scaling(.{ .x = -2, .y = 0.3, .z = 1 }), Mat4.perspective(100).times(Mat4.rotationX(-1.1).about(about)) }) |matrix| {
         plane.placed = matrix;
         spatial.pieces.clearRetainingCapacity();
         const sorted = try sortContext(&spatial, gpa, 0);
@@ -10818,19 +10828,16 @@ test "a context of one plane places it where a sort would" {
         try testing.expectEqual(spatial.pieces.items[0], spatial.pieces.items[1]);
     }
 
-    // The viewer may cut a plane with a perspective, and one seen edge on may
+    // The viewer cuts a plane that reaches behind it, and one seen edge on may
     // have no piece.
-    for ([_]Mat4{ Mat4.perspective(100).times(.rotationY(0.4)), Mat4.rotationY(std.math.pi / 2.0) }) |matrix| {
+    for ([_]Mat4{ Mat4.perspective(20).times(.rotationY(-1.2)), Mat4.rotationY(std.math.pi / 2.0) }) |matrix| {
         plane.placed = matrix;
         try testing.expectEqual(null, try placeLone(&spatial, gpa, 0));
     }
-    // Two planes have an order.
-    plane.placed = .identity;
-    try spatial.planes.append(gpa, plane.*);
-    try testing.expectEqual(null, try placeLone(&spatial, gpa, 0));
     // A context with nothing to show has no piece.
+    plane.outline = .{};
     spatial.pieces.clearRetainingCapacity();
-    try testing.expectEqual(no_corners, (try placeLone(&spatial, gpa, 1)).?);
+    try testing.expectEqual(no_corners, (try placeLone(&spatial, gpa, 0)).?);
     try testing.expectEqual(0, spatial.pieces.items.len);
 }
 
