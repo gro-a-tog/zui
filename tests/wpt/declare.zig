@@ -1911,7 +1911,7 @@ const Walk = struct {
     fn itemRun(walk: *Walk, start: Document.Index, stop: Document.Index, has_text: bool) void {
         var child = start;
         if (has_text) {
-            const opened = walk.ui.openParagraph(anonymous, .{ .is_anonymous = true });
+            const opened = walk.ui.openParagraph(anonymous.with(.{ .justify_self = .auto }), .{ .is_anonymous = true });
             defer walk.ui.closeParagraph(opened);
             while (child < stop) : (child = walk.document.end(child)) walk.inlineItem(child);
             return;
