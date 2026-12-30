@@ -313,12 +313,18 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
 
 /// Steps by `step` what moves the values of the element of `up`, whose style
 /// `styled` the cascade just made of the entries `entries`, and gives the style
-/// what it shows now. `changes` says whether a change of them may come. Out of
-/// line, as few sheets move them.
-pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles.Parent, styled: *state_looks.Styled, step: *const CustomMotions.Step, changes: bool) Allocator.Error!void {
+/// what it shows now. `stepping` is what these do to the element, and `changes`
+/// says whether a change that a transition moves may come. Out of line, as few
+/// sheets move them.
+pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles.Parent, styled: *state_looks.Styled, step: *const CustomMotions.Step, stepping: Motions.Stepping, changes: bool) Allocator.Error!void {
     // The font size may have failed to compute.
     if (up.failure != null) return;
     const computed = &styled.computed;
+    // Most elements move another property here, and no value.
+    if (!styles.motions.asks_element and !stepping.value_frames) {
+        if (!stepping.values) return styles.custom_motions.dropValues(core.gpa, step.place.element);
+        if (try isStill(styles, up, computed, changes)) return;
+    }
     const properties = styles.motions.value_steps;
     const around: Around = .ofParent(up);
     const own = try valuesOf(up.arena, properties, computed, &around);

@@ -578,6 +578,7 @@ pub fn dropShape(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) voi
 
 /// `dropSize` for the values of `value_motions.zig`.
 pub fn dropValues(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) void {
+    if (motions.values.count() == 0) return;
     var dropped = motions.values.fetchSwapRemove(element) orelse return;
     if (dropped.value.isMoving()) motions.under_way -= 1;
     dropped.value.deinit(gpa);

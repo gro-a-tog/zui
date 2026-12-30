@@ -852,8 +852,14 @@ pub fn addOwn(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32,
     }
     if (rules.drawsInColor() and movesColorAlone(made, builder.items.items)) motions.rare_parts.inked = true;
     if (builder.names_axes) motions.rare_parts.axes = true;
-    const steps: Stepping = .of(stepsIn(own, builder.items.items, motions.set_steps), .empty);
+    const moves = stepsIn(own, builder.items.items, motions.set_steps);
+    const steps: Stepping = .of(moves, .empty);
     if (steps.moves()) try motions.widenStepping(gpa, rules, read, steps);
+    const named_values = moves.named.intersectWith(Stepped.plain);
+    if (!named_values.subsetOf(motions.value_steps)) {
+        motions.value_steps.setUnion(named_values);
+        motions.has_widened = true;
+    }
     return @intCast(builder.reads.items.len - 1);
 }
 

@@ -411,6 +411,7 @@ pub fn Stage(comptime Backend: type) type {
                 if (tape.decorOf(node)) |decor| try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
                 if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
+                try copy.shown.set(arena, .font_size_adjust, .{ .font_size_adjust = core.groups.spacingOf(copy.handed.spacing).variant.size_adjust });
                 // What `currentcolor` is.
                 copy.computed.color = copy.computed.color orelse copy.handed.color;
                 copy.visibility = zui.visibility.visibilityUnder(tape, node, .visible);

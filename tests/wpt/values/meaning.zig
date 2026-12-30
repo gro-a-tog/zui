@@ -8,6 +8,7 @@ const meaning = @This();
 const zui = @import("zui");
 const Color = zui.geometry.Color;
 const Forms = zui.style.shape.Forms;
+const SizeAdjust = zui.text.SizeAdjust;
 const Anchored = zui.style.anchor.Anchored;
 const Node = std.meta.Elem(@FieldType(Anchored, "nodes"));
 const Index = @FieldType(Node, "first");
@@ -32,6 +33,7 @@ pub fn isNear(a: anytype, b: @TypeOf(a), tolerance: Tolerance) bool {
     const T = @TypeOf(a);
     if (T == Color) return isNearColor(a, b, tolerance);
     if (T == Forms) return a.areAlike(b);
+    if (T == SizeAdjust) return a.metric == b.metric and isNear(a.aspect(), b.aspect(), tolerance);
     if (T == []const Node) return (Tree{ .nodes = a }).isNear(.{ .nodes = b }, tolerance);
     if (T == Anchored) {
         const tree: Tree = .{ .nodes = a.nodes, .functions = a.functions };
@@ -218,6 +220,11 @@ test isNear {
     const Length = union(enum) { px: f32, percent: f32 };
     try std.testing.expect(!isNear(@as(Length, .{ .percent = 0.15 }), .{ .percent = 0.16 }, .of(0.01)));
     try std.testing.expect(isNear(@as(Length, .{ .percent = 0.15 }), .{ .percent = 0.15005 }, .of(0.01)));
+    // It keeps its number as bits, whose last one a calculation may change.
+    const adjust: SizeAdjust = .of(.ex_height, 1.8);
+    try std.testing.expect(isNear(adjust, .of(.ex_height, 1.8000001), .{}));
+    try std.testing.expect(!isNear(adjust, .of(.ex_height, 1.81), .{}));
+    try std.testing.expect(!isNear(adjust, .of(.cap_height, 1.8), .{}));
 }
 
 test "the parts of a sum are the same in any order, and each counts" {

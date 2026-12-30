@@ -1311,7 +1311,7 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
     }
     // A shape and a value may be in `em` of the size that moves.
     if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
-    if (styles.rules.features.contains(.value_motions)) try value_motions.apply(styles, core, entries, up, styled, &step, changes_value);
+    if (styles.rules.features.contains(.value_motions)) try value_motions.apply(styles, core, entries, up, styled, &step, stepping, changes_value);
 }
 
 /// Whether the sheet's transitions may move custom properties.

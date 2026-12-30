@@ -353,6 +353,26 @@ test "a transition that a custom property names moves a value that none named be
     try expectShown(&window, .index(0), .order, .{ .integer = 5 });
 }
 
+test "a transition that a custom property names moves a value that only a body declares" {
+    const Growing = struct {
+        pub const Props = struct { share: *const f32 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            ui.close(ui.open(.{ .id = .named("card"), .classes = examples.classes(&.{"card"}), .flex = .{ .grow = props.share.* } }));
+        }
+    };
+    var share: f32 = 2;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Growing, .{ .share = &share }, .{ .sheet = ".card { --what: flex-grow; transition: var(--what) 1s linear }" });
+    defer window.deinit();
+    try window.frame();
+    share = 4;
+    window.core.allowKeep(0);
+    window.invalidate();
+    try window.frame();
+    try stepTo(&window, 500);
+    try expectShown(&window, .named("card"), .flex_grow, .{ .length = 3 });
+}
+
 const still_sheet =
     \\.page { flex-shrink: 1 }
     \\.bar { width: 10px; height: 10px; background: #ff0000 }
