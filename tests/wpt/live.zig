@@ -120,7 +120,8 @@ const restyles = [_][]const u8{
     "text-overflow: ellipsis",
     "overflow-wrap: anywhere",
     "font-weight: bold",
-    "font-family: monospace",
+    // Twice, since browsers and the runner size text in `monospace` alone anew.
+    "font-family: monospace, monospace",
     "letter-spacing: 3px",
     "word-spacing: 9px",
     "text-indent: 20px",

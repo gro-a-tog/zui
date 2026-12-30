@@ -5643,7 +5643,7 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
     if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
     if (rare_layouts[found].display == .inline_table and !hasNoBaseline(tape, paragraph, n)) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, .first, scale);
-    return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, if (takes_last) .auto else .first, scale);
+    return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, if (takes_last) .auto else .first, takes_last and hasTables(tape), scale);
 }
 
 /// `atomicBaseline` for an atomic inline that declares a `baseline-source`, or
@@ -5656,7 +5656,7 @@ noinline fn sourcedBaseline(system: anytype, gpa: Allocator, tape: *const Tape, 
     var stand = (if (is_table)
         try tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, source, scale)
     else
-        try baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, scale)) orelse return null;
+        try baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, isInlineBlock(tape, n) and hasTables(tape), scale)) orelse return null;
     if (css_baseline.isScroller(tape, n)) stand.y = heldInside(kept.float_rects.items[n - paragraph - 1], scale, stand.y);
     return stand;
 }
@@ -5679,19 +5679,24 @@ noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, sc
     var cells: css_baseline.EdgeRow = .init(tape, rects, paragraph + 1, n, source == .first);
     var edge: ?Stand = null;
     while (cells.next()) |cell| {
-        if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, .first, scale)) |line| return line;
+        if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, .first, false, scale)) |line| return line;
         const rect = rects[cell - paragraph - 1];
         const y = (rect.y + rect.h) * scale;
         if (edge == null or y < edge.?.y) edge = .{ .y = y, .node = cell, .is_box = true };
     }
     // What stands in a table without a cell is in none of its rows.
-    return edge orelse baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, scale);
+    return edge orelse baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, false, scale);
+}
+
+fn hasTables(tape: *const Tape) bool {
+    return if (tape.layout_scratch) |scratch| scratch.has_tables else false;
 }
 
 /// The first baseline inside element `n` of an atomic inline, or the last where
 /// `source` is not `first`, as `atomicBaseline` measures it. For `auto`, what
-/// scrolls inside it stands on its bottom margin edge.
-fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, source: VerticalAlign.Source, scale: f32) @TypeOf(system.*).Error!?Stand {
+/// scrolls inside it stands on its bottom margin edge. An inline block
+/// `skips_tables`, which give it no baseline (css-align-3 §9.1).
+fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, source: VerticalAlign.Source, skips_tables: bool, scale: f32) @TypeOf(system.*).Error!?Stand {
     const takes_last = source != .first;
     if (hasNoBaseline(tape, paragraph, n)) return null;
     const nodes = tape.nodes.slice();
@@ -5715,6 +5720,10 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     c = ends[c];
                     continue;
                 }
+                if (skips_tables and c != n and css_position.rareLayoutOf(tape, c).display.isTableKind()) {
+                    c = ends[c];
+                    continue;
+                }
                 // A block container in flow that scrolls or clips has its
                 // last baseline on its bottom margin edge, whatever lines
                 // it holds (css-align-3 section 9.1).
@@ -5726,7 +5735,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     }
                 }
                 if (source != .auto and c != n and css_baseline.isScroller(tape, c)) {
-                    if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, c, source, scale)) |held| {
+                    if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, c, source, skips_tables, scale)) |held| {
                         stand = held;
                         stand.?.y = heldInside(rect, scale, held.y);
                         if (!takes_last) break;
@@ -5751,10 +5760,11 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                         continue;
                     }
                     // A flex or a grid container has the baseline of one
-                    // item (css-align-3 section 9.1).
-                    if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, !takes_last)) |item| {
+                    // item (css-align-3 section 9.1). Browsers take its first
+                    // one for an inline block, whose own is its last.
+                    if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, source != .last)) |item| {
                         const own = kept.float_rects.items[item.node - paragraph - 1];
-                        var held = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, if (item.takes_first) .first else if (takes_last) source else .auto, scale) orelse
+                        var held = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, if (item.takes_first) .first else if (source == .last) .last else .auto, false, scale) orelse
                             Stand{ .y = standInBaseline(tape, scratch, paragraph, own) * scale, .node = item.node, .is_box = true };
                         if (css_baseline.isScroller(tape, c)) held.y = heldInside(rect, scale, held.y);
                         stand = held;

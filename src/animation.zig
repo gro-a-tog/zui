@@ -600,13 +600,13 @@ pub const Moving = struct {
     /// The value at `now`.
     pub fn at(moving: *const Moving, now: Io.Timestamp) Shown {
         const running = if (moving.running) |*running| running else return moving.target;
-        return if (running.isDone(now)) moving.target else moving.during(running, now);
+        return if (running.isDone(now)) moving.target else moving.during(running, running.run.output(now));
     }
 
-    /// The value at `now`, before the end of `running`, its transition. In line,
-    /// as each frame asks it of each transition under way.
-    inline fn during(moving: *const Moving, running: *const css.Transition, now: Io.Timestamp) Shown {
-        const shown = css.lerp(running.from, running.to, running.run.output(now));
+    /// The value where `running`, its transition, has the output `output` before
+    /// its end. In line, as each frame asks it of each transition under way.
+    inline fn during(moving: *const Moving, running: *const css.Transition, output: f32) Shown {
+        const shown = css.lerp(running.from, running.to, output);
         if (moving.flips != null or moving.stored != null or moving.lists != null) return moving.duringHeld(shown[0]);
         const class: Shown.Class = switch (moving.target.class) {
             // The share it leaves goes with the way it has left.
@@ -915,6 +915,8 @@ pub const Table = struct {
     /// The window's clock, as `Window.runTimers` last set it, which paint
     /// samples a running transition at.
     now: Io.Timestamp align(8) = .zero,
+    /// The output of the transition that a step asked for last.
+    outputs: css.Outputs align(8) = .{},
     /// The device pixels in a logical one, to which the width of a line snaps
     /// as it moves.
     scale: f32 = 1,
@@ -4425,7 +4427,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                     continue;
                 }
                 const is_done = running.isDone(now);
-                const shown = if (is_done) moving.target else moving.during(running, now);
+                const shown = if (is_done) moving.target else moving.during(running, table.outputs.at(&running.run, now));
                 if (is_done) moving.running = null;
                 entry.is_restored = false;
                 move(core, moving.view, moving.node, keys[at].property, shown);
@@ -4537,7 +4539,7 @@ noinline fn stepInherited(core: *Core, at: u32) Allocator.Error!void {
     const is_done = running.isDone(table.now);
     entry.is_restored = false;
     const hands_color = moving.has_views and !isHeld(table, key.element, .initOne(.color));
-    try moveInherited(core, moving.view, moving.node, key.property, if (is_done) moving.target else moving.during(running, table.now), hands_color);
+    try moveInherited(core, moving.view, moving.node, key.property, if (is_done) moving.target else moving.during(running, table.outputs.at(&running.run, table.now)), hands_color);
     if (is_done and !isInsideMoving(core, moving.view, moving.node, key.property)) {
         moving.running = null;
         if (handed_down.contains(key.property)) unmove(&core.views.items(.tape)[moving.view], moving.node, key.property);
@@ -4857,6 +4859,8 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
         const faded = tape.decorOf(element.node) orelse return false;
         const decor = &tape.decors.items[faded];
         if (decor.opened == Tape.Decor.none or decor.opened == Tape.Decor.apart) {
+            // It is a stacking context from the first step on to the last.
+            if ((decor.opened == Tape.Decor.none) != (decor.opacity == 1) and scene.covering.mayReorder(&core.scene, tape, index, element.node)) return false;
             apart = faded;
         } else {
             // An opaque element needs no group, which a paint takes away.

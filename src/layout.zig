@@ -1264,10 +1264,10 @@ const Columns = struct {
             // The height that a basis other than `auto` hides is not the
             // one the item takes, which is definite where the basis is and
             // the item does not flex (css-flexbox-1 §9.8), and in browsers
-            // where both are lengths.
+            // where it does too.
             const is_hidden = flexbox.flex.basis != .auto and columns.isFlexColumn(parent);
             if (is_hidden) {
-                if (flexbox.flex.basis == .fixed and (height == .fixed or (flexbox.flex.grow == 0 and flexbox.flex.shrink == 0))) return true;
+                if (flexbox.flex.basis == .fixed) return true;
             } else if (height == .fixed or (height == .fit and flexbox.aspect_ratio > 0)) return true;
             // The height of a cell is where it, its row or its table has one.
             if (flexbox.display.isTablePart() and flexbox.display != .table_caption) {
@@ -3316,14 +3316,16 @@ fn Pass(
         /// its parent has placed it: a percent of a definite height (CSS
         /// 2.2 section 10.5), a fixed height within a limit that is one, a
         /// grid item that its area sizes, or a flex item that grows or stretches
-        /// (css-flexbox-1 section 9.8). One with a fixed height under a basis
-        /// that is a length has the height that it flexes to. A height that `fixedHeight`
+        /// (css-flexbox-1 section 9.8). One under a basis that is a length has
+        /// the height that it flexes to, as browsers have it where nothing
+        /// says how high its column is. A height that `fixedHeight`
         /// knows is known before, and `blockHeight` gives the children their
         /// percents of it.
         fn isDefiniteLate(pass: *const Self, n: usize) bool {
             const entry = pass.scratch.block.entries.items[n];
             return switch (pass.columns.layout[n].height) {
-                .percent, .fit => entry.has_definite_height,
+                .percent => entry.has_definite_height,
+                .fit => entry.has_definite_height or (pass.columns.rareLayoutOf(n).flex.basis == .fixed and pass.isBasisOver(n)),
                 .grow => if (n == 0) entry.has_definite_height else !entry.is_in_flow,
                 .fixed => if (pass.isBasisOver(n))
                     entry.has_definite_height or pass.columns.rareLayoutOf(n).flex.basis == .fixed
@@ -3333,18 +3335,17 @@ fn Pass(
             };
         }
 
-        /// Marks the items of flex container `n`, which `items` walks, as of
-        /// a definite height where `n` lays them out down a definite height
-        /// of its own, as css-flexbox-1 section 9.8 has a post-flexing main
-        /// size. Only a tape with a block container keeps the marks, which
-        /// only a block container reads.
-        fn markDefiniteItems(pass: Self, n: usize, items: Items) void {
-            // Without one, the entries are those of a tape before this one.
-            if (!pass.scratch.has_block_entries) return;
-            const entries = pass.scratch.block.entries.items;
+        /// Marks the items of flex container `n` as of a definite height
+        /// where `n` lays them out down a definite height of its own, as
+        /// css-flexbox-1 section 9.8 has a post-flexing main size. Only a tape
+        /// with a block container keeps the marks, which only a block container
+        /// reads: without one, the entries are those of a tape before this one.
+        /// Out of line, so that `flexMain` holds nothing for it.
+        noinline fn markDefiniteItems(pass: *const Self, n: usize) void {
             if (pass.columns.layout[n].height != .fixed and !pass.isDefiniteLate(n)) return;
-            var each = items;
-            while (each.next()) |c| entries[c].has_definite_height = true;
+            const entries = pass.scratch.block.entries.items;
+            var items: Items = .init(pass.columns, n);
+            while (items.next()) |c| entries[c].has_definite_height = true;
         }
 
         /// Gives each child of block container `n` whose height, or a limit
@@ -5506,7 +5507,7 @@ fn Pass(
                 @branchHint(.unlikely);
                 pass.whole.holdTables(axis, items);
             }
-            if (axis == .vertical) pass.markDefiniteItems(n, items);
+            if (axis == .vertical and pass.scratch.has_block_entries) pass.whole.markDefiniteItems(n);
 
             const is_multi = flexbox.wrap != .nowrap;
             const gap = pass.resolvedGap(n, inner);
@@ -5558,8 +5559,8 @@ fn Pass(
                 if (pass.columns.isFitted(n, c)) break;
             } else return false;
             if (pass.tables != null) pass.holdTables(.vertical, items);
-            // A copy of each, whose one other caller is `flexMain`.
-            @call(.always_inline, markDefiniteItems, .{ pass.*, n, items });
+            if (pass.scratch.has_block_entries) pass.markDefiniteItems(n);
+            // A copy, whose one other caller is `flexMain`.
             const gap = @call(.always_inline, resolvedGap, .{ pass, n, inner });
             try pass.placeRare(.vertical, n, gap, start, inner, false);
             return true;
@@ -8465,7 +8466,7 @@ fn lateHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n: u3
     const entry: block.Entry = if (has_entry) kept.entries.items[at] else .{};
     const is_definite = if (laidOutRecord(tape, n).display == .table_cell) entry.has_definite_height else switch (tape.nodes.items(.layout)[n].height) {
         .fixed => true,
-        .fit => entry.has_definite_height,
+        .fit => entry.has_definite_height or isHeldByBasis(tape, n),
         .percent => entry.has_definite_height or isShareOfFixed(tape, n),
         .grow => if (at == 0) entry.has_definite_height else has_entry and !entry.is_in_flow,
         .min_content, .max_content, .fit_content => false,
@@ -8484,6 +8485,15 @@ fn definiteHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n
     const copied = paragraphs.before.items[n];
     const padding = paragraphs.copy.nodes.items(.layout)[copied].padding;
     return @max(paragraphs.copy.nodes.items(.rect)[copied].h - padding.top - padding.bottom, 0);
+}
+
+/// Whether element `n` is an item of a flex column whose basis is a length,
+/// which gives it a definite height.
+fn isHeldByBasis(tape: *const Tape, n: u32) bool {
+    if (n == 0 or laidOutRecord(tape, n).flex.basis != .fixed) return false;
+    const parent = css_position.boxParent(tape, n);
+    const display = laidOutRecord(tape, parent).display;
+    return (display == .flex or display == .inline_flex) and tape.nodes.items(.layout)[parent].direction == .column and css_baseline.gridOf(tape, parent) == null;
 }
 
 /// Whether element `n` declares a height that is fixed, or a percent of one
@@ -9129,7 +9139,7 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
         }
         var record = flexbox;
         record.node = before[flexbox.node];
-        if (record.display.isInlineContainer()) record.display = displayOutside(tape, flexbox.node, record.display);
+        if (record.display.isInlineContainer()) record.display = displayOutside(record.display);
         try copy.rare_layouts.append(gpa, record);
     }
     for (tape.grids.items) |grid| {
@@ -9141,11 +9151,10 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
     try copy.copyDirections(gpa, tape, .{ .nodes = kept.items });
 }
 
-/// What element `n` of `tape`, an inline kind that no paragraph holds, lays
+/// What an element of the inline kind `display` that no paragraph holds lays
 /// out as (css-display-3 §2.7).
-fn displayOutside(tape: *const Tape, n: u32, display: style.Display) style.Display {
+fn displayOutside(display: style.Display) style.Display {
     return switch (display) {
-        .@"inline" => if (isInBlock(tape, n)) .block else .@"inline",
         .inline_block, .ruby_text => .flow_root,
         else => .block,
     };
@@ -9167,22 +9176,6 @@ noinline fn noteFloat(paragraphs: *inline_layout.Scratch, tape: *const Tape, n: 
     if (records.len == 0 or records[records.len - 1].node != before[at]) return;
     records[records.len - 1].marks.holds_float = true;
     paragraphs.has_floats = true;
-}
-
-/// Whether the parent of element `n` is a block container, or an inline box
-/// in one, where an inline box that no paragraph holds is a block. An item
-/// of a flex or a grid container is none.
-noinline fn isInBlock(tape: *const Tape, n: u32) bool {
-    const parents = tape.nodes.items(.parent);
-    var at = n;
-    while (at != 0) {
-        at = parents[at];
-        const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout) orelse return false;
-        const display = tape.rare_layouts.items[found].display;
-        if (!display.isInlineBox() and display != .contents) return display.isBlockContainer();
-    }
-    // The root is a block, whatever it displays as (css-display-3 §2.8).
-    return true;
 }
 
 /// The leaf callback of the copy that `gatherParagraphs` makes, which hands

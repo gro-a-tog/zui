@@ -85,7 +85,8 @@ pub fn isScroller(tape: *const Tape, n: u32) bool {
     return tape.nodes.items(.layout)[n].scroll != .none or css_position.rareLayoutOf(tape, n).context == .scroll_container;
 }
 
-fn gridOf(tape: *const Tape, n: u32) ?*const Tape.Grid {
+/// The grid that element `n` is the container of, or null.
+pub fn gridOf(tape: *const Tape, n: u32) ?*const Tape.Grid {
     const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return null;
     const record = &tape.grids.items[found];
     return if (record.template != null) record else null;

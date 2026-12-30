@@ -159,6 +159,7 @@ const testing = std.testing;
 const Io = std.Io;
 const TestWindow = @import("testing.zig").Window;
 const scene = @import("scene.zig");
+const style = @import("style.zig");
 const FrameStats = Core.FrameStats;
 
 /// What the views of these tests report.
@@ -624,6 +625,42 @@ test "a wake whose body declares what it declared before draws no frame, and one
     defer testing.allocator.free(records);
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 800, .h = 600 }, records[0].rect);
     try testing.expectEqual(2, records.len);
+}
+
+/// A view with a box that moves its transform in a second and one with a
+/// transform that moves nothing, by what they declare or by the sheet.
+const Resting = struct {
+    pub const Props = struct { is_styled: bool };
+
+    const slow: style.Transition = .{ .properties = .initOne(.transform), .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+
+    pub fn render(_: *Resting, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        if (props.is_styled) {
+            ui.close(ui.open(.{ .height = .{ .fixed = 10 }, .classes = &.{.named("moving")} }));
+            ui.close(ui.open(.{ .height = .{ .fixed = 10 }, .classes = &.{.named("still")} }));
+        } else {
+            ui.close(ui.open(.{ .height = .{ .fixed = 10 }, .transition = &slow }));
+            ui.close(ui.open(.{ .height = .{ .fixed = 10 }, .transform = .identity }));
+        }
+    }
+};
+
+test "a wake whose body declares the same elements with a transform at rest draws no frame" {
+    for ([_]bool{ false, true }) |is_styled| {
+        errdefer std.debug.print("is_styled {}\n", .{is_styled});
+        var inbox: Inbox = .{};
+        const sheet = ".moving { transition: transform 1s } .still { transform: translateX(0); transition: transform 1s }";
+        var window: TestWindow = try .init(testing.allocator, testing.io, Resting, .{ .is_styled = is_styled }, .{ .wake = &inbox.wake, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for (window.core.tapeOf(Core.root).declaredTransforms()) |*declared| try testing.expect(declared.rests);
+        try postRoot(&window, &inbox);
+        try window.frame();
+        try testing.expectEqual(1, window.renderer.draws);
+        try testing.expectEqual(FrameStats{ .views_rendered = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
+    }
 }
 
 /// A view whose timer comes due every 10 ms and counts, and which shows a

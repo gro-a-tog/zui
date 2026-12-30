@@ -5512,10 +5512,7 @@ fn isPlacedAnew(rules: *const Rules, tape: *const Tape, paint: *const Tape.Paint
 /// it shows, in its transform or in how it draws one alone, which a paint puts
 /// where it stands. Out of line, as few changes are of a transform.
 noinline fn isMovedAlone(styles: *const Styles, tape: *const Tape, next: *const Style.Records, shown: *const Style.Records) bool {
-    const none: Tape.Transform = comptime .init(0, .{});
-    const a = next.transform orelse &none;
-    const b = shown.transform orelse &none;
-    if (a.transition != b.transition or a.animation != b.animation or styles.isPlacedByTransforms(tape)) return false;
+    if (styles.isPlacedByTransforms(tape)) return false;
     var moved = shown.*;
     moved.transform = next.transform;
     return next.eql(&moved);

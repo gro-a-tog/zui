@@ -28,7 +28,7 @@ pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
 const changes = @import("scene/changes.zig");
-const covering = @import("scene/covering.zig");
+pub const covering = @import("scene/covering.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
 pub const group_stamp = @import("scene/group_stamp.zig");
 const ImageStore = @import("image/Store.zig");
@@ -2298,6 +2298,48 @@ fn paintFloated(
     return paintOrdered(scene, gpa, system, frame, tape, index, segments);
 }
 
+/// `paint` for a tape whose walk in tree order came to an element with an effect
+/// that goes over what comes after it, as `covering` says: anew, by the steps of
+/// `position.plan`. Out of line, as few walks meet one.
+noinline fn paintCovering(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    forgetNotes(scene, tape, index);
+    try paintFloated(scene, gpa, system, frame, tape, index, segments);
+    tape.positionScratch().?.is_planned = true;
+}
+
+/// `paintCovering` for a tape with planes, whose walk `paintSpatial` began.
+noinline fn paintCoveringPlanes(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    forgetNotes(scene, tape, index);
+    scene.spatial.items[index].beginPaint();
+    const positions = try readyPositions(tape);
+    try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
+    positions.is_planned = true;
+}
+
+/// Forgets what a walk of `tape` noted outside the records it wrote.
+fn forgetNotes(scene: *Scene, tape: *Tape, index: u32) void {
+    if (tape.decorations) |declared| declared.drawn.clearRetainingCapacity();
+    if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
+}
+
 /// `paint` for a tape in the order of CSS 2.2 Appendix E whose clips round no
 /// edge. The walk that cuts by curves also takes the steps of a table, so
 /// that the plain one asks nothing about them.
@@ -2333,7 +2375,7 @@ noinline fn paintRounded(
     try paintStacked(false, true, false, scene, gpa, system, frame, tape, index, segments);
     // `position.plan` says that the paint followed its order only for a
     // tape that floats an element or orders an item.
-    if (positions.cuts_pointer or tape.declaredParagraphs().len == 0) positions.is_planned = true;
+    if (positions.cuts_pointer or positions.met.has_open_context or tape.declaredParagraphs().len == 0) positions.is_planned = true;
 }
 
 /// `paint` for a tape that lays content out in columns, in the order of CSS
@@ -3572,13 +3614,24 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
     return null;
 }
 
-/// Returns what fades the group that the element of decor `index` of `tape`
-/// opens, or null where each record fades apart, by `alpha`, which the walk
-/// that reached it gave it. Inside a group `alpha` is 1. Out of line, as few
-/// elements fade.
-noinline fn fadeDecor(tape: *Tape, index: u32, has_look: bool, alpha: *f32) ?f32 {
+/// How an element that fades or goes into a texture paints.
+const Fading = union(enum) {
+    /// Each of its records fades by itself.
+    apart,
+    /// Into a group, which fades by this.
+    whole: f32,
+    /// It or a later one goes over what comes after it, which only a walk of the
+    /// steps of `position.plan` paints.
+    over,
+};
+
+/// How the element of decor `index` of `tape`, that of view `view`, paints in a
+/// walk in tree order that gave it `alpha`, by which its records fade apart.
+/// Inside a group `alpha` is 1. Out of line, as few elements fade.
+noinline fn fadeDecor(scene: *const Scene, gpa: Allocator, tape: *Tape, view: u32, index: u32, has_look: bool, alpha: *f32) Allocator.Error!Fading {
     const decor = &tape.decors.items[index];
-    if (!fade.isWhole(tape, decor)) return null;
+    if (isFirstGroup(tape, index) and try covering.groupsCoverLater(scene, gpa, tape, view, index)) return .over;
+    if (!fade.isWhole(tape, decor)) return .apart;
     const faded = alpha.*;
     alpha.* = 1;
     decor.alpha = 1;
@@ -3588,7 +3641,23 @@ noinline fn fadeDecor(tape: *Tape, index: u32, has_look: bool, alpha: *f32) ?f32
         target.record += 1;
         target.alpha = 1;
     }
-    return faded;
+    return .{ .whole = faded };
+}
+
+/// Whether the element of decor `index` of `tape` may be the first one that shows
+/// in a group and that a walk meets.
+inline fn isFirstGroup(tape: *const Tape, index: u32) bool {
+    const decors = tape.decors.items;
+    if (!decors[index].isShownInGroup()) return false;
+    var at = index;
+    while (at != 0) {
+        at -= 1;
+        if (!decors[at].isShownInGroup()) continue;
+        // The walk passes over a hidden one.
+        const scratch = tape.layout_scratch orelse return false;
+        return scratch.block.hidden.items.len != 0;
+    }
+    return true;
 }
 
 /// Whether the element of decor `found` of `tape` opens a group for an effect
@@ -4386,7 +4455,14 @@ fn paintTape(
                 }
             } else unreachable,
             .group => if (decorated) {
-                if (fadeDecor(tape, run.decor, run.has_look, &runs.alpha)) |faded| try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], faded);
+                switch (try fadeDecor(scene, gpa, tape, index, run.decor, run.has_look, &runs.alpha)) {
+                    .apart => {},
+                    .whole => |faded| try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], faded),
+                    .over => {
+                        @branchHint(.cold);
+                        return paintCovering(scene, gpa, system, frame, tape, index, segments);
+                    },
+                }
                 continue :paint .decor;
             } else unreachable,
             .decor => if (decorated) {
@@ -8452,6 +8528,16 @@ pub const Spatial = struct {
     /// that `movePlane` sorts again with it.
     gpa: ?Allocator = null,
 
+    /// Clears what the last paint wrote, for one that writes all of it anew.
+    inline fn beginPaint(spatial: *Spatial) void {
+        spatial.planes.clearRetainingCapacity();
+        spatial.may_reach_out = false;
+        spatial.runs.clearRetainingCapacity();
+        spatial.contexts.clearRetainingCapacity();
+        spatial.fragments.clearRetainingCapacity();
+        @memset(spatial.clip_runs.items, Plane.none);
+    }
+
     pub fn deinit(spatial: *Spatial, gpa: Allocator) void {
         spatial.planes.deinit(gpa);
         spatial.runs.deinit(gpa);
@@ -8677,12 +8763,7 @@ noinline fn paintSpatial(
     try spatial.runs.ensureTotalCapacity(gpa, declared.len + clips);
     try spatial.contexts.ensureTotalCapacity(gpa, declared.len);
     try spatial.clip_runs.resize(gpa, clips);
-    spatial.planes.clearRetainingCapacity();
-    spatial.may_reach_out = false;
-    spatial.runs.clearRetainingCapacity();
-    spatial.contexts.clearRetainingCapacity();
-    spatial.fragments.clearRetainingCapacity();
-    @memset(spatial.clip_runs.items, Plane.none);
+    spatial.beginPaint();
     if (broken) {
         const positions = try readyPositions(tape);
         try paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
@@ -8698,8 +8779,8 @@ noinline fn paintSpatial(
         if (scene.segments.items[index].stacking.stickyRuns().len != 0) noteStuckContexts(scene, tape, index);
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
-    } else {
-        try paintPlanes(false, scene, gpa, system, frame, tape, index, segments);
+    } else if (try paintPlanes(false, scene, gpa, system, frame, tape, index, segments)) {
+        try paintCoveringPlanes(scene, gpa, system, frame, tape, index, segments);
     }
     if (tape.bullets != null) {
         try paintBullets(scene, gpa, system, tape, index);
@@ -8856,7 +8937,7 @@ noinline fn paintTabledPlanes(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    return paintPlanes(true, scene, gpa, system, frame, tape, index, segments);
+    if (try paintPlanes(true, scene, gpa, system, frame, tape, index, segments)) try paintCoveringPlanes(scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Moves clip `clip` of `tape`, which `paintPlanes` just opened in the view's
@@ -8913,7 +8994,8 @@ noinline fn closeHeldClip(scene: *Scene, gpa: Allocator, tape: *const Tape, inde
 /// with decors, which writes what is inside a plane to the view's plane
 /// segment. A copy of its own, so that the walk of a tape with no plane
 /// pays nothing for planes: two more kinds of run in that walk's switch
-/// cost an instruction for each element.
+/// cost an instruction for each element. Returns whether it ended at an element
+/// that goes over what comes after it, which `paintCoveringPlanes` paints.
 fn paintPlanes(
     comptime tabled: bool,
     scene: *Scene,
@@ -8923,7 +9005,7 @@ fn paintPlanes(
     tape: *Tape,
     index: u32,
     segments: []const u32,
-) @TypeOf(system.*).Error!void {
+) @TypeOf(system.*).Error!bool {
     const spatial = &scene.spatial.items[index];
     const view = &scene.segments.items[index];
     const held = &scene.segments.items[spatial.segment];
@@ -9006,7 +9088,14 @@ fn paintPlanes(
                 try paintContent(scene, gpa, system, frame, tape, &nodes, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .group => {
-                if (fadeDecor(tape, run.decor, run.has_look, &runs.alpha)) |faded| try openGroup(scene, gpa, tape, out, if (is_held) spatial.segment else index, &tape.decors.items[run.decor], faded);
+                switch (try fadeDecor(scene, gpa, tape, index, run.decor, run.has_look, &runs.alpha)) {
+                    .apart => {},
+                    .whole => |faded| try openGroup(scene, gpa, tape, out, if (is_held) spatial.segment else index, &tape.decors.items[run.decor], faded),
+                    .over => {
+                        @branchHint(.cold);
+                        return true;
+                    },
+                }
                 continue :paint .decor;
             },
             .decor => {
@@ -9086,6 +9175,7 @@ fn paintPlanes(
     spatial.flat_bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
     view.bounds = spatial.flat_bounds;
     held.bounds = .{};
+    return false;
 }
 
 /// What an element of kind `n` of `tape` holds past its quad: the child of

@@ -352,7 +352,9 @@ noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, ra
     // A CSS-wide keyword alone acts as if it had been written
     // (css-variables-1 §substitute-a-var).
     const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
-    var outcome: Outcome = if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
+    // What `normal` is in a gap is of the element itself, whatever it inherits.
+    const is_em = contextual.property == .column_em or contextual.property == .lanes_em;
+    var outcome: Outcome = if (is_em) .{ .value = .{ .length = @floatCast(context.font.size) } } else if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
     if (line_snap.isWidth(contextual.property) and outcome == .value) outcome.value = line_snap.snappedValue(outcome.value, rules.scale orelse 1);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
@@ -585,7 +587,6 @@ pub fn writeSampleOf(writer: *std.Io.Writer, source: []const u8, property: Style
 fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     try writer.writeAll(".d { ");
-    if (contextual.property == .column_em or contextual.property == .lanes_em) try writer.print("font-size: {d}px; ", .{context.font.size});
     if (contextual.property == .vertical_align or contextual.property == .baseline_shift) if (context.font.line_height) |line_height| {
         try writer.print("font-size: {d}px; line-height: {d}px; ", .{ context.font.size, line_height });
     };

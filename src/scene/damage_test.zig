@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const animation = @import("../animation.zig");
 const classesOf = @import("../css/cascade/examples.zig").classes;
 const geometry = @import("../geometry.zig");
 const input = @import("../input.zig");
@@ -176,6 +177,62 @@ test "a view inside a hidden view damages what it showed and shows what changed 
         errdefer std.debug.print("{s}\n", .{change});
         try expectPicture(Nested, sheet ++ change);
     }
+}
+
+/// A box with the change's class that holds a view, over a view that hands the
+/// page a positioned element after the change.
+const Handing = struct {
+    pub const Props = struct { is_changed: *const bool };
+
+    pub fn render(_: *Handing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .classes = if (props.is_changed.*) classesOf(&.{ "around", "changed" }) else classesOf(&.{"around"}) });
+        _ = ui.mount(Plain, .{}, .{});
+        ui.close(around);
+        _ = ui.mount(Bar, .{ .is_shown = props.is_changed.* }, .{});
+    }
+
+    const Plain = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Plain, ui: *Ui, _: Plain.Props) !void {
+            ui.close(ui.open(.{ .classes = classesOf(&.{"wide"}) }));
+        }
+    };
+
+    const Bar = struct {
+        pub const Props = struct { is_shown: bool };
+
+        pub fn render(_: *Bar, ui: *Ui, props: Bar.Props) !void {
+            const root = ui.open(.{});
+            defer ui.close(root);
+            if (props.is_shown) ui.close(ui.open(.{ .classes = classesOf(&.{"bar"}) }));
+        }
+    };
+};
+
+test "a view that is hidden damages what it showed where another view has the one around both paint" {
+    const sheet =
+        \\.around { width: 50px; height: 20px }
+        \\.wide { width: 100px; height: 40px; background: green }
+        \\.bar { position: absolute; width: 10px; height: 10px; background: red }
+        \\.changed { display: none }
+    ;
+    var is_changed = false;
+    const options: Window.Options = .{ .size = .{ .w = 200, .h = 80 }, .sheet = sheet };
+    var window: Window = try .init(testing.allocator, testing.io, Handing, .{ .is_changed = &is_changed }, options);
+    defer window.deinit();
+    try window.frame();
+    is_changed = true;
+    // The view with the bar paints first, as one with an animation may.
+    try animation.repaint(&window.core, @intCast(window.core.views.len - 1));
+    window.invalidate();
+    try window.frame();
+    var renewed: Window = try .init(testing.allocator, testing.io, Handing, .{ .is_changed = &is_changed }, options);
+    defer renewed.deinit();
+    try renewed.frame();
+    try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
 }
 
 /// A box that a class clamps after the change, with lines in it and a view
