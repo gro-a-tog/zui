@@ -17,6 +17,9 @@ icons: std.hash_map.Auto(icon.Key, Glyph) = .empty,
 sheets: std.EnumArray(scene.AtlasFormat, Sheet) = .initFill(.{}),
 /// Holds one glyph's bitmap between the stack and the upload.
 bitmap: std.ArrayList(u8) = .empty,
+/// Where the ink of a glyph starts and ends in rows of its bitmap that a line
+/// crosses, or null where they have none, which only its bitmap says.
+crossings: std.hash_map.Auto(Crossing, ?[2]f32) = .empty,
 /// Changes whenever `clear` runs. A `Glyph` handed out under an earlier
 /// generation, and any record made from one, no longer says where the glyph
 /// is.
@@ -73,6 +76,26 @@ fn recentSet(atlas: *Atlas, tag: u64) *[2]Recent {
     const index: usize = @intCast((tag *% 0x9e3779b97f4a7c15) >> (64 - recent_bits));
     return atlas.recent[2 * index ..][0..2];
 }
+
+/// The rows of a glyph's bitmap from `first` up to `end`, whose numbers may lie
+/// outside it.
+pub const Crossing = bitpack struct(u128) {
+    glyph: u32,
+    size: u32,
+    font: u16,
+    first: i16,
+    end: i16,
+    subpixel_x: u2,
+    _: u14 = 0,
+
+    pub fn of(key: text.GlyphKey, first: i16, end: i16) Crossing {
+        return .{ .glyph = key.glyph, .size = key.size, .font = @backingInt(key.font), .first = first, .end = end, .subpixel_x = key.subpixel_x };
+    }
+};
+
+/// The most of `crossings`, which start over past it. A page of underlined text
+/// has a few for each letter that descends.
+pub const max_crossings = 4096;
 
 /// The clear texels on each side of a glyph's bitmap.
 pub const border = 1;
@@ -354,6 +377,7 @@ pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
         }
     }
     atlas.bitmap.deinit(gpa);
+    atlas.crossings.deinit(gpa);
     atlas.* = undefined;
 }
 
@@ -362,6 +386,7 @@ pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
 pub fn clear(atlas: *Atlas) void {
     atlas.glyphs.clearRetainingCapacity();
     @memset(atlas.recent, .{});
+    atlas.crossings.clearRetainingCapacity();
     atlas.icons.clearRetainingCapacity();
     for (&atlas.sheets.values) |*sheet| sheet.clear();
     atlas.generation +%= 1;
@@ -370,6 +395,8 @@ pub fn clear(atlas: *Atlas) void {
 /// Forgets the glyphs of each face that is not in `faces`. They keep their room
 /// until `clear`, so that a record made from one still draws it.
 pub fn retainFaces(atlas: *Atlas, faces: *const text.FaceSet) void {
+    // Another face may take the number of one that goes.
+    atlas.crossings.clearRetainingCapacity();
     const len = atlas.glyphs.count();
     var keys = atlas.glyphs.keyIterator();
     while (keys.next()) |key| {

@@ -19,6 +19,7 @@ const decoration = style.text_decoration;
 const TextDecoration = style.TextDecoration;
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
+const Atlas = @import("../text/Atlas.zig");
 const text_element = @import("../text/element.zig");
 const typographic = @import("../text/typographic.zig");
 const vertical = @import("../text/vertical.zig");
@@ -1211,11 +1212,25 @@ fn Ink(comptime System: type) type {
 
         /// Where the ink of glyph `key`, which stands as `turn`, starts and ends
         /// between rows `first` and `end` of its line, in device pixels from the
-        /// start of its bitmap along the line, or null where it has none. A row's
+        /// start of its bitmap along the line, or null where it has none. The
+        /// atlas keeps what `inkBetween` read of the bitmap once.
+        fn columns(ink: *Self, key: text.GlyphKey, turn: Turn, first: f32, end: f32) System.Error!?[2]f32 {
+            const crossings = &ink.system.atlas.crossings;
+            if (crossings.count() == Atlas.max_crossings) crossings.clearRetainingCapacity();
+            // No bitmap has as many rows.
+            const rows: [2]i16 = .{ std.math.lossyCast(i16, first), std.math.lossyCast(i16, end) };
+            const entry = try crossings.getOrPut(ink.gpa, .of(key, rows[0], rows[1]));
+            if (entry.found_existing) return entry.value_ptr.*;
+            errdefer crossings.removeByPtr(entry.key_ptr);
+            entry.value_ptr.* = try ink.inkBetween(key, turn, rows[0], rows[1]);
+            return entry.value_ptr.*;
+        }
+
+        /// `columns` from the bitmap of the glyph, which the stack makes. A row's
         /// edge lies as far inside its end pixel as that pixel is
         /// clear, and the band's ends lie halfway between the middles of the rows
         /// on either side, as WebKit intersects an outline that slants across them.
-        fn columns(ink: *Self, key: text.GlyphKey, turn: Turn, first: f32, end: f32) System.Error!?[2]f32 {
+        noinline fn inkBetween(ink: *Self, key: text.GlyphKey, turn: Turn, top: i32, bottom: i32) System.Error!?[2]f32 {
             const bitmap = &ink.system.atlas.bitmap;
             bitmap.clearRetainingCapacity();
             const image: text.GlyphImage = try ink.system.stack.rasterize(ink.gpa, key, bitmap);
@@ -1224,8 +1239,6 @@ fn Ink(comptime System: type) type {
                 .rgba8 => 4,
             };
             const rows: Rows = .of(bitmap.items, image.width, image.height, texel, turn);
-            const top: i32 = @intFromFloat(first);
-            const bottom: i32 = @intFromFloat(end);
             var low = std.math.inf(f32);
             var high = -std.math.inf(f32);
             var row = top;
@@ -1589,6 +1602,28 @@ test "an underline raised into the glyphs skips their ink" {
     defer testing.allocator.free(crossed);
     try testing.expectEqual(1, crossed.len);
     try testing.expectEqual(Rect{ .x = 10, .y = 20, .w = 24, .h = 1 }, crossed[0].rect);
+}
+
+test "an underline that is drawn again reads no bitmap again, until the atlas starts over" {
+    const raised: TextDecoration = .{ .line = .{ .underline = true }, .underline_offset = .{ .length = -2 } };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Decorated, .{ .decoration = raised, .bytes = "a b aa" }, .{});
+    defer window.deinit();
+    try window.frame();
+    const stack = &window.text.stack;
+    const drawn = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(drawn);
+    for ([_]bool{ false, true }) |is_cleared| {
+        const calls = stack.rasterize_calls;
+        if (is_cleared) window.text.atlas.clear();
+        window.core.allowKeep(0);
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(is_cleared, stack.rasterize_calls != calls);
+        const again = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(again);
+        try testing.expectEqual(drawn.len, again.len);
+        for (drawn, again) |a, b| if (a.kind == .quad) try testing.expectEqual(a.rect, b.rect);
+    }
 }
 
 test "an overline skips the ink of the glyphs that rise into it, as WebKit skips it, and a line through skips none" {
