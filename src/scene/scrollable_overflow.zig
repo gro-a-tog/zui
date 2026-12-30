@@ -796,7 +796,7 @@ fn orderClip(node: u32, clip: Tape.Clip) std.math.Order {
 
 /// `rect`, that of the first text of the paragraph at element `n` of `tape`,
 /// as long as the longest of its lines, which run in their own flow.
-fn linesRect(tape: *const Tape, n: u32, rect: Rect) Rect {
+pub fn linesRect(tape: *const Tape, n: u32, rect: Rect) Rect {
     const span = linesSpan(tape, n) orelse return .{ .x = rect.x, .y = rect.y, .w = 0, .h = rect.h };
     const nodes = tape.nodes.slice();
     const box = nodes.items(.rect)[n];

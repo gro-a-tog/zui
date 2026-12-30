@@ -973,7 +973,7 @@ pub noinline fn resnap(core: *Core, was_laid_out: bool) void {
             now.offset = target;
             store.rested.put(core.gpa, key, now) catch {};
         }
-        if (!near(target, clip.offset)) _ = core.scrollTo(container.view, container.clip, target);
+        if (!near(target, clip.offset) and core.scrollTo(container.view, container.clip, target)) core.after_paint.has_moved = true;
     }
     if (!has_snaps) core.after_paint.has_snaps = false;
 }
