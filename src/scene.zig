@@ -4659,10 +4659,7 @@ noinline fn paintDecorated(
     if (hasOwnEffect(&decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
-        if (run.has_look and decor.effect.more_shadows_len != 0) {
-            passLaterShadows(tape, n, decor.effect);
-            try keepShadowed(gpa, segment, decor, &nodes.items(.paint)[n], nodes.items(.layout)[n].padding, scene.scale);
-        }
+        if (run.has_look and decor.effect.more_shadows_len != 0) try keepShadowed(gpa, segment, tape, n, decor, scene.scale);
     } else {
         drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     }
@@ -4876,14 +4873,16 @@ noinline fn paintPieces(
 /// one.
 fn keepLook(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: Tape.Decor, first: usize, scale: f32) Allocator.Error!void {
     const quad = first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset);
-    try keepQuad(gpa, segment, quad, &.of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale), &tape.nodes.items(.paint)[n]);
+    try keepQuad(gpa, segment, tape, n, &decor, quad, scale);
 }
 
-/// `keepLook` for an element with `decor` that casts more than one shadow and that
-/// `appendEffect` just painted in the colors of `look`, unless that kept one: its
-/// colors say how its shadows are cut. Out of line, as few elements cast two.
-noinline fn keepShadowed(gpa: Allocator, segment: *Segment, decor: *const Tape.Decor, look: *const Tape.Paint, insets: geometry.Edges, scale: f32) Allocator.Error!void {
+/// `passLaterShadows` and `keepLook` for element `n`, which has `decor`, casts more
+/// than one shadow and was just painted by `appendEffect`, unless that kept a look:
+/// the colors of one say how its shadows are cut. Out of line, as few elements cast
+/// two.
+noinline fn keepShadowed(gpa: Allocator, segment: *Segment, tape: *Tape, n: usize, decor: *const Tape.Decor, scale: f32) Allocator.Error!void {
     @branchHint(.cold);
+    passLaterShadows(tape, n, decor.effect);
     // A border over layers or an inset shadow goes apart, which keeps a look.
     if (decor.effect.backgrounds.len != 0) return;
     if (decor.shadow) |cast| if (cast.inset) return;
@@ -4893,25 +4892,28 @@ noinline fn keepShadowed(gpa: Allocator, segment: *Segment, decor: *const Tape.D
     var quad = records.len;
     while (records[quad - 1].kind != .shadow) quad -= 1;
     if (segment.effect_looks.last()) |kept| if (kept.quad == quad) return;
-    try keepQuad(gpa, segment, quad, &.of(decor.effect, false, insets, scale), look);
+    try keepQuad(gpa, segment, tape, n, decor, quad, scale);
 }
 
-/// Gives the look that `appendEffect` just kept in `segment` the colors of `look`.
-/// Out of line, since a read of them there has every element with an effect spill
-/// registers.
-noinline fn colorLook(segment: *Segment, look: *const Tape.Paint) void {
-    @branchHint(.cold);
-    const kept = segment.effect_looks.lastPtr().?;
+/// Adds `made`, the look of an element that `appendEffect` painted in the colors of
+/// `look`, to those of `segment`, and the colors with it. Out of line, and `made` comes
+/// by pointer, since `appendEffect` runs for elements with no look, and a read of the
+/// colors or a copy of the look in it costs those too.
+noinline fn appendLook(gpa: Allocator, segment: *Segment, made: *const EffectLook, look: *const Tape.Paint) Allocator.Error!void {
+    try segment.effect_looks.ensureUnusedCapacity(gpa, 1);
+    const kept = segment.effect_looks.addOneAssumeCapacity();
+    kept.* = made.*;
     kept.background = look.background;
     kept.border = look.border_color;
 }
 
-/// Keeps a look for an element that `drawn` drew in the colors of `look`, whose
-/// quad is the record `quad` of `segment` and draws its border.
-fn keepQuad(gpa: Allocator, segment: *Segment, quad: usize, drawn: *const EffectQuad, look: *const Tape.Paint) Allocator.Error!void {
+/// Keeps a look for element `n`, which has `decor` and whose quad, the record
+/// `quad` of `segment`, draws its border.
+fn keepQuad(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: *const Tape.Decor, quad: usize, scale: f32) Allocator.Error!void {
+    const look = &tape.nodes.items(.paint)[n];
     try segment.effect_looks.append(gpa, .{
         .quad = @intCast(quad),
-        .geometry = drawn.*,
+        .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale),
         .painted = segment.records.items[quad],
         .background = look.background,
         .border = look.border_color,
@@ -5093,10 +5095,7 @@ fn appendEffect(
         }
         try records.ensureTotalCapacity(gpa, records.items.len + 2);
     }
-    if (looked) |found| {
-        try segment.effect_looks.append(gpa, found);
-        colorLook(segment, &look);
-    }
+    if (looked) |*made| try appendLook(gpa, segment, made, &look);
     if (effect.outline) |outline| if (appendOutline(records, rect, look.radius, outline)) |outer| {
         drawn = if (drawn) |inside| hull(inside, outer) else outer;
     };
@@ -5774,23 +5773,34 @@ fn allNone(styles: style.BorderStyles) bool {
     return styles.top.isNone() and styles.right.isNone() and styles.bottom.isNone() and styles.left.isNone();
 }
 
-/// Whether the background of an element, `gradient` or else `color`, hides
-/// what is under its border box.
-pub inline fn isOpaque(color: Color, gradient: ?style.Gradient) bool {
-    if (color.a == 255) return true;
+/// Whether the background of an element, `gradient` or else the color of
+/// `look`, hides what is under its border box.
+pub inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
+    if (look.background.a == 255) return true;
     const linear = gradient orelse return false;
     return linear.from.a == 255 and linear.to.a == 255;
 }
 
 /// The colors of the box of an element, its background color under `gradient`.
-pub const BoxColors = struct { background: Color, border: Color, gradient: ?style.Gradient };
+pub const BoxColors = struct {
+    background: Color,
+    border: Color,
+    gradient: ?style.Gradient,
+
+    /// `scene.isOpaque` for the background of these.
+    fn isOpaque(colors: *const BoxColors) bool {
+        if (colors.background.a == 255) return true;
+        const linear = colors.gradient orelse return false;
+        return linear.from.a == 255 and linear.to.a == 255;
+    }
+};
 
 /// Whether an element of the layers `backgrounds` and of `later` shadows past
 /// its first shows the change of its colors from `from` to `to` in more than the
 /// records of its box and its first shadow.
 pub noinline fn recolorsMore(backgrounds: []const style.Background, later: usize, from: *const BoxColors, to: *const BoxColors) bool {
     // An opaque background hides the shadows, which are cut under any other.
-    if (backgrounds.len == 0) return later != 0 and isOpaque(from.background, from.gradient) != isOpaque(to.background, to.gradient);
+    if (backgrounds.len == 0) return later != 0 and from.isOpaque() != to.isOpaque();
     // Layers keep inside an opaque border, as `bleedInset` says.
     if ((from.border.a == 255) != (to.border.a == 255)) return true;
     return switch (LayerPaint.of(backgrounds)) {
@@ -5803,14 +5813,14 @@ pub noinline fn recolorsMore(backgrounds: []const style.Background, later: usize
 /// `isOpaque` for an element with an effect, a layer of which may cut the
 /// color to its own box.
 inline fn isOpaqueUnder(look: Tape.Paint, decor: *const Tape.Decor) bool {
-    return decor.effect.backgrounds.len == 0 and isOpaque(look.background, decor.gradient);
+    return decor.effect.backgrounds.len == 0 and isOpaque(look, decor.gradient);
 }
 
 /// `appendShadow` for the first shadow of an element whose background is
 /// `gradient` or else the color of `look`. Out of line, so that an element
 /// with no shadow saves no register for it.
 noinline fn appendOuterShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, gradient: ?style.Gradient) Rect {
-    return appendShadow(out, rect, look, cast, false, isOpaque(look.background, gradient));
+    return appendShadow(out, rect, look, cast, false, isOpaque(look, gradient));
 }
 
 /// Appends an element's outer shadow `cast`, the element's border box
