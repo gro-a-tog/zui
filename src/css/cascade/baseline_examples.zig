@@ -451,3 +451,10 @@ test "an inline block has no baseline from a table in it (css-align-3 §9.1)" {
     try expectOnLine(&.{ table, box("ten", &.{}) }, sheet, .{ 40, 40 });
     try expectOnLine(&.{box("held", &.{table})}, sheet ++ ".held { padding: 5px 0 }", .{ 40, 40 });
 }
+
+test "an inline block has the first baseline of a flex or a grid container in it, as browsers have it" {
+    const held = comptime box("held", &.{ box("ten", &.{}), box("ten", &.{}) });
+    try expectOnLine(&.{held}, ".held { display: flex; flex-direction: column }", .{ 10, 20 });
+    try expectOnLine(&.{held}, ".held { display: grid }", .{ 10, 20 });
+    try expectOnLine(&.{held}, ".held { display: grid } .subject { baseline-source: last }", .{ 20, 20 });
+}

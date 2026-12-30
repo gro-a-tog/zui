@@ -5745,10 +5745,11 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                         continue;
                     }
                     // A flex or a grid container has the baseline of one
-                    // item (css-align-3 section 9.1).
-                    if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, !takes_last)) |item| {
+                    // item (css-align-3 section 9.1). Browsers take its first
+                    // one for an inline block, whose own is its last.
+                    if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, source != .last)) |item| {
                         const own = kept.float_rects.items[item.node - paragraph - 1];
-                        var held = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, if (item.takes_first) .first else if (takes_last) source else .auto, false, scale) orelse
+                        var held = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, if (item.takes_first) .first else if (source == .last) .last else .auto, false, scale) orelse
                             Stand{ .y = standInBaseline(tape, scratch, paragraph, own) * scale, .node = item.node, .is_box = true };
                         if (css_baseline.isScroller(tape, c)) held.y = heldInside(rect, scale, held.y);
                         stand = held;
