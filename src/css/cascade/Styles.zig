@@ -4594,7 +4594,7 @@ pub const Parent = struct {
     }
 
     /// What `rareContextOf` finds.
-    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes, .container, .siblings });
+    const rare_needs: Rules.Needs = .initMany(&.{ .scheme, .attributes, .container, .siblings, .font_around });
 
     /// `contextOf` for a value that needs the element's color scheme and
     /// the accent, its attributes, its containers or its siblings, or in a
@@ -4606,20 +4606,23 @@ pub const Parent = struct {
         if (value.needs.contains(.container)) styles.resolver.place.container = parent.units();
         if (value.needs.contains(.siblings)) styles.resolver.place.siblings = tree.positionOf(parent.core, parent.element);
         const window = parent.core.font_proportions;
-        const own, const root = if (styles.rules.has_font_metrics) parent.measuredFonts(styles, property) else .{ window, window };
-        if (!value.needs.contains(.scheme)) return parent.contextWith(styles, property, own, root, .light, null);
-        return parent.contextWith(styles, property, own, root, parent.schemeOf(styles), parent.core.preferences.accent_color);
+        const is_around = value.needs.contains(.font_around);
+        const own, const root = if (styles.rules.has_font_metrics) parent.measuredFonts(styles, property, is_around) else .{ window, window };
+        const scheme: css_color.Scheme, const accent = if (value.needs.contains(.scheme)) .{ parent.schemeOf(styles), parent.core.preferences.accent_color } else .{ .light, null };
+        var context = parent.contextWith(styles, property, own, root, scheme, accent);
+        if (is_around) context.font = fontOf(parent.around.size, parent.around.line_height, own);
+        return context;
     }
 
     /// The proportions of the font that `em` and its kin measure in
-    /// `property`, and those of the root's font. Out of line, as few sheets
-    /// measure a font.
-    noinline fn measuredFonts(parent: *Parent, styles: *Styles, property: Style.Property) struct { ?css_values.Proportions, ?css_values.Proportions } {
+    /// `property`, and those of the root's font. `is_around` says that they
+    /// measure the parent's. Out of line, as few sheets measure a font.
+    noinline fn measuredFonts(parent: *Parent, styles: *Styles, property: Style.Property, is_around: bool) struct { ?css_values.Proportions, ?css_values.Proportions } {
         // `em` and `cap` in `font-size` measure the parent's font, and
         // elsewhere the element's.
         const around = parent.around;
         const groups = &parent.core.groups;
-        const own = if (property == .font_size or parent.font == null)
+        const own = if (is_around or property == .font_size or parent.font == null)
             parent.proportionsIn(styles, around.font, groups.spacingOf(around.spacing))
         else
             parent.proportionsOf(styles, parent.font.?, parent.variant, parent.upright);

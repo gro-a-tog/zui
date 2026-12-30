@@ -629,6 +629,9 @@ pub const Need = enum {
     scheme,
     /// The metrics of the element's font, or for `font-size`, its parent's.
     font,
+    /// Those of its parent's font, for a length in another property that
+    /// affects the font (css-values-4 §font-affecting-property), beside `font`.
+    font_around,
     /// The metrics of the root's font.
     root,
     /// What a font's size and line height do not tell of it: its x-height,
@@ -661,6 +664,15 @@ pub const Needs = std.EnumSet(Need);
 /// What tells apart two elements of the same rules and the same parent.
 const needs_of_one: Needs = .initMany(&.{ .attributes, .siblings });
 
+/// Whether `property`, which is not `font-size`, affects the font of its element
+/// by a number.
+fn affectsFont(property: Style.Property) bool {
+    return switch (property) {
+        .font_weight, .font_style, .font_stretch, .font_size_adjust, .font_feature_settings, .font_variation_settings => true,
+        else => false,
+    };
+}
+
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
 /// resolves, a system color, `light-dark()`, `var()`, `if()`, `env()` and
@@ -682,6 +694,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     .em, .ex, .cap, .ch, .ic, .lh => .font,
                     else => .viewport,
                 });
+                if (needs.contains(.font) and affectsFont(property)) needs.insert(.font_around);
                 switch (unit) {
                     .ex, .cap, .ch, .ic, .rex, .rcap, .rch, .ric => needs.insert(.glyph_metrics),
                     else => {},

@@ -490,6 +490,34 @@ test "a number of a font's settings waits for the font and the container, and th
     } else return error.TestUnexpectedResult;
 }
 
+test "a length in what affects a font measures the font around (css-values-4 §font-affecting-property)" {
+    const root: Element = .{ .box = .{ .id = .named("around"), .classes = classes(&.{"around"}) }, .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) } },
+    } };
+    // `cap` has the sheet measure the glyphs of its fonts.
+    for ([_][]const u8{ "", ".around { padding-left: 1cap }" }) |more| for ([_][2][]const u8{
+        .{ "font-weight: calc(10em / 1px)", "font-weight: 200" },
+        .{ "font-stretch: calc(5em / 1px * 1%)", "font-stretch: 100%" },
+        .{ "font-size-adjust: calc(1em / 40px)", "font-size-adjust: 0.5" },
+        .{ "font-feature-settings: \"swsh\" calc(1em / 1px)", "font-feature-settings: \"swsh\" 20" },
+        .{ "font-variation-settings: \"wght\" calc(20em / 1px)", "font-variation-settings: \"wght\" 400" },
+        .{ "font-feature-settings: \"swsh\" calc(1lh / 1px)", "font-feature-settings: \"swsh\" 30" },
+    }) |pair| {
+        errdefer std.debug.print("apart: {s} and {s} {s}\n", .{ pair[0], pair[1], more });
+        const source = try testing.allocator.print(".around {{ font-size: 20px; line-height: 30px }} .a, .b {{ font-size: 100px; line-height: 7px }} .a {{ {s} }} .b {{ {s} }} {s}", .{ pair[0], pair[1], more });
+        defer testing.allocator.free(source);
+        var window = try open(&root, source);
+        defer window.deinit();
+        const a = computed(&window, .named("a"));
+        const b = computed(&window, .named("b"));
+        for (std.enums.values(Style.Property)) |property| {
+            errdefer std.debug.print("in {t}\n", .{property});
+            try testing.expect(Style.eqlProperty(&a, &b, property));
+        }
+    };
+}
+
 test "a mark of a mistake stands alone (css-text-decor-4 §text-decoration-line-property)" {
     try expectTaken(&.{ "text-decoration-line: grammar-error", "text-decoration: spelling-error 3px blue" });
     try expectRefused(&.{ "text-decoration-line: spelling-error underline", "text-decoration-line: grammar-error spelling-error" });
