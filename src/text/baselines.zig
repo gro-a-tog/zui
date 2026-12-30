@@ -181,7 +181,7 @@ fn placedAt(
     if (stand.is_box) {
         // Its baseline is where that of the line has it: in the middle of the item,
         // or at its under edge.
-        const height = kept.float_rects.items[stand.node - declared.node - 1].h * scale;
+        const height = kept.exactOf(stand.node - declared.node, scale).h * scale;
         const is_central = vertical.isCentral(element.writingOf(tape, tape.texts.items[declared.anchor]));
         return .{ .box = .{ .ascent = if (is_central) height / 2 else height, .height = height } };
     }

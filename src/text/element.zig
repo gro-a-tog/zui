@@ -16,7 +16,8 @@ const inline_layout = @import("../layout/inline.zig");
 const phantom = @import("../layout/phantom.zig");
 const position = @import("../layout/position.zig");
 const ruby = @import("../layout/ruby.zig");
-const Baselines = @import("../layout.zig").Baselines;
+const css_layout = @import("../layout.zig");
+const Baselines = css_layout.Baselines;
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const style_line_height = @import("../style/line_height.zig");
@@ -3269,12 +3270,18 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
     const declared = paragraphs.declared.items;
     const paragraph = declared[p].node;
     const end = ends[paragraph + offset];
-    const Pair = @Vector(2, f32);
     const around = &paragraphs.kept.items[p];
     if (offset - 1 >= around.float_rects.items.len) return;
-    const stands: Pair = .{ around.partLeft(offset, scale, corner.x), @floor(corner.y + 0.5) };
-    const shift: LineCache.Corner = .fromParts(@floatCast(@as(Pair, .{ corner.x, corner.y }) - stands));
+    const spot = around.spotOf(tape, offset, scale, corner);
+    const from: geometry.Point = .{ .x = corner.x - spot.pixel.x, .y = corner.y - spot.pixel.y };
+    const shift: LineCache.Corner = .fromParts(.{ @floatCast(from.x), @floatCast(from.y) });
     around.shifts.items[offset - 1] = shift;
+    const is_apart = !shift.eql(.{}) and !tape.layout_scratch.?.apart.has_modes;
+    if (is_apart) for (offset..end - paragraph) |e| {
+        if (e - 1 >= around.exact_rects.items.len) break;
+        const steps = around.stepsOf(@intCast(e), scale, spot);
+        around.shifts.items[e - 1] = .fromParts(.{ @floatCast(from.x - steps[0]), @floatCast(from.y - steps[1]) });
+    };
     // The paragraphs of the box itself: each declared inside it that no
     // paragraph declared before it there holds, which takes its own shift
     // from the paragraph around it.
@@ -3289,13 +3296,20 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
         const next = ends[node];
         defer while (q < declared.len and declared[q].node < next) : (q += 1) {};
         const lie = css_flows.Lines.between(tape, node, paragraph);
-        const own: LineCache.Corner = if (lie.isPlain()) shift else lie.cornerFromTape(shift);
-        if (inner.shift.eql(own) and inner.laid_shift.eql(own)) continue;
+        const own: LineCache.Corner = if (is_apart) around.shifts.items[node - paragraph - 1] else if (lie.isPlain()) shift else lie.cornerFromTape(shift);
+        const is_placed = inner.laid_shift.eql(own) and (!is_apart or own.eql(shift));
+        if (is_placed and inner.shift.eql(own)) continue;
         const before = inner.shift.offset();
         const now = own.offset();
         const base = inner.corner.offset();
         inner.shift = own;
-        inner.corner = .fromParts(.{ @floatCast(base.x - before.x + now.x), @floatCast(base.y - before.y + now.y) });
+        var down = now.y - before.y;
+        if (spot.cut != null) {
+            const top = inner.cut_top + down;
+            down -= @floor(top + css_layout.halvesOf(css_flows.frameOf(tape))[1]);
+            inner.cut_top += down;
+        }
+        inner.corner = .fromParts(.{ @floatCast(base.x - before.x + now.x), @floatCast(base.y + down) });
         if (!inner.is_shaped or std.math.isNan(inner.limit)) continue;
         // One out of flow in the box may not be measured yet, and still hold
         // the elements of a paragraph that the last tape had in its place.
@@ -3304,7 +3318,7 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
             inner.layouts +%= 1;
             try placeInside(tape, paragraphs, q, inner.limit, scale);
         }
-        if (inner.laid_shift.eql(own)) continue;
+        if (is_placed) continue;
         // What is inside it goes where its lines now put it, as
         // `placeParagraphs` of layout.zig put it in the box's own layout.
         const kept = &paragraphs.kept.items[p];

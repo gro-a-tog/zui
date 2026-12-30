@@ -191,16 +191,16 @@ pub fn Nested(comptime Error: type, comptime Innermost: type) type {
         }
 
         /// In line, since the passes ask it of every element.
-        pub inline fn keepRect(leaf: Self, node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+        pub inline fn keepRect(leaf: Self, comptime axis: layout.Axis, node: Tape.Node, rect: geometry.Rect) void {
             switch (leaf) {
-                .part => |part| part.keepRect(node, rect, scale),
-                inline else => |wrapper| if (comptime layout.keepsRects(@TypeOf(wrapper.*)) != false) leaf.keepNestedRect(node, rect, scale),
+                .part => |part| part.keepRect(axis, node, rect),
+                inline else => |wrapper| if (comptime layout.keepsRects(@TypeOf(wrapper.*)) != false) leaf.keepNestedRect(axis, node, rect),
             }
         }
 
-        noinline fn keepNestedRect(leaf: Self, node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+        noinline fn keepNestedRect(leaf: Self, comptime axis: layout.Axis, node: Tape.Node, rect: geometry.Rect) void {
             switch (leaf) {
-                inline else => |wrapper| if (comptime layout.keepsRects(@TypeOf(wrapper.*)) != false) wrapper.keepRect(node, rect, scale),
+                inline else => |wrapper| if (comptime layout.keepsRects(@TypeOf(wrapper.*)) != false) wrapper.keepRect(axis, node, rect),
             }
         }
 
