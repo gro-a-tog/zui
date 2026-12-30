@@ -1347,6 +1347,8 @@ pub const Animatable = enum(u6) {
     /// Where a picture lies in its box (css-images-3 §the-object-position), which
     /// paints the element's view again. It moves by no math function.
     object_position,
+    /// `Flex.basis`, a length or a percentage, or a keyword, which does not move.
+    flex_basis,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -1406,7 +1408,7 @@ pub const Animatable = enum(u6) {
     /// element's view out again. Paint alone reads every other.
     pub fn isLayout(property: Animatable) bool {
         return switch (property) {
-            .width, .height, .padding, .row_gap, .column_gap, .border_widths, .margin, .inset, .min_width, .max_width, .min_height, .max_height => true,
+            .width, .height, .padding, .row_gap, .column_gap, .border_widths, .margin, .inset, .min_width, .max_width, .min_height, .max_height, .flex_basis => true,
             else => false,
         };
     }
@@ -1415,7 +1417,7 @@ pub const Animatable = enum(u6) {
     /// gives an element that has none.
     pub fn isRareLayout(property: Animatable) bool {
         return switch (property) {
-            .margin, .min_width, .max_width, .min_height, .max_height => true,
+            .margin, .min_width, .max_width, .min_height, .max_height, .flex_basis => true,
             else => false,
         };
     }
@@ -1844,6 +1846,7 @@ pub const Keyframe = struct {
     background_position_y: ?[]const paint.AnyDistance = null,
     background_size: ?[]const paint.LayerSize = null,
     object_position: ?paint.Position = null,
+    flex_basis: ?Basis = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,
     /// The sides and the corners that it leaves to the element, of the
@@ -1860,6 +1863,7 @@ pub const Keyframe = struct {
         max_width: f32 = 0,
         min_height: f32 = 0,
         max_height: f32 = 0,
+        basis: f32 = 0,
         /// Whether the size is a `calc-size()`, as `style.Lengths` marks it.
         is_width_calc_size: bool = false,
         is_height_calc_size: bool = false,

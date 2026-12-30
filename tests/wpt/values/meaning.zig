@@ -32,7 +32,7 @@ pub fn isNear(a: anytype, b: @TypeOf(a), tolerance: Tolerance) bool {
         .@"struct" => |info| {
             if (info.layout == .@"bitpack") return a == b;
             inline for (info.field_names) |name| {
-                if (!isNear(@field(a, name), @field(b, name), tolerance)) return false;
+                if (!isNear(@field(a, name), @field(b, name), toleranceOf(name, tolerance))) return false;
             }
             return true;
         },
@@ -40,7 +40,7 @@ pub fn isNear(a: anytype, b: @TypeOf(a), tolerance: Tolerance) bool {
             if (info.tag_type == null) return std.mem.eql(u8, std.mem.asBytes(&a), std.mem.asBytes(&b));
             if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
             return switch (a) {
-                inline else => |held, tag| isNear(held, @field(b, @tagName(tag)), tolerance),
+                inline else => |held, tag| isNear(held, @field(b, @tagName(tag)), toleranceOf(@tagName(tag), tolerance)),
             };
         },
         .array => return for (a, b) |x, y| {
@@ -61,6 +61,14 @@ pub fn isNear(a: anytype, b: @TypeOf(a), tolerance: Tolerance) bool {
         .float => return std.math.approxEqAbs(f64, a, b, tolerance.absolute) or std.math.approxEqRel(f64, a, b, tolerance.relative) or (std.math.isNan(a) and std.math.isNan(b)),
         else => return std.meta.eql(a, b),
     }
+}
+
+/// The tolerance of the part `name` of a value. zui keeps 1% as 0.01.
+fn toleranceOf(comptime name: []const u8, tolerance: Tolerance) Tolerance {
+    if (comptime !std.mem.endsWith(u8, name, "percent") and !std.mem.eql(u8, name, "share")) return tolerance;
+    var found = tolerance;
+    found.absolute /= 100;
+    return found;
 }
 
 /// Every color with no opacity looks the same.
@@ -149,6 +157,10 @@ test isNear {
     try std.testing.expect(!isNear(a, .{ .inner = a.inner, .color = .rgb(0x122030), .kind = a.kind }, .{}));
     try std.testing.expect(!isNear(a, .{ .inner = a.inner, .color = a.color, .kind = .none }, .{}));
     try std.testing.expect(!isNear(a, .{ .inner = null, .color = a.color, .kind = a.kind }, .{}));
+    // 15% and 16%, where a number may be 0.01 away.
+    const Length = union(enum) { px: f32, percent: f32 };
+    try std.testing.expect(!isNear(@as(Length, .{ .percent = 0.15 }), .{ .percent = 0.16 }, .of(0.01)));
+    try std.testing.expect(isNear(@as(Length, .{ .percent = 0.15 }), .{ .percent = 0.15005 }, .of(0.01)));
 }
 
 test write {

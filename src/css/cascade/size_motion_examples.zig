@@ -8,6 +8,7 @@ const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
+const style = @import("../../style.zig");
 const stepTo = @import("font_size_examples.zig").stepTo;
 const Element = examples.Element;
 const classes = examples.classes;
@@ -97,6 +98,92 @@ test "a keyword moves to no length where nothing allows it, and moves one that c
         defer window.deinit();
         try testing.expectApproxEqAbs(height, sizeIn(&window, "height"), 0.02);
     }
+}
+
+const flex_sheet =
+    \\.page { display: flex; flex-direction: row; width: 200px }
+    \\.box { display: block; width: 30px; height: 10px; flex: 0 0 20px; min-width: 0; min-height: 0 }
+    \\.words { width: 40px; height: 10px }
+    \\
+;
+
+/// The value at both ends of keyframes of `flex-basis`, how each goes with the
+/// 20 pixels of the element, and the width of the element, in a row of 200
+/// pixels, at each of `eases`.
+const basis_cases = [_]struct { []const u8, []const u8, []const u8, [eases.len]f32 }{
+    .{ "0px", "100px", "replace", .{ 0, 30, 150 } },
+    .{ "10%", "50%", "replace", .{ 0, 44, 140 } },
+    .{ "50px", "50%", "replace", .{ 35, 65, 125 } },
+    .{ "calc(10px + 10%)", "min(100%, 100px)", "replace", .{ 9, 51, 135 } },
+    .{ "auto", "100px", "replace", .{ 30, 30, 100 } },
+    .{ "content", "50%", "replace", .{ 40, 40, 100 } },
+    .{ "max-content", "min-content", "replace", .{ 40, 40, 40 } },
+    .{ "0px", "50%", "add", .{ 0, 50, 170 } },
+};
+
+test "keyframes move a flex-basis as a length and a percentage, and flip a keyword (css-flexbox-1 §flex-basis-property)" {
+    for (&basis_cases) |*case| for (eases, case[3]) |ease, width| {
+        const from, const to, const composition, _ = case.*;
+        errdefer std.debug.print("{s} to {s} at {d}\n", .{ from, to, ease });
+        const sheet = try testing.allocator.print("{s}" ++
+            \\.box {{ animation: move 1s cubic-bezier(0, {d}, 1, {d}) -0.5s paused; animation-composition: {s} }}
+            \\@keyframes move {{ from {{ flex-basis: {s} }} to {{ flex-basis: {s} }} }}
+        , .{ flex_sheet, (ease - 0.125) / 0.75, (ease - 0.125) / 0.75, composition, from, to });
+        defer testing.allocator.free(sheet);
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectApproxEqAbs(width, sizeIn(&window, "width"), 0.02);
+    };
+}
+
+test "a share of a flex-basis is never below zero, however far an easing overshoots (css-values-4 §combining-range)" {
+    const sheet = flex_sheet ++
+        \\.box { animation: move 1s cubic-bezier(0, -2, 1, -2) -0.5s paused }
+        \\@keyframes move { from { flex-basis: 0% } to { flex-basis: 100% } }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    const box = examples.find(&window, .named("box"));
+    const basis = for (window.core.views.items(.tape)[0].rare_layouts.items) |*record| {
+        if (record.node == box) break record.flex.basis;
+    } else return error.NoRecord;
+    try testing.expectEqual(style.Basis{ .percent = 0 }, basis);
+}
+
+test "a percentage of a flex-basis stays one while it moves, which no definite height makes the content (css-flexbox-1 §7.2.3)" {
+    for ([_][2][]const u8{ .{ "0%", "100%" }, .{ "0px", "100px" } }, [_]f32{ 10, 0 }) |ends, height| {
+        const sheet = try testing.allocator.print("{s}" ++
+            \\.page {{ flex-direction: column; align-self: flex-start }} .box {{ height: 50px; animation: move 1s linear paused }}
+            \\@keyframes move {{ from {{ flex-basis: {s} }} to {{ flex-basis: {s} }} }}
+        , .{ flex_sheet, ends[0], ends[1] });
+        defer testing.allocator.free(sheet);
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectApproxEqAbs(height, sizeIn(&window, "height"), 0.02);
+    }
+}
+
+test "a transition of flex moves its basis, and jumps to a keyword" {
+    const names = [_][]const u8{ "flex", "flex-basis", "all" };
+    for (names) |name| for ([_][]const u8{ "120px", "60%", "min(100%, 120px)", "auto" }, [_]f32{ 50, 50, 50, 30 }) |to, width| {
+        errdefer std.debug.print("{s} to {s}\n", .{ name, to });
+        const sheet = try testing.allocator.print("{s}" ++
+            \\.box {{ transition: {s} 1s linear }} .moved {{ flex-basis: {s} }}
+        , .{ flex_sheet, name, to });
+        defer testing.allocator.free(sheet);
+        var given: ?Tape.Class = null;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Named, .{ .class = &given }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectApproxEqAbs(20, sizeIn(&window, "width"), 0.02);
+        given = .named("moved");
+        window.invalidate();
+        try window.frame();
+        try stepTo(&window, 300);
+        try testing.expectApproxEqAbs(width, sizeIn(&window, "width"), 0.02);
+        try stepTo(&window, 1500);
+        try testing.expectApproxEqAbs(if (width == 30) width else 120, sizeIn(&window, "width"), 0.02);
+    };
 }
 
 /// A `calc-size()` over `auto` that `depth` of them nest, each of which gives

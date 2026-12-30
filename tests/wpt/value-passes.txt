@@ -451,7 +451,8 @@ css/css-env/env-fallback-braces.html: CnSF Soog SqCV aUmc k2uP vlmg
 css/css-env/env-parsing.html: 5BKo BOTo HCpg Q7sw UTEB XBCM YR5v cY0h fKys feMX gA2e kOGB nDKV sLiF zS-u
 css/css-env/indexed-env-fallback.tentative.html: 5lAi 9eo8 FpFq XJEW tlnK
 css/css-flexbox/animation/discrete-no-interpolation.html: 0Q4m 3GXh 49bB 4TOc 4n4V DqYo EEry GHPa GNbO GhEl H2NH HN7- Iiq1 JHie N06v Np24 Ntq0 PuOc Pxgf QN-s RbRs T6c9 XX20 Yyug Zd9V axfK beZ9 cfEp djLw eNz1 h1ko h5lq hs0z jJ2V kA4u lKY7 ll5H llwF lsrM moAE okq2 qfBG qxX3 sKxM vIKz wES6 xYeZ xmVS z5ry zIsu
-css/css-flexbox/animation/flex-basis-interpolation.html: -N_P -v95 0QRe 1LCT 1RBA 2IkI 2_n5 3Gch 3f2x 3tLQ 52BK 5I1N 5JMh 6KbB 7OQy 7X6S 8TmG 9eGC BIfu DUPs ED8X FKn7 F_gN FuOR G_e7 GmOd Ho9s Hy-_ JUAo KMbv Kc_f Kxx8 LxJh MHf2 MnEY OPB6 OwZ5 PmDC Pn6u SMc0 TxO6 U0E4 WTuY XOPL Y5HV afZf awP8 cisq cqMo d-pC dd6U dsgt eWre fLKN fiMk fxMb g1gY iZ38 iay3 j0Nz jzwP kQUi mN4U mkUr n514 nzGS o37Q p_Ni pl8C ptEN pyCY qKkq r7Kx s7Ht stlH svXy t3yZ tIw3 ty2h ucTr vy-g w2Ah wQRY whLh x8tj
+css/css-flexbox/animation/flex-basis-composition.html: 1Ozh 3l8U 4XwH 4w12 A731 AVfT BWpL DiU- FGwT Iqmj JSm6 RMHQ ZHQM _HH7 cd3o es0n h335 i7-x jtJK l0Ld lSWx lsxH teV2 uvc7 vSOf
+css/css-flexbox/animation/flex-basis-interpolation.html: -1aS -N_P -iGm -v95 -ysk 0QRe 15ka 1LCT 1RBA 2CXi 2IkI 2_n5 3Gch 3f2x 3tLQ 4iME 52BK 5I1N 5JMh 6KbB 6ZPm 7OQy 7X6S 8TmG 8YI1 8zLu 9X-_ 9eGC A6wW A_VA BIfu D2Ns DUPs DwHY ED8X EgvB FKn7 F_gN FdLU FuOR GUGl G_e7 GmOd HZ5e Ho9s Hy-_ Ikvg JUAo K4RO KMbv Kc_f Kxx8 LsQv LxJh MHf2 MnEY NmYd OPB6 OwZ5 P-oq P6PK PmDC Pn6u QCkb QMAM SMc0 S_HX TxO6 U0E4 UDtA WTuY Wpt5 XOPL XPnJ XyUv Y5HV YIfD YLIG ZV-Q ZbgL _o7B afZf awP8 bAgM ceMk ciFy cisq cqMo d-pC dLwf dd6U dsgt eWre fLKN fiMk fxMb g1gY ggNL h9sY i0Rx iZ38 iay3 j0Nz jzwP k3at kQDT kQUi lrDH mN4U mkUr n2G1 n514 nO2W nzGS o37Q p_Ni pl8C prG_ ptEN pyCY qKkq qieT r7Kx s7Ht sBhm stlH svXy t3yZ tIw3 ty2h ucTr vELi vjSQ vy-g w2Ah wM9o wQRY whLh x8tj y2mi yWDV zoNq
 css/css-flexbox/animation/flex-grow-interpolation.html: 0qgO 9RKl 9z5w Axsk Ckpa D-Gm JbOF L5UR LOL7 VJZ8 grUr osGc yK-Y yoNN ziYX
 css/css-flexbox/animation/flex-shrink-interpolation.html: 06vG 1XK1 7hb7 9QNn BxaB CuBm E9Jc JRm5 KO9e PF8H T3Kz WCY4 sd0a wiY- yL5a
 css/css-flexbox/animation/order-interpolation.html: 4dd_ 9iEO 9oP0 GGnk GkUx InGm QnAJ VRsi VSSC b1Jd bX6I hRJ0 oMSk szAq
@@ -741,15 +742,15 @@ css/css-images/parsing/object-position-valid.html: -89p 9Hqs BHwv Gvwf IDWa JG2P
 css/css-inline/animation/alignment-baseline-no-interpolation.html: -BFw 4rxK 5RxM 62sw 6UCO 7gey FU60 GVoV KsbG PuTh Qt8a SWu9 VGaB VSGK WAF3 WUAB Z_pS eAbT evdu ieKq ij07 r4De so3i tS3k yi3i
 css/css-inline/animation/dominant-baseline-no-interpolation.html: -zay 0IDX 1Z_c 3E6U AwR1 Eetx JbC- JwtO L4jo P0If Up7p ZH7W ZYhb _AxK _QhG fDeH h_Sh jqMV lac5 m61M uw5X zpvw
 css/css-inline/baseline-source/baseline-source-computed.html: KXq3 YKtO nhg-
-css/css-inline/baseline-source/baseline-source-invalid.html: 9wPU FD0K cSq8 isqS
+css/css-inline/baseline-source/baseline-source-invalid.html: 9wPU FD0K Hn7r cSq8 isqS v3lL
 css/css-inline/baseline-source/baseline-source-no-interpolation.html: 0B8D 211t 4gNo 5zzH 99Hw B3iX CZ1c JRHB NfOw SOUu U6kd VnXY YEWo ZGmz ZmQq byvd dhDt fhsn iHIT isgo k68V kEwN vb8k vevs zo_1
 css/css-inline/baseline-source/baseline-source-valid.html: -K41 1t5X 7S4g
 css/css-inline/inheritance.html: -ebV 7B1K JF3z PX1_ UWbS VOrD Y0ND h1FJ luDH nAZg
 css/css-inline/parsing/alignment-baseline-computed.html: 4UCo 4q7c aYvB azbo c17z ceGe nj1o w5pa z3Lp
-css/css-inline/parsing/alignment-baseline-invalid.html: AAQa C_46 S2vd gh0m v1Yd
+css/css-inline/parsing/alignment-baseline-invalid.html: AAQa C_46 OETT S2vd gh0m v1Yd
 css/css-inline/parsing/alignment-baseline-valid.html: TjHp UnRH cKiD iCTW jtGU kBLb nhdP obo8 vnEq
 css/css-inline/parsing/baseline-shift-computed.html: 8i3x PTZL RZ6T XnjH Y-DR YAy5 qPlN x-zW
-css/css-inline/parsing/baseline-shift-invalid.html: 8Tzv tByP
+css/css-inline/parsing/baseline-shift-invalid.html: 8Tzv OPOc VP63 g77F tByP
 css/css-inline/parsing/baseline-shift-valid.html: 000j 0Yec 3jLP 3oq5 M6yJ XxWD g_Xe gnmc pPOD
 css/css-inline/parsing/dominant-baseline-computed.html: -Sd6 1qOw 4_AM 6rQK J3xu K8Uf dmIt fo4f wKAe
 css/css-inline/parsing/dominant-baseline-invalid.html: EXlN QG-U rOe5 xTi7
