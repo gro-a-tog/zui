@@ -193,6 +193,113 @@ test "a picture that image-rendering scales by nearest texels draws the same pix
     try compareWindow(Pictures(&sizes, &classes), pictures_sheet, "pictures", .{ .w = 420, .h = 140 });
 }
 
+/// One picture, a row of texels each of its own color, as wide as a page of
+/// the atlas holds, at each of `ratios`, which are pixels to texels. `Strips`
+/// lays each out across the window, or down it by a quarter turn.
+fn Strips(comptime is_turned: bool) type {
+    return struct {
+        pub const State = struct { handle: ?zui.image.Handle = null };
+        pub const Props = struct { state: *State };
+
+        const count = zui.scene.atlas_page_size - 2;
+        /// The picture's own size only across, since a turn puts the middle of
+        /// a strip of an even length between two pixels.
+        const ratios = [_][2]u32{ .{ 3, 2 }, .{ 1, 2 }, .{ 5, 6 } } ++ if (is_turned) [_][2]u32{} else [_][2]u32{.{ 1, 1 }};
+        /// How far a strip is from the window's edge and from the next.
+        const margin = 4;
+        const long: f32 = count * 3 / 2 + 2 * margin;
+        const short: f32 = (ratios.len + 1) * margin;
+
+        /// How many pixels the strip `ratio` covers.
+        fn lengthOf(ratio: [2]u32) u32 {
+            return count * ratio[0] / ratio[1];
+        }
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(root);
+            const handle = props.state.handle orelse return;
+            inline for (ratios, 1..) |ratio, i| {
+                const length: f32 = comptime @floatFromInt(lengthOf(ratio));
+                // The turn keeps the middle of a strip where it is.
+                const moved = if (is_turned) (length - 1) / 2 else 0;
+                const inset: zui.style.Inset = .{
+                    .left = .{ .fixed = (if (is_turned) margin * i else margin) - moved },
+                    .top = .{ .fixed = (if (is_turned) margin else margin * i) + moved },
+                };
+                _ = ui.image(.{ .handle = handle }, .{
+                    .width = .{ .fixed = length },
+                    .height = .{ .fixed = 1 },
+                    .position = .absolute,
+                    .inset = &inset,
+                    .transform = if (is_turned) .rotationZ(std.math.pi / 2.0) else null,
+                    .classes = &.{.named("pixelated")},
+                }, .{});
+            }
+        }
+
+        fn texelOf(i: usize) [4]u8 {
+            return .{ @truncate(i), @truncate(i >> 8), 0x40, 0xff };
+        }
+
+        /// Fails unless each pixel of each strip of `pixels` has the texel
+        /// before its center, which is `(2 at + 1) / (2 length)` along.
+        fn check(pixels: []const u8, size: [2]u32) !void {
+            for (ratios, 1..) |ratio, i| {
+                const length = lengthOf(ratio);
+                for (0..length) |at| {
+                    const along = margin + at;
+                    const pixel = if (is_turned) along * size[0] + margin * i else margin * i * size[0] + along;
+                    try testing.expectEqual(texelOf(((2 * at + 1) * count - 1) / (2 * length)), pixels[pixel * 4 ..][0..4].*);
+                }
+            }
+        }
+    };
+}
+
+test "a picture by nearest texels takes the earlier of two that a pixel's center is between, across a whole atlas page and turned" {
+    inline for (.{ false, true }) |is_turned| {
+        const View = Strips(is_turned);
+        var state: View.State = .{};
+        var window: zui.testing.Window = try .init(gpa, testing.io, View, .{ .state = &state }, .{
+            .size = if (is_turned) .{ .w = View.short, .h = View.long } else .{ .w = View.long, .h = View.short },
+            .background = .rgb(0xffffff),
+            .sheet = pictures_sheet,
+        });
+        defer window.deinit();
+        try window.frame();
+        const texels = try gpa.alloc([4]u8, View.count);
+        for (texels, 0..) |*texel, i| texel.* = View.texelOf(i);
+        state.handle = try window.addImage(.{ .width = View.count, .height = 1, .pixels = std.mem.sliceAsBytes(texels) });
+        window.invalidate();
+        try window.frame();
+
+        // The window empties a frame's uploads once it has drawn it.
+        const drawn = &window.core.scene;
+        const record = found: {
+            for (drawn.segments.items) |segment| {
+                for (segment.records.items) |record| if (record.kind == .image) break :found record;
+            }
+            return error.TestUnexpectedResult;
+        };
+        try drawn.uploads.append(gpa, .{ .format = .rgba8, .page = record.page, .rect = .{ .x = record.a[0], .y = record.a[1], .w = View.count, .h = 1 }, .start = @intCast(drawn.upload_bytes.items.len) });
+        for (0..View.count) |i| try drawn.upload_bytes.appendSlice(gpa, &View.texelOf(i));
+
+        const size = drawn.pixelSize();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, size);
+        defer vulkan.deinit();
+        try vulkan.draw(drawn);
+        const pixels = try vulkan.readPixels(gpa);
+        defer gpa.free(pixels);
+        try View.check(pixels, size);
+
+        var software: zui.software.Renderer = try .init(gpa, testing.io, .headless, size);
+        defer software.deinit();
+        try software.draw(drawn);
+        try View.check(software.pixels(), size);
+    }
+}
+
 const conic_sheet =
     \\.wheel { width: 170px; height: 90px; border: 16px solid #000000; border-image: conic-gradient(from 30deg, #dc2626, #f59e0b, #16a34a, #2563eb, #7c3aed, #dc2626) 30 fill / 16px }
     \\.stripes { width: 170px; height: 90px; border: 14px solid #000000; border-image: repeating-conic-gradient(#0f172a 0deg, #fde68a 15deg, #0f172a 30deg) 24 fill / 14px }

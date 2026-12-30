@@ -776,6 +776,21 @@ pub fn uploadFor(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, width
     return null;
 }
 
+/// `uploadFor` for a picture drawn by nearest texels, as `image-rendering:
+/// pixelated` asks: the picture's own texels where `atlas` has room for them,
+/// since those of a smaller level are mixes. Out of line, as few are.
+pub noinline fn uploadNearest(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, width: f32, height: f32, target: *scene.Scene, records: *const std.ArrayList(scene.Record)) Allocator.Error!?Level {
+    const picture = &store.pictures.items[index];
+    const columns, const rows = tileCountsOf(picture.width, picture.height);
+    if (columns * rows <= scene.atlas_max_pages) {
+        if (try store.uploadLevel(gpa, atlas, index, 0, target)) |level| {
+            if (picture.playback) |playback| try store.noteDrawn(gpa, index, playback, target, records);
+            return level;
+        }
+    }
+    return store.uploadFor(gpa, atlas, index, width, height, target, records);
+}
+
 /// The level a draw `width` by `height` device pixels large samples of a
 /// picture `own_width` by `own_height` texels: the most halvings that keep
 /// it no smaller than the draw on either side, so that a picture drawn at
