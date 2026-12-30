@@ -910,3 +910,78 @@ test "a view keeps its level where views before it in the same view close and co
         }
     };
 }
+
+const Clamped = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Clamped, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .classes = named("root") });
+        defer ui.close(root);
+        _ = ui.mount(Lines, .{}, .{});
+    }
+
+    const Lines = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Lines, ui: *Ui, _: Lines.Props) !void {
+            const clamp = ui.open(.{ .display = .block, .classes = named("clamp") });
+            defer ui.close(clamp);
+            const lines = ui.openParagraph(.{ .display = .block }, .{});
+            ui.write("one\ntwo", .{});
+            ui.closeParagraph(lines);
+            const around = ui.open(.{ .display = .flow_root });
+            defer ui.close(around);
+            _ = ui.mount(Item, .{}, .{});
+        }
+    };
+
+    const Item = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Item, ui: *Ui, _: Item.Props) !void {
+            ui.close(ui.open(.{ .classes = named("item") }));
+        }
+    };
+};
+
+/// Sheets where a view whose first element is positioned with no `z-index` stands beside
+/// one with a level.
+const level_free = [_][]const u8{
+    ".a { opacity: 0.9 } .b { position: relative }",
+    ".a { opacity: 0.9 } .b { position: relative } .b .inner { position: relative; z-index: 2 }",
+    ".a { opacity: 0.9 } .b { position: relative } .b .inner { position: relative; z-index: -1; height: 20px }",
+    ".a { transform: translateX(0) } .b, .c { position: relative; left: 2px }",
+    ".a { position: relative } .b { filter: brightness(0.5) } .c { position: relative }",
+    ".a, .b { position: relative } .c { position: relative; z-index: -1 }",
+    ".card { position: relative } .card:hover { opacity: 0.9 }",
+    ".card { position: relative; transform-origin: 0 0 } .a:hover { transform: scale(1.5) }",
+    ".card { position: relative } .card:hover { z-index: 1 }",
+    ".b, .c { position: relative } .a:hover { opacity: 0.9 }",
+    ".b { position: relative; will-change: z-index } .b .inner { position: relative; z-index: -1; height: 20px }",
+};
+
+test "a view whose first element is only positioned goes in tree order among those at level 0 beside it (CSS 2.2 Appendix E)" {
+    for (level_free) |sheet| for ([_][]const u8{ "", ".mark { visibility: visible }", ".mark { visibility: visible; z-index: 1 }", ".root { overflow: hidden }" }) |around| {
+        errdefer std.log.err("{s} {s}", .{ sheet, around });
+        const more = try std.mem.concat(testing.allocator, u8, &.{ sheet, around });
+        defer testing.allocator.free(more);
+        var plain = try Cards.start(.{ .is_mounted = false }, more);
+        defer plain.deinit();
+        var mounted = try Cards.start(.{ .is_mounted = true }, more);
+        defer mounted.deinit();
+        try Cards.expectSame(&plain, &mounted);
+    };
+}
+
+test "a view with a level past the last line that a clamp shows is ordered nowhere, and a frame with one ends" {
+    for ([_][]const u8{ "", ".clamp { overflow: hidden; border-radius: 4px }" }) |more| {
+        errdefer std.log.err("{s}", .{more});
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ ".root { background: white } .clamp { line-clamp: 1; white-space: pre } .item { width: 90px; height: 50px; background: red; position: relative; z-index: 1 } ", more });
+        defer testing.allocator.free(sheet);
+        var window: Window = try .init(testing.allocator, testing.io, Clamped, .{}, .{ .size = .{ .w = 120, .h = 90 }, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expect(!window.needsFrame());
+        try testing.expectEqual(null, std.mem.find(u8, window.renderer.pixels(), &.{ 255, 0, 0, 255 }));
+    }
+}

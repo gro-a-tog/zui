@@ -33,6 +33,8 @@ pub const Kept = struct {
         reach: enum { unknown, inside, past } = .unknown,
         /// The level of the stacking context that its first element makes.
         level: ?i32 = null,
+        /// Whether its first element is positioned with no `z-index`.
+        is_positioned: bool = false,
         /// Whether `asked` has it.
         is_asked: bool = false,
         /// What of the slots noted in its tape is otherwise than when it was last
@@ -98,10 +100,11 @@ pub noinline fn settle(core: *Core, overhang: f32) Allocator.Error!void {
     }
 }
 
-/// Whether the last paint of `tape` followed the levels of its stacking contexts.
+/// Whether the last paint of `tape` followed the levels of its stacking contexts, or the
+/// next one will. `is_planned` leaves out one that the hit test does not follow.
 fn isPlanned(tape: *const Tape) bool {
     const positions = tape.positionScratch() orelse return false;
-    return positions.records.items.len != 0 or positions.is_planned;
+    return positions.records.items.len != 0 or positions.is_planned or tape.isStepped();
 }
 
 /// Has the next `settle` look at view `row`, which has painted, and at each view
@@ -118,10 +121,12 @@ inline fn askAround(core: *Core, views: *const @FieldType(Core, "columns"), row:
         const around = views.items(.parent)[row];
         const view = &core.scene.mounted.views.items[views.items(.segment)[row]];
         const level = position.rootLevel(painted);
-        const is_same = std.meta.eql(view.level, level);
+        const is_positioned = position.isRootPositioned(painted);
+        const is_same = std.meta.eql(view.level, level) and view.is_positioned == is_positioned;
         // What it draws matters only while no level orders it.
         if (!is_same or (level != null and !isPlanned(&views.items(.tape)[around]))) try list(core, around);
         view.level = level;
+        view.is_positioned = is_positioned;
         if (level != null) core.scene.mounted.has_levels = true;
     }
     if (views.items(.children)[row].items.len != 0 and goesByViews(painted) and !core.scene.mounted.views.items[views.items(.segment)[row]].is_tight) try list(core, row);
@@ -291,8 +296,12 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
     for (mounted[row].items) |child| {
         const segment = segments[child];
         const view = &kept.views.items[segment];
-        if (view.reach == .inside and view.level == null) continue;
-        defer is_tight = is_tight and view.reach == .inside and view.level == null;
+        // The next `askAround` knows it from this, for one that painted before a view
+        // had a level.
+        if (first_level != std.math.maxInt(u32)) view.is_positioned = position.isRootPositioned(&tapes[child]);
+        const is_stacked = view.level != null or (first_level != std.math.maxInt(u32) and view.is_positioned);
+        if (view.reach == .inside and !is_stacked) continue;
+        defer is_tight = is_tight and view.reach == .inside and !is_stacked;
         const slot = slots[child];
         if (slot >= nodes.len) continue;
         const rect = nodes.items(.rect)[slot];
@@ -303,7 +312,7 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
         const is_alone = view.reach == .unknown and mounted[child].items.len == 0 and !dirty[child].layout and isAlone(core, inner, segment);
         if (is_alone and covering.isNear(withoutInk(inner, bounds, overhang), room)) {
             view.reach = .inside;
-            if (view.level == null) continue;
+            if (!is_stacked) continue;
         }
         if (slot < last) {
             is_ordered = false;
@@ -317,7 +326,7 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
             clip_around = clipAround(tape, around);
         }
         const clip = if (cuts_itself) slot else clip_around;
-        if (view.level == null) {
+        if (!is_stacked) {
             // A clip cuts its own view, and leaves nothing of one for the elements past it.
             if (cuts_itself) continue;
             if ((wanted != .whole or clip != 0) and slot < first_level and !covering.isAfterContext(tape, clip, slot, with)) continue;
@@ -325,13 +334,14 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
         if (view.reach == .unknown) {
             const extent = if (is_alone and isPlain(core, inner, segment)) Slot.Extent.ofRect(bounds) else try measure(core, child, segment, room, overhang);
             view.reach = if (extent == null) .inside else .past;
-            if (extent) |past| view.extent = past else if (view.level == null) continue;
+            if (extent) |past| view.extent = past else if (!is_stacked) continue;
         }
         try noted.append(scratch.gpa, .{
             .node = slot,
             .clip = clip,
             .extent = if (view.reach == .past) view.extent.from(origin) else .nothing,
             .level = view.level,
+            .is_positioned = is_stacked and view.level == null,
         });
     }
     kept.views.items[segments[row]].is_tight = is_tight;
@@ -340,24 +350,24 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
     const before = scratch.last_passed_slots.items;
     if (noted.items.len == before.len) {
         for (noted.items, before) |now, was| {
-            if (was.node != now.node or was.clip != now.clip or !std.meta.eql(was.level, now.level) or !was.extent.eql(now.extent)) break;
+            if (was.node != now.node or was.clip != now.clip or !std.meta.eql(was.level, now.level) or was.is_positioned != now.is_positioned or !was.extent.eql(now.extent)) break;
         } else return;
     }
     const news = &kept.views.items[segments[row]].news;
     if (kept.has_levels and !haveSameLevels(noted.items, before)) news.* = .levels else if (news.* == .none) news.* = .extents;
 }
 
-/// Whether the same slots of `a` and `b` have a level, and each has the same.
+/// Whether the same slots of `a` and `b` are stacked, and each at the same level.
 fn haveSameLevels(a: []const Slot, b: []const Slot) bool {
     var at: usize = 0;
     for (a) |*slot| {
-        if (slot.level == null) continue;
-        while (at < b.len and b[at].level == null) at += 1;
-        if (at == b.len or b[at].node != slot.node or b[at].level.? != slot.level.?) return false;
+        if (!slot.isStacked()) continue;
+        while (at < b.len and !b[at].isStacked()) at += 1;
+        if (at == b.len or b[at].node != slot.node or !std.meta.eql(b[at].level, slot.level)) return false;
         at += 1;
     }
     return for (b[at..]) |*slot| {
-        if (slot.level != null) break false;
+        if (slot.isStacked()) break false;
     } else true;
 }
 

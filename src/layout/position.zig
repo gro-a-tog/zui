@@ -3674,12 +3674,23 @@ pub fn rootLevel(tape: *const Tape) ?i32 {
         .relative, .absolute => if (records[0].z_index) |level| return level,
         .static => {},
     };
-    if (tape.decorOf(0)) |found| {
-        const decor = &tape.decors.items[found];
-        if (decor.opacity < 1 or decor.effect.isContext()) return 0;
+    // Each list is in declaration order, so the first record is the root's or it has none.
+    const decors = tape.decors.items;
+    if (decors.len != 0 and decors[0].node == 0) {
+        if (decors[0].opacity < 1 or decors[0].effect.isContext()) return 0;
     }
-    const found = tape.transformOf(0) orelse return null;
-    return if (makesContext(tape, &tape.declaredTransforms()[found])) 0 else null;
+    const transforms = tape.declaredTransforms();
+    if (transforms.len == 0 or transforms[0].node != 0) return null;
+    const makes = makesContext(tape, &transforms[0]) or (transforms[0].individual.will_change.levels and isRootPositioned(tape));
+    return if (makes) 0 else null;
+}
+
+/// Whether the root of `tape` is positioned with no `z-index`, which has it paint among
+/// the elements at level 0 where it makes no stacking context (CSS 2.2 Appendix E).
+pub fn isRootPositioned(tape: *const Tape) bool {
+    const records = tape.declaredPositions();
+    if (records.len == 0 or records[0].node != 0 or records[0].z_index != null) return false;
+    return records[0].position == .relative or records[0].position == .absolute;
 }
 
 /// Whether inline box `n` of `tape` is painted in a layer above what is in flow
@@ -3864,19 +3875,21 @@ pub fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     if (tape.rare_layouts.items.len != 0) try scratch.hidden.appendSlice(scratch.gpa, tape.layout_scratch.?.block.hidden.items);
 }
 
-/// Makes each slot of `tape` whose view has a root that makes a stacking context
-/// stand for that context among the stacked elements, which stay in declaration order.
+/// Makes each slot of `tape` whose view has a root that makes a stacking context, or is
+/// positioned beside one that does, stand for that root among the stacked elements,
+/// which stay in declaration order.
 noinline fn stackSlots(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const slots = covering.keptSlots(tape);
     const ends = tape.nodes.items(.end);
     const member = scratch.member.items;
     var added: usize = 0;
     for (slots) |*slot| {
-        const level = slot.level orelse continue;
+        if (!slot.isStacked()) continue;
         if (member[slot.node] == none) {
             added += @intFromBool(isBoxed(scratch, tape, ends, slot.node));
             continue;
         }
+        const level = slot.level orelse continue;
         const stacked = &scratch.stacked.items[member[slot.node]];
         // Inside a context of the slot's own it orders nothing around that.
         if (stacked.is_context) continue;
@@ -3893,8 +3906,7 @@ noinline fn stackSlots(scratch: *Scratch, tape: *const Tape) Allocator.Error!voi
     while (to != from) {
         at -= 1;
         const slot = &slots[at];
-        const level = slot.level orelse continue;
-        if (member[slot.node] != none or !isBoxed(scratch, tape, ends, slot.node)) continue;
+        if (!slot.isStacked() or member[slot.node] != none or !isBoxed(scratch, tape, ends, slot.node)) continue;
         // What its view hands comes after the slot, though it names the same element.
         while (from != 0 and stacked[from - 1].node >= slot.node) {
             from -= 1;
@@ -3903,7 +3915,7 @@ noinline fn stackSlots(scratch: *Scratch, tape: *const Tape) Allocator.Error!voi
             if (stacked[to].proxy == none) member[stacked[to].node] = @intCast(to);
         }
         to -= 1;
-        stacked[to] = .{ .node = slot.node, .z = level, .is_context = true, .position = .static };
+        stacked[to] = .{ .node = slot.node, .z = slot.level orelse 0, .is_context = slot.level != null, .position = if (slot.level != null) .static else .relative };
         member[slot.node] = @intCast(to);
     }
 }

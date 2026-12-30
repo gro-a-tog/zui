@@ -222,6 +222,14 @@ pub const Slot = struct {
     extent: Slot.Extent,
     /// The level of the stacking context that the first element of the view makes.
     level: ?i32,
+    /// Whether that element makes none but is positioned, in a view around it with a
+    /// slot that has a level.
+    is_positioned: bool,
+
+    /// Whether the view goes among the stacked elements around it, not in the flow.
+    pub fn isStacked(slot: *const Slot) bool {
+        return slot.level != null or slot.is_positioned;
+    }
 
     /// What a view draws, the edges as `edgesOf` has them.
     pub const Extent = struct {
@@ -752,7 +760,7 @@ const SlotInks = struct {
             const slot = &inks.slots[0];
             inks.slots = inks.slots[1..];
             if (inks.around) |around| if (slot.clip > around) continue;
-            const low = if (slot.level == null) slot.extent.low else Walk.nowhere;
+            const low = if (slot.isStacked()) Walk.nowhere else slot.extent.low;
             const edges = if (inks.of == .low) low else Walk.around(slot.extent.low, slot.extent.contexts);
             if (edges[0] != Walk.nowhere[0]) return .{ .node = slot.node, .rect = rectOf(edges) };
         }
