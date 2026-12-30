@@ -18,6 +18,7 @@ const clamp = @import("clamp.zig");
 const LineCache = @import("../text/LineCache.zig");
 const wrap = @import("../text/wrap.zig");
 const layout = @import("../layout.zig");
+const covering = @import("../scene/covering.zig");
 const leaf_callback = @import("leaf_callback.zig");
 const alignment = @import("alignment.zig");
 const grid = @import("grid.zig");
@@ -1251,6 +1252,12 @@ pub fn makesContainer(tape: *const Tape, declared: *const Tape.Transform) bool {
         .contents => false,
         else => true,
     };
+}
+
+/// Whether the element of `tape` whose 3D record is `declared` makes a stacking context
+/// by what that declares.
+pub fn makesContext(tape: *const Tape, declared: *const Tape.Transform) bool {
+    return declared.role != .none or declared.individual.will_change.makes_context or makesContainer(tape, declared);
 }
 
 /// Whether the filter of element `n` makes it such a containing block, as that
@@ -3669,27 +3676,36 @@ pub const Stacked = struct {
     members: u32 = none,
 };
 
-/// Whether the root of `tape` makes a stacking context of its own: one
-/// whose opacity is under one or that groups what it paints, one that is
-/// transformed, and one whose `z-index` applies to it or whose position
-/// makes one (css-position-3 section 4, css-color-4 section 15). A view
-/// whose root makes none hands the stacked elements of its root's context
-/// to the view around it.
-pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
-    if (tape.nodes.len == 0) return false;
-    if (tape.decorOf(0)) |found| {
-        const decor = tape.decors.items[found];
-        if (decor.opacity < 1 or decor.effect.isContext()) return true;
-    }
-    if (tape.transformOf(0) != null) return true;
-    const records = scratch.records.items;
-    if (records.len == 0 or records[0].node != 0) return false;
-    const record = records[0];
-    return switch (record.position) {
-        .fixed, .sticky, .anchored => true,
-        .relative, .absolute => record.z_index != null,
-        .static => false,
+/// The level of the stacking context that the root of `tape` makes: its `z-index`
+/// where that applies, or 0 for one whose position makes it, whose opacity is under
+/// one, that groups what it paints or that is transformed (css-position-3 section 4,
+/// css-color-4 section 15). Null for a root that makes none, whose view hands the
+/// stacked elements of its root's context to the view around it.
+pub fn rootLevel(tape: *const Tape) ?i32 {
+    if (tape.nodes.len == 0) return null;
+    const records = tape.declaredPositions();
+    if (records.len != 0 and records[0].node == 0) switch (records[0].position) {
+        .fixed, .sticky, .anchored => return records[0].z_index orelse 0,
+        .relative, .absolute => if (records[0].z_index) |level| return level,
+        .static => {},
     };
+    // Each list is in declaration order, so the first record is the root's or it has none.
+    const decors = tape.decors.items;
+    if (decors.len != 0 and decors[0].node == 0) {
+        if (decors[0].opacity < 1 or decors[0].effect.isContext()) return 0;
+    }
+    const transforms = tape.declaredTransforms();
+    if (transforms.len == 0 or transforms[0].node != 0) return null;
+    const makes = makesContext(tape, &transforms[0]) or (transforms[0].individual.will_change.levels and isRootPositioned(tape));
+    return if (makes) 0 else null;
+}
+
+/// Whether the root of `tape` is positioned with no `z-index`, which has it paint among
+/// the elements at level 0 where it makes no stacking context (CSS 2.2 Appendix E).
+pub fn isRootPositioned(tape: *const Tape) bool {
+    const records = tape.declaredPositions();
+    if (records.len == 0 or records[0].node != 0 or records[0].z_index != null) return false;
+    return records[0].position == .relative or records[0].position == .absolute;
 }
 
 /// Whether inline box `n` of `tape` is painted in a layer above what is in flow
@@ -3872,6 +3888,56 @@ fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     if (tape.rare_layouts.items.len != 0) try scratch.hidden.appendSlice(scratch.gpa, tape.layout_scratch.?.block.hidden.items);
 }
 
+/// Makes each slot of `tape` whose view has a root that makes a stacking context, or is
+/// positioned beside one that does, stand for that root among the stacked elements,
+/// which stay in declaration order.
+noinline fn stackSlots(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    const slots = covering.keptSlots(tape);
+    const ends = tape.nodes.items(.end);
+    const member = scratch.member.items;
+    var added: usize = 0;
+    for (slots) |*slot| {
+        if (!slot.isStacked()) continue;
+        if (member[slot.node] == none) {
+            added += @intFromBool(isBoxed(scratch, tape, ends, slot.node));
+            continue;
+        }
+        const level = slot.level orelse continue;
+        const stacked = &scratch.stacked.items[member[slot.node]];
+        // Inside a context of the slot's own it orders nothing around that.
+        if (stacked.is_context) continue;
+        stacked.is_context = true;
+        stacked.z = level;
+    }
+    if (added == 0) return;
+    if (scratch.records.items.len == 0) scratch.is_planned = true;
+    var from = scratch.stacked.items.len;
+    var to = from + added;
+    try scratch.stacked.resize(scratch.gpa, to);
+    const stacked = scratch.stacked.items;
+    var at = slots.len;
+    while (to != from) {
+        at -= 1;
+        const slot = &slots[at];
+        if (!slot.isStacked() or member[slot.node] != none or !isBoxed(scratch, tape, ends, slot.node)) continue;
+        // What its view hands comes after the slot, though it names the same element.
+        while (from != 0 and stacked[from - 1].node >= slot.node) {
+            from -= 1;
+            to -= 1;
+            stacked[to] = stacked[from];
+            if (stacked[to].proxy == none) member[stacked[to].node] = @intCast(to);
+        }
+        to -= 1;
+        stacked[to] = .{ .node = slot.node, .z = slot.level orelse 0, .is_context = slot.level != null, .position = if (slot.level != null) .static else .relative };
+        member[slot.node] = @intCast(to);
+    }
+}
+
+/// Whether element `n` of `tape` shows and has a box.
+fn isBoxed(scratch: *const Scratch, tape: *const Tape, ends: []const u32, n: u32) bool {
+    return !scratch.isHidden(ends, n) and rareLayoutOf(tape, n).display != .contents;
+}
+
 /// Takes the outside markers out of the stacked elements: layout places one
 /// as a box out of flow, but it is positioned by nothing and paints with its
 /// item's content, which it comes before (css-lists-3 §3.4).
@@ -3986,6 +4052,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             .sticky = if (position == .sticky) scratch.stickyOf(n) orelse none else none,
         });
     }
+    if (tape.layout_scratch.?.passed_slots.items.len != 0) try stackSlots(scratch, tape);
     if (scratch.met.has_marker) unstackMarkers(scratch, tape);
     if (scratch.anchors) |anchors| if (anchors.followers.items.len != 0) markFollowers(scratch);
     const has_clamp = tape.layout_scratch.?.clamp != null;
@@ -7483,18 +7550,24 @@ test "a z-index orders the positioned elements of a view whose root makes no sta
 test "a view whose root makes a stacking context keeps its positioned elements, whose levels order nothing of the view around it (css-position-3 4)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
-    var child_state: Handing.State = .{};
-    var state: Hosting.State = .{};
-    const driver = try harness.openWindow(Hosting, .{ .z = 1, .child = .{ .z = 2, .is_context = true, .state = &child_state }, .state = &state }, small);
-    const records = try driver.records(testing.allocator);
-    defer testing.allocator.free(records);
-    // The view paints at its slot, in flow, under the root's box at level 1.
-    try testing.expectEqual(2, records.len);
-    try testing.expectEqual(blue, records[0].color);
-    try testing.expectEqual(red, records[1].color);
-    try clickPoint(driver, .{ .x = 40, .y = 20 });
-    try testing.expectEqual(0, child_state.clicked);
-    try testing.expectEqual(1, state.clicked);
+    // The view goes to level 0, that of the context its root makes: under the root's box
+    // at level 1, and over the one at level 0 that comes before it, whatever the level of
+    // the box inside it.
+    for ([_]i32{ 1, 1, 0, 0 }, [_]i32{ 2, -1, 2, -1 }) |z, inner| {
+        errdefer std.log.err("the box of the root at {d}, that of the view at {d}", .{ z, inner });
+        var child_state: Handing.State = .{};
+        var state: Hosting.State = .{};
+        const driver = try harness.openWindow(Hosting, .{ .z = z, .child = .{ .z = inner, .is_context = true, .state = &child_state }, .state = &state }, small);
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(2, records.len);
+        const is_over = z == 0;
+        try testing.expectEqual(if (is_over) red else blue, records[0].color);
+        try testing.expectEqual(if (is_over) blue else red, records[1].color);
+        try clickPoint(driver, .{ .x = 40, .y = 20 });
+        try testing.expectEqual(@intFromBool(is_over), child_state.clicked);
+        try testing.expectEqual(@intFromBool(!is_over), state.clicked);
+    }
 }
 
 /// A list of ten rows, each 30 high, with a clickable toast fixed 10 from

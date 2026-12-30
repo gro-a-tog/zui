@@ -6,6 +6,8 @@
 const std = @import("std");
 const testing = std.testing;
 const covering = @import("covering.zig");
+const geometry = @import("../geometry.zig");
+const Harness = @import("../testing.zig").Harness;
 const PixelRect = @import("../scene.zig").PixelRect;
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -740,4 +742,295 @@ test "a view that takes the place of a closed one looks at what the views in it 
         try testing.expectEqualSlices(u8, fresh.renderer.pixels(), window.renderer.pixels());
     }
     try testing.expectEqual(3, window.core.views.len);
+}
+
+/// Three cards that lie over each other and a positioned box over them. Each card is
+/// in a slot, in a view of its own or in a view inside one that positions an element,
+/// or in a plain box in place of each slot.
+const Cards = struct {
+    pub const Props = struct { depth: usize = 1, is_mounted: bool, lifted: *const u2 = &0, closed: *const u2 = &0 };
+
+    const names = named("a") ++ named("b") ++ named("c");
+
+    pub fn render(_: *Cards, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(20), .classes = named("root") });
+        defer ui.close(root);
+        for (0..names.len) |index| {
+            if (props.closed.* == index + 1) continue;
+            hold(ui, .{ .index = index, .depth = props.depth, .is_mounted = props.is_mounted, .is_lifted = props.lifted.* == index + 1 });
+        }
+        ui.close(ui.open(.{ .classes = named("mark") }));
+    }
+
+    fn hold(ui: *Ui, card: Card.Props) void {
+        if (card.is_mounted) {
+            _ = ui.mount(Card, card, .{ .id = .index(card.index) });
+        } else {
+            const slot = ui.open(.{ .id = .index(card.index), .direction = .column });
+            defer ui.close(slot);
+            Card.fill(ui, card);
+        }
+    }
+
+    const Card = struct {
+        pub const Props = struct { index: usize, depth: usize, is_mounted: bool, is_lifted: bool };
+
+        pub fn render(_: *Card, ui: *Ui, props: Card.Props) !void {
+            fill(ui, props);
+        }
+
+        fn fill(ui: *Ui, props: Card.Props) void {
+            if (props.depth > 1) {
+                const root = ui.open(.{ .direction = .column });
+                defer ui.close(root);
+                ui.close(ui.open(.{ .classes = named("pin") }));
+                var inner = props;
+                inner.depth -= 1;
+                return hold(ui, inner);
+            }
+            const classes: [3]Tape.Class = .{ .named("card"), names[props.index], .named("lifted") };
+            const root = ui.open(.{ .direction = .column, .classes = classes[0..if (props.is_lifted) 3 else 2] });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .classes = named("inner") }));
+        }
+    };
+
+    const sheet =
+        \\.root { background: white } .card { width: 40px; height: 24px } .a { background: red } .b { background: green } .c { background: blue }
+        \\.b, .c { margin-top: -10px; margin-left: 8px } .inner { width: 60px; height: 6px; background: yellow } .b .inner { background: orange }
+        \\.mark { position: absolute; left: 30px; top: 10px; width: 12px; height: 60px; background: purple; visibility: hidden }
+        \\.pin { position: absolute } .card:hover { background: cyan } .inner:hover { background: magenta } .mark:hover { background: lime }
+        \\
+    ;
+
+    fn start(props: Props, more: []const u8) !Window {
+        const whole = try std.mem.concat(testing.allocator, u8, &.{ sheet, more });
+        defer testing.allocator.free(whole);
+        var window: Window = try .init(testing.allocator, testing.io, Cards, props, .{ .size = .{ .w = 120, .h = 90 }, .sheet = whole });
+        errdefer window.deinit();
+        try window.frame();
+        return window;
+    }
+
+    /// Expects `mounted` to show what `plain` does, and the pointer to be on the same
+    /// element of both wherever it is.
+    fn expectSame(plain: *Window, mounted: *Window) !void {
+        try testing.expectEqualSlices(u8, plain.renderer.pixels(), mounted.renderer.pixels());
+        for (0..9) |y| for (0..12) |x| {
+            const at: geometry.Point = .{ .x = @floatFromInt(10 * x + 3), .y = @floatFromInt(10 * y + 3) };
+            errdefer std.log.err("the pointer at {d}, {d}", .{ at.x, at.y });
+            for ([_]*Window{ plain, mounted }) |window| {
+                try window.dispatch(.{ .pointer_move = at });
+                try window.frame();
+                // One that moves under the pointer finds it in the next frame.
+                for (0..4) |_| if (window.needsFrame()) try window.frame();
+                try testing.expect(!window.needsFrame());
+            }
+            try testing.expectEqualSlices(u8, plain.renderer.pixels(), mounted.renderer.pixels());
+        };
+    }
+};
+
+const levels = [_][]const u8{
+    ".a { transform: translateX(0) }",
+    ".a { transform: translate(4px, 3px) }",
+    ".a { opacity: 0.9 }",
+    ".a { filter: brightness(0.5) }",
+    ".a { isolation: isolate }",
+    ".a { will-change: transform }",
+    ".a { position: relative; z-index: 0 }",
+    ".a { position: relative; z-index: 2 }",
+    ".b { position: relative; z-index: -1 }",
+    ".b { opacity: 0.9 } .a { transform: translateX(0) }",
+    ".b { position: relative; z-index: 1 } .a { opacity: 0.9 }",
+    ".a { position: relative; z-index: 1 } .c { position: relative; z-index: 1 } .b { opacity: 0.5 }",
+    ".a .inner { position: relative; z-index: 9 } .a { opacity: 0.9 } .b { position: relative; z-index: 1 }",
+    ".a { animation: grow 10s linear -5s paused } @keyframes grow { to { transform: scale(1.2) } }",
+    ".a { animation: fade 10s linear -5s paused } @keyframes fade { to { opacity: 0 } }",
+    ".a { transform-origin: top } .a .inner { position: relative; z-index: 2; height: 20px } .b { position: relative; z-index: 1 }",
+    ".card { transform-origin: top } .card:hover { transform: scale(1.5) }",
+    ".card:hover { opacity: 0.9 }",
+    ".card:hover { filter: brightness(0.5) }",
+    ".card:hover { position: relative; z-index: 1 }",
+    ".card { position: relative; z-index: 0 } .card:hover { z-index: 1 }",
+};
+
+test "a view whose first element makes a stacking context goes at its level among the elements around the slot, for the pointer too (css-position-3 4)" {
+    for (levels) |level| for ([_][]const u8{ "", ".mark { visibility: visible }", ".mark { visibility: visible; z-index: 1 }", ".root { overflow: hidden }" }) |around| for ([_]usize{ 1, 2, 3 }) |depth| {
+        errdefer std.log.err("{s} {s}, {d} deep", .{ level, around, depth });
+        const more = try std.mem.concat(testing.allocator, u8, &.{ level, around });
+        defer testing.allocator.free(more);
+        var plain = try Cards.start(.{ .depth = depth, .is_mounted = false }, more);
+        defer plain.deinit();
+        var mounted = try Cards.start(.{ .depth = depth, .is_mounted = true }, more);
+        defer mounted.deinit();
+        try Cards.expectSame(&plain, &mounted);
+    };
+}
+
+test "a view goes to the level that its first element gets, and back once it has none" {
+    for ([_][]const u8{ "opacity: 0.9", "transform: translateX(0)", "position: relative; z-index: 1", "filter: brightness(0.5)" }) |declared| for ([_]usize{ 1, 2 }) |depth| {
+        errdefer std.log.err("{s}, {d} deep", .{ declared, depth });
+        const more = try std.mem.concat(testing.allocator, u8, &.{ ".lifted { ", declared, " }" });
+        defer testing.allocator.free(more);
+        var lifted: u2 = 0;
+        var plain = try Cards.start(.{ .depth = depth, .is_mounted = false, .lifted = &lifted }, more);
+        defer plain.deinit();
+        var mounted = try Cards.start(.{ .depth = depth, .is_mounted = true, .lifted = &lifted }, more);
+        defer mounted.deinit();
+        for ([_]u2{ 1, 2, 0, 3, 1, 0 }) |next| {
+            lifted = next;
+            for ([_]*Window{ &plain, &mounted }) |window| {
+                window.invalidate();
+                try window.frame();
+            }
+            errdefer std.log.err("card {d}", .{next});
+            try Cards.expectSame(&plain, &mounted);
+        }
+    };
+}
+
+test "a view keeps its level where views before it in the same view close and come back" {
+    for ([_][]const u8{ "opacity: 0.9", "position: relative; z-index: 1", "position: relative; z-index: -1" }) |declared| for ([_]usize{ 1, 2 }) |depth| {
+        errdefer std.log.err("{s}, {d} deep", .{ declared, depth });
+        const more = try std.mem.concat(testing.allocator, u8, &.{ ".mark { visibility: visible } .c { ", declared, " }" });
+        defer testing.allocator.free(more);
+        var closed: u2 = 0;
+        var plain = try Cards.start(.{ .depth = depth, .is_mounted = false, .closed = &closed }, more);
+        defer plain.deinit();
+        var mounted = try Cards.start(.{ .depth = depth, .is_mounted = true, .closed = &closed }, more);
+        defer mounted.deinit();
+        for ([_]u2{ 2, 0, 1, 2, 0 }) |next| {
+            closed = next;
+            for ([_]*Window{ &plain, &mounted }) |window| {
+                window.invalidate();
+                try window.frame();
+            }
+            errdefer std.log.err("without {d}", .{next});
+            try testing.expectEqualSlices(u8, plain.renderer.pixels(), mounted.renderer.pixels());
+        }
+    };
+}
+
+const Clamped = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Clamped, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .classes = named("root") });
+        defer ui.close(root);
+        _ = ui.mount(Lines, .{}, .{});
+    }
+
+    const Lines = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Lines, ui: *Ui, _: Lines.Props) !void {
+            const clamp = ui.open(.{ .display = .block, .classes = named("clamp") });
+            defer ui.close(clamp);
+            const lines = ui.openParagraph(.{ .display = .block }, .{});
+            ui.write("one\ntwo", .{});
+            ui.closeParagraph(lines);
+            const around = ui.open(.{ .display = .flow_root });
+            defer ui.close(around);
+            _ = ui.mount(Item, .{}, .{});
+        }
+    };
+
+    const Item = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Item, ui: *Ui, _: Item.Props) !void {
+            ui.close(ui.open(.{ .classes = named("item") }));
+        }
+    };
+};
+
+/// Sheets where a view whose first element is positioned with no `z-index` stands beside
+/// one with a level.
+const level_free = [_][]const u8{
+    ".a { opacity: 0.9 } .b { position: relative }",
+    ".a { opacity: 0.9 } .b { position: relative } .b .inner { position: relative; z-index: 2 }",
+    ".a { opacity: 0.9 } .b { position: relative } .b .inner { position: relative; z-index: -1; height: 20px }",
+    ".a { transform: translateX(0) } .b, .c { position: relative; left: 2px }",
+    ".a { position: relative } .b { filter: brightness(0.5) } .c { position: relative }",
+    ".a, .b { position: relative } .c { position: relative; z-index: -1 }",
+    ".card { position: relative } .card:hover { opacity: 0.9 }",
+    ".card { position: relative; transform-origin: 0 0 } .a:hover { transform: scale(1.5) }",
+    ".card { position: relative } .card:hover { z-index: 1 }",
+    ".b, .c { position: relative } .a:hover { opacity: 0.9 }",
+    ".b { position: relative; will-change: z-index } .b .inner { position: relative; z-index: -1; height: 20px }",
+};
+
+test "a view whose first element is only positioned goes in tree order among those at level 0 beside it (CSS 2.2 Appendix E)" {
+    for (level_free) |sheet| for ([_][]const u8{ "", ".mark { visibility: visible }", ".mark { visibility: visible; z-index: 1 }", ".root { overflow: hidden }" }) |around| {
+        errdefer std.log.err("{s} {s}", .{ sheet, around });
+        const more = try std.mem.concat(testing.allocator, u8, &.{ sheet, around });
+        defer testing.allocator.free(more);
+        var plain = try Cards.start(.{ .is_mounted = false }, more);
+        defer plain.deinit();
+        var mounted = try Cards.start(.{ .is_mounted = true }, more);
+        defer mounted.deinit();
+        try Cards.expectSame(&plain, &mounted);
+    };
+}
+
+test "a view with a level past the last line that a clamp shows is ordered nowhere, and a frame with one ends" {
+    for ([_][]const u8{ "", ".clamp { overflow: hidden; border-radius: 4px }" }) |more| {
+        errdefer std.log.err("{s}", .{more});
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ ".root { background: white } .clamp { line-clamp: 1; white-space: pre } .item { width: 90px; height: 50px; background: red; position: relative; z-index: 1 } ", more });
+        defer testing.allocator.free(sheet);
+        var window: Window = try .init(testing.allocator, testing.io, Clamped, .{}, .{ .size = .{ .w = 120, .h = 90 }, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expect(!window.needsFrame());
+        try testing.expectEqual(null, std.mem.find(u8, window.renderer.pixels(), &.{ 255, 0, 0, 255 }));
+    }
+}
+
+test "a view paints anew once as the level of a view in it comes and once as it goes, and not between" {
+    const fades = ".card { transition: opacity 400ms linear } .card:hover { opacity: 0.5 } ";
+    const in_flow = ".mark { position: static; display: none } ";
+    const Case = struct {
+        sheet: []const u8,
+        /// The paints of the first frame, one for each card and one for what is
+        /// around them.
+        first: u32 = 4,
+        /// The paints from the pointer that comes, or goes, to the end of the fade. Two
+        /// are of the card, in the frame of the pointer and in the one where the
+        /// level comes or goes.
+        paints: u32 = 3,
+    };
+    for ([_]Case{
+        .{ .sheet = fades },
+        .{ .sheet = fades ++ in_flow },
+        // Nothing lies over another, so the order is the same.
+        .{ .sheet = fades ++ in_flow ++ ".b, .c { margin: 0 } .inner { width: 40px }", .paints = 2 },
+        // The card always has a level, which only its first paint tells of, after that
+        // of what is around it.
+        .{ .sheet = fades ++ ".a { position: relative; z-index: 0 }", .first = 5, .paints = 2 },
+        .{ .sheet = fades ++ ".a { transform: translateX(0) }", .first = 5, .paints = 2 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case.sheet});
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ Cards.sheet, case.sheet });
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Cards, .{ .is_mounted = true }, .{ .size = .{ .w = 120, .h = 90 }, .sheet = sheet });
+        try testing.expectEqual(case.first, driver.lastFrame().stats.segments_painted);
+        for (0..2) |_| for ([_]bool{ true, false }) |is_in| {
+            try driver.act(&.{if (is_in) .{ .pointer_move = .{ .x = 26, .y = 24 } } else .pointer_leave});
+            var paints = driver.lastFrame().stats.segments_painted;
+            var most = paints;
+            for (0..10) |_| {
+                try harness.advance(.fromMilliseconds(50));
+                paints += driver.lastFrame().stats.segments_painted;
+                most = @max(most, driver.lastFrame().stats.segments_painted);
+            }
+            try testing.expectEqual(case.paints, paints);
+            try testing.expectEqual(case.paints - 1, most);
+        };
+        driver.window.invalidate();
+        try driver.settle();
+        try testing.expectEqual(1, driver.lastFrame().stats.segments_painted);
+    }
 }
