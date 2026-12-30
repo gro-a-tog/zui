@@ -35,7 +35,7 @@
         .{ .name = "damage rows", .instructions_per_frame = 88466 },
         .{ .name = "damage paragraph", .instructions_per_frame = 1047986 },
         .{ .name = "messages hover", .instructions_per_frame = 169792 },
-        .{ .name = "variables hover", .instructions_per_frame = 185792 },
+        .{ .name = "variables hover", .instructions_per_frame = 185693 },
         .{ .name = "variables accent", .instructions_per_frame = 3790452 },
         .{ .name = "variables typing", .instructions_per_frame = 139405 },
         .{ .name = "sizes width", .instructions_per_frame = 116972 },
