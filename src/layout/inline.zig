@@ -1861,6 +1861,8 @@ pub const Lines = struct {
     /// the ellipsis fits, else at its last soft wrap opportunity that leaves
     /// room, for the hyphen of the word it breaks too, not counting those only
     /// `overflow-wrap` gives, else at the clusters that leave room.
+    /// `-webkit-line-clamp` ends it at a cluster wherever it breaks, but no
+    /// sooner than after the first, as browsers do.
     fn blockEllipsisEnd(lines: *const Lines, content: Content, line: Line, limit: f32) wrap.Break {
         const room = limit - lines.ellipsis_width;
         const hyphen: Hyphen = .of(lines, content);
@@ -1869,16 +1871,18 @@ pub const Lines = struct {
         // A mark before the ellipsis is no longer at the line's end.
         const width = line.width - edges - if (has_hyphen) lines.hyphenWidth(line.end) else -lines.hungBy(content, line);
         if (width + edges + (if (has_hyphen) lines.hyphenWidth(line.end) else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
+        const is_legacy = lines.wrapping.clamp.is_legacy;
         const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
         var kept: ?wrap.Break = null;
-        for (content.breaks[from..]) |b| {
+        if (!is_legacy) for (content.breaks[from..]) |b| {
             if (b.glyph >= line.end or b.content_end - line.x > room + wrap.tolerance) break;
             if (b.mandatory or b.kind == .emergency or b.glyph == line.first) continue;
             if (b.content_end - line.x + hyphen.after(b) <= room + wrap.tolerance) kept = b;
-        }
+        };
         if (kept) |found| return found;
         // A word cut at a cluster shows no hyphen.
         var end = clusterEnd(content, line, room - Clone.after(lines.clones.items, line.first + 1), false);
+        if (is_legacy and end.glyph == line.first and line.end > line.first) end = firstClusterEnd(content, line);
         end.mandatory = true;
         return end;
     }
