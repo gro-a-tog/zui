@@ -2436,8 +2436,8 @@ pub const LayoutScratch = struct {
     /// `order`, which paint follows too.
     is_ordered: bool = false,
     /// Whether the last layout met a container that is no flex container, such
-    /// as a block container. Only such a one has blocks to stand over one
-    /// another.
+    /// as a block container, or a `has_spill`. Only then does an element stand
+    /// over one that it is not in.
     has_block: bool = false,
     /// Whether in the last layout an element that clips nothing had content past
     /// the height it declares, which paints over the background of a block after
