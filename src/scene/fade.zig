@@ -226,7 +226,7 @@ fn addOwn(parts: *Parts, n: u32, decor: ?*const Tape.Decor) bool {
         const shadow: Part = if (cast.inset)
             .{ .rect = rect }
         else
-            .{ .rect = .{ .x = rect.x + cast.offset.x - reach, .y = rect.y + cast.offset.y - reach, .w = rect.w + 2 * reach, .h = rect.h + 2 * reach }, .hole = if (scene.isOpaque(look.*, gradient)) .{} else rect };
+            .{ .rect = .{ .x = rect.x + cast.offset.x - reach, .y = rect.y + cast.offset.y - reach, .w = rect.w + 2 * reach, .h = rect.h + 2 * reach }, .hole = if (scene.isOpaque(look.background, gradient)) .{} else rect };
         if (parts.add(shadow)) return true;
     };
     if (effect.outline) |outline| if (outline.width > 0) {

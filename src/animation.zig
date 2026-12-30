@@ -6987,6 +6987,32 @@ noinline fn writeBorderShape(table: *const Table, tape: *Tape, node: u32, shown:
     return true;
 }
 
+/// Whether the corners of element `node` of `tape` shape more than its box and its
+/// first shadow, whose records a move rewrites.
+noinline fn shapesMore(tape: *const Tape, node: u32) bool {
+    if (tape.clipOf(node) != null) return true;
+    const decor = &tape.decors.items[tape.decorOf(node) orelse return false];
+    const effect = &decor.effect;
+    return decor.image != null or decor.isGroup() or effect.backgrounds.len != 0 or effect.more_shadows_len != 0 or
+        effect.outline != null or effect.images != null or effect.border_colors != null or effect.border_styles.isShaded();
+}
+
+/// Whether element `node` of `tape`, whose colors were `background` and `border`, shows
+/// those of now in more than its box and its first shadow, whose records a move
+/// rewrites.
+noinline fn recolorsMore(tape: *const Tape, node: u32, background: Color, border: Color) bool {
+    const decor = &tape.decors.items[tape.decorOf(node) orelse return false];
+    const effect = &decor.effect;
+    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0) return false;
+    const paint = &tape.nodes.items(.paint)[node];
+    return scene.recolorsMore(
+        effect.backgrounds,
+        effect.more_shadows_len,
+        &.{ .background = background, .border = border, .gradient = decor.gradient },
+        &.{ .background = paint.background, .border = paint.border_color, .gradient = decor.gradient },
+    );
+}
+
 /// `write` for radii that move from or to some that are not one length at each
 /// corner: the decor points at a copy of the element's images that holds those
 /// of now wherever they are not the declared ones. Null where the element's
@@ -7057,15 +7083,23 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
     const v = shown.vector;
     switch (property) {
         .transform => unreachable,
-        .background => paint.background = colorOf(v, 0),
+        .background => {
+            const was = paint.background;
+            paint.background = colorOf(v, 0);
+            return tape.decors.items.len != 0 and recolorsMore(tape, node, was, paint.border_color);
+        },
         .border_color => {
-            if (table.stored.count() != 0) if (writeSideColors(table, tape, node, shown)) |is_reshaped| return is_reshaped;
-            paint.border_color = colorOf(v, 0);
+            const was = paint.border_color;
+            const written = if (table.stored.count() != 0) writeSideColors(table, tape, node, shown) else null;
+            if (written) |is_apart| {
+                if (is_apart) return true;
+            } else paint.border_color = colorOf(v, 0);
+            return tape.decors.items.len != 0 and recolorsMore(tape, node, paint.background, was);
         },
         .radius => {
             if (table.stored.count() != 0 or shown.class != .number) if (writeRadii(table, tape, node, shown)) |is_reshaped| return is_reshaped;
             paint.radius = .{ .top_left = @max(v[0], 0), .top_right = @max(v[1], 0), .bottom_right = @max(v[2], 0), .bottom_left = @max(v[3], 0) };
-            return scene.paintsUnderCells(tape);
+            return scene.paintsUnderCells(tape) or shapesMore(tape, node);
         },
         .shadow => {
             const index = tape.decorOf(node) orelse return false;

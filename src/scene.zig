@@ -5667,25 +5667,43 @@ fn allNone(styles: style.BorderStyles) bool {
     return styles.top.isNone() and styles.right.isNone() and styles.bottom.isNone() and styles.left.isNone();
 }
 
-/// Whether the background of an element, `gradient` or else the color of
-/// `look`, hides what is under its border box.
-pub inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
-    if (look.background.a == 255) return true;
+/// Whether the background of an element, `gradient` or else `color`, hides
+/// what is under its border box.
+pub inline fn isOpaque(color: Color, gradient: ?style.Gradient) bool {
+    if (color.a == 255) return true;
     const linear = gradient orelse return false;
     return linear.from.a == 255 and linear.to.a == 255;
+}
+
+/// The colors of the box of an element, its background color under `gradient`.
+pub const BoxColors = struct { background: Color, border: Color, gradient: ?style.Gradient };
+
+/// Whether an element of the layers `backgrounds` and of `later` shadows past
+/// its first shows the change of its colors from `from` to `to` in more than the
+/// records of its box and its first shadow.
+pub noinline fn recolorsMore(backgrounds: []const style.Background, later: usize, from: *const BoxColors, to: *const BoxColors) bool {
+    // An opaque background hides the shadows, which are cut under any other.
+    if (backgrounds.len == 0) return later != 0 and isOpaque(from.background, from.gradient) != isOpaque(to.background, to.gradient);
+    // Layers keep inside an opaque border, as `bleedInset` says.
+    if ((from.border.a == 255) != (to.border.a == 255)) return true;
+    return switch (LayerPaint.of(backgrounds)) {
+        .plain, .attached => false,
+        // The color is in the group of the layers.
+        .blended, .clipped_to_text, .clipped_and_blended => !std.meta.eql(from.background, to.background),
+    };
 }
 
 /// `isOpaque` for an element with an effect, a layer of which may cut the
 /// color to its own box.
 inline fn isOpaqueUnder(look: Tape.Paint, decor: *const Tape.Decor) bool {
-    return decor.effect.backgrounds.len == 0 and isOpaque(look, decor.gradient);
+    return decor.effect.backgrounds.len == 0 and isOpaque(look.background, decor.gradient);
 }
 
 /// `appendShadow` for the first shadow of an element whose background is
 /// `gradient` or else the color of `look`. Out of line, so that an element
 /// with no shadow saves no register for it.
 noinline fn appendOuterShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, gradient: ?style.Gradient) Rect {
-    return appendShadow(out, rect, look, cast, false, isOpaque(look, gradient));
+    return appendShadow(out, rect, look, cast, false, isOpaque(look.background, gradient));
 }
 
 /// Appends an element's outer shadow `cast`, the element's border box
