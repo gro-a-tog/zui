@@ -1593,6 +1593,11 @@ pub const Translate = struct {
         return .{ .x = at.x, .y = at.y, .z = z };
     }
 
+    /// Whether it takes a share of its reference box.
+    pub fn hasShare(translate: Translate) bool {
+        return translate.x.percent != 0 or translate.y.percent != 0 or translate.calculated != null;
+    }
+
     /// The translation in a reference box of `size`.
     pub fn vector(translate: Translate, size: geometry.Size) space.Vec3 {
         if (translate.calculated) |calculated| {
@@ -1950,6 +1955,19 @@ pub const Keyframes = struct {
         var set: Animatable.Set = .empty;
         for (keyframes.frames) |*frame| set.setUnion(frame.oklab);
         return set;
+    }
+
+    /// Whether the transform of some keyframe takes a share of its reference
+    /// box.
+    pub fn hasShare(keyframes: *const Keyframes) bool {
+        for (keyframes.frames) |*frame| {
+            const transforms = frame.transform orelse continue;
+            if (transforms.translate_fraction.x != 0 or transforms.translate_fraction.y != 0) return true;
+            for (frame.functions orelse continue) |*function| {
+                if (function.* == .translate and function.translate.hasShare()) return true;
+            }
+        }
+        return false;
     }
 
     /// Whether some keyframe sets `property`, which costs less than looking

@@ -319,7 +319,8 @@ const attributes = [_]vk.Pipeline.Attribute{
 const PushConstants = extern struct {
     /// The target's size in logical pixels.
     viewport: geometry.Size,
-    /// Added to every record's rectangle.
+    /// Added to every record's rectangle, or for a run of a 3D context to
+    /// that of each letter.
     offset: geometry.Point,
     /// Device pixels for each logical pixel.
     scale: f32,
@@ -598,6 +599,8 @@ const Snapshot = struct {
         half_planes: u32,
         /// Multiplies the alpha of every record, with the placement's.
         opacity: f32,
+        /// What to add to the place of each letter among the records.
+        letter_shift: geometry.Point,
     };
 
     /// Copies what recording reads of `drawn`, keeping the lists' memory.
@@ -2284,6 +2287,7 @@ const Collector = struct {
             .plane = plane,
             .half_planes = @intCast(item.half_planes.len),
             .opacity = item.opacity,
+            .letter_shift = item.letter_shift,
         });
     }
 };
@@ -2906,10 +2910,10 @@ fn recordPiecesOf(renderer: *const Renderer, comptime has_videos: bool, commands
     commands.bindVariant(renderer.pipeline, .projective);
     const viewport: geometry.Size = .{ .w = @as(f32, @floatFromInt(size[0])) / scale, .h = @as(f32, @floatFromInt(size[1])) / scale };
     for (pieces) |piece| {
-        // The map places the records, so no offset moves them.
+        // The map places the records, so the offset moves only letters.
         const constants: PushConstants = .{
             .viewport = viewport,
-            .offset = .{},
+            .offset = piece.letter_shift,
             .scale = scale,
             .opacity = opacity * piece.opacity,
             .plane = piece.plane,

@@ -1645,7 +1645,13 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
     const clip: Box = .init(placement.clip, .{}, scene.scale);
     const opacity = splat4(placement.opacity * item.opacity);
     const has_videos = scene.videos.entries.items.len != 0;
-    for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
+    const is_shifted = item.letter_shift.x != 0 or item.letter_shift.y != 0;
+    for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |given| {
+        var record = given;
+        if (is_shifted and given.isLetter()) {
+            record.rect.x += item.letter_shift.x;
+            record.rect.y += item.letter_shift.y;
+        }
         const drawn = drawnRect(record);
         const reach = reachOf(map, drawn) orelse continue;
         const box: Box = .{ .min = .{ record.rect.x, record.rect.y }, .max = .{ record.rect.x + record.rect.w, record.rect.y + record.rect.h } };

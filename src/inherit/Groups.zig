@@ -19,12 +19,13 @@ memo: std.hash_map.Auto(Step, Group) = .empty,
 /// The spacings of the groups, made on the first that is not
 /// `TextSpacing.none`. The tapes whose texts name one point at it, so it
 /// stays where it is, and it keeps its spacings when the groups go, until
-/// `inherit.dropSpacings`, since a text keeps its spacing's id across frames.
+/// `inherit.endForgetting`, since a text keeps its spacing's id across frames.
 spacings: ?*text_spacing.Table = null,
 /// How many groups it keeps before the window forgets them all, which
 /// `Window.render` checks as a frame starts, and `Styles.stepCustomMotions`
 /// as one steps with no render. Values that change in every frame, such as an
-/// animated color, would otherwise grow it for as long as they change.
+/// animated color, would otherwise grow it for as long as they change. Where
+/// more than half of them are in use, `inherit.endForgetting` raises it.
 limit: usize = 4096,
 
 pub const empty: Groups = .{};

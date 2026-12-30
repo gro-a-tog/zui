@@ -785,9 +785,9 @@ fn settle(core: *Core, index: u32, at: u32) void {
 }
 
 /// Takes the anchor of each measured list from a scroll since its last
-/// paint. `Window` calls it after a layout and before the paint that cuts the
-/// list's offset to its new size and to content that leaves out the rows not
-/// declared. Out of line for the reason `settleAll` is.
+/// paint. `Window` calls it before each paint, which cuts the list's offset to
+/// its new size and to content that leaves out the rows not declared. Out of
+/// line for the reason `settleAll` is.
 pub noinline fn followScrolls(core: *Core) void {
     for (core.lists.states.keys(), core.lists.states.values()) |key, *state| {
         if (state.went != null) continue;
@@ -1094,6 +1094,8 @@ const Log = struct {
         /// The list's padding, on every side.
         padding: f32 = 0,
         edit: Edit = .none,
+        /// What the bar over the list says.
+        title: []const u8 = "",
         /// Whether the body leaves the list out.
         is_hidden: bool = false,
         /// The `display` of the element that the list is in.
@@ -1149,6 +1151,7 @@ const Log = struct {
         defer ui.close(root);
         const bar = ui.open(.{ .id = .named("bar"), .width = .fill, .height = .{ .fixed = 20 }, .clickable = true });
         const is_clicked = ui.wasClicked(bar);
+        if (state.title.len != 0) ui.write(state.title, .{});
         ui.close(bar);
         if (state.is_hidden) return;
         const frame = ui.open(.{ .classes = comptime &.{.fromName("frame")}, .width = .fill, .height = .fill, .display = state.display });
@@ -1270,6 +1273,74 @@ test "a scroll that runs no body moves the anchor, which a layout after it keeps
     try log.act(&.{.{ .resize = .{ .size = .{ .w = 300, .h = 120 }, .scale = 1 } }});
     try testing.expectEqual(runs, state.runs);
     try testing.expectEqual(geometry.Rect{ .y = 20, .w = 300, .h = 20 }, try rowRect(log, 2));
+}
+
+test "a scroll that runs no body moves the anchor, which a paint with no layout after it keeps" {
+    const cases = [_]struct { follow: Follow, start: f32, by: f32 }{
+        .{ .follow = .none, .start = 0, .by = 40 },
+        .{ .follow = .none, .start = 2000, .by = 40 },
+        .{ .follow = .end, .start = 0, .by = -40 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Log.Data = try .init(testing.allocator, 200);
+        defer state.deinit(testing.allocator);
+        @memset(state.heights.items, 20);
+        state.follow = case.follow;
+        const log = try harness.openWindow(Log, .{ .state = &state }, .{
+            .size = .{ .w = 200, .h = 120 },
+            .sheet = "@media (prefers-color-scheme: dark) { .frame { background: black; color: white } }",
+        });
+        try log.scroll(log_target, .{ .y = case.start });
+        const runs = state.runs;
+        try log.scroll(log_target, .{ .y = case.by });
+        const kept = try log.scrollOffset(log_target);
+
+        const layouts = log.window.core.scene.layouts;
+        const paints = log.window.core.frame;
+        log.window.setPreferences(.{ .color_scheme = .dark });
+        try log.settle();
+        try testing.expect(log.window.core.frame != paints);
+        try testing.expectEqual(layouts, log.window.core.scene.layouts);
+        try testing.expectEqual(runs, state.runs);
+        try testing.expectEqual(kept, try log.scrollOffset(log_target));
+    }
+}
+
+test "a list keeps its place and the height of all its rows when a text's atlas starts over" {
+    for ([_]struct { follow: Follow, start: f32, by: f32, then: f32 }{
+        .{ .follow = .none, .start = 0, .by = 40, .then = 600 },
+        .{ .follow = .none, .start = 2000, .by = 40, .then = 600 },
+        .{ .follow = .end, .start = 0, .by = -40, .then = 30 },
+    }) |case| for ([_]bool{ true, false }) |is_drawn| {
+        errdefer std.debug.print("{any}, drawn before the scroll: {}\n", .{ case, is_drawn });
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Log.Data = try .init(testing.allocator, 200);
+        defer state.deinit(testing.allocator);
+        @memset(state.heights.items, 20);
+        state.follow = case.follow;
+        state.title = "log";
+        const log = try harness.openWindow(Log, .{ .state = &state }, .{ .size = .{ .w = 200, .h = 120 } });
+        if (case.start != 0) try log.scroll(log_target, .{ .y = case.start });
+        try log.scroll(log_target, .{ .y = case.by });
+        const kept = try log.scrollOffset(log_target);
+
+        // As the first pop-up of a window has it, which also asks for a frame.
+        log.window.text.atlas.clear();
+        if (is_drawn) {
+            log.window.core.is_stale = true;
+            try log.settle();
+            try testing.expectEqual(kept, try log.scrollOffset(log_target));
+            try testing.expectEqual(4000, logClip(log).content.h);
+        }
+        try log.scroll(log_target, .{ .y = case.then });
+        try testing.expectEqual(log.window.text.atlas.generation, log.window.core.atlas_generation);
+        try testing.expectEqual(geometry.Point{ .y = kept.y + case.then }, try log.scrollOffset(log_target));
+        try testing.expectEqual(4000, logClip(log).content.h);
+    };
 }
 
 test "a measured list scrolled at once to its top, from rows that lowered the mean of those before them, shows its first rows and rests" {

@@ -181,6 +181,18 @@ test "past the most faces that may be open a text draws in one that is" {
     try testing.expectEqual(900, stack.faces.items[@backingInt(black)].settings.weight);
 }
 
+test "of the faces that go at once, each that opens closes two" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    for (1..10) |i| _ = try stack.matchFont(.{ .family = inter.family, .weight = .of(@floatFromInt(100 * i)) });
+    var used: text.FaceSet = .empty;
+    try stack.closeFaces(&used);
+    for ([_]usize{ 9, 7, 5, 3, 1, 0, 0 }, 1..) |waiting, i| {
+        try testing.expectEqual(waiting, stack.closing.items.len);
+        _ = try stack.matchFont(.{ .family = inter.family, .weight = .of(@floatFromInt(100 * i)) });
+    }
+}
+
 test "a window whose texts ask for more faces than may be open draws every frame" {
     // The stack logs it.
     testing.log_level = .err;

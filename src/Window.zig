@@ -875,7 +875,6 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
 }
 
@@ -894,7 +893,6 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     if (system.isCrowded()) try text_faces.closeUnused(core, system);
 }
 
@@ -1164,11 +1162,11 @@ pub fn render(core: *Self) Allocator.Error!void {
             try styles.restyle(core);
             if (is_forgetting) {
                 try styles.restyleAll(core);
-                try inherit.dropSpacings(core);
+                try inherit.endForgetting(core);
             }
         } else if (is_forgetting) {
             try inherit.restyleAll(core);
-            try inherit.dropSpacings(core);
+            try inherit.endForgetting(core);
         } else if (core.restyles.queue.items.len != 0) {
             try inherit.restyleQueued(core);
         }
@@ -2009,6 +2007,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
         return;
     }
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
@@ -2186,6 +2185,7 @@ fn receiveImages(core: *Self) void {
 /// window's text does not fit at once and the frame fails with
 /// `error.AtlasFull`.
 fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (0..2) |_| {
@@ -2198,6 +2198,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
             if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
             core.askForGroups();
             core.stats.segments_painted += 1;
+            core.checkLists(@intCast(index), tape);
         }
         if (system.atlas.generation == generation) {
             // A glyph may be where the atlas held another, so that its record
