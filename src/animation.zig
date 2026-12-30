@@ -4997,16 +4997,30 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     if (shown.decor.shadow) |shadow| {
         if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
-    if (segment.effect_looks.items.len != 0 and scene.recolorsPast(segment, target.record, tape, element.node, &shown.paint, shown.decor.shadow)) return false;
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return true;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return segment.effect_looks.items.len == 0 or !recolorsPast(core, element.view, element.node);
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
         own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)), .fades = fades };
         // A shadow may reach less far than it did.
         if (has_shadow and core.scene.has_damage and index < core.scene.drawn.items.len) damageOwn(&core.scene, index, own.*.?);
-    }
+    } else if (recolorsPast(core, element.view, element.node)) return false;
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
+}
+
+/// `scene.recolorsPast` for the colors that element `node` of the view at row
+/// `view` shows now. Out of line, and it finds the element again, so that
+/// `rewriteRecords` keeps what it holds of it in registers.
+noinline fn recolorsPast(core: *Core, view: u32, node: u32) bool {
+    @branchHint(.cold);
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[view];
+    const effect = &tape.decors.items[tape.decorOf(node) orelse return false].effect;
+    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0) return false;
+    const target = tape.targets.items[tape.targetOf(node).?];
+    const shown = paintOf(core, tape, node, target, looks.stateOf(core, tape.nodes.items(.key)[node]));
+    const segment = &core.scene.segments.items[views.items(.segment)[view]];
+    return scene.recolorsPast(segment, target.record, tape, node, &shown.paint, shown.decor.shadow);
 }
 
 /// What the elements around the element of decor `index` of `tape` fade it by,

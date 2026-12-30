@@ -1509,6 +1509,38 @@ test "an element shows the color or the radius that a hover gives it in all that
     };
 }
 
+test "a step of a color that an element shows in its box alone paints nothing" {
+    const cases = [_][2][]const u8{
+        .{ "background-image: linear-gradient(45deg, #ff0000, #0000ff); background-size: 9px 9px; border: 4px solid #008000", "border-color: #0000ff" },
+        .{ "background-image: linear-gradient(45deg, #ff0000, #0000ff); background-size: 9px 9px; background-blend-mode: multiply; border: 4px solid #008000", "border-color: #0000ff" },
+        .{ "box-shadow: 3px 3px 2px #ff0000, 6px 6px 2px #0000ff", "background-color: #0000ff" },
+    };
+    for (cases) |given| {
+        errdefer std.debug.print("{s} | {s}\n", .{ given[0], given[1] });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.card {{ width: 60px; height: 40px; padding: 10px; background-color: #ffffff }}
+            \\.inner {{ width: 30px; height: 20px; background-color: #008000; {s}; transition: all 1s linear }}
+            \\.inner:hover {{ {s} }}
+        , .{ given[0], given[1] });
+        var hovered: Pictured = undefined;
+        try hovered.init(sheet, false);
+        defer hovered.deinit();
+        const window = &hovered.window;
+        try window.dispatch(.{ .pointer_move = .{ .x = 25, .y = 20 } });
+        try hovered.draw();
+        for ([_]i96{ 250, 750 }) |ms| {
+            const before = try testing.allocator.dupe(u8, hovered.whole.pixels());
+            defer testing.allocator.free(before);
+            try window.runTimers(.fromNanoseconds(ms * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            try hovered.draw();
+            try testing.expectEqual(0, window.core.stats.segments_painted);
+            try testing.expect(!std.mem.eql(u8, before, hovered.whole.pixels()));
+        }
+    }
+}
+
 test "an element back from its motion draws in the plane it keeps what it draws flat" {
     const sheet =
         \\.page { width: 120px; height: 136px; padding: 3px; background-color: #14161a; font-size: 12px; color: #e6e9ef }

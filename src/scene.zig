@@ -4659,7 +4659,10 @@ noinline fn paintDecorated(
     if (hasOwnEffect(&decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
-        if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
+        if (run.has_look and decor.effect.more_shadows_len != 0) {
+            passLaterShadows(tape, n, decor.effect);
+            try keepShadowed(gpa, segment, decor, &nodes.items(.paint)[n], nodes.items(.layout)[n].padding, scene.scale);
+        }
     } else {
         drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     }
@@ -4876,10 +4879,36 @@ fn keepLook(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, deco
     try keepQuad(gpa, segment, quad, &.of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale), &tape.nodes.items(.paint)[n]);
 }
 
+/// `keepLook` for an element with `decor` that casts more than one shadow and that
+/// `appendEffect` just painted in the colors of `look`, unless that kept one: its
+/// colors say how its shadows are cut. Out of line, as few elements cast two.
+noinline fn keepShadowed(gpa: Allocator, segment: *Segment, decor: *const Tape.Decor, look: *const Tape.Paint, insets: geometry.Edges, scale: f32) Allocator.Error!void {
+    @branchHint(.cold);
+    // A border over layers or an inset shadow goes apart, which keeps a look.
+    if (decor.effect.backgrounds.len != 0) return;
+    if (decor.shadow) |cast| if (cast.inset) return;
+    for (decor.effect.moreShadows()) |cast| if (cast.inset) return;
+    // The quad comes right after the shadows.
+    const records = segment.records.items;
+    var quad = records.len;
+    while (records[quad - 1].kind != .shadow) quad -= 1;
+    if (segment.effect_looks.last()) |kept| if (kept.quad == quad) return;
+    try keepQuad(gpa, segment, quad, &.of(decor.effect, false, insets, scale), look);
+}
+
+/// Gives the look that `appendEffect` just kept in `segment` the colors of `look`.
+/// Out of line, since a read of them there has every element with an effect spill
+/// registers.
+noinline fn colorLook(segment: *Segment, look: *const Tape.Paint) void {
+    @branchHint(.cold);
+    const kept = segment.effect_looks.lastPtr().?;
+    kept.background = look.background;
+    kept.border = look.border_color;
+}
+
 /// Keeps a look for an element that `drawn` drew in the colors of `look`, whose
-/// quad is the record `quad` of `segment` and draws its border. Out of line, so
-/// that an element that casts one shadow or none pays nothing for it.
-noinline fn keepQuad(gpa: Allocator, segment: *Segment, quad: usize, drawn: *const EffectQuad, look: *const Tape.Paint) Allocator.Error!void {
+/// quad is the record `quad` of `segment` and draws its border.
+fn keepQuad(gpa: Allocator, segment: *Segment, quad: usize, drawn: *const EffectQuad, look: *const Tape.Paint) Allocator.Error!void {
     try segment.effect_looks.append(gpa, .{
         .quad = @intCast(quad),
         .geometry = drawn.*,
@@ -5019,25 +5048,11 @@ fn appendEffect(
     // A look rewrites the quad of an element whose border goes apart in
     // the boxes this paint drew it in, and leaves out the border that an
     // image draws in place of, as `repaint` reads this.
-    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged)) .{
-        .quad = @intCast(records.items.len),
-        .geometry = quad,
-        .painted = undefined,
-        .background = look.background,
-        .border = look.border_color,
-    } else null;
+    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged)) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
     if (always or shows) {
         const record = quad.record(rect, look, decor.gradient);
         records.appendAssumeCapacity(record);
-        if (always) {
-            if (looked) |*found| {
-                found.painted = record;
-            } else if (more.len != 0) {
-                // A copy, so that `quad` itself stays in registers.
-                const kept = quad;
-                try keepQuad(gpa, segment, records.items.len - 1, &kept, &look);
-            }
-        }
+        if (looked) |*found| found.painted = record;
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and !border_apart and effect.border_colors != null) {
@@ -5078,7 +5093,10 @@ fn appendEffect(
         }
         try records.ensureTotalCapacity(gpa, records.items.len + 2);
     }
-    if (looked) |found| try segment.effect_looks.append(gpa, found);
+    if (looked) |found| {
+        try segment.effect_looks.append(gpa, found);
+        colorLook(segment, &look);
+    }
     if (effect.outline) |outline| if (appendOutline(records, rect, look.radius, outline)) |outer| {
         drawn = if (drawn) |inside| hull(inside, outer) else outer;
     };
@@ -5560,8 +5578,8 @@ pub const EffectLook = struct {
     painted: Record,
     /// The colors that paint drew it in, before what fades them. The ones that
     /// `repaint` wrote since show the same past the quad, or paint would run.
-    background: Color,
-    border: Color,
+    background: Color = undefined,
+    border: Color = undefined,
     /// The radii of an element whose contour paints as `Box.radius` does.
     radii: ?geometry.Corners = null,
     /// What draws the border of an element whose contour cuts it into runs,
@@ -9014,10 +9032,7 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         const has_transform = declared.matrix != null or declared.individual.isSet();
         // At rest it makes a stacking context too, though it has no plane.
         if (has_transform) ends_early |= ends[declared.node] ^ count;
-        const moves = has_transform or moves: {
-            if (mayBeContext(declared)) ends_early |= ends[declared.node] ^ count;
-            break :moves declared.movesTransform();
-        };
+        const moves = has_transform or declared.movesTransform();
         declared.rests = moves and !(is_participant and has_transform) and animation.restsFlat(motions, tape, declared);
         const is_transformed = moves and !declared.rests;
         declared.outer = innermost;
@@ -9031,14 +9046,19 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         if (declared.role != .none) innermost = @intCast(i);
         if (declared.role == .participant) joined = @intCast(i);
     }
-    return ends_early != 0;
+    return ends_early != 0 or endsContext(transforms, ends);
 }
 
-/// Whether what `declared` says beside a transform may make its element a stacking
-/// context, as `covering` then finds.
-inline fn mayBeContext(declared: *const Tape.Transform) bool {
-    const will = declared.individual.will_change;
-    return declared.is_contained or declared.perspective != null or will.transforms or will.makes_context;
+/// Whether an element that what it declares beside a transform may make a stacking
+/// context, as `covering` then finds, ends before the last of `ends` does. Out of
+/// line, since in the loop of `placePlanes` it costs each transform seven
+/// instructions.
+noinline fn endsContext(transforms: []const Tape.Transform, ends: []const u32) bool {
+    for (transforms) |*declared| {
+        const will = declared.individual.will_change;
+        if ((declared.is_contained or declared.perspective != null or will.transforms or will.makes_context) and ends[declared.node] != ends.len) return true;
+    }
+    return false;
 }
 
 /// The parent of element `node` in the box tree, which has no box of an element
