@@ -195,3 +195,35 @@ test "a transition that comes with a change moves what changes and nothing else 
         try testing.expectEqual(1, dial.window.core.scene.animations.running);
     }
 }
+
+test "a list of properties that grows or shrinks with a change moves each value it names from where it was (css-transitions-1 §starting)" {
+    const cases = [_]struct { []const u8, []const u8, [2]u32 }{
+        .{ "opacity 1s linear", "all 1s linear", .{ 2, 1 } },
+        .{ "all 1s linear", "opacity 1s linear", .{ 1, 2 } },
+        .{ "none", "all 1s linear", .{ 2, 0 } },
+        .{ "all 1s linear", "none", .{ 0, 2 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}, then {s}\n", .{ case[0], case[1] });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".inner {{ transition: {s} }} .on .inner {{ transition: {s}; opacity: 0.2; background-color: #ff0000 }}", .{ case[0], case[1] }));
+        defer dial.window.deinit();
+        for ([_]bool{ true, false }, case[2], 0..) |is_on, running, turn| {
+            // As an event does whose handler changes the class.
+            dial.window.core.allowKeep(0);
+            try dial.turn(is_on);
+            try dial.step(@as(i96, @intCast(turn)) * 2000 + 400);
+            const table = &dial.window.core.scene.animations;
+            try testing.expectEqual(running, table.running);
+            for (table.entries.keys(), table.entries.values()) |key, entry| {
+                if (key.property != .opacity or entry.value != .property) continue;
+                const moving = entry.value.property;
+                const goal: f32 = if (is_on) 0.2 else 1;
+                try testing.expectApproxEqAbs(if (moving.running == null) goal else 1.2 - goal + ((2 * goal - 1.2) * 0.4), moving.at(table.now).vector[0], 0.001);
+            }
+            try dial.step(@as(i96, @intCast(turn)) * 2000 + 1500);
+            try testing.expectEqual(0, table.running);
+        }
+    }
+}

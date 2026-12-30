@@ -81,9 +81,8 @@ pub const Key = struct {
 
 /// One animated property of one element, or one animation of one element.
 pub const Entry = struct {
-    /// The segment of the element's view. Aligned past the keys, so that the
-    /// table holds the entries before them, where a frame finds them at once.
-    segment: u32 align(16),
+    /// The segment of the element's view.
+    segment: u32,
     /// For a transition of `transform`, the `generation` of the segment after
     /// the paint that last found the element declaring it. For the others,
     /// the `Table.pass` of the take-in that last found it.
@@ -93,7 +92,9 @@ pub const Entry = struct {
     /// Whether the columns hold what the element declares until the next
     /// take-in, as `restore` leaves them.
     is_restored: bool = false,
-    value: Value,
+    /// Aligned past the keys, so that the table holds the entries before them,
+    /// where a frame finds them at once.
+    value: Value align(16),
 
     const resting = std.math.maxInt(u32);
 
@@ -2415,6 +2416,10 @@ fn movedBy(transition: *const style.Transition) Property.Set {
     return moved;
 }
 
+/// The most properties of a transition that keep an entry each at rest, which
+/// costs a restyle less than to look which of them stand at their initial values.
+const most_entries = 3;
+
 /// What `takeInResting` finds: the properties that have no entry.
 const Resting = struct {
     /// Those that stood at their initial values before the change.
@@ -2429,21 +2434,24 @@ const Resting = struct {
 /// Takes in which of `moved`, the properties that the transition of the element
 /// of `motions` moves, stood at their initial values and still do. Under
 /// `transition: all` those are most of what can move, and one `Unmoved` stands for
-/// all of them in the place of an entry, a decor and records for each.
+/// all of them in the place of an entry, a decor and records for each. It stands
+/// for none of `most_entries` or fewer.
 fn takeInResting(core: *Core, row: u32, motions: Motions, moved: Property.Set, is_hidden: bool) Allocator.Error!Resting {
     const table = &core.scene.animations;
     const tape = &core.views.items(.tape)[row];
     const node = motions.node;
     const key = tape.nodes.items(.key)[node];
+    const known = table.unmovedOf(key);
+    const has_few = moved.count() <= most_entries;
+    if (has_few and known == null) return .{};
     // A look moves its color with no memory of its own, and an animation
     // composes with an entry.
-    var asked = moved.differenceWith(lookedAt(tape, node));
+    var asked = if (has_few) Property.Set.empty else moved.differenceWith(lookedAt(tape, node));
     var item_at = motions.animation;
     while (item_at) |item| : (item_at = item.next) asked = asked.differenceWith(item.keyframes.properties());
     if (asked.intersectWith(picture_properties).count() != 0) asked = asked.differenceWith(missingOf(tape, node, asked));
     if (motions.functions) |list| if (list.functions.len != 0) asked.remove(.transform);
     var found: Resting = .{ .is = initialAmong(core, row, tape, node, asked, .declared) };
-    const known = table.unmovedOf(key);
     if (known) |entry| {
         found.was = entry.value.unmoved.properties;
         found.was_hidden = entry.value.unmoved.is_hidden;
@@ -3097,6 +3105,7 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
     // list of custom properties alone walks none, and a property that no
     // item names costs nothing however many properties can move.
     var moved = movedBy(list);
+    const has_few = moved.count() <= most_entries;
     const known = table.unmovedOf(key);
     if (known) |entry| moved = moved.differenceWith(entry.value.unmoved.properties);
     if (moved.intersectWith(picture_properties).count() != 0) moved = moved.differenceWith(missingOf(tape, node, moved));
@@ -3106,7 +3115,7 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
     }
     if (moved.count() == 0) return;
     const hidden = isHidden(tape, node);
-    if (known == null or known.?.value.unmoved.is_hidden == hidden) {
+    if (!has_few and (known == null or known.?.value.unmoved.is_hidden == hidden)) {
         // One that shows nothing has no before-change style, whatever it
         // declares.
         const initial = if (hidden) moved else initialAmong(core, row, tape, node, moved, .shown);
@@ -4107,8 +4116,9 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
         const list = declared.transition orelse continue;
         const declared_transition = list.of(.transform) orelse continue;
         const key: Key = .{ .element = keys[declared.node], .property = .transform };
-        // The `Unmoved` of its element stands for one that is `none`.
-        if (declared.matrix == null and declared.sized == null and !table.entries.contains(key)) continue;
+        if (declared.matrix == null and declared.sized == null) {
+            if (table.unmovedOf(key.element)) |known| if (known.value.unmoved.properties.contains(.transform)) continue;
+        }
         const target = declaredMatrix(tape, declared);
         const found = try table.put(gpa, key, index);
         found_count += 1;
