@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
+const scene = @import("../../scene.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Harness = @import("../../testing/Harness.zig");
@@ -511,6 +512,44 @@ test "an edge halfway between two pixels along lines that run up the screen goes
     // In a box whose lines run down.
     const css = ".line { display: block; writing-mode: sideways-lr; line-height: 0 } .box { display: inline; margin-inline-start: 2.5px; padding-inline-start: 20px }";
     try testing.expectEqual([2]f32{ 38, 58 }, (try endsOf(&line, css, .named("box"), "vertical-rl"))[1]);
+}
+
+test "a box and the text in it have the same pixels whichever way the box around them runs (css-writing-modes-4 §7)" {
+    const text: Element = comptime .{ .box = .{ .classes = classes(&.{"text"}) }, .is_paragraph = true, .text = "a a" };
+    const root = framed(&.{.{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{
+        plain_box,
+        .{ .box = .{ .classes = classes(&.{"inner"}) }, .children = &.{ .{ .box = .{ .classes = classes(&.{"part"}) } }, text } },
+    } }});
+    const sheet = ".root, .around, .inner, .part, .text { display: block } .outer { display: flow-root } .around { width: 100px; height: 60px } .box, .part { background: #f00; inline-size: 20px; block-size: 10px } ";
+    const modes = [_][]const u8{ "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr" };
+    for ([_][]const u8{
+        // Between two pixels on every side, and with edges halfway in it.
+        ".outer { width: 40.4px; height: 40.4px; margin: 0.4px 0.4px 19.2px 59.2px } .box { margin-inline-start: 10.2px; margin-block-start: 5.2px }",
+        ".outer { width: 40px; height: 40px; margin: 0 0 20px 60px } .box { inline-size: 20.5px; block-size: 10.5px } .text { line-height: 11px }",
+        ".outer { width: 40.4px; height: 40.4px; margin: 0.4px 0.4px 19.2px 59.2px; display: flex; align-items: center } .part { inline-size: 10.3px }",
+        ".outer { width: 40.4px; height: 40.4px; margin: 0.4px 0.4px 19.2px 59.2px; display: grid; grid: 10.7px 20.4px / 30.3px } .part { block-size: 6.3px }",
+        ".outer { width: 40.4px; height: 40.4px; margin: 0.4px 0.4px 19.2px 59.2px } .inner { writing-mode: vertical-rl; margin: 1.3px } .text { writing-mode: vertical-lr; margin: 1.4px }",
+    }) |css| {
+        for (modes) |own| {
+            var expected: ?[]const scene.Record = null;
+            defer if (expected) |records| testing.allocator.free(records);
+            for ([_][]const u8{own} ++ modes) |around| {
+                errdefer std.debug.print("{s} in {s}: {s}\n", .{ own, around, css });
+                const whole = try testing.allocator.print("{s} .around {{ writing-mode: {s} }} .outer {{ writing-mode: {s} }} {s}", .{ sheet, around, own, css });
+                defer testing.allocator.free(whole);
+                var window = try open(&root, whole);
+                defer window.deinit();
+                const found = try window.renderer.records(testing.allocator);
+                if (expected) |records| {
+                    defer testing.allocator.free(found);
+                    try testing.expectEqualDeep(records, found);
+                } else {
+                    expected = found;
+                    try testing.expect(found.len >= 4);
+                }
+            }
+        }
+    }
 }
 
 test "the lines of a paragraph that a column breaks stand on the lower pixel where their column starts between two along lines that run up (css-multicol-1 §3)" {
