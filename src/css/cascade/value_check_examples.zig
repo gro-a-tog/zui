@@ -489,3 +489,8 @@ test "a number of a font's settings waits for the font and the container, and th
         if (std.meta.eql(listed.entries[0], entry)) break;
     } else return error.TestUnexpectedResult;
 }
+
+test "a mark of a mistake stands alone (css-text-decor-4 §text-decoration-line-property)" {
+    try expectTaken(&.{ "text-decoration-line: grammar-error", "text-decoration: spelling-error 3px blue" });
+    try expectRefused(&.{ "text-decoration-line: spelling-error underline", "text-decoration-line: grammar-error spelling-error" });
+}

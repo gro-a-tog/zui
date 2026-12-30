@@ -6648,10 +6648,13 @@ const Values = struct {
 
     /// The lines of `text-decoration-line`: `none`, or each of
     /// `underline`, `overline` and `line-through` at most once, in any
-    /// order, with `blink`, which zui does not draw (css-text-decor-4
-    /// §2.1). Null, with nothing read, when the next token is none of them.
+    /// order, with `blink`, which zui does not draw, or the mark of a mistake
+    /// (css-text-decor-4 §2.1). Null, with nothing read, when the next token
+    /// is none of them.
     fn decorationLines(v: *Values) ?style.text_decoration.Lines {
         if (v.isKeyword("none")) return .none;
+        if (v.isKeyword("spelling-error")) return .{ .mistake = .spelling };
+        if (v.isKeyword("grammar-error")) return .{ .mistake = .grammar };
         const Name = enum { underline, overline, line_through, blink };
         var drawn: style.text_decoration.Lines = .none;
         var seen: std.EnumSet(Name) = .empty;
