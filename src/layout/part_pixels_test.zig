@@ -119,3 +119,15 @@ test "insets that move a box by a part of a pixel move each of its edges to the 
     // What stands in it takes its place from there, from 5 to 15.4.
     try expectOut(&page, ".moved { position: relative; left: .3px; top: .3px; height: 20px } .out { position: absolute; left: .3px; top: .3px }", .{ .x = 5, .y = 5, .w = 10, .h = 10 });
 }
+
+test "what a cell holds stands from where its column starts, though the line between them goes to a pixel" {
+    const page = comptime box("page", &.{box("row", &.{ box("cell", &.{}), box("cell", &.{box("next", &.{})}), box("cell", &.{out}) })});
+    const table = ".page { display: table; table-layout: fixed; border-collapse: collapse; margin: 4px } .row { display: table-row } .cell { display: table-cell; border: 1px solid } .out { margin: 0 auto } ";
+    // The third column is from 71.17 to 104.5, and its content in the middle from
+    // 82.63 to 93.03.
+    try expectOut(&page, table ++ ".page { width: 101px }", .{ .x = 83, .y = 5, .w = 10, .h = 10 });
+    // From 71.83 to 105.5, and from 83.47 to 93.87.
+    try expectOut(&page, table ++ ".page { width: 102px }", .{ .x = 83, .y = 5, .w = 11, .h = 10 });
+    // At the end of the cell, to 105 less the padding.
+    try expectOut(&page, table ++ ".page { width: 102px } .out { margin: 0 0 0 auto } .cell { padding-right: .3px }", .{ .x = 94, .y = 5, .w = 11, .h = 10 });
+}

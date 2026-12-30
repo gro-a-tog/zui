@@ -7197,7 +7197,7 @@ fn Pass(
                         columns.rect[cell.node].x = left + table.cellLeft(i);
                         columns.rect[cell.node].w = table.cellWidth(i);
                     }
-                    if (table.options.is_collapsed) pass.keepCellWidths(table);
+                    if (table.options.is_collapsed) pass.keepCellContents(table);
                     pass.placeTableParts(.horizontal, table, left, 0);
                 },
                 .vertical => {
@@ -7234,20 +7234,22 @@ fn Pass(
             }
         }
 
-        /// Gives the content of each cell of `table` the width that its columns
-        /// had before their lines moved to device pixels, so that a text that
-        /// fits its column stays on one line. Its right padding makes up for the
-        /// difference, which the record of the cell notes.
-        fn keepCellWidths(pass: *const Self, table: *css_table.Table) void {
+        /// Gives the content of each cell of `table` the place across that it had
+        /// before the lines of its columns moved to device pixels, so that a text that
+        /// fits its column stays on one line and is centered where it was. The padding
+        /// makes up for the difference, which the record of the cell notes.
+        fn keepCellContents(pass: *const Self, table: *css_table.Table) void {
             const columns = pass.columns;
             for (table.cells.items, 0..) |*cell, i| {
-                const taken = table.takenWidth(i);
+                const moved = table.movedBy(i);
                 // A table laid out across again finds what it added last.
-                const added = cell.taken - taken;
-                if (added == 0) continue;
-                cell.taken = taken;
-                columns.layout[cell.node].padding.right += added;
-                columns.rare_layouts[columns.flexbox[cell.node]].padding_added.right += added;
+                const added: geometry.Edges = .{ .left = cell.moved.left - moved.left, .right = moved.right - cell.moved.right };
+                if (added.left == 0 and added.right == 0) continue;
+                cell.moved = moved;
+                const layout = &columns.layout[cell.node];
+                layout.padding = addEdges(layout.padding, added);
+                const record = &columns.rare_layouts[columns.flexbox[cell.node]];
+                record.padding_added = addEdges(record.padding_added, added);
             }
         }
 
