@@ -105,6 +105,20 @@ pub const VerticalAlign = bitpack struct(u32) {
         return result;
     }
 
+    /// Whether a motion between `a` and `b` goes through raises of their kind:
+    /// lengths, or shares of the line height.
+    pub fn isMovable(a: VerticalAlign, b: VerticalAlign) bool {
+        return a.shift == b.shift and (a.shift == .length or a.shift == .percent) and a.alignment == b.alignment and a.source == b.source;
+    }
+
+    /// `a` and `b`, which `isMovable` says move into each other, each times its
+    /// weight, together.
+    pub fn sum(a: VerticalAlign, a_weight: f32, b: VerticalAlign, b_weight: f32) VerticalAlign {
+        var result = a;
+        result.amount = amountOf(a.raise() * a_weight + b.raise() * b_weight);
+        return result;
+    }
+
     /// `vertical_align` with `part` of `over`.
     pub fn with(vertical_align: VerticalAlign, part: Part, over: VerticalAlign) VerticalAlign {
         var result = vertical_align;
@@ -6776,6 +6790,36 @@ test "an icon is an atomic inline whose box stands on the baseline, and a taller
         // "cd" follows the icon on the same baseline.
         try testing.expectEqual(Rect{ .x = 16 + size, .y = height - 16, .w = 16, .h = 16 }, rects[5]);
     }
+}
+
+/// A paragraph with an icon that `raise` moves on its line.
+const Raised = struct {
+    pub const Props = struct { raise: *const f32 };
+
+    pub fn render(_: *Raised, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 200 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("ab", .{});
+        ui.icon(square_icon, .{ .size = 10 });
+        ui.alignInline(.length(props.raise.*));
+    }
+};
+
+test "a body that only moves a box on its line lays its paragraph out again" {
+    var raise: f32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Raised, .{ .raise = &raise }, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(2, rectsOf(&window)[4].y);
+    raise = 2;
+    // As an event pass does before a body that it runs.
+    window.core.allowKeep(0);
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(0, rectsOf(&window)[4].y);
 }
 
 test "a lowered box stands as far under where vertical-align puts it, to a 64th of a pixel" {

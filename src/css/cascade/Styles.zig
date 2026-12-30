@@ -1370,7 +1370,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         try styles.walkCounters(core);
         return if (styles.rules.has_control_colors) text_field.blinkCaret(core);
     }
-    if (isCrowded(&styles.rules)) styles.sweep(core);
+    if (styles.isCrowded()) styles.sweep(core);
     if (motions.running.items.len != 0) try styles.followRunning(core);
     if (motions.animated.items.len != 0) try styles.followAnimated(core);
     if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
@@ -1386,31 +1386,34 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 }
 
 /// Whether values that moved left so many lists of layers, grid templates,
-/// shapes of floats, motion paths or radii that a sweep may find some that no
-/// element has.
-fn isCrowded(rules: *const Rules) bool {
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
+/// shapes of floats, motion paths, clips or radii that a sweep may find some that
+/// no element has.
+fn isCrowded(styles: *const Styles) bool {
+    const rules = &styles.rules;
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull() or styles.custom_motions.clips.isFull();
 }
 
 /// Lets go of the lists of layers, the grid templates, the shapes of floats,
-/// the motion paths and the radii that no element of the window has: those
-/// that an element had before its values moved on, before its body ran, or
+/// the motion paths, the clips and the radii that no element of the window has:
+/// those that an element had before its values moved on, before its body ran, or
 /// before it went.
 noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
+    const clips = &styles.custom_motions.clips;
     rules.moving.beginSweep(rules);
     rules.templates.beginSweep();
     rules.float_shapes.beginSweep();
     rules.gap_rules.beginSweep();
     rules.offsets.beginSweep();
+    clips.beginSweep();
     const has_radii = rules.corner_radii.hasComputed();
     if (has_radii) {
         styles.resolver.forgetNumbers();
         rules.corner_radii.beginSweep();
     }
-    for (core.views.items(.tape)) |*tape| nameHeld(rules, tape, has_radii);
+    for (core.views.items(.tape)) |*tape| styles.nameHeld(tape, has_radii);
     for (core.spares.items) |spare| {
-        if (spare.tape) |tape| nameHeld(rules, tape, has_radii);
+        if (spare.tape) |tape| styles.nameHeld(tape, has_radii);
     }
     core.scene.animations.nameHeld(rules);
     rules.moving.forgetUnnamed(core.gpa, rules);
@@ -1418,12 +1421,17 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.float_shapes.forgetUnnamed(core.gpa);
     rules.gap_rules.forgetUnnamed(core.gpa);
     rules.offsets.forgetUnnamed(core.gpa);
+    clips.forgetUnnamed(core.gpa);
     if (has_radii) rules.corner_radii.forgetUnnamed(core.gpa);
 }
 
 /// Names for the sweep under way what the elements of `tape` have.
-fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
-    for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
+fn nameHeld(styles: *Styles, tape: *const Tape, has_radii: bool) void {
+    const rules = &styles.rules;
+    for (tape.decors.items) |*decor| {
+        rules.moving.name(rules, &decor.effect);
+        if (decor.effect.clip_path) |clip| if (clip.is_clip) styles.custom_motions.clips.name(clip);
+    }
     if (tape.paragraphScratch()) |paragraphs| for (paragraphs.firsts.items) |*firsts| {
         if (firsts.line) |*line| rules.moving.name(rules, &.{ .backgrounds = line.backgrounds });
         if (firsts.letter) |*letter| rules.moving.name(rules, &.{ .backgrounds = letter.backgrounds });
@@ -1483,7 +1491,7 @@ noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
             i = 0;
             continue;
         };
-        if (reader) |at| if (try styles.followLive(core, &views, element, at, i)) |end| {
+        if (reader) |at| if (try styles.followLive(core, &views, element, at, i, null)) |end| {
             i = end;
             continue;
         };
@@ -1499,7 +1507,7 @@ noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
 noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
     const gpa = core.gpa;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < motions.animated.items.len) {
         const animated = &motions.animated.items[i];
         // `followRunning` may have moved it with the element's transitions.
@@ -1512,29 +1520,34 @@ noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
             i = 0;
             continue;
         };
-        i += 1;
+        defer i += 1;
         const key = animated.element;
         if (styles.live_readers.find(key)) |at| {
-            if (try styles.followLive(core, &core.views.slice(), element, at, motions.firstOf(key)) != null) continue;
+            if (try styles.followLive(core, &core.views.slice(), element, at, motions.firstOf(key), i) != null) continue;
         }
-        const has_element = for (styles.stated.items) |stated| {
+        const chain = motions.chains.getPtr(key).?;
+        if (chain.noted == styles.pass) continue;
+        chain.noted = styles.pass;
+        // `followRunning` noted those that a transition moves.
+        const is_noted = motions.running.items.len != 0 and for (styles.stated.items) |stated| {
             if (std.meta.eql(stated, element)) break true;
         } else false;
-        if (!has_element) try styles.stated.append(gpa, element);
+        if (!is_noted) try styles.stated.append(gpa, element);
     }
 }
 
-/// Steps the custom properties of `element`, whose reader is at `reader` and
-/// whose transitions begin at `first`, with no restyle, and returns where the
-/// next element's begin, or null, having forgotten a reader that is stale.
-inline fn followLive(styles: *Styles, core: *Core, views: *const Rows.Slice, element: tree.Element, reader: usize, first: usize) Allocator.Error!?usize {
+/// Steps the custom properties of `element`, whose reader is at `reader`, whose
+/// transitions begin at `first` and of whose animations one is at `animated`
+/// where it is known, with no restyle, and returns where the next element's
+/// begin, or null, having forgotten a reader that is stale.
+inline fn followLive(styles: *Styles, core: *Core, views: *const Rows.Slice, element: tree.Element, reader: usize, first: usize, animated: ?u32) Allocator.Error!?usize {
     const readers = &styles.live_readers;
     const end = end: {
         if (element.view >= styles.views.items.len) break :end null;
         const view = &styles.views.items[element.view];
         const renders = views.items(.renders)[element.view];
         if (view.renders != renders or !readers.holds(reader, views.items(.key)[element.view], element.node, renders, view.pass)) break :end null;
-        break :end styles.custom_motions.stepLive(&styles.customs, readers.readers.items[reader].element, first, core.scene.animations.now, styles.pass);
+        break :end styles.custom_motions.stepLive(&styles.customs, readers.readers.items[reader].element, first, animated, core.scene.animations.now, styles.pass);
     } orelse {
         readers.remove(reader);
         return null;
@@ -1642,7 +1655,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
 /// the gates moved a layer, every entry ranks anew, and each such view is
 /// restyled whole.
 fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
-    if (isCrowded(&styles.rules)) styles.sweep(core);
+    if (styles.isCrowded()) styles.sweep(core);
     if (styles.is_reordered) {
         styles.is_reordered = false;
         styles.flipped = 0;
@@ -1744,7 +1757,7 @@ pub fn noteScrollEnd(styles: *Styles, core: *Core) void {
 /// in container query units, whose open entries or units changed since it
 /// was last restyled. Returns whether it restyled any.
 fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
-    if (isCrowded(&styles.rules)) styles.sweep(core);
+    if (styles.isCrowded()) styles.sweep(core);
     const views = core.views.slice();
     styles.pass +%= 1;
     styles.customs.flushLive();
@@ -2505,7 +2518,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         view.customs.items[node] = outer_customs;
         switch (kinds[node]) {
             .text => {
-                const filled: inherit.Group, const color_source = if (fills_texts) try filledFrom(core, outer, outer_source) else .{ outer, outer_source };
+                var filled: inherit.Group, const color_source = if (fills_texts) try filledFrom(core, outer, outer_source) else .{ outer, outer_source };
+                if (extended and tracks_align) filled = try alignedIn(core, tape, node, filled, if (parent == node) view.handed_align else view.aligns.items[parent]);
                 change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], filled, color_source));
                 continue;
             },
@@ -4525,6 +4539,25 @@ noinline fn filledFrom(core: *Core, group: inherit.Group, source: u32) Allocator
     const emphasis = core.groups.spacingOf(core.groups.get(group).spacing).emphasis orelse return .{ group, source };
     const fill = emphasis.fill orelse return .{ group, source };
     return .{ try core.groups.step(core.gpa, group, .{ .color = fill }), Tape.own_color };
+}
+
+/// The group that text element `node` of `tape` takes in `group`, with
+/// `text_align`, the alignment around it, where it stands in no paragraph,
+/// whose lines hold the alignment. A text field keeps its text at the start,
+/// where it puts its caret.
+noinline fn alignedIn(core: *Core, tape: *const Tape, node: u32, group: inherit.Group, text_align: inline_layout.TextAlign) Allocator.Error!inherit.Group {
+    if (text_align == .start) return group;
+    const nodes = tape.nodes.slice();
+    const parents = nodes.items(.parent);
+    var around = parents[node];
+    while (true) : (around = parents[around]) {
+        if (isParagraph(tape, around)) return group;
+        if (around == parents[around] or position.hasOwnLines(tape, around)) break;
+    }
+    if (core.text_fields.states.contains(nodes.items(.key)[parents[parents[node]]])) return group;
+    var spacing = core.groups.spacingOf(core.groups.get(group).spacing);
+    spacing.text_align = text_align;
+    return core.groups.step(core.gpa, group, .{ .spacing = &spacing });
 }
 
 /// The proportions of each font other than the window's own that an

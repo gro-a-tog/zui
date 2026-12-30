@@ -1614,6 +1614,7 @@ test {
     _ = @import("text/test.zig");
     _ = @import("text/spacing_test.zig");
     _ = @import("text/clamp_test.zig");
+    _ = @import("text/align_test.zig");
     _ = @import("text/cut_lines_test.zig");
     _ = @import("text/hanging_test.zig");
     _ = @import("text/wrap_inside_test.zig");

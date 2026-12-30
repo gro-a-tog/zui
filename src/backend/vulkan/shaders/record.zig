@@ -53,6 +53,8 @@ const ramp_stretch_steps = 32767.0;
 
 /// The steps of a seam between two ramps in one device pixel.
 const seam_steps = 256.0;
+/// `scene.Record.nearest_bias`.
+const nearest_bias = 1.0 / 1024.0;
 
 const Frame = extern struct {
     /// The size of the target, in logical pixels.
@@ -603,14 +605,13 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     } else {
         const bounds = in.texel_bounds.*;
         const clamped = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
-        const texel = if (in.kind.* == kind_nearest) @floor(clamped) + vec2(0.5) else clamped;
+        const texel = if (in.kind.* == kind_nearest) @floor(clamped - vec2(nearest_bias)) + vec2(0.5) else clamped;
         if (in.kind.* == kind_glyph or in.kind.* == kind_corrected) {
             var covered = sample(a8, texel, in.layer.*)[0];
             if (in.kind.* == kind_corrected) covered = correctedCoverage(covered, fill);
             pixel.* = fill * vec4(covered);
         } else {
-            const straight = sample(rgba8, texel, in.layer.*);
-            var image = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
+            var image = fill * sample(rgba8, texel, in.layer.*);
             const radii = in.radii.*;
             if (radii[0] != 0.0 or radii[1] != 0.0 or radii[2] != 0.0 or radii[3] != 0.0) {
                 const outer = in.outer.*;

@@ -152,6 +152,27 @@ test "a box hides while its anchor in another view is scrolled out of sight (css
     try testing.expectEqual(1, runs.page);
 }
 
+test "a box does not stand against an element of another view that has no box (css-anchor-position-1 §2.4)" {
+    // The element, one around it in its view, and one around that view.
+    inline for (.{ ".first", ".around", ".long > .slot" }) |hidden| {
+        errdefer std.debug.print("with {s} hidden\n", .{hidden});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var runs: Runs = .{};
+        const driver = try harness.openWindow(Page, .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = page_sheet ++
+            ".early, .beside, .inner, .page:hover " ++ hidden ++ " { display: none }" });
+        for (0..2) |_| {
+            try expectAt(driver, "tip", .{ 75, 30 });
+            try driver.act(&.{.{ .pointer_move = .{ .x = 350, .y = 250 } }});
+            // With no anchor, `position-area` does nothing, and the box stays where
+            // it stands in the flow, below the list.
+            try expectAt(driver, "tip", .{ 0, 100 });
+            try driver.act(&.{.pointer_leave});
+        }
+        try testing.expectEqual(Runs{ .page = 1, .button = 3 }, runs);
+    }
+}
+
 /// A view of 200 by 100 inside a larger window, whose body opens a menu below
 /// a button in a list that scrolls.
 const Opened = struct {

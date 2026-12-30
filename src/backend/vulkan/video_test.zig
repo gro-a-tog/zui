@@ -621,6 +621,52 @@ test "a file of red, green and blue draws from one texture of them" {
     try expectAsSoftware(Pair, "anim.gif", .{ 160, 120 }, .rgba);
 }
 
+/// The first of the players over its whole window.
+const Whole = struct {
+    pub const Props = Pair.Props;
+
+    pub fn render(_: *Whole, ui: *zui.Ui, props: Props) !void {
+        ui.video(props.players[0].?, .{ .width = .fill, .height = .fill }, .{ .fit = .fill });
+    }
+};
+
+test "a clear texel of a file lends no color to the one beside it" {
+    const io = testing.io;
+    // A GIF of a red pixel beside a clear one, over a gray window.
+    const bytes = "GIF89a\x02\x00\x01\x00\x80\x00\x00" ++ "\xff\x00\x00\x00\x00\xff" ++
+        "\x21\xf9\x04\x01\x0a\x00\x01\x00" ++
+        "\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02\x44\x0a\x00" ++ "\x3b";
+    const player = try Player.openBytes(gpa, io, bytes, .{ .decodes_on_gpu = false });
+    defer player.destroy();
+    const players: [2]?*Player = .{ player, null };
+    var window: zui.testing.Window = try .init(gpa, io, Whole, .{ .players = &players }, .{ .size = .{ .w = 32, .h = 8 }, .background = .rgb(0x808080) });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, drawn.pixelSize());
+    defer renderer.deinit();
+    try renderer.draw(drawn);
+    player.waitQueued(1);
+    try window.runTimers(at(40));
+    try window.runFrameTimers();
+    drawn.damageAll();
+    try renderer.draw(drawn);
+    const pixels = try renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    Renderer.unpremultiply(pixels);
+    try renderer.waitIdle();
+    // From red at the left to the window's gray at the right, each channel
+    // moves one way.
+    for (0..32) |x| {
+        const pixel = pixels[(4 * 32 + x) * 4 ..][0..4];
+        try testing.expectEqual(pixel[1], pixel[2]);
+        try testing.expect(pixel[0] >= 0x80 and pixel[1] <= 0x80);
+        try testing.expectApproxEqAbs(@as(f32, 0xff - @as(f32, @floatFromInt(pixel[0]))), @as(f32, @floatFromInt(pixel[1])) * 0x7f / 0x80, 2);
+    }
+    try testing.expectEqual([4]u8{ 0xff, 0, 0, 0xff }, pixels[4 * 32 * 4 ..][0..4].*);
+    try testing.expectEqual([4]u8{ 0x80, 0x80, 0x80, 0xff }, pixels[(4 * 32 + 31) * 4 ..][0..4].*);
+}
+
 test "a picture of an odd size draws, with each plane copied from where a texel starts" {
     // The file's pictures were scaled to their size, which moved the
     // edges of the bars.

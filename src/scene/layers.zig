@@ -451,8 +451,9 @@ pub const Prepared = struct {
             .missing => return false,
             .picture => |picture| {
                 prepared.is_nearest = pictures.isNearest();
+                const store = &pictures.target.images;
                 const scale = pictures.target.scale;
-                prepared.level = try pictures.target.images.uploadFor(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target, records) orelse return false;
+                prepared.level = try (if (prepared.is_nearest) store.uploadNearest(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target, records) else store.uploadFor(gpa, pictures.atlas, picture.index, tile.w * scale, tile.h * scale, pictures.target, records)) orelse return false;
                 const columns, const rows = prepared.level.tileCounts();
                 try records.ensureTotalCapacity(gpa, records.items.len + count * columns * rows);
             },

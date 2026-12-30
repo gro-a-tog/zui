@@ -905,6 +905,22 @@ test "a file with only sound has no picture and plays its sound" {
     }
 }
 
+test "a clear texel of a file holds no color, since its alpha is multiplied in" {
+    // A GIF of a red pixel beside a clear one, which FFmpeg decodes as a
+    // white of no alpha.
+    const bytes = "GIF89a\x02\x00\x01\x00\x80\x00\x00" ++ "\xff\x00\x00\x00\x00\xff" ++
+        "\x21\xf9\x04\x01\x0a\x00\x01\x00" ++
+        "\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02\x44\x0a\x00" ++ "\x3b";
+    var file = try File.openBytes(testing.allocator, testing.io, bytes, .{});
+    defer file.deinit(testing.allocator);
+    try file.begin(testing.allocator, .{});
+    var picture: Player.Picture = .{};
+    defer picture.deinit(testing.allocator);
+    try testing.expect(try file.next(testing.allocator, &picture, .{}));
+    try testing.expectEqual(.rgba, picture.format);
+    try testing.expectEqualSlices(u8, &.{ 0xff, 0, 0, 0xff, 0, 0, 0, 0 }, picture.bytes);
+}
+
 test "a song with a cover shows the cover once each time it moves, and plays on" {
     // The song is four seconds, longer than the two that the sound's ring
     // holds, so a file that read past its one picture to its end before

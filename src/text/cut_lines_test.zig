@@ -174,9 +174,13 @@ const Listing = struct {
     pub const Props = struct { lines: u32 };
 
     pub fn render(_: *Listing, ui: *Ui, props: Props) !void {
+        fill(ui, props.lines);
+    }
+
+    fn fill(ui: *Ui, lines: u32) void {
         const paragraph = ui.openParagraph(.{ .classes = comptime &.{.fromName("c")}, .display = .block }, .{});
         defer ui.closeParagraph(paragraph);
-        for (0..props.lines) |line| {
+        for (0..lines) |line| {
             ui.write(if (line == 0) "aaaa " else "\naaaa ", .{});
             const inside = ui.open(.{ .classes = comptime &.{.fromName("i")}, .display = .@"inline" });
             defer ui.close(inside);
@@ -214,4 +218,30 @@ test "a warm frame of a paragraph whose lines are cut in their boxes allocates n
     try window.frame();
     try testing.expectEqual(1, window.core.stats.views_rendered);
     try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
+}
+
+/// A positioned box or `boxes` that are not, before a paragraph of one line that is cut
+/// in a box.
+const Pinned = struct {
+    pub const Props = struct { boxes: *const u32 };
+
+    pub fn render(_: *Pinned, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block });
+        defer ui.close(root);
+        if (props.boxes.* == 0) ui.close(ui.open(.{ .position = .relative }));
+        for (0..props.boxes.*) |_| ui.close(ui.open(.{}));
+        Listing.fill(ui, 1);
+    }
+};
+
+test "the ellipsis of a cut line is above its box in a view that positioned an element once and has grown since" {
+    var boxes: u32 = 0;
+    var window: Window = try .init(testing.allocator, testing.io, Pinned, .{ .boxes = &boxes }, listing_options);
+    defer window.deinit();
+    for ([_]u32{ 0, 1, 8 }) |next| {
+        boxes = next;
+        window.invalidate();
+        try window.frame();
+        try expectDrawn(&window, &.{ .{ .glyph = 0 }, .{ .glyph = 8 }, .{ .glyph = 16 }, .{ .glyph = 24 }, .{ .box = .{ 40, 48 } }, .{ .glyph = 48 }, .{ .glyph = 40 } });
+    }
 }

@@ -8,6 +8,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const builtin = @import("builtin");
 const ffmpeg = @import("ffmpeg");
+const alpha = @import("../image/alpha.zig");
 const Player = @import("Player.zig");
 const QueueLock = @import("ffi/QueueLock.zig");
 const Sound = @import("Sound.zig");
@@ -892,6 +893,7 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
             .top_left => .top_left,
         },
     }, .tight(.rgba, bytes, picture.width, picture.height));
+    if (layout.hasAlpha()) alpha.multiply(bytes);
     return true;
 }
 

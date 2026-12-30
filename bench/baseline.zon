@@ -45,6 +45,6 @@
         .{ .name = "planes flat", .instructions_per_frame = 8858 },
         .{ .name = "planes rest", .instructions_per_frame = 8914 },
         .{ .name = "planes move", .instructions_per_frame = 614664 },
-        .{ .name = "light pointer", .instructions_per_frame = 25556 },
+        .{ .name = "light pointer", .instructions_per_frame = 25266 },
     },
 }

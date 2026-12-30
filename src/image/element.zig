@@ -48,11 +48,14 @@ pub fn paint(
     const placed, const cut = placeIn(look, entry, size, content, target.scale);
     const shown = scene.intersect(placed, cut);
     if (!(shown.w > 0 and shown.h > 0)) return null;
-    const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target, &segment.records) orelse return null;
+    const is_nearest = entry.rendering.isNearest();
+    const sampled: geometry.Size = .{ .w = placed.w * target.scale, .h = placed.h * target.scale };
+    const level = try (if (is_nearest) store.uploadNearest(gpa, atlas, entry.picture, sampled.w, sampled.h, target, &segment.records) else store.uploadFor(gpa, atlas, entry.picture, sampled.w, sampled.h, target, &segment.records)) orelse return null;
 
     const columns, const rows = level.tileCounts();
     // Room for every tile, and for the elements after this one.
     try scene.ensureUnusedRecords(&segment.records, gpa, columns * rows + (nodes.len - n) + tape.decors.items.len);
+    const first = segment.records.items.len;
     const scale: geometry.Size = .{ .w = placed.w / @as(f32, @floatFromInt(level.width)), .h = placed.h / @as(f32, @floatFromInt(level.height)) };
     for (0..rows) |row| {
         const down = span(placed.y, placed.h, scale.h, row, level.height, cut.y, cut.h) orelse continue;
@@ -68,6 +71,7 @@ pub fn paint(
             segment.records.appendAssumeCapacity(if (is_round) record.cutBy(content, radii) else record);
         }
     }
+    if (is_nearest) scene.sampleNearest(segment.records.items[first..]);
     return shown;
 }
 

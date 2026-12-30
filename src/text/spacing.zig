@@ -13,6 +13,7 @@ const line_break = @import("line_break.zig");
 const vertical = @import("vertical.zig");
 const wrap = @import("wrap.zig");
 const wrapping = @import("wrapping.zig");
+const TextAlign = @import("../layout/inline.zig").TextAlign;
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
 
@@ -59,6 +60,9 @@ pub const Device = struct {
     /// whose lines take the paragraph's.
     indent: f32 = 0,
     indents_each: bool = false,
+    /// Where its rows go in their box, so that a text whose rows
+    /// `LineCache.Line.alignRows` moves shares its line with no other.
+    text_align: TextAlign = .start,
     /// The emphasis marks that make the rows taller, or null for none.
     emphasis: ?*const style.Emphasis = null,
     /// How a vertical text sets, and nothing for a horizontal one.
@@ -138,6 +142,7 @@ pub const Device = struct {
             hasher.update(std.mem.asBytes(&emphasis.mark));
             hasher.update(std.mem.asBytes(&emphasis.position));
         }
+        if (device.text_align != .start) hasher.update(std.mem.asBytes(&device.text_align));
         const stands = [2]u8{ @bitCast(device.writing), @backingInt(device.dominant_baseline) };
         if (@as(u16, @bitCast(stands)) != 0) hasher.update(&stands);
         return hasher.final();

@@ -231,11 +231,11 @@ const glyph_uploads = [_]Scene.Upload{
     .{ .format = .a8, .page = 1, .rect = glyph_block, .texels = &glyph_texels },
 };
 
-/// Two by two texels with straight alpha inside a ring of opaque white:
-/// red and half-transparent green over blue and transparent white.
+/// Two by two texels with their alpha multiplied in inside a ring of opaque
+/// white: red and half-transparent green over blue and nothing.
 const image_texels = ring ++ ring ++ ring ++ ring ++
-    ring ++ [4]u8{ 255, 0, 0, 255 } ++ [4]u8{ 0, 255, 0, 128 } ++ ring ++
-    ring ++ [4]u8{ 0, 0, 255, 255 } ++ [4]u8{ 255, 255, 255, 0 } ++ ring ++
+    ring ++ [4]u8{ 255, 0, 0, 255 } ++ [4]u8{ 0, 128, 0, 128 } ++ ring ++
+    ring ++ [4]u8{ 0, 0, 255, 255 } ++ [4]u8{ 0, 0, 0, 0 } ++ ring ++
     ring ++ ring ++ ring ++ ring;
 const ring = [4]u8{ 255, 255, 255, 255 };
 const image_block: zui.scene.AtlasRect = .{ .x = 3, .y = 3, .w = 4, .h = 4 };
@@ -355,6 +355,17 @@ const scenes = struct {
             .image(.{ .x = 10, .y = 10, .w = 2, .h = 2 }, image_source, 1, .rgb(0xffffff)),
             .image(.{ .x = 20, .y = 10, .w = 2, .h = 2 }, image_source, 1, .rgba(0x80ffff80)),
             .image(.{ .x = 30, .y = 10, .w = 8, .h = 8 }, image_source, 1, .rgb(0xffffff)),
+        },
+    };
+
+    pub const nearest_images: Scene = .{
+        .name = "nearest images",
+        .uploads = &image_uploads,
+        .records = &.{
+            // One and a half, two and a half and a half of its size.
+            Record.image(.{ .x = 10, .y = 10, .w = 3, .h = 3 }, image_source, 1, .rgb(0xffffff)).sampled(true),
+            Record.image(.{ .x = 20, .y = 10, .w = 5, .h = 5 }, image_source, 1, .rgb(0xffffff)).sampled(true),
+            Record.image(.{ .x = 30, .y = 10, .w = 1, .h = 1 }, image_source, 1, .rgb(0xffffff)).sampled(true),
         },
     };
 
@@ -1008,6 +1019,20 @@ test "an image takes its texels from the rgba8 atlas and multiplies them by its 
         .{ 37, 10, .{ 0, 128, 0, 128 } },
         .{ 30, 17, .{ 0, 0, 255, 255 } },
         .{ 37, 17, nothing },
+    });
+}
+
+test "an image by nearest texels takes the earlier of two that a pixel's center is between" {
+    const drawing: Drawing = try .init(scenes.nearest_images);
+    try drawing.expectPixels(&.{
+        .{ 10, 10, .{ 255, 0, 0, 255 } },
+        .{ 11, 11, .{ 255, 0, 0, 255 } },
+        .{ 12, 11, .{ 0, 128, 0, 128 } },
+        .{ 11, 12, .{ 0, 0, 255, 255 } },
+        .{ 22, 12, .{ 255, 0, 0, 255 } },
+        .{ 23, 12, .{ 0, 128, 0, 128 } },
+        .{ 22, 13, .{ 0, 0, 255, 255 } },
+        .{ 30, 10, .{ 255, 0, 0, 255 } },
     });
 }
 

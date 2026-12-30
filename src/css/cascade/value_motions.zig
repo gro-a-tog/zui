@@ -236,18 +236,47 @@ const Around = struct {
     /// What the nearest element that sets a `text-underline-offset` hands down,
     /// which its tape keeps in its decor.
     fn underlineOffset(around: *const Around) style.text_decoration.Offset {
-        var tape = around.tape;
-        var at = around.element;
-        while (true) {
-            const up = tree.parentNode(tape, tape.nodes.items(.parent), at.node);
-            if (up != at.node) at.node = up else {
-                at = tree.parent(around.core, .{ .view = at.view, .node = 0 }) orelse return .auto;
-                tape = &around.core.views.items(.tape)[at.view];
-            }
-            const decor = tape.decorOf(at.node) orelse continue;
-            const entry = text_decoration.Declared.get(tape, decor) orelse continue;
+        var above: Above = .{ .core = around.core, .tape = around.tape, .at = around.element };
+        while (above.next()) |node| {
+            const decor = above.tape.decorOf(node) orelse continue;
+            const entry = text_decoration.Declared.get(above.tape, decor) orelse continue;
             return entry.declared.underline_offset orelse continue;
         }
+        return .auto;
+    }
+
+    /// What the nearest element that sets `property` hands down, which its tape
+    /// keeps in its record for the layout.
+    fn ofLayout(around: *const Around, property: Property) Value {
+        var above: Above = .{ .core = around.core, .tape = around.tape, .at = around.element };
+        while (above.next()) |node| {
+            const records: Style.Records = .of(above.tape, node);
+            const flexbox = records.flexbox orelse continue;
+            if (property == .border_spacing) {
+                if (flexbox.table.has_border_spacing) return .{ .spacing = flexbox.border_spacing };
+                continue;
+            }
+            const lengths = records.lengths orelse continue;
+            return .{ .level = (if (property == .orphans) lengths.columns.orphans else lengths.columns.widows) orelse continue };
+        }
+        return Style.initial.get(property);
+    }
+};
+
+/// The elements around one, the nearest first.
+const Above = struct {
+    core: *const Core,
+    tape: *const Tape,
+    at: tree.Element,
+
+    /// The next one, whose place is in `tape`.
+    fn next(above: *Above) ?u32 {
+        const up = tree.parentNode(above.tape, above.tape.nodes.items(.parent), above.at.node);
+        if (up != above.at.node) above.at.node = up else {
+            above.at = tree.parent(above.core, .{ .view = above.at.view, .node = 0 }) orelse return null;
+            above.tape = &above.core.views.items(.tape)[above.at.view];
+        }
+        return above.at.node;
     }
 };
 
@@ -268,6 +297,7 @@ fn valueOf(computed: *const Style, around: *Around, property: Property) Value {
         .word_spacing => .{ .word_spacing = around.textSpacing().word_spacing },
         .text_indent => .{ .text_indent = around.textSpacing().text_indent },
         .tab_size => .{ .tab_size = around.textSpacing().tab_size },
+        .orphans, .widows, .border_spacing => around.ofLayout(property),
         else => unreachable,
     };
 }
@@ -372,8 +402,21 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     const arena = styles.rare.allocator();
     const group = core.groups.get(groups[node]);
     var before: Style = try .declared(arena, tape, node);
+    if (before.lengths) |lengths| {
+        const columns = &lengths.columns;
+        try before.set(arena, .column_width, .{ .distance = columns.column_width });
+        try before.set(arena, .column_count, .{ .integer = columns.column_count });
+        try before.set(arena, .column_height, .{ .distance = columns.column_height });
+        if (columns.orphans) |count| try before.set(arena, .orphans, .{ .level = count });
+        if (columns.widows) |count| try before.set(arena, .widows, .{ .level = count });
+    }
     if (tape.decorOf(node)) |decor| {
-        if (tape.decors.items[decor].effect.images) |images| try before.setBorderImages(arena, images);
+        const effect = &tape.decors.items[decor].effect;
+        if (effect.images) |images| {
+            try before.setBorderImages(arena, images);
+            try before.set(arena, .mask_position, .{ .positions = try placesOf(arena, images.mask) });
+        }
+        if (effect.clip_path) |clip| if (clip.is_clip) try before.set(arena, .clip, .{ .clip_path = clip });
         if (text_decoration.Declared.get(tape, decor)) |entry| {
             try before.set(arena, .text_decoration_thickness, .{ .decoration_thickness = entry.declared.thickness });
             if (entry.declared.underline_offset) |offset| try before.set(arena, .text_underline_offset, .{ .underline_offset = offset });
@@ -381,6 +424,16 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     }
     var around: Around = .{ .core = core, .tape = tape, .element = .{ .view = element.view, .node = node }, .line_height = group.line_height, .font = group.font, .spacing = group.spacing };
     return try valuesOf(arena, styles.motions.value_steps, &before, &around);
+}
+
+/// Where each of `layers` lies, or where all do.
+fn placesOf(arena: Allocator, layers: []const style.Background) Allocator.Error![]const style.paint.AnyPosition {
+    const places = try arena.alloc(style.paint.AnyPosition, layers.len);
+    for (places, layers) |*place, *layer| place.* = layer.place();
+    const is_one = for (places) |place| {
+        if (!deep.eql(place, places[0])) break false;
+    } else true;
+    return if (is_one) places[0..@min(places.len, 1)] else places;
 }
 
 /// Steps by `step` what moves the values of the element of `up`, whose style
@@ -423,6 +476,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         try computed.set(up.arena, property, switch (moved) {
             .rule_widths => |widths| .{ .rule_widths = try line_snap.snappedList(up.arena, widths, core.scene.scale) },
             .line => |line| .{ .line = try styles.rules.keepLine(core.gpa, line) },
+            .clip_path => |clip| .{ .clip_path = if (clip) |shape| try styles.custom_motions.clips.internCopy(core.gpa, shape.*) else null },
             else => moved,
         });
         switch (moved) {
@@ -546,7 +600,15 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
     return switch (a) {
         inline .rule_widths, .rule_colors => |from, tag| from.isMovable(&@field(b, @tagName(tag))),
         .rule_inset => |from| from == .distance and b.rule_inset == .distance,
-        .color, .integer, .weight, .font_stretch => true,
+        .color, .weight, .font_stretch, .spacing => true,
+        // Zero stands for the `auto` of a count of columns.
+        .integer => |from| property != .column_count or (from != 0 and b.integer != 0),
+        .ratio => |from| from.is_auto == b.ratio.is_auto and std.math.isNormal(from.ratio) and std.math.isNormal(b.ratio.ratio),
+        .distance => |from| from != null and b.distance != null,
+        .contained_extent => |from| from.asLength() != null and std.meta.activeTag(from) == b.contained_extent,
+        .vertical_align => |from| from.isMovable(b.vertical_align),
+        .positions => |from| areAllMovable(from) and areAllMovable(b.positions),
+        .clip_path => |from| from != null and b.clip_path != null and from.?.isMovable(b.clip_path.?),
         .font_style => |from| !from.?.isItalic() and !b.font_style.?.isItalic(),
         .length => |from| property != .line_height or isHeightMovable(from, b.length),
         .level => |from| from != null and b.level != null,
@@ -568,6 +630,12 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
         } else true,
         else => false,
     };
+}
+
+fn areAllMovable(positions: []const style.paint.AnyPosition) bool {
+    return for (positions) |position| {
+        if (!position.isMovable()) break false;
+    } else true;
 }
 
 /// Whether `a` and `b`, null for a keyword, are lengths that move into each
@@ -620,8 +688,19 @@ fn between(arena: Allocator, property: Property, ink: Color, a: Value, b: Value,
             const mixed = std.math.lerp(from, b.length, t);
             break :length .{ .length = if (property == .line_height) heightIn(mixed, from, b.length) else @max(mixed, 0) };
         },
-        .integer => |from| .{ .integer = integerBetween(from, b.integer, t) },
-        .level => |from| .{ .level = integerBetween(from.?, b.level.?, t) },
+        .integer => |from| .{ .integer = leastOf(property, integerBetween(from, b.integer, t)) },
+        .level => |from| .{ .level = leastOf(property, integerBetween(from.?, b.level.?, t)) },
+        // Their logarithms mix (css-values-4 §combine-ratio).
+        .ratio => |from| .{ .ratio = .{ .ratio = @exp(std.math.lerp(@log(from.ratio), @log(b.ratio.ratio), t)), .is_auto = from.is_auto } },
+        .distance => |from| .{ .distance = @max(std.math.lerp(from.?, b.distance.?, t), 0) },
+        .contained_extent => |from| .{ .contained_extent = .of(@max(std.math.lerp(from.asLength().?, b.contained_extent.asLength().?, t), 0), from == .auto) },
+        .spacing => |from| .{ .spacing = .{
+            .horizontal = @max(std.math.lerp(from.horizontal, b.spacing.horizontal, t), 0),
+            .vertical = @max(std.math.lerp(from.vertical, b.spacing.vertical, t), 0),
+        } },
+        .vertical_align => |from| .{ .vertical_align = from.sum(1 - t, b.vertical_align, t) },
+        .positions => |from| .{ .positions = try sumOfPositions(arena, from, 1 - t, b.positions, t) },
+        .clip_path => |from| .{ .clip_path = try sumOfClips(arena, from.?, 1 - t, b.clip_path.?, t) },
         .weight => |from| .{ .weight = .of(std.math.lerp(from.number(), b.weight.number(), t)) },
         .font_style => |from| .{ .font_style = .ofAngle(std.math.lerp(from.?.angle(), b.font_style.?.angle(), t)) },
         .font_stretch => |from| .{ .font_stretch = .of(std.math.lerp(from.?.percent(), b.font_stretch.?.percent(), t)) },
@@ -661,6 +740,34 @@ fn sumOfWidths(arena: Allocator, a: classes.ImageWidths, a_weight: f32, b: class
     return widths;
 }
 
+/// `a` and `b`, two lists of positions, of which each repeats up to the least
+/// length that both fill (css-values-4 §combine-repeatable-list).
+fn sumOfPositions(arena: Allocator, a: []const style.paint.AnyPosition, a_weight: f32, b: []const style.paint.AnyPosition, b_weight: f32) Allocator.Error![]const style.paint.AnyPosition {
+    const first: []const style.paint.AnyPosition = if (a.len != 0) a else &.{.top_left};
+    const second: []const style.paint.AnyPosition = if (b.len != 0) b else &.{.top_left};
+    const positions = try arena.alloc(style.paint.AnyPosition, std.math.lcm(first.len, second.len));
+    for (positions, 0..) |*position, i| position.* = try .sum(arena, first[i % first.len], a_weight, second[i % second.len], b_weight);
+    return positions;
+}
+
+fn sumOfClips(arena: Allocator, a: *const style.ClipPath, a_weight: f32, b: *const style.ClipPath, b_weight: f32) Allocator.Error!*const style.ClipPath {
+    const clip = try arena.create(style.ClipPath);
+    clip.* = a.*;
+    clip.shape = try .sumIn(arena, &.{ .{ .shape = a.shape.?, .weight = a_weight }, .{ .shape = b.shape.?, .weight = b_weight } });
+    // Both measure these from the far side of the box, which adds up only once.
+    clip.shape.?.inset.right.percent = a.shape.?.inset.right.percent;
+    clip.shape.?.inset.bottom.percent = a.shape.?.inset.bottom.percent;
+    return clip;
+}
+
+/// `count`, or the least that `property` takes where that is more.
+fn leastOf(property: Property, count: i32) i32 {
+    return switch (property) {
+        .column_count, .orphans, .widows => @max(count, 1),
+        else => count,
+    };
+}
+
 /// The integer nearest to what is `t` of the way from `a` to `b`, the higher of
 /// two that are as near (css-values-4 §combine-integers).
 fn integerBetween(a: i32, b: i32, t: f32) i32 {
@@ -677,6 +784,15 @@ fn sum(arena: Allocator, property: Property, under: Value, value: Value) Allocat
         .length => |length| .{ .length = if (property == .line_height) heightIn(under.length + length, under.length, length) else under.length + length },
         .integer => |integer| .{ .integer = under.integer +| integer },
         .level => |integer| .{ .level = under.level.? +| integer.? },
+        .distance => |length| .{ .distance = under.distance.? + length.? },
+        .contained_extent => |extent| .{ .contained_extent = .of(under.contained_extent.asLength().? + extent.asLength().?, extent == .auto) },
+        // css-values-4 §combine-ratio gives two no sum, and web-platform-tests
+        // adds their logarithms.
+        .ratio => |ratio| .{ .ratio = .{ .ratio = under.ratio.ratio * ratio.ratio, .is_auto = ratio.is_auto } },
+        .spacing => |spacing| .{ .spacing = .{ .horizontal = under.spacing.horizontal + spacing.horizontal, .vertical = under.spacing.vertical + spacing.vertical } },
+        .vertical_align => |raise| .{ .vertical_align = under.vertical_align.sum(1, raise, 1) },
+        .positions => |positions| .{ .positions = try sumOfPositions(arena, under.positions, 1, positions, 1) },
+        .clip_path => |clip| .{ .clip_path = try sumOfClips(arena, under.clip_path.?, 1, clip.?, 1) },
         .weight => |weight| .{ .weight = .of(under.weight.number() + weight.number()) },
         .font_style => |slant| .{ .font_style = .ofAngle(under.font_style.?.angle() + slant.?.angle()) },
         .font_stretch => |stretch| .{ .font_stretch = .of(under.font_stretch.?.percent() + stretch.?.percent()) },

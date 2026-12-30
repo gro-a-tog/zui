@@ -287,6 +287,25 @@ pub noinline fn cutRows(
     return line;
 }
 
+/// Where the rows of `run` of `tape` go in their box, if it stands in no
+/// paragraph.
+pub noinline fn alignOf(tape: *const Tape, run: Tape.Text) inline_layout.TextAlign {
+    return if (run.spacing == .none) .start else tape.spacings.?.alignOf(run.spacing);
+}
+
+/// Stands the rows of text element `n` of `tape`, which is in no paragraph,
+/// where its `text-align` puts them in the box layout gave it, for its paint
+/// and what goes under and over its glyphs.
+pub noinline fn alignRows(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, frame: u32) @TypeOf(system.*).Error!void {
+    const nodes = tape.nodes.slice();
+    const index = nodes.items(.payload)[n];
+    const text_align = alignOf(tape, tape.texts.items[index]);
+    if (text_align == .start) return;
+    const width = lineSize(tape, n, nodes.items(.rect)[n]).w;
+    const line = try cutRows(system, gpa, tape, index, width, scale, frame);
+    line.alignRows(width * scale, text_align);
+}
+
 /// The rule by which paint asks for the rows of `run`: that of a text that
 /// does not wrap where its rows are whole, as `isWhole` finds them, so
 /// that a text that wraps and fits its box asks the line what one that
@@ -344,7 +363,7 @@ pub inline fn cutAround(system: anytype, gpa: Allocator, tape: *Tape, index: u32
     const line = system.lines.at(run.line);
     const asked = paintCut(run.*, isWhole(run.*, rect.w));
     const rule = try cutIn(system, gpa, tape, index, scale, frame);
-    try system.lines.cutAround(gpa, line, rect.w * scale, rule, Around{ .areas = around, .width = rect.w * scale });
+    try system.lines.cutAround(gpa, line, rect.w * scale, rule, Around{ .areas = around, .width = rect.w * scale, .text_align = alignOf(tape, run.*) });
     // Paint asks for the rows by the rule `paintCut` gives it.
     if (!std.meta.eql(rule, asked)) line.fileUnder(rect.w * scale, asked);
 }
@@ -360,6 +379,7 @@ pub fn forgetAround(system: anytype, tape: *const Tape, index: u32) void {
 const Around = struct {
     areas: []const float.Area,
     width: f32,
+    text_align: inline_layout.TextAlign = .start,
 
     pub fn band(around: Around, top: f32, bottom: f32) LineCache.Band {
         const room = float.room(around.areas, top, bottom, 0, around.width);
@@ -531,10 +551,12 @@ pub fn selectionRows(
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
     // A text beside a float keeps the rows `cutAround` gave it.
-    if (!line.is_around) {
+    if (line.standing != .around) {
         const width = lineSize(tape, node, nodes.items(.rect)[node]).w;
         const cut = paintCut(run.*, isWhole(run.*, width));
         line.cut(cutWidth(cut, width, scale), cut);
+        const text_align = alignOf(tape, run.*);
+        if (text_align != .start) line.alignRows(width * scale, text_align);
     }
     const cut_rows = line.rowSlice();
     for (cut_rows, 0..) |row, i| {
@@ -802,6 +824,7 @@ noinline fn findStyled(
                 device.indent = indentOf(value.text_indent, scale, 0).of(0, true, false);
                 device.indents_each = value.text_indent.each_line;
             }
+            if (!is_anchor) device.text_align = value.text_align;
             if (is_clamped) device.own = system.nextOwn();
             run.line = try system.spacedLine(gpa, bytes, run.font, run.size * scale, line_height, run.bidi, device);
             const ends_clamp = value.wrapping.isClamped() and value.wrapping.clamp.has_ellipsis;
