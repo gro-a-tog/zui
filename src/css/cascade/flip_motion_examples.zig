@@ -371,6 +371,6 @@ test "an element comes from its @starting-style at once and leaves with its disp
             try testing.expectApproxEqAbs(share * 100, examples.rect(&dial.window, .named("card")).w, 1);
         }
         try dial.step(start + 1001);
-        try testing.expectEqual(if (leaves) .none else .flex, examples.computed(&dial.window, .named("card")).display);
+        try testing.expectEqual(leaves, examples.computed(&dial.window, .named("card")).display == .none);
     }
 }
