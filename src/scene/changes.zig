@@ -56,9 +56,8 @@ pub const Stay = struct {
 /// changed since it was drawn show and showed, and the views in it that draw in
 /// another order, and returns true. Returns false and adds nothing where that
 /// is most of the segment, where the damage has most of it already, or where a
-/// run that came, went or changed holds records that stay. The segment holds
-/// more or fewer records than it was drawn with, and shows the part `covered`
-/// of the window.
+/// run that came, went or changed holds records that stay. The segment shows the
+/// part `covered` of the window.
 pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
     // The look of an element that fills the view, such as a row under the
     // pointer, damaged it before.
@@ -71,7 +70,9 @@ pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
     const start: u32 = @intCast(scenes.findChanged(records[0..shared], before[0..shared], 0) orelse shared);
     // A background that came or went is under the rest of the segment, which
     // then needs no look.
-    if (if (records.len > shared) isMostOf(records[start], covered) else isMostOf(before[start], drawn.covered)) return false;
+    if (records.len > shared) {
+        if (isMostOf(records[start], covered)) return false;
+    } else if (start < before.len and isMostOf(before[start], drawn.covered)) return false;
     // A top run is known by its index, which the drawn one may not have had.
     for (scene.top_layer.items) |top| if (top.segment == index) return false;
     if (drawn.origins.items.len != drawn.clips.items.len) return false;

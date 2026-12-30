@@ -7940,9 +7940,9 @@ noinline fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
 noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect, segment: *const Segment, drawn: *const Drawn) bool {
     const records = segment.records.items;
     const before = drawn.records.items;
-    if (segment.clips.items.len != drawn.clips.items.len or !std.meta.eql(covered, drawn.covered)) return false;
+    if (segment.clips.items.len != drawn.clips.items.len) return changes.damage(scene, index, covered);
     for (segment.clips.items, drawn.clips.items) |a, b| {
-        if (!std.meta.eql(a, b)) return false;
+        if (!std.meta.eql(a, b)) return changes.damage(scene, index, covered);
     }
     // A repaint that changed nothing is the common case, a body that ran
     // because its parent did, and finds no record.
@@ -7955,6 +7955,9 @@ noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect, segment: 
         count += 1;
         next = record + 1;
     }
+    // A look rewrote the record that reaches elsewhere before the paint set it
+    // aside.
+    if (count == 0 and !std.meta.eql(covered, drawn.covered)) return false;
     if (drawn.has_order) changes.damageReordered(scene, index, .{});
     for (changed[0..count]) |record| {
         scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(records[record]))));
@@ -8561,15 +8564,17 @@ fn orderLiftedLook(target: u32, look: LiftedLook) std.math.Order {
 /// Adds to the damage what segment `held`, which `heldLook` found for the
 /// view whose segment is `index`, showed, after a look rewrote its record
 /// `record`: where the 3D context that draws the record shows, for the view's
-/// plane segment, and where the segment showed, for one of what the view
-/// hands, which no paint set aside for `compose` to compare. The context
-/// takes a new stamp, by which a renderer finds that the texture of an effect
-/// group around it is out of date. A null `record` stands for one in each
-/// context, as an element that columns break may have.
+/// plane segment, and where the segment showed and the record shows, for one of
+/// what the view hands, whose records a paint to come sets aside as they are
+/// now. The context takes a new stamp, by which a renderer finds that the
+/// texture of an effect group around it is out of date. A null `record` stands
+/// for one in each context, as an element that columns break may have.
 pub fn damageHeld(scene: *Scene, index: u32, held: u32, record: ?u32) void {
     if (index < scene.spatial.items.len and scene.spatial.items[index].segment == held) return stampContext(scene, index, record);
-    if (!scene.has_damage) return;
-    if (held < scene.drawn.items.len) scene.damageRect(scene.drawn.items[held].covered);
+    if (!scene.has_damage or held >= scene.drawn.items.len) return;
+    scene.damageRect(scene.drawn.items[held].covered);
+    const len: u32 = @intCast(scene.segments.items[held].records.items.len);
+    scene.damageRect(if (record) |at| shownComposed(scene, held, at) else shownRecords(scene, held, 0, len));
 }
 
 /// Gives the 3D context of the view whose segment is `index` that draws
