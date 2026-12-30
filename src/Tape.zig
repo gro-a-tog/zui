@@ -2472,11 +2472,15 @@ pub const LayoutScratch = struct {
     overlaps_layout: u32 = 0,
     /// Whether an element of the tape is a slot, found with `overlaps`.
     has_slots: bool = false,
-    /// The slots whose views draw past them, in declaration order, as
-    /// `scene/mounted_reach.zig` finds them once every view has painted.
+    /// The slots whose views draw past them or make a stacking context, in
+    /// declaration order, as `scene/mounted_reach.zig` finds them once every view has
+    /// painted.
     passed_slots: std.ArrayList(covering.Slot) = .empty,
     /// Those that it found the last time, for it to compare.
     last_passed_slots: std.ArrayList(covering.Slot) = .empty,
+    /// Whether `passed_slots` was emptied since its slots named other elements, and
+    /// those of the tape have yet to be found.
+    has_lost_slots: bool = false,
     /// Written by paint: whether the tape was painted in the order of its elements
     /// though one makes a stacking context, which a view in it may draw over.
     awaits_views: bool = false,

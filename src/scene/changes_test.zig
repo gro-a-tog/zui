@@ -548,3 +548,51 @@ test "a clip that comes or goes as the box before it changes damages both alone"
         for (window.core.scene.damage.rects()) |rect| try testing.expect(Button.seen.contains(rect));
     }
 }
+
+/// Two views that lie over each other, each in a view whose slot around it is lifted
+/// by a class.
+const Lifting = struct {
+    pub const Props = struct { lifted: *const u2 };
+
+    pub fn render(_: *Lifting, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .classes = &.{.named("root")} });
+        defer ui.close(root);
+        for (0..2) |index| _ = ui.mount(Middle, .{ .index = index, .is_lifted = props.lifted.* & (@as(u2, 1) << @intCast(index)) != 0 }, .{ .id = .index(index) });
+    }
+
+    const Middle = struct {
+        pub const Props = struct { index: usize, is_lifted: bool };
+
+        pub fn render(_: *Middle, ui: *Ui, props: Middle.Props) !void {
+            const root = ui.open(.{ .direction = .column });
+            defer ui.close(root);
+            _ = ui.mount(Inner, .{ .index = props.index }, .{ .classes = if (props.is_lifted) &.{.named("lifted")} else &.{} });
+        }
+    };
+
+    const Inner = struct {
+        pub const Props = struct { index: usize };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            ui.close(ui.open(.{ .classes = &.{if (props.index == 0) .named("a") else .named("b")} }));
+        }
+    };
+};
+
+test "a view that is positioned in another view and stops being so goes back under what comes after it" {
+    const sheet = ".root { background: white } .a, .b { width: 30px; height: 20px; background: red } .b { background: blue; margin-top: -10px } .lifted { position: relative; z-index: 1 }";
+    var lifted: u2 = 0;
+    var window: Window = try .init(testing.allocator, testing.io, Lifting, .{ .lifted = &lifted }, .{ .size = .{ .w = 60, .h = 50 }, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    for ([_]u2{ 1, 0, 2, 0, 3, 1, 2, 0 }) |next| {
+        lifted = next;
+        window.invalidate();
+        try window.frame();
+        var fresh: Window = try .init(testing.allocator, testing.io, Lifting, .{ .lifted = &lifted }, .{ .size = .{ .w = 60, .h = 50 }, .sheet = sheet });
+        defer fresh.deinit();
+        try fresh.frame();
+        errdefer std.log.err("lifted {b}", .{next});
+        try testing.expectEqualSlices(u8, fresh.renderer.pixels(), window.renderer.pixels());
+    }
+}

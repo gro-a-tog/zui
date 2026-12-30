@@ -2755,7 +2755,7 @@ inline fn paintPositionedTape(
     if (isOutOfTreeOrder(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
-    dropHands(scene, index);
+    try dropHands(scene, gpa, index);
     if (tabled) return paintTabled(scene, gpa, system, frame, tape, index, segments);
     // A tape with a paragraph has a list of transforms too, so it comes
     // here, and paints its runs and inline boxes as the lines placed them.
@@ -3174,7 +3174,8 @@ fn paintStacked(
     const scratch = tape.positionScratch().?;
     try gatherProxies(scene, gpa, tape, scratch, segments);
     scratch.is_nested = index != root_segment;
-    scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
+    scratch.hands = scratch.is_nested and position.rootLevel(tape) == null;
+    if (scratch.is_nested and !scratch.hands) scene.mounted.is_used = true;
     if (tape.hasOutline()) try late_outlines.hold(scratch, tape);
     defer if (scratch.outlines.items.len != 0) late_outlines.release(scratch, tape);
     try position.plan(scratch, tape);
@@ -3560,6 +3561,7 @@ fn gatherProxies(scene: *const Scene, gpa: Allocator, tape: *const Tape, scratch
 fn readyLifts(scene: *Scene, gpa: Allocator, scratch: *const position.Scratch, index: u32) Allocator.Error!void {
     const lifts = scratch.lifts.items;
     if (lifts.len == 0 and index >= scene.lifted.items.len) return;
+    try keepUnlifted(scene, gpa, index);
     if (scene.lifted.items.len <= index) try scene.lifted.appendNTimes(gpa, .{}, index + 1 - scene.lifted.items.len);
     var painted: usize = 0;
     for (lifts) |lift| painted += @intFromBool(!(lift.proxy != position.none and lift.is_fixed));
@@ -3669,10 +3671,20 @@ fn emptyLift(scene: *Scene, index: u32) void {
 
 /// Says that view `index` hands nothing any more, for a paint that does not
 /// walk the steps of `position.plan`.
-fn dropHands(scene: *Scene, index: u32) void {
-    if (index >= scene.lifted.items.len or scene.lifted.items[index].hands.items.len == 0) return;
+inline fn dropHands(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+    if (index < scene.lifted.items.len and scene.lifted.items[index].hands.items.len != 0) try handNothing(scene, gpa, index);
+}
+
+noinline fn handNothing(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+    try keepUnlifted(scene, gpa, index);
     dropLifts(scene, index);
     scene.is_lift_changed = true;
+}
+
+/// Sets aside which views segment `index` holds, even none, before a paint of it. A view
+/// that leaves a lift comes back among them, and its own records say nothing of that.
+fn keepUnlifted(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+    if (scene.has_damage and index < scene.drawn.items.len) try scene.setOrderAside(gpa, index);
 }
 
 /// Lets go of what the view whose segment is `index` hands, and empties the
@@ -3738,6 +3750,7 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
 /// `position.plan` paints. Out of line, as few elements fade.
 noinline fn paintFade(scene: *Scene, gpa: Allocator, tape: *Tape, view: u32, segment: *Segment, at: u32, index: u32, has_look: bool, alpha: *f32) Allocator.Error!bool {
     const decor = &tape.decors.items[index];
+    if (view != root_segment and decor.node == 0) scene.mounted.is_used = true;
     if (isFirstGroup(tape, index) and try covering.groupsCoverLater(scene, gpa, tape, view, index)) return true;
     if (!fade.isWhole(tape, decor)) return false;
     const faded = alpha.*;
@@ -3913,7 +3926,7 @@ fn isolatingContexts(tape: *const Tape, scratch: *const position.Scratch, index:
         if (member == position.none) continue;
         const context = scratch.stacked.items[member].context;
         if (context == position.none) continue;
-        if (context == 0 and index != root_segment and !position.rootMakesContext(scratch, tape)) continue;
+        if (context == 0 and index != root_segment and position.rootLevel(tape) == null) continue;
         if (tape.decorOf(context)) |found| if (fade.isWhole(tape, &tape.decors.items[found])) continue;
         if (std.mem.findScalar(u32, out[0..len], context) != null or isOnOpaque(tape, decor.node, context)) continue;
         if (len == out.len) break;
@@ -8974,6 +8987,13 @@ fn stampContext(scene: *Scene, index: u32, record: ?u32) void {
     }
 }
 
+/// Notes whether the first element of `tape`, that of a mounted view, makes a stacking
+/// context by what it declares of 3D space. `paintStacked` and `paintFade` note the rest.
+noinline fn noteFirst(scene: *Scene, tape: *const Tape) void {
+    const declared = tape.declaredTransforms();
+    if (declared.len != 0 and declared[0].node == 0 and position.makesContext(tape, &declared[0])) scene.mounted.is_used = true;
+}
+
 /// `paint` for a tape that declares something of CSS's 3D space. What its
 /// planes hold goes to the view's plane segment, and the view's own segment
 /// keeps a `context` record where each context draws, and a run that holds
@@ -9009,7 +9029,8 @@ noinline fn paintSpatial(
         _ = try readyPositions(tape);
     } else {
         forgetStacking(&scene.segments.items[index]);
-        dropHands(scene, index);
+        try dropHands(scene, gpa, index);
+        if (index != root_segment) noteFirst(scene, tape);
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
