@@ -1827,7 +1827,7 @@ pub const Lines = struct {
         const order = lines.row_order.items;
         // From the end edge.
         if (!content.isRightToLeft(line.first)) std.mem.reverse(u32, order);
-        const shown = contentEnd(content, line.*);
+        const taken = try lines.roomByGlyph(gpa, content, line.*);
         const hidden_before = lines.hidden.items.len;
         var width = line.width - if (line.mark == .hyphen) lines.hyphenWidth(line.end) else 0;
         var i: usize = 0;
@@ -1838,11 +1838,7 @@ pub const Lines = struct {
             while (next < order.len and glyphs[order[next]].cluster == cluster) next += 1;
             if (next == order.len) break;
             for (order[i..next]) |g| {
-                if (line.first + g < shown) width -= glyphs[g].advance;
-                for (content.boxes[1..]) |box| {
-                    if (box.first == line.first + g) width -= startEdgeOf(box);
-                    if (box.end == line.first + g + 1) width -= endEdgeOf(box);
-                }
+                width -= taken[g];
                 try lines.hidden.append(gpa, line.first + @as(u32, @intCast(g)));
             }
             i = next;
@@ -1851,6 +1847,35 @@ pub const Lines = struct {
         line.width = width + lines.overflow_width;
         line.mark = .overflow;
         line.hides_glyphs = i != 0;
+    }
+
+    /// The room that each glyph of `line` takes on it, with the edges of the
+    /// boxes that start and end beside the glyph, in `row_advances`.
+    fn roomByGlyph(lines: *Lines, gpa: Allocator, content: Content, line: Line) Allocator.Error![]const f32 {
+        const glyphs = content.glyphs[line.first..line.end];
+        try lines.row_advances.resize(gpa, glyphs.len);
+        const taken = lines.row_advances.items;
+        const shown = contentEnd(content, line);
+        for (taken, glyphs, line.first..) |*room, glyph, g| room.* = if (g < shown) glyph.advance else 0;
+        if (glyphs.len == 0) return taken;
+        // The boxes that go on from the line before.
+        var b = content.units[content.owners[line.first]].box;
+        while (b != 0) : (b = content.boxes[b].parent) {
+            const box = content.boxes[b];
+            if (box.first < line.first and box.end <= line.end) taken[box.end - 1 - line.first] += endEdgeOf(box);
+        }
+        // A box starts no earlier than the one before it.
+        const boxes = content.boxes[1..];
+        for (boxes[std.sort.partitionPoint(Box, boxes, line.first, isBoxBefore)..]) |box| {
+            if (box.first >= line.end) break;
+            taken[box.first - line.first] += startEdgeOf(box);
+            if (box.end <= line.end) taken[@max(box.end, box.first + 1) - 1 - line.first] += endEdgeOf(box);
+        }
+        return taken;
+    }
+
+    fn isBoxBefore(glyph: u32, box: Box) bool {
+        return box.first < glyph;
     }
 
     /// Whether the mark of its line takes the place of glyph `g`, on a line
@@ -4629,6 +4654,11 @@ pub const Kept = struct {
     /// paragraph's segment, which paint notes and that order moves.
     line_paint: LinePaint = .none,
     fragment_records: std.ArrayList(u32) = .empty,
+    /// The run before whose glyphs paint draws the marks of the lines again,
+    /// as an element of the tape, or `Typographic.none`. Once it has, where the
+    /// records after the marks as they were first drawn start.
+    raising_run: u32 = Typographic.none,
+    raised_from: u32 = Typographic.none,
     /// For each element inside the paragraph, by its offset less one: for
     /// an element inside a float or a box that is an atomic inline, the
     /// rectangle layout gave it from the corner of that box's margin box, and

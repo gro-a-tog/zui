@@ -6,6 +6,7 @@ const testing = std.testing;
 const clamp_test = @import("clamp_test.zig");
 const Color = @import("../geometry.zig").Color;
 const Item = clamp_test.Item;
+const Ui = @import("../Ui.zig");
 const Window = @import("../testing.zig").Window;
 
 const cut = ".c { width: 60px; overflow: hidden; text-overflow: ellipsis } .i { background-color: red } ";
@@ -49,6 +50,27 @@ test "a box on a line that text-overflow cuts goes on as it was, under the ellip
     var edged = try clamp_test.open(&page, cut ++ ".i { margin-left: 2px; padding: 0 4px 0 8px }");
     defer edged.deinit();
     try expectDrawn(&edged, &.{ .{ .glyph = 0 }, .{ .glyph = 8 }, .{ .box = .{ 26, 92 } }, .{ .glyph = 50 }, .{ .glyph = 34 }, .{ .glyph = 42 } });
+}
+
+test "an ellipsis goes above a box whose letters have a shadow" {
+    var window = try clamp_test.open(&page, cut ++ ".c { text-shadow: 100px 0 blue }");
+    defer window.deinit();
+    // Each text comes after its shadow.
+    try expectDrawn(&window, &.{
+        .{ .glyph = 148 },
+        .{ .glyph = 100 },
+        .{ .glyph = 108 },
+        .{ .glyph = 0 },
+        .{ .glyph = 8 },
+        .{ .box = .{ 24, 80 } },
+        .{ .glyph = 48 },
+        .{ .glyph = 124 },
+        .{ .glyph = 132 },
+        .{ .glyph = 140 },
+        .{ .glyph = 24 },
+        .{ .glyph = 32 },
+        .{ .glyph = 40 },
+    });
 }
 
 test "a box that starts after the ellipsis shows where the block has room for it" {
@@ -108,4 +130,83 @@ test "a hover look colors an ellipsis that is drawn above a box" {
         count += 1;
     };
     try testing.expectEqual(6, count);
+}
+
+test "a link in a cut title whose background appears on hover has the ellipsis above it" {
+    var window = try clamp_test.open(&page, cut ++ ".i { background-color: transparent } .i:hover { background-color: red }");
+    defer window.deinit();
+    const glyphs = [_]Drawn{ .{ .glyph = 0 }, .{ .glyph = 8 }, .{ .glyph = 48 }, .{ .glyph = 24 }, .{ .glyph = 32 }, .{ .glyph = 40 } };
+    try expectDrawn(&window, &glyphs);
+    try window.dispatch(.{ .pointer_move = .{ .x = 30, .y = 5 } });
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try expectDrawn(&window, glyphs[0..2] ++ [_]Drawn{.{ .box = .{ 24, 80 } }} ++ glyphs[2..]);
+    try window.dispatch(.{ .pointer_move = .{ .x = 200, .y = 200 } });
+    try window.frame();
+    try expectDrawn(&window, &glyphs);
+}
+
+test "a cut line's box that reaches into the line before covers its letters, under the ellipses" {
+    const lines = [_]Item{
+        .{ .paragraph = "c" },
+        .{ .inside = "i" },
+        .{ .text = "aaaaaaaa" },
+        .close,
+        .{ .text = "\n" },
+        .{ .inside = "i" },
+        .{ .text = "bbbbbbbb" },
+        .close,
+        .close,
+    };
+    var window = try clamp_test.open(&lines, cut ++ ".c { width: 24px } .i { padding: 2px 0 }");
+    defer window.deinit();
+    const line = [_]Drawn{ .{ .box = .{ 0, 64 } }, .{ .glyph = 0 }, .{ .glyph = 8 } };
+    try expectDrawn(&window, &(line ++ line ++ [_]Drawn{ .{ .glyph = 16 }, .{ .glyph = 16 } }));
+}
+
+/// A paragraph of lines that are each too wide and end in a box each.
+const Listing = struct {
+    pub const Props = struct { lines: u32 };
+
+    pub fn render(_: *Listing, ui: *Ui, props: Props) !void {
+        const paragraph = ui.openParagraph(.{ .classes = comptime &.{.fromName("c")}, .display = .block }, .{});
+        defer ui.closeParagraph(paragraph);
+        for (0..props.lines) |line| {
+            ui.write(if (line == 0) "aaaa " else "\naaaa ", .{});
+            const inside = ui.open(.{ .classes = comptime &.{.fromName("i")}, .display = .@"inline" });
+            defer ui.close(inside);
+            ui.write("bbbbbb", .{});
+        }
+    }
+};
+
+const listing_options: Window.Options = .{ .sheet = ".c { font-size: 16px; white-space: pre }" ++ cut, .size = .{ .w = 800, .h = 4000 } };
+
+test "the marks of a paragraph are drawn again once, however many of its boxes they cut" {
+    var counts: [2]usize = undefined;
+    for (&counts, [_]u32{ 40, 80 }) |*count, lines| {
+        var window: Window = try .init(testing.allocator, testing.io, Listing, .{ .lines = lines }, listing_options);
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        count.* = records.len;
+    }
+    // Five letters, a box, an ellipsis and what is left where the ellipsis was.
+    try testing.expectEqual([2]usize{ 40 * 8, 80 * 8 }, counts);
+}
+
+test "a warm frame of a paragraph whose lines are cut in their boxes allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: Window = try .init(failing.allocator(), testing.io, Listing, .{ .lines = 40 }, listing_options);
+    defer window.deinit();
+    for (0..2) |_| {
+        window.invalidate();
+        try window.frame();
+    }
+    const allocated_bytes = failing.allocated_bytes;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
