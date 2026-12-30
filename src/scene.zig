@@ -3614,24 +3614,17 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
     return null;
 }
 
-/// How an element that fades or goes into a texture paints.
-const Fading = union(enum) {
-    /// Each of its records fades by itself.
-    apart,
-    /// Into a group, which fades by this.
-    whole: f32,
-    /// It or a later one goes over what comes after it, which only a walk of the
-    /// steps of `position.plan` paints.
-    over,
-};
-
-/// How the element of decor `index` of `tape`, that of view `view`, paints in a
-/// walk in tree order that gave it `alpha`, by which its records fade apart.
-/// Inside a group `alpha` is 1. Out of line, as few elements fade.
-noinline fn fadeDecor(scene: *const Scene, gpa: Allocator, tape: *Tape, view: u32, index: u32, has_look: bool, alpha: *f32) Allocator.Error!Fading {
+/// Paints what the element of decor `index` of `tape`, that of view `view`, does
+/// before its records where it fades or goes into a texture. It is in a walk in
+/// tree order that writes to `segment`, whose index is `at`, and that gave the
+/// element `alpha`, by which its records fade apart. One that paints whole opens
+/// its group here, inside which `alpha` is 1. Returns whether it or a later one
+/// goes over what comes after it, which only a walk of the steps of
+/// `position.plan` paints. Out of line, as few elements fade.
+noinline fn paintFade(scene: *Scene, gpa: Allocator, tape: *Tape, view: u32, segment: *Segment, at: u32, index: u32, has_look: bool, alpha: *f32) Allocator.Error!bool {
     const decor = &tape.decors.items[index];
-    if (isFirstGroup(tape, index) and try covering.groupsCoverLater(scene, gpa, tape, view, index)) return .over;
-    if (!fade.isWhole(tape, decor)) return .apart;
+    if (isFirstGroup(tape, index) and try covering.groupsCoverLater(scene, gpa, tape, view, index)) return true;
+    if (!fade.isWhole(tape, decor)) return false;
     const faded = alpha.*;
     alpha.* = 1;
     decor.alpha = 1;
@@ -3641,7 +3634,8 @@ noinline fn fadeDecor(scene: *const Scene, gpa: Allocator, tape: *Tape, view: u3
         target.record += 1;
         target.alpha = 1;
     }
-    return .{ .whole = faded };
+    try openGroup(scene, gpa, tape, segment, at, decor, faded);
+    return false;
 }
 
 /// Whether the element of decor `index` of `tape` may be the first one that shows
@@ -4455,13 +4449,9 @@ fn paintTape(
                 }
             } else unreachable,
             .group => if (decorated) {
-                switch (try fadeDecor(scene, gpa, tape, index, run.decor, run.has_look, &runs.alpha)) {
-                    .apart => {},
-                    .whole => |faded| try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], faded),
-                    .over => {
-                        @branchHint(.cold);
-                        return paintCovering(scene, gpa, system, frame, tape, index, segments);
-                    },
+                if (try paintFade(scene, gpa, tape, index, segment, index, run.decor, run.has_look, &runs.alpha)) {
+                    @branchHint(.cold);
+                    return paintCovering(scene, gpa, system, frame, tape, index, segments);
                 }
                 continue :paint .decor;
             } else unreachable,
@@ -7353,7 +7343,7 @@ const Runs = struct {
         /// One element that has a decor, and perhaps a look.
         decor,
         /// As `decor`, of an element with an effect or an opacity, for which
-        /// `fadeDecor` says whether it opens a group.
+        /// `paintFade` says whether it opens a group.
         group,
         /// One text with no decor and no look inside an element that
         /// decorates text, or in a tape whose texts cast shadows, which
@@ -9088,13 +9078,9 @@ fn paintPlanes(
                 try paintContent(scene, gpa, system, frame, tape, &nodes, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .group => {
-                switch (try fadeDecor(scene, gpa, tape, index, run.decor, run.has_look, &runs.alpha)) {
-                    .apart => {},
-                    .whole => |faded| try openGroup(scene, gpa, tape, out, if (is_held) spatial.segment else index, &tape.decors.items[run.decor], faded),
-                    .over => {
-                        @branchHint(.cold);
-                        return true;
-                    },
+                if (try paintFade(scene, gpa, tape, index, out, if (is_held) spatial.segment else index, run.decor, run.has_look, &runs.alpha)) {
+                    @branchHint(.cold);
+                    return true;
                 }
                 continue :paint .decor;
             },
