@@ -277,12 +277,14 @@ pub const Display = enum(u5) {
     }
 
     /// Whether layout stacks its children as blocks where no table places
-    /// them: a block container, or a part of a table, which css-display-3
-    /// §2.7 makes a block where its parent is a flex or a grid container.
+    /// them: a block container, an `inline` and an `inline_block` outside a
+    /// paragraph, or a part of a table, which css-display-3 §2.7 makes a
+    /// block where its parent is a flex or a grid container.
     pub inline fn isBlockOrPart(display: Display) bool {
+        // Not `isBetween`, which costs `flexMain` in `layout.zig` more.
         const set: std.EnumSet(Display) = comptime .initMany(&.{
-            .block,              .flow_root,          .table_cell, .table_caption,      .table_row_group,
-            .table_header_group, .table_footer_group, .table_row,  .table_column_group, .table_column,
+            .block,           .flow_root,          .@"inline",          .inline_block, .table_cell,         .table_caption,
+            .table_row_group, .table_header_group, .table_footer_group, .table_row,    .table_column_group, .table_column,
         });
         return set.contains(display);
     }
@@ -1436,6 +1438,9 @@ pub const Animatable = enum(u6) {
         return property == .transform_origin or property == .perspective_origin;
     }
 
+    /// The properties that are a color or hold one, but for the filters.
+    pub const colored: Set = .initMany(&.{ .background, .border_color, .color, .outline_color, .text_decoration_color, .shadow, .text_shadow });
+
     /// The properties that move an element's plane.
     pub const planes: Set = .initMany(&.{ .transform, .translate, .rotate, .scale, .offset_distance, .offset_rotate });
 };
@@ -1469,6 +1474,10 @@ pub const Transition = struct {
     /// `interpolate-size` says. A sheet's inherited `interpolate-size` goes
     /// over it.
     sizes: InterpolateSize = .numeric_only,
+    /// In the first item of a list, the properties whose colors the element
+    /// declares to mix with any other in Oklab, as CSS mixes one written in
+    /// `oklch()` (css-color-4 §12.1). Those of any other mix in sRGB.
+    oklab: Animatable.Set = .empty,
     /// The transition of other properties, as the next item of a `transition`
     /// list. Where two items name a property, the later one moves it.
     next: ?*const Transition = null,
@@ -1793,6 +1802,9 @@ pub const Keyframe = struct {
     /// How its values go with those under them, as `animation-composition`
     /// inside a keyframe, or null for the animation's own.
     composition: ?Animation.Composition = null,
+    /// The properties it sets whose colors mix with any other in Oklab, as
+    /// `Transition.oklab` has them.
+    oklab: Animatable.Set = .empty,
     transform: ?Transforms = null,
     /// The functions of the transform in their order, where a sheet gives them.
     functions: ?[]const TransformFunction = null,
@@ -1933,6 +1945,13 @@ pub const Keyframes = struct {
         return set;
     }
 
+    /// The properties whose colors some keyframe has mix in Oklab.
+    pub fn oklab(keyframes: *const Keyframes) Animatable.Set {
+        var set: Animatable.Set = .empty;
+        for (keyframes.frames) |*frame| set.setUnion(frame.oklab);
+        return set;
+    }
+
     /// Whether some keyframe sets `property`, which costs less than looking
     /// for it in `properties`.
     pub fn sets(keyframes: *const Keyframes, property: Animatable) bool {
@@ -1984,6 +2003,9 @@ pub const Animation = struct {
     /// The timeline it follows in place of the clock, or null for the clock:
     /// CSS's `animation-timeline`.
     timeline: ?*const timelines.Attachment = null,
+    /// The colors of the element's own that mix in Oklab, as `Transition.oklab`
+    /// has them.
+    oklab: Animatable.Set = .empty,
     /// The next item of an `animation` list. Where two set a property, the
     /// later one wins.
     next: ?*const Animation = null,

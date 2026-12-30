@@ -11,6 +11,7 @@ const Core = @import("../Window.zig");
 const Index = @import("match/Index.zig");
 const Input = @import("match/Input.zig");
 const LinearPoints = @import("LinearPoints.zig");
+const css_color = @import("color.zig");
 const logical = @import("logical.zig");
 const properties = @import("properties.zig");
 const Customs = @import("cascade/Customs.zig");
@@ -97,6 +98,9 @@ sets_sizes: bool = false,
 asks_element: bool = false,
 /// Whether `statesOf` answers a state for some rule of the sheet.
 has_stated: bool = false,
+/// Whether a rule for a user action state gives a color in a sheet in which some
+/// mix in Oklab, so that a look may not do, as `statesOklab` says.
+has_stated_oklab: bool = false,
 /// Whether what `addOwn` read moves a custom property or a property of
 /// `Stepped` where nothing did before, which the cascade then follows for
 /// every element.
@@ -265,14 +269,17 @@ pub const Key = struct {
 };
 
 /// What an element has beside its winners where it has a starting style, an
-/// important declaration beside an animation, a timeline, or a transition of the
-/// color that it draws in.
+/// important declaration beside an animation, a timeline, a transition of the
+/// color that it draws in, or a color that mixes in Oklab.
 pub const Rare = struct {
     starting: StartingWinners = @splat(none),
     fixed: Fixed = .{},
     /// The properties that the element draws in its `color`, and that a
     /// transition of the color moves.
     inked: style.Animatable.Set = .empty,
+    /// The properties whose colors it declares in a syntax that mixes in Oklab,
+    /// where something moves it.
+    oklab: style.Animatable.Set = .empty,
     /// What the element's animations follow, as
     /// `css_timelines.Declarations.followedBy` reads it, or `none` for the clock.
     timeline: u32 = none,
@@ -636,11 +643,18 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
             } else timeline_declarations.runs.len != 0,
             .inked = movesColorAlone(reads, builder.items.items) and rules.drawsInColor(),
             .axes = builder.names_axes,
+            .oklab = css_color.holdsModern(rules.sheet.tokens, rules.sheet.source),
         },
         .timelines = timeline_declarations,
     };
     motions.has_stated = for (rules.index.entries, 0..) |entry, i| {
         if (entry.requires.count() != 0 and motions.isMotion(rules, @intCast(i))) break true;
+    } else false;
+    motions.has_stated_oklab = motions.rare_parts.oklab and motions.has_transitions and for (rules.index.entries, 0..) |entry, i| {
+        if (entry.requires.count() == 0) continue;
+        if (for (rules.applicationsOf(@intCast(i))) |application| {
+            if (Colors.colorOf(application.property) != null) break true;
+        } else false) break true;
     } else false;
     // A delay alone moves every property too.
     motions.moves_transforms = motions.mayTransition(.initOne(.transform)) or for (reads) |read| {
@@ -748,7 +762,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
 }
 
 /// The parts of `Rare`.
-const Parts = bitpack struct(u4) {
+const Parts = bitpack struct(u5) {
     /// A starting style, which only a transition starts from.
     starting: bool = false,
     /// What `weighAnimation` reads: an important declaration of a property that
@@ -759,6 +773,8 @@ const Parts = bitpack struct(u4) {
     inked: bool = false,
     /// The flow of an item of `transition-property` that is an `Item.axis`.
     axes: bool = false,
+    /// What `oklabBy` finds: a color in a syntax that mixes in Oklab.
+    oklab: bool = false,
 };
 
 /// The place in `rares` of what `entries` give the element `subject`, whose
@@ -771,6 +787,7 @@ noinline fn rareOf(motions: *Motions, gpa: Allocator, rules: *const Rules, entri
     parts.animation = parts.animation and has_animation;
     parts.inked = parts.inked and has_property;
     parts.axes = parts.axes and has_property;
+    parts.oklab = parts.oklab and (has_animation or hasTransition(winners.*));
     if (parts == Parts{}) return none;
     const flow: logical.Flow = if (subject) |element| element.flow else .initial;
     var rare: Rare = .{};
@@ -791,6 +808,10 @@ noinline fn rareOf(motions: *Motions, gpa: Allocator, rules: *const Rules, entri
     if (parts.axes and flow.mode.isVertical()) {
         rare.flow = flow;
         has_any = true;
+    }
+    if (parts.oklab) {
+        rare.oklab = try oklabBy(rules, entries, subject);
+        if (rare.oklab.count() != 0) has_any = true;
     }
     return if (has_any) @intCast((try motions.rares.getOrPut(gpa, rare)).index) else none;
 }
@@ -1227,6 +1248,88 @@ noinline fn inkedBy(rules: *const Rules, entries: []const u32, subject: ?*const 
     return inked;
 }
 
+/// The last application of each color in the cascade.
+const Colors = struct {
+    winners: std.EnumMap(style.Animatable, Winner) = .{},
+
+    const Winner = struct { rank: Rules.Rank, value: u32 };
+
+    /// Those of `entries` in the user action states `states`.
+    fn of(rules: *const Rules, entries: []const u32, states: Input.States, subject: ?*const Rules.Subject) Colors {
+        var colors: Colors = .{};
+        for (entries) |entry| {
+            if (!rules.index.entries[entry].requires.subsetOf(states)) continue;
+            const ranks = rules.ranksAt(entry, subject);
+            for (rules.applicationsOf(entry)) |application| {
+                const property = colorOf(application.property) orelse continue;
+                const rank = ranks.of(application);
+                if (colors.winners.get(property)) |winner| if (rank.isBelow(winner.rank)) continue;
+                colors.winners.put(property, .{ .rank = rank, .value = application.value });
+            }
+        }
+        return colors;
+    }
+
+    fn colorOf(property: Style.Property) ?style.Animatable {
+        const moved: style.Animatable = if (property == .text_decoration_color) .text_decoration_color else animatableOf(property) orelse return null;
+        return if (style.Animatable.colored.contains(moved)) moved else null;
+    }
+};
+
+/// The properties that `entries`, which apply to `subject`, give a color in a
+/// syntax that mixes in Oklab (css-color-4 §12.1).
+noinline fn oklabBy(rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!style.Animatable.Set {
+    var colors: Colors = .of(rules, entries, .full, subject);
+    const customs: Customs.Map = if (subject) |known| known.core.styles.?.customsOf(known.element) else .empty;
+    var oklab: style.Animatable.Set = .empty;
+    var each = colors.winners.iterator();
+    while (each.next()) |found| if (try isModern(rules, found.value.*, customs, subject)) oklab.insert(found.key);
+    return oklab;
+}
+
+/// Whether one of `entries` for a user action state gives `subject`, an element
+/// with a transition and the custom properties `customs`, a color that mixes in
+/// Oklab over one that does not, or the other way round.
+pub noinline fn statesOklab(motions: *const Motions, rules: *const Rules, entries: []const u32, customs: Customs.Map, subject: *const Rules.Subject) Allocator.Error!bool {
+    const has_transition = for (entries) |entry| {
+        const run = motions.runs[rules.index.entries[entry].rule];
+        const moves = for (motions.reads.items[run.start..run.end]) |read| {
+            if (read.sets.contains(.transition_duration)) break true;
+        } else false;
+        if (moves) break true;
+    } else false;
+    if (!has_transition) return false;
+    const rest: Colors = .of(rules, entries, .empty, subject);
+    for (entries) |entry| {
+        if (rules.index.entries[entry].requires.count() == 0) continue;
+        const ranks = rules.ranksAt(entry, subject);
+        for (rules.applicationsOf(entry)) |application| {
+            const own = rest.winners.get(Colors.colorOf(application.property) orelse continue);
+            const is_modern = try isModern(rules, .{ .rank = ranks.of(application), .value = application.value }, customs, subject);
+            if (is_modern != (own != null and try isModern(rules, own.?, customs, subject))) return true;
+        }
+    }
+    return false;
+}
+
+/// Whether `color` is written in such a syntax, once what `customs` holds for
+/// `subject` is in place.
+fn isModern(rules: *const Rules, color: Colors.Winner, customs: Customs.Map, subject: ?*const Rules.Subject) Allocator.Error!bool {
+    const sheet = &rules.sheet;
+    if (rules.isInitial(color.value) or color.rank.band == .agent or color.rank.order >= sheet.declarations.len) return false;
+    const range = sheet.declarations[color.rank.order].value;
+    const tokens = sheet.tokens[range.start..range.end];
+    if (!values.hasVar(tokens, sheet.source)) return css_color.holdsModern(tokens, sheet.source);
+    const known = subject orelse return false;
+    const styles = known.core.styles.?;
+    const kept = if (color.value & Rules.contextual_value != 0) styles.resolver.substitutions.getPtr(.{ .contextual = color.value & ~Rules.contextual_value, .customs = customs }) else null;
+    if (kept) |found| if ((found.* orelse return false).is_modern) |is_modern| return is_modern;
+    const substituted = try styles.substituteFor(known.core, known.element, customs, tokens) orelse return false;
+    const is_modern = css_color.holdsModern(substituted, styles.customs.sourceOf(sheet.source));
+    if (kept) |found| found.*.?.is_modern = is_modern;
+    return is_modern;
+}
+
 /// Finds, for each property, the declaration inside `@starting-style`
 /// among the rules of `entries` that gives the element's starting style its
 /// value: the one of the largest rank, where it also wins over every
@@ -1438,7 +1541,10 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 item.properties = if (item.properties.contains(.color)) item.properties.unionWith(inked) else item.properties.differenceWith(inked);
             }
         }
-        if (list.len != 0) built.transition = &list[0];
+        if (list.len != 0) {
+            list[0].oklab = rare.oklab;
+            built.transition = &list[0];
+        }
         built.customs = try customTransitions(arena, names, list, behaviors);
         if (motions.stepping.len != 0) built.steps = try motions.addStepTransitions(gpa, arena, names, list);
     }
@@ -1496,6 +1602,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 .play_state = states[i % states.len].play_state,
                 .composition = compositions[i % compositions.len].composition,
                 .timeline = timeline,
+                .oklab = rare.oklab,
             };
             if (motions.waiting_rules.len != 0 and motions.waiting_rules[index] != none) try motions.waiting.put(gpa, item, .{ .rule = motions.waiting_rules[index], .fixed = rare.fixed });
             if (last) |previous| previous.next = item else first = item;
@@ -2476,6 +2583,8 @@ const Builder = struct {
         word: ?Style.Value,
         /// Whether it waits for an element.
         waits: bool,
+        /// Whether it holds a color in a syntax that mixes in Oklab.
+        is_oklab: bool,
     };
 
     /// Reads declaration `d` of a keyframe into `frame`, the read keyframe
@@ -2521,7 +2630,7 @@ const Builder = struct {
         const out = &text.writer;
         out.print(".k{d} {{ ", .{class}) catch return error.OutOfMemory;
         // A shadow and an outline that name no color take the element's.
-        if (b.current) |c| if (set.contains(.shadow) or set.contains(.outline_color)) {
+        if (b.current) |c| if (set.intersectWith(comptime .initMany(&.{ .shadow, .outline_color, .filter, .backdrop_filter })).count() != 0) {
             out.print("color: #{x:0>2}{x:0>2}{x:0>2}{x:0>2}; ", .{ c.r, c.g, c.b, c.a }) catch return error.OutOfMemory;
         };
         out.print("{s}: ", .{name}) catch return error.OutOfMemory;
@@ -2530,7 +2639,7 @@ const Builder = struct {
             if (!(Resolver.writeSample(out, sheet.source, tokens) catch return error.OutOfMemory)) return text.shrinkRetainingCapacity(start);
         } else out.writeAll(sheet.rangeText(d.value)) catch return error.OutOfMemory;
         out.writeAll(" }\n") catch return error.OutOfMemory;
-        try targets.append(b.gpa, .{ .frame = index, .properties = set, .sides = sides, .class = class, .name = known, .layer = b.layer, .word = word, .waits = is_waiting });
+        try targets.append(b.gpa, .{ .frame = index, .properties = set, .sides = sides, .class = class, .name = known, .layer = b.layer, .word = word, .waits = is_waiting, .is_oklab = css_color.holdsModern(tokens, sheet.source) });
     }
 
     /// Reads the values `targets` note with `css.compile`, and writes each
@@ -2677,10 +2786,10 @@ const Builder = struct {
                 // What the compiled sheet holds goes with it, so the
                 // keyframe keeps a copy.
                 .filter => if (box.filter) |filters| {
-                    frame.filter = try arena.dupe(style.Filter, filters);
+                    frame.filter = try deep.dupe(arena, filters);
                 },
                 .backdrop_filter => if (box.backdrop_filter) |filters| {
-                    frame.backdrop_filter = try arena.dupe(style.Filter, filters);
+                    frame.backdrop_filter = try deep.dupe(arena, filters);
                 },
                 .clip_path => if (box.clip_path) |found| {
                     frame.clip_path = if (found) |clip| @as(?style.ClipPath, try clip.dupe(arena)) else @as(?style.ClipPath, null);
@@ -2721,6 +2830,7 @@ const Builder = struct {
                 },
             };
             piece.lengths = &lengths;
+            if (target.is_oklab) piece.oklab = target.properties.intersectWith(style.Animatable.colored);
             try merge(arena, into, &piece);
         }
     }
@@ -3302,6 +3412,7 @@ const Merging = struct {
 
     /// Takes what `from` sets of `property`.
     fn add(merging: *Merging, from: *const style.Keyframe, property: style.Animatable) void {
+        if (from.sets(property)) merging.into.oklab.setPresent(property, from.oklab.contains(property));
         if (Side.of(property)) |sides| {
             for (sides) |side| if (from.setsSide(side)) merging.addSide(from, side, side);
             return;
@@ -3357,6 +3468,7 @@ const Merging = struct {
                 merging.radii[at] = if (lengths.radii) |radii| radii[source_at] else .box;
             },
             .border_color => {
+                into.oklab.setPresent(.border_color, from.oklab.contains(.border_color));
                 const own = from.border_color.?;
                 if (into.border_color == null) {
                     into.border_color = own;

@@ -57,6 +57,21 @@ pub fn resolve(
     styled: *Styled,
 ) Allocator.Error!void {
     if (try resolveLooks(gpa, rules, entries, conditional, declared, parent, is_short, scratch, styled)) return;
+    try follow(gpa, rules, entries, conditional, now, declared, parent, scratch, styled);
+}
+
+/// `resolve` for an element whose columns follow its state.
+pub fn follow(
+    gpa: Allocator,
+    rules: *const Rules,
+    entries: []const u32,
+    conditional: Input.States,
+    now: Input.States,
+    declared: *const Style,
+    parent: *Styles.Parent,
+    scratch: *std.ArrayList(u32),
+    styled: *Styled,
+) Allocator.Error!void {
     styled.looks = null;
     styled.follows = conditional;
     try cascadeIn(gpa, rules, entries, now, declared, parent, scratch, &styled.computed);
