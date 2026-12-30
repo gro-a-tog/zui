@@ -1322,13 +1322,12 @@ fn isModern(rules: *const Rules, color: Colors.Winner, customs: Customs.Map, sub
     if (!values.hasVar(tokens, sheet.source)) return css_color.holdsModern(tokens, sheet.source);
     const known = subject orelse return false;
     const styles = known.core.styles.?;
-    if (color.value & Rules.contextual_value != 0) {
-        if (styles.resolver.substitutions.get(.{ .contextual = color.value & ~Rules.contextual_value, .customs = customs })) |kept| {
-            return if (kept) |substituted| substituted.is_modern else false;
-        }
-    }
+    const kept = if (color.value & Rules.contextual_value != 0) styles.resolver.substitutions.getPtr(.{ .contextual = color.value & ~Rules.contextual_value, .customs = customs }) else null;
+    if (kept) |found| if ((found.* orelse return false).is_modern) |is_modern| return is_modern;
     const substituted = try styles.substituteFor(known.core, known.element, customs, tokens) orelse return false;
-    return css_color.holdsModern(substituted, styles.customs.sourceOf(sheet.source));
+    const is_modern = css_color.holdsModern(substituted, styles.customs.sourceOf(sheet.source));
+    if (kept) |found| found.*.?.is_modern = is_modern;
+    return is_modern;
 }
 
 /// Finds, for each property, the declaration inside `@starting-style`

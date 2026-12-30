@@ -3453,7 +3453,10 @@ fn keyframeColor(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tap
         end.* = frameValue(keyframed, stored, tape, property, frame, own, &list);
         is_oklab = is_oklab or if (frame) |found| found.oklab.contains(property) else base.isOklab();
     }
-    if (!is_oklab or ends[0].class != .number or ends[1].class != .number) return keyframeValue(keyframed, stored, tape, property, at, own);
+    if (interval.first == interval.second) return ends[0];
+    if (!ends[0].isInterpolable(ends[1])) return ends[@intFromBool(interval.fraction >= 0.5)];
+    // As `keyframeValue` has it, which is called once so that it is inlined there.
+    if (!is_oklab) return .{ .vector = css.lerp(ends[0].vector, ends[1].vector, interval.fraction), .class = if (ends[0].is_none) ends[1].class else ends[0].class };
     return colorShown(color_math.extrapolate(colorOf(ends[0].vector, 0), colorOf(ends[1].vector, 0), interval.fraction));
 }
 
