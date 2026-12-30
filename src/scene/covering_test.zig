@@ -49,7 +49,7 @@ const Page = struct {
 
 const base =
     \\.root { background: white } .around { flex-direction: row } .before, .box, .after { width: 20px; height: 20px }
-    \\.inner { width: 20px; height: 5px; background: yellow } .words { height: 5px; font-size: 8px; line-height: 8px; white-space: nowrap; color: transparent }
+    \\.inner { width: 20px; height: 5px; background: yellow } .words { width: 20px; height: 5px; overflow: hidden; font-size: 8px; line-height: 8px; white-space: nowrap; color: transparent }
     \\.box { background: red } .after { background: blue }
     \\
 ;
@@ -76,8 +76,8 @@ const reaching = [_][]const u8{
     ".X { outline: 6px solid green }",
     ".X .inner { box-shadow: 0 0 0 6px green }",
     ".X .inner { width: 32px; margin-left: -6px; background: green }",
-    ".X .words { color: black; margin-left: -8px }",
-    ".X .words { color: black; text-shadow: -9px 0 2px green, 9px 0 2px green }",
+    ".X .words { overflow: visible; color: black; margin-left: -8px }",
+    ".X .words { overflow: visible; font-size: 3px; line-height: 5px; color: black; text-shadow: -9px 0 2px green, 9px 0 2px green }",
 };
 
 fn of(comptime sheet: []const u8, comptime name: []const u8) []const u8 {
@@ -121,7 +121,7 @@ test "what an element with a transform draws past its box goes over a later one"
 }
 
 test "a view walks its elements in tree order while nothing after a transform reaches what it draws" {
-    const placed = ".words { width: 20px; overflow: hidden } .box { transform: translateX(0) }";
+    const placed = ".box { transform: translateX(0) }";
     for ([_][]const u8{
         placed,
         placed ++ ".after { box-shadow: 0 0 0 6px green; margin-left: 6px }",
