@@ -9798,9 +9798,11 @@ css/css-flexbox/alignment/flex-align-baseline-column-rtl-direction.html
 css/css-flexbox/alignment/flex-align-baseline-column-vert-lr-rtl-wrap-reverse.html
 css/css-flexbox/alignment/flex-align-baseline-column-vert-rl-rtl-wrap-reverse.html
 css/css-flexbox/alignment/flex-align-baseline-flex-001.html # positions
+css/css-flexbox/alignment/flex-align-baseline-flex-002.html # positions
 css/css-flexbox/alignment/flex-align-baseline-flex-003.html # positions
 css/css-flexbox/alignment/flex-align-baseline-flex-004.html # positions
 css/css-flexbox/alignment/flex-align-baseline-grid-001.html # positions
+css/css-flexbox/alignment/flex-align-baseline-grid-002.html # positions
 css/css-flexbox/alignment/flex-align-baseline-grid-003.html # positions
 css/css-flexbox/alignment/flex-align-baseline-line-clamp-001.tentative.html # positions
 css/css-flexbox/alignment/flex-align-baseline-line-clamp-002.tentative.html # positions
@@ -11874,9 +11876,11 @@ css/css-grid/alignment/grid-align-baseline-004.html # positions
 css/css-grid/alignment/grid-align-baseline-005.html
 css/css-grid/alignment/grid-align-baseline-explicit-placement.html
 css/css-grid/alignment/grid-align-baseline-flex-001.html # positions
+css/css-grid/alignment/grid-align-baseline-flex-002.html # positions
 css/css-grid/alignment/grid-align-baseline-flex-003.html # positions
 css/css-grid/alignment/grid-align-baseline-flex-004.html # positions
 css/css-grid/alignment/grid-align-baseline-grid-001.html # positions
+css/css-grid/alignment/grid-align-baseline-grid-002.html # positions
 css/css-grid/alignment/grid-align-baseline-grid-003.html # positions
 css/css-grid/alignment/grid-align-baseline-line-clamp-001.tentative.html # positions
 css/css-grid/alignment/grid-align-baseline-line-clamp-002.tentative.html # positions
@@ -11993,7 +11997,9 @@ css/css-grid/alignment/grid-column-axis-alignment-positioned-items-016.html # po
 css/css-grid/alignment/grid-column-axis-alignment-positioned-items-017.html # positions
 css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-001.html # positions
 css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-002.html # positions
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-001.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-002.html # positions
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-003.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-004.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-005.html # positions
 css/css-grid/alignment/grid-container-auto-margins-scrollbars-001.html
@@ -12229,6 +12235,7 @@ css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-014.html # positi
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-015.html # positions
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-016.html # positions
 css/css-grid/alignment/grid-self-alignment.html # positions
+css/css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-001.html # positions
 css/css-grid/alignment/replaced-alignment-with-aspect-ratio-001.html
 css/css-grid/alignment/replaced-alignment-with-aspect-ratio-002.html
 css/css-grid/alignment/replaced-alignment-with-aspect-ratio-003.tentative.html

@@ -553,10 +553,8 @@ pub fn run(
         }
         if (!is_changed) break;
     }
-    const kinds = tape.nodes.items(.kind);
-    const ends = tape.nodes.items(.end);
     for (level.regions.items) |*region| {
-        if (!region.is_orthogonal or std.mem.findScalar(Tape.Kind, kinds[region.node..ends[region.node]], .text) == null) continue;
+        if (!region.is_orthogonal) continue;
         // A box among blocks stands on the pixels that their lines stand on.
         if (region.around == .horizontal_tb and isBlockIn(tape, region.node)) region.corner.y = 0;
         const start = startOf(&level.copy, region, space.scale);

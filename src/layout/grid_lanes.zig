@@ -610,6 +610,7 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
         return layout.stack.extent;
     }
     const index = @backingInt(axis);
+    layout.is_open[index] = space.is_open or space.size() == null;
     const is_stacked = axis == .vertical and readsRows(layout, template);
     const stacked: u64 = if (is_stacked) hashRows(layout, layout.size[index]) else 0;
     defer if (is_stacked) {
@@ -643,7 +644,7 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
     for (items, layout.view) |*item, *placed| {
         if (layout.isSizing(placed, axis)) settle(layout, axis, template, items, item, placed);
     }
-    if (layout.sharers[index].items.len != 0) try layout.shimBaselines(gpa, axis, items);
+    if (layout.sharers[index].items.len != 0) try layout.shimBaselines(gpa, axis, template, items, true);
     return layout.sum(axis);
 }
 
@@ -908,7 +909,7 @@ fn reachBaselines(tree: Tree, layout: *Layout, gpa: Allocator, axis: Axis, is_fr
         const reach = sharer.reach(axis, item, placed);
         for (places.starts.start..places.starts.end) |start| {
             const run: Run = .from(@intCast(start), places.span);
-            if (grid.Sharer.isCyclic(axis, item, run, layout.tracks[index].items)) continue;
+            if (grid.Sharer.isCyclic(axis, item, run, layout.tracks[index].items, layout.is_open[index])) continue;
             const most = &reaches.items[layout.sharedTrackIn(axis, sharer, run)][@intFromBool(sharer.baseline.is_high)];
             most.* = @max(most.*, reach);
         }
@@ -920,7 +921,7 @@ fn reachBaselines(tree: Tree, layout: *Layout, gpa: Allocator, axis: Axis, is_fr
 fn shim(layout: *const Layout, axis: Axis, sharer: *grid.Sharer, item: *const Item, placed: *const Placed) void {
     const index = @backingInt(axis);
     sharer.shim = null;
-    if (grid.Sharer.isCyclic(axis, item, placed.outer[index], layout.tracks[index].items)) return;
+    if (grid.Sharer.isCyclic(axis, item, placed.outer[index], layout.tracks[index].items, layout.is_open[index])) return;
     const track = layout.sharedTrackIn(axis, sharer, placed.outer[index]);
     sharer.shim = layout.baseline_reaches.items[track][@intFromBool(sharer.baseline.is_high)] - sharer.reach(axis, item, placed);
 }
@@ -1156,7 +1157,7 @@ pub noinline fn realign(root: *Layout, gpa: Allocator, template: *const Template
 
 fn realignOwn(root: *Layout, layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, context: anytype) !void {
     if (layout.sharers[0].items.len == 0 or layout.stack.axis == .horizontal) return;
-    try layout.shimBaselines(gpa, .horizontal, items);
+    try layout.shimBaselines(gpa, .horizontal, template, items, true);
     const tree: Tree = .of(root, layout, items);
     for (layout.sharers[0].items) |*sharer| try moveAcross(tree, layout, gpa, template, sharer.number, context);
 }

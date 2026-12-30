@@ -287,3 +287,46 @@ test "a direction shrinks an item of a row as it shrinks without one, however th
         }
     }
 }
+
+test "an edge halfway between two device pixels goes to the right one of them whichever side the lines follow each other from (css-writing-modes-4 §7)" {
+    const part: Element = .{ .box = .{ .classes = classes(&.{"part"}) } };
+    const item: Element = .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) }, .children = &.{ part, part } };
+    const around: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{item} };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{around} };
+    inline for (.{
+        .{ "width: 101px; writing-mode: vertical-rl", .{ 41, 101 }, .{ 81, 101 }, .{ 60, 81 } },
+        .{ "width: 100.5px; writing-mode: vertical-rl", .{ 40, 101 }, .{ 80, 101 }, .{ 60, 80 } },
+        .{ "width: 101px; writing-mode: vertical-lr", .{ 0, 61 }, .{ 40, 61 }, .{ 20, 40 } },
+        .{ "width: 101px", .{ 0, 61 }, .{ 40, 61 }, .{ 20, 40 } },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try open(&root,
+            \\.root, .around, .item, .part { display: block }
+            \\.around { height: 60px }
+            \\.item { width: 60.5px; writing-mode: vertical-rl }
+            \\.part { width: 20.5px }
+            \\
+        ++ ".around { " ++ case[0] ++ " }");
+        defer window.deinit();
+        const first = examples.find(&window, .named("item"));
+        const rects = window.core.tapeOf(0).nodes.items(.rect)[first..][0..3];
+        inline for (rects, 1..) |rect, i| {
+            try testing.expectEqual(case[i][0], rect.x);
+            try testing.expectEqual(case[i][1], rect.x + rect.w);
+        }
+    }
+}
+
+test "the text of a box in lines from the right starts as far past its device pixel as the box does (css-writing-modes-4 §7)" {
+    const part: Element = .{ .box = .{ .classes = classes(&.{"part"}) } };
+    const text: Element = .{ .box = .{ .classes = classes(&.{"text"}) }, .is_paragraph = true, .text = "a" };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{ part, text } };
+    var window = try open(&root,
+        \\.root, .text { display: block }
+        \\.root { height: 60px; writing-mode: vertical-rl }
+        \\.part { width: 20.25px }
+    );
+    defer window.deinit();
+    const paragraphs = window.core.tapeOf(0).paragraphScratch().?;
+    try testing.expectEqual(0.25, paragraphs.kept.items[0].corner.offset().y);
+}

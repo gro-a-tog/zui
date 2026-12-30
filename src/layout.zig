@@ -4965,6 +4965,14 @@ fn Pass(
             // dividing each edge by the scale.
             const pixel = 1 / scale;
             const corner_column = pass.corner_column;
+            // The kinds of the leaves that keep a corner. A slot keeps one only
+            // where a box may have a vertical writing mode.
+            var cornered: std.EnumSet(Tape.Kind) = .initOne(.text);
+            var half: f32 = 0.5;
+            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) {
+                cornered.insert(.slot);
+                if (axis == .vertical) half = halfOf(frameOf(pass.scratch));
+            }
             if (comptime flexible and corners == .none and keepsWidths(Context) == false and keepsRects(Context) == false) {
                 var n = begin;
                 while (n < end) {
@@ -4972,7 +4980,7 @@ fn Pass(
                     // The leaves that follow need only their pixels, which a
                     // loop that calls nothing gives them with fewer loads.
                     while (true) {
-                        snap(axis, &columns.rect[n], scale, pixel);
+                        snap(axis, &columns.rect[n], scale, pixel, half);
                         n += 1;
                         if (n == end) return;
                         if (columns.end[n] > n + 1) break;
@@ -4980,10 +4988,6 @@ fn Pass(
                 }
                 return;
             }
-            // The kinds of the leaves that keep a corner. A slot keeps one only
-            // where a box may have a vertical writing mode.
-            var cornered: std.EnumSet(Tape.Kind) = .initOne(.text);
-            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) cornered.insert(.slot);
             for (columns.rect[begin..end], columns.layout[begin..end], columns.end[begin..end], begin..) |*rect, *layout, last, n| {
                 if (comptime axis == .horizontal and corners == .none and keepsWidths(Context) != false) {
                     if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
@@ -5019,7 +5023,7 @@ fn Pass(
                     continue;
                 } else if (corners != .none) {
                     const at = axis.position(rect).* * scale;
-                    const snapped = @floor(at + 0.5);
+                    const snapped = @floor(at + half);
                     if (corners == .column) {
                         axis.setCornerPart(&corner_column[n], at - snapped);
                     } else if (cornered.contains(columns.kind[n])) {
@@ -5030,7 +5034,7 @@ fn Pass(
                         axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), at - snapped);
                     }
                     const low = snapped * pixel;
-                    const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + 0.5) * pixel;
+                    const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + half) * pixel;
                     axis.position(rect).* = low;
                     axis.extent(rect).* = high - low;
                     continue;
@@ -5041,7 +5045,7 @@ fn Pass(
                 // nearest device pixel, a half up whatever its sign, as WebKit's
                 // `roundToDevicePixel` rounds it, so that it lands where it
                 // would from any corner a whole number of pixels away.
-                snap(axis, rect, scale, pixel);
+                snap(axis, rect, scale, pixel, half);
             }
         }
 
@@ -6349,7 +6353,7 @@ fn Pass(
                 const pass = sizes.pass;
                 const columns = pass.columns;
                 const node = sizes.nodes[item];
-                if (!is_whole) return snap(.horizontal, &columns.rect[node], pass.scale, 1 / pass.scale);
+                if (!is_whole) return snap(.horizontal, &columns.rect[node], pass.scale, 1 / pass.scale, 0.5);
                 const last = columns.end[node];
                 if (last > node + 1) _ = try pass.measure(.horizontal, node + 1, last, pass.context);
                 try pass.arrange(.horizontal, node, last);
@@ -6378,6 +6382,21 @@ fn Pass(
                     .horizontal => sizes.pass.sharedEdge(.horizontal, c, rect.w, is_first),
                     .vertical => sizes.pass.sharedEdge(.vertical, c, rect.h, is_first),
                 };
+            }
+
+            /// How `baseline` follows the size of the item, as it is at the one
+            /// its content gave it and at one a pixel larger.
+            pub noinline fn baselineShift(sizes: GridSizes, item: usize, axis: css_grid.Axis, is_first: bool) css_grid.Shift {
+                const rect = &sizes.pass.columns.rect[sizes.nodes[item]];
+                const extent = switch (axis) {
+                    .horizontal => &rect.w,
+                    .vertical => &rect.h,
+                };
+                const size = extent.*;
+                const reach = sizes.baseline(item, axis, is_first).reach;
+                extent.* = size + 1;
+                defer extent.* = size;
+                return .{ .size = size, .slope = sizes.baseline(item, axis, is_first).reach - reach };
             }
         };
 
@@ -6530,7 +6549,7 @@ fn Pass(
             const padding = columns.layout[n].padding;
             const start = columns.rect[n].x + padding.left;
             const inner = @max(columns.rect[n].w - padding.left - padding.right, 0);
-            _ = try parts.layout.sizeTracks(gpa, .horizontal, parts.template, parts.items, .definite(inner));
+            _ = try parts.layout.sizeTracks(gpa, .horizontal, parts.template, parts.items, pass.columnSpace(n, inner));
             try parts.layout.arrange(gpa, .horizontal, parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {
                 const rect = parts.layout.itemRect(index);
@@ -6581,7 +6600,7 @@ fn Pass(
                 @branchHint(.unlikely);
                 try pass.recountRows(n, parts, inner);
             }
-            const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else .definite(inner);
+            const space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else pass.columnSpace(n, inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
             if (axis == .vertical and parts.layout.stack.is_recounted) {
                 @branchHint(.unlikely);
@@ -6626,6 +6645,14 @@ fn Pass(
             }
         }
 
+        /// The space for the columns of the grid of element `n` in its content
+        /// box, `inner` wide, which its content gives a root of width `fit`.
+        inline fn columnSpace(pass: *const Self, n: usize, inner: f32) css_grid.Space {
+            var space: css_grid.Space = .definite(inner);
+            if (n == 0) space.is_open = pass.columns.layout[0].width == .fit;
+            return space;
+        }
+
         /// The space for the rows of the grid of element `n`, which `layout`
         /// lays out, in its content box, `inner` high.
         inline fn rowSpace(pass: *const Self, n: usize, layout: *const css_grid.Layout, inner: f32) css_grid.Space {
@@ -6633,7 +6660,7 @@ fn Pass(
             var space: css_grid.Space = .definite(inner);
             if (columns.rareLayoutOf(n).max_height != .auto)
                 space.is_cut = columns.layout[n].height == .fit and !columns.isDefinite(pass.scratch, n);
-            if (layout.stack.has_share) {
+            if (layout.stack.has_share or layout.sharers[1].items.len != 0) {
                 @branchHint(.unlikely);
                 space.is_open = !columns.isDefinite(pass.scratch, n);
             }
@@ -7199,7 +7226,7 @@ fn Pass(
                 const start = columns.rect[n].x + columns.layout[n].padding.left;
                 rect.x = start + if (isCrossMirrored(.horizontal, own)) inner - at - width else at;
                 rect.w = width;
-                snap(.horizontal, rect, pass.scale, 1 / pass.scale);
+                snap(.horizontal, rect, pass.scale, 1 / pass.scale, 0.5);
             }
         }
 
@@ -9467,7 +9494,7 @@ fn placeParagraphs(
                 const at = rect.y * scale;
                 Axis.vertical.setCornerPart(&kept.corner, at - @floor(at + 0.5));
                 if (cut.isOutside(tape, n)) {
-                    snap(.vertical, &rect, scale, 1 / scale);
+                    snap(.vertical, &rect, scale, 1 / scale, 0.5);
                     rects[n] = rect;
                 }
             };
@@ -10296,12 +10323,20 @@ inline fn atMost(x: f32, most: f32) f32 {
     return if (x > most) most else x;
 }
 
+/// What to add to an edge along the vertical axis of a flow of `frame` before it is
+/// cut to a whole device pixel. An edge halfway between two goes to the right one
+/// on the screen, which is the one before where lines follow each other from there.
+fn halfOf(frame: style.WritingMode) f32 {
+    return if (frame == .vertical_rl or frame == .sideways_rl) 0.5 - wrap.tolerance / 2.0 else 0.5;
+}
+
 /// Puts the edges of `rect` along `axis` on device pixels, each `pixel` long.
-inline fn snap(comptime axis: Axis, rect: *geometry.Rect, scale: f32, pixel: f32) void {
+/// `half` is added before each is cut, so it says where one that is halfway goes.
+inline fn snap(comptime axis: Axis, rect: *geometry.Rect, scale: f32, pixel: f32, half: f32) void {
     const start = axis.position(rect).*;
     // As one vector, the two edges take three instructions fewer.
     const edges: Edges = .{ start, start + axis.extent(rect).* };
-    const snapped = @floor(edges * @as(Edges, @splat(scale)) + @as(Edges, @splat(0.5))) * @as(Edges, @splat(pixel));
+    const snapped = @floor(edges * @as(Edges, @splat(scale)) + @as(Edges, @splat(half))) * @as(Edges, @splat(pixel));
     axis.position(rect).* = snapped[0];
     axis.extent(rect).* = snapped[1] - snapped[0];
 }

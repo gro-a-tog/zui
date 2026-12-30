@@ -468,10 +468,11 @@ fn Measure(comptime Core: type) type {
             }
             // The lines of a paragraph hold only the place of a box out of flow.
             if (measure.positionOf(n).isOutOfFlow()) return box;
-            if (box.kind == .other) if (measure.sizeInLine(n)) |size| {
+            if (box.kind == .other) {
+                const size = measure.sizeInLine(n) orelse measure.sizeOfShares(n);
                 box.rect.w = size.w;
                 box.rect.h = size.h;
-            };
+            }
             const paragraphs = measure.tape.paragraphScratch() orelse return box;
             const fragments = paragraphs.fragmentsOf(measure.tape, n) orelse return box;
             if (measure.tape.columnScratch() != null) return measure.fail("an inline box in columns");
@@ -508,6 +509,28 @@ fn Measure(comptime Core: type) type {
                 return .{ .w = rect.w, .h = rect.h };
             }
             return null;
+        }
+
+        /// The size of element `n` of the tape, with each side that is a plain share
+        /// of the box around it as it was before the edges moved to device pixels.
+        fn sizeOfShares(measure: *const Self, n: u32) Size {
+            const nodes = measure.tape.nodes.slice();
+            const rect = nodes.items(.rect)[n];
+            const own = nodes.items(.layout)[n];
+            var size: Size = .{ .w = rect.w, .h = rect.h };
+            if (n == 0 or !std.meta.eql(own.padding, Edges{})) return size;
+            const parent = zui.position.boxParent(measure.tape, n);
+            const around = nodes.items(.rect)[parent];
+            const padding = nodes.items(.layout)[parent].padding;
+            const shares = [2]zui.style.Sizing{ own.width, own.height };
+            const rooms = [2]f32{ around.w - padding.left - padding.right, around.h - padding.top - padding.bottom };
+            for (shares, rooms, [2]*f32{ &size.w, &size.h }) |share, room, side| {
+                if (share != .percent) continue;
+                const exact = share.percent * room;
+                // Another one has a limit, or gave up some of it.
+                if (@abs(exact - side.*) < 1) side.* = exact;
+            }
+            return size;
         }
 
         /// `offsetLeft` and `offsetTop` of element `node`, whose box is `box`
