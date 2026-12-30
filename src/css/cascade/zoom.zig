@@ -349,10 +349,7 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             scaled.px *= factor;
             scaled.calculation = try scaleCalculation(arena, value.calculation, factor);
         },
-        VerticalAlign => if (value.kind == .length) {
-            const amount = @round(@as(f32, @floatFromInt(value.amount)) * factor);
-            scaled.amount = @intFromFloat(std.math.clamp(amount, std.math.minInt(i12), std.math.maxInt(i12)));
-        },
+        VerticalAlign => scaled = value.scaled(factor),
         *const style.Calculation => scaled = (try scaleCalculation(arena, value, factor)).?,
         Style.Size => {
             scaled.sizing = try scale(style.Sizing, arena, value.sizing, factor);

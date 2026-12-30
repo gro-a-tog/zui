@@ -83,6 +83,9 @@ pub const TextSpacing = struct {
     /// Which way the text's lines run and how its glyphs stand in them: CSS's
     /// `writing-mode`, `text-orientation` and `text-combine-upright`.
     writing: Writing = .{},
+    /// The baseline that the glyphs and the boxes in the text's box stand on:
+    /// CSS's `dominant-baseline`.
+    dominant_baseline: text.Baseline = .auto,
     /// How the lines of a paragraph that a sheet styles scale to its width:
     /// CSS's `text-fit`.
     fit: Fit = .none,
@@ -345,6 +348,8 @@ pub const Table = struct {
     has_lined: bool = false,
     /// Whether a value has a vertical writing mode.
     has_modes: bool = false,
+    /// Whether a value has a dominant baseline of its own.
+    has_baselines: bool = false,
 
     pub const empty: Table = .{};
 
@@ -405,6 +410,7 @@ pub const Table = struct {
         if (value.hanging != Hanging.none) table.has_hanging = true;
         if (value.emphasis != null or value.writing.mode.isVertical()) table.has_lined = true;
         if (value.writing.mode.isVertical()) table.has_modes = true;
+        if (value.dominant_baseline != .auto) table.has_baselines = true;
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
             try table.values.put(gpa, key, {});
@@ -474,6 +480,7 @@ const Key = extern struct {
     /// alignment.
     text_box: u8,
     autospace: u8,
+    /// The marks that hang, and the dominant baseline in the upper four bits.
     hanging: u8,
     writing: u8,
     /// The index of its `text-fit` in the table, plus one, or 0 for none.
@@ -529,7 +536,7 @@ const Key = extern struct {
             .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
                 (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4) | (@as(u8, @backingInt(spacing.ruby.position)) << 5) | (@as(u8, @backingInt(spacing.ruby.alignment)) << 6),
             .autospace = @bitCast(spacing.autospace),
-            .hanging = @bitCast(spacing.hanging),
+            .hanging = @as(u8, @bitCast(spacing.hanging)) | (@as(u8, @backingInt(spacing.dominant_baseline)) << 4),
             .writing = @bitCast(spacing.writing),
             .autospace_size = bits(spacing.autospace_size),
             // An edge that none trims has no owner, so that two values
@@ -559,7 +566,8 @@ const Key = extern struct {
                 .language = @fromBackingInt(key.language),
             },
             .autospace = @bitCast(key.autospace),
-            .hanging = @bitCast(key.hanging),
+            .hanging = @bitCast(key.hanging & 0xf),
+            .dominant_baseline = @fromBackingInt(@as(u4, @truncate(key.hanging >> 4))),
             .writing = @bitCast(key.writing),
             .ruby = .{
                 .position = @fromBackingInt(@as(u1, @truncate(key.text_box >> 5))),
@@ -678,6 +686,20 @@ test "a language's case rules come from the primary subtag of its tag, and from 
     try testing.expectEqual(Language.other, Language.ofTag("en-US"));
     try testing.expectEqual(Language.other, Language.ofTag("tr-Cyrl"));
     try testing.expectEqual(Language.other, Language.ofTag(""));
+}
+
+test "a table keeps the dominant baseline of a text beside its hanging marks" {
+    const gpa = std.testing.allocator;
+    var table: Table = .empty;
+    defer table.deinit(gpa);
+    const hung: TextSpacing = .{ .hanging = .{ .first = true, .end = .force } };
+    _ = try table.intern(gpa, hung);
+    try std.testing.expect(!table.has_baselines);
+    var based = hung;
+    based.dominant_baseline = .text_bottom;
+    const id = try table.intern(gpa, based);
+    try std.testing.expectEqual(based, table.get(id));
+    try std.testing.expect(table.has_baselines);
 }
 
 test "a table keeps the writing of a text" {

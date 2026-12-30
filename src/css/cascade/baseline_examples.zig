@@ -299,3 +299,83 @@ test "a turned box in a line lays out with a baseline to share, which only a gri
     try testing.expectEqual(0, examples.rect(&window, .named("first")).x);
     try testing.expectEqual(20, examples.rect(&window, .named("second")).x);
 }
+
+test "items of a grid line up by the baselines that the sizes they take in their rows give them (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{named("grid", "grid", &.{ named("item", "item", &.{}), named("mark", "mark", &.{}) })});
+    inline for (.{
+        .{ "grid-template-rows: 200px", "height: 50%", 0, 60 },
+        .{ "grid-template-rows: 50%; height: 400px", "height: 50%", 0, 60 },
+        .{ "grid-template-rows: 1fr; height: 200px", "height: 50%", 0, 60 },
+        .{ "grid-template-rows: 200px", "height: 100px; max-height: 10%", 20, 0 },
+        .{ "grid-template-rows: auto", "height: 20px; max-height: 25%", 30, 0 },
+        .{ "grid-template-rows: auto; align-items: last baseline", "height: 20px; max-height: 25%", 30, 0 },
+        // A share of a row that its content sizes shares no baseline.
+        .{ "grid-template-rows: auto", "height: 200%", 0, 0 },
+        .{ "grid-template-rows: 1fr", "height: 200%", 0, 0 },
+        .{ "grid-template-rows: minmax(0, 1fr)", "height: 200%", 0, 0 },
+    }) |case| {
+        errdefer std.log.err("{s}; {s}", .{ case[0], case[1] });
+        var window = try examples.open(&root,
+            \\.root { display: block }
+            \\.grid { display: grid; grid-template-columns: 20px 20px; align-items: baseline }
+            \\.mark { height: 40px }
+            \\
+        ++ ".grid { " ++ case[0] ++ " } .item { " ++ case[1] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[2], examples.rect(&window, .named("item")).y);
+        try testing.expectEqual(case[3], examples.rect(&window, .named("mark")).y);
+    }
+}
+
+test "an item over a row of a length and one of its content makes room for the baseline that a share of the first gives (css-grid-2 §11.5)" {
+    const root = comptime box("root", &.{named("grid", "grid", &.{ named("item", "item", &.{}), named("over", "over", &.{named("mark", "mark", &.{})}) })});
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.grid { display: grid; grid-template: 100px auto / 20px 20px; align-items: baseline }
+        \\.item { height: 90% }
+        \\.over { display: flex; align-items: flex-start; grid-row: span 2; height: 120px }
+        \\.mark { height: 10px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(80, examples.rect(&window, .named("over")).y);
+    try testing.expectEqual(200, examples.rect(&window, .named("grid")).h);
+}
+
+test "a turned item gives its row the bottom edge that it has once the row wraps its lines (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{named("grid", "grid", &.{
+        .{ .box = .{ .id = .named("turned"), .classes = examples.classes(&.{"turned"}) }, .is_paragraph = true, .text = "a a a a a a a a a a a a a a a a" },
+        named("mark", "mark", &.{}),
+    })});
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.grid { display: grid; grid-template: 50px / 100px 20px; align-items: baseline }
+        \\.turned { display: block; writing-mode: vertical-rl }
+        \\.mark { height: 10px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(50, examples.rect(&window, .named("turned")).h);
+    try testing.expectEqual(0, examples.rect(&window, .named("turned")).y);
+    try testing.expectEqual(40, examples.rect(&window, .named("mark")).y);
+}
+
+test "turned items line up across the columns by the widths they take in them, unless a share of the column gives it its width (css-grid-2 §10.7)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("grid", "grid", &.{ named("item", "item", &.{}), named("mark", "mark", &.{}) }),
+    } }});
+    inline for (.{
+        .{ "width: 100px", "width: 50%", 50, 50 },
+        .{ "width: auto", "width: 200%", 0, 0 },
+    }) |case| {
+        errdefer std.log.err("{s}; {s}", .{ case[0], case[1] });
+        var window = try examples.open(&root,
+            \\.root, .line { display: block }
+            \\.grid { display: inline-grid; grid-template: 20px 20px / 1fr; justify-items: baseline }
+            \\.item, .mark { writing-mode: vertical-rl; text-orientation: sideways }
+            \\.mark { width: 20px }
+            \\
+        ++ ".grid { " ++ case[0] ++ " } .item { " ++ case[1] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[2], examples.rect(&window, .named("item")).x);
+        try testing.expectEqual(case[3], examples.rect(&window, .named("mark")).x);
+    }
+}

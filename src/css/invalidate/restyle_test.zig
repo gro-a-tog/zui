@@ -129,6 +129,8 @@ test "a restyle that changes what layout reads lays out, whatever color comes wi
         .{ "position: relative", "" },
         .{ "letter-spacing: 3px", "" },
         .{ "text-align: right", "" },
+        .{ "--shift: 6px", ".label { display: block } .mark { display: inline-block; baseline-shift: var(--shift, 0) }" },
+        .{ "dominant-baseline: hanging", ".label { display: block } .mark { display: inline-block }" },
         .{ "filter: blur(1px)", ".page { position: relative }" },
         .{ "outline: 5px solid; font-size: 14px", ".label { outline: 1em solid }" },
         .{ "--word: 'xyz'", ".box::before { content: var(--word, none) }" },

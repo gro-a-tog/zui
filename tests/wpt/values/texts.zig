@@ -112,6 +112,8 @@ const aliases = [_]Alias{
     .{ .properties = &.{ "clip-path", "mask", "offset-path" }, .word = "fill-box", .meant = "content-box" },
     // css-images-3 §image-rendering, which only a lack of time tells apart.
     .{ .properties = &.{"image-rendering"}, .word = "high-quality", .meant = "smooth" },
+    // css-align-3 §justify-items-property: with none to inherit.
+    .{ .properties = &.{ "justify-items", "place-items" }, .word = "legacy", .meant = "normal" },
     // css-ui-4 §outline-style lets `auto` be any style.
     .{ .properties = &.{"outline"}, .word = "auto", .meant = "solid" },
 };
@@ -369,6 +371,9 @@ test meaningOf {
         .{ "align-self", "unsafe center", "Center", true },
         .{ "align-self", "safe center", "center", false },
         .{ "place-self", "center center", "center", true },
+        .{ "justify-items", "legacy", "normal", true },
+        .{ "justify-items", "legacy center", "center", false },
+        .{ "justify-self", "legacy", "normal", false },
         .{ "display", "inline grid-lanes", "inline-grid-lanes", true },
         .{ "hanging-punctuation", "last first", "first last", true },
         .{ "position-area", "inline-start", "span-all start", true },

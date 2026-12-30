@@ -1355,6 +1355,7 @@ css/CSS2/floats-clear/clear-initial-001.xht
 css/CSS2/floats-clear/clear-inline-001.xht
 css/CSS2/floats-clear/clear-on-child-with-margins-2.html
 css/CSS2/floats-clear/clear-on-child-with-margins.html
+css/CSS2/floats-clear/clear-on-parent-and-child.html
 css/CSS2/floats-clear/clear-on-parent-with-margins-no-clearance.html
 css/CSS2/floats-clear/clear-on-parent-with-margins.html
 css/CSS2/floats-clear/clear-on-parent.html
@@ -1601,6 +1602,7 @@ css/CSS2/floats/floats-wrap-bfc-008.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-001.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-001a.tentative.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-002.tentative.html
+css/CSS2/floats/floats-wrap-bfc-with-margin-003.tentative.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-004.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-005.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-010.html
@@ -6571,13 +6573,17 @@ css/css-anchor-position/anchor-position-multicol-colspan-003.html
 css/css-anchor-position/anchor-position-multicol-fixed-001.html
 css/css-anchor-position/anchor-position-multicol-nested-001.html
 css/css-anchor-position/anchor-query-fallback.html # positions
+css/css-anchor-position/anchor-scope-scroll.html
 css/css-anchor-position/anchor-scroll-001.html
+css/css-anchor-position/anchor-scroll-008.html
+css/css-anchor-position/anchor-scroll-009.html
 css/css-anchor-position/anchor-scroll-chained-001.html
 css/css-anchor-position/anchor-scroll-chained-002.html
 css/css-anchor-position/anchor-scroll-chained-003.html
 css/css-anchor-position/anchor-scroll-chained-004.html
 css/css-anchor-position/anchor-scroll-chained-fallback.html
 css/css-anchor-position/anchor-scroll-composited-scrolling-paint-001.html
+css/css-anchor-position/anchor-scroll-overflow-hidden.html
 css/css-anchor-position/anchor-scroll-position-try-012.html
 css/css-anchor-position/anchor-scroll-scrollable-anchor.html
 css/css-anchor-position/anchor-scroll-to-sticky-001.html
@@ -6652,6 +6658,7 @@ css/css-anchor-position/position-area-overflow-icb-008-rtl.html
 css/css-anchor-position/position-area-percents-001.html
 css/css-anchor-position/position-area-pseudo-element-implicit-anchor-dynamic.html
 css/css-anchor-position/position-area-pseudo-element-implicit-anchor.html
+css/css-anchor-position/position-area-scrolling-004.tentative.html
 css/css-anchor-position/position-try-001.html # positions
 css/css-anchor-position/position-try-002.html # positions
 css/css-anchor-position/position-try-003.html # positions
@@ -6684,6 +6691,7 @@ css/css-anchor-position/position-visibility-anchor-visible-clip.html
 css/css-anchor-position/position-visibility-anchor-visible-css-visibility.html
 css/css-anchor-position/position-visibility-anchor-visible-in-overflow.html
 css/css-anchor-position/position-visibility-anchor-visible-inline-cb.html
+css/css-anchor-position/position-visibility-anchor-visible-non-intervening-container.html
 css/css-anchor-position/position-visibility-anchor-visible-position-fixed.html
 css/css-anchor-position/position-visibility-anchor-visible-stacked-child.html
 css/css-anchor-position/position-visibility-anchor-visible-stacked-child.tentative.html
@@ -6716,6 +6724,7 @@ css/css-anchor-position/transform-009.html
 css/css-anchor-position/under-invalidation.html
 css/css-anchor-position/vertical-aligned-table-cell.html
 css/css-animations/animate-font-size-with-margin-override.html
+css/css-animations/animation-delay-008.html
 css/css-animations/animation-delay-011.html
 css/css-animations/animation-delay-012.html
 css/css-animations/animation-duration-infinite.html
@@ -6748,6 +6757,18 @@ css/css-backgrounds/background-attachment-353.html
 css/css-backgrounds/background-attachment-fixed-border-radius-offset.html
 css/css-backgrounds/background-attachment-fixed-inside-transform-1.html
 css/css-backgrounds/background-attachment-local-hidden.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-1.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-2.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-4.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-5.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-image-1.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-image-2.html
+css/css-backgrounds/background-attachment-local/attachment-local-clipping-image-3.html
+css/css-backgrounds/background-attachment-local/attachment-local-positioning-2.html
+css/css-backgrounds/background-attachment-local/attachment-local-positioning-3.html
+css/css-backgrounds/background-attachment-local/attachment-local-positioning-4.html
+css/css-backgrounds/background-attachment-local/attachment-local-positioning-5.html
+css/css-backgrounds/background-attachment-local/attachment-scroll-positioning-1.html
 css/css-backgrounds/background-clip-002.html
 css/css-backgrounds/background-clip-003.html
 css/css-backgrounds/background-clip-004.html
@@ -7027,9 +7048,11 @@ css/css-backgrounds/local-attachment-flex-row-reverse-scroll.html
 css/css-backgrounds/local-attachment-rtl-and-flex-row-reverse-scroll.html
 css/css-backgrounds/local-attachment-rtl-scroll.html
 css/css-backgrounds/order-of-images.htm
+css/css-backgrounds/scroll-positioned-multiple-background-images.html
 css/css-backgrounds/subpixel-repeat-no-repeat-mix.html
 css/css-backgrounds/table-cell-background-local-002.html
 css/css-backgrounds/table-cell-background-local-003.html
+css/css-backgrounds/table-cell-background-local.html
 css/css-borders/border-bottom-left-radius-001.xht
 css/css-borders/border-bottom-left-radius-004.xht
 css/css-borders/border-bottom-left-radius-005.xht
@@ -9708,6 +9731,7 @@ css/css-flexbox/abspos/flexbox-abspos-child-001b.html
 css/css-flexbox/abspos/flexbox-abspos-child-002.html
 css/css-flexbox/abspos/flexbox_absolute-atomic.html
 css/css-flexbox/abspos/flexbox_inline-abspos.html
+css/css-flexbox/abspos/position-absolute-001.html # positions
 css/css-flexbox/abspos/position-absolute-003.html # positions
 css/css-flexbox/abspos/position-absolute-004.html # positions
 css/css-flexbox/abspos/position-absolute-005.html
@@ -9717,6 +9741,8 @@ css/css-flexbox/abspos/position-absolute-008.html
 css/css-flexbox/abspos/position-absolute-009.html
 css/css-flexbox/abspos/position-absolute-010.html
 css/css-flexbox/abspos/position-absolute-011.html
+css/css-flexbox/abspos/position-absolute-012.html # positions
+css/css-flexbox/abspos/position-absolute-013.html # positions
 css/css-flexbox/abspos/position-absolute-015.html # positions
 css/css-flexbox/abspos/position-absolute-containing-block-001.html
 css/css-flexbox/abspos/position-absolute-containing-block-002.html
@@ -9798,9 +9824,11 @@ css/css-flexbox/alignment/flex-align-baseline-column-rtl-direction.html
 css/css-flexbox/alignment/flex-align-baseline-column-vert-lr-rtl-wrap-reverse.html
 css/css-flexbox/alignment/flex-align-baseline-column-vert-rl-rtl-wrap-reverse.html
 css/css-flexbox/alignment/flex-align-baseline-flex-001.html # positions
+css/css-flexbox/alignment/flex-align-baseline-flex-002.html # positions
 css/css-flexbox/alignment/flex-align-baseline-flex-003.html # positions
 css/css-flexbox/alignment/flex-align-baseline-flex-004.html # positions
 css/css-flexbox/alignment/flex-align-baseline-grid-001.html # positions
+css/css-flexbox/alignment/flex-align-baseline-grid-002.html # positions
 css/css-flexbox/alignment/flex-align-baseline-grid-003.html # positions
 css/css-flexbox/alignment/flex-align-baseline-line-clamp-001.tentative.html # positions
 css/css-flexbox/alignment/flex-align-baseline-line-clamp-002.tentative.html # positions
@@ -11534,6 +11562,7 @@ css/css-gaps/grid/grid-gap-decorations-030.html
 css/css-gaps/grid/grid-gap-decorations-031.html
 css/css-gaps/grid/grid-gap-decorations-032.html
 css/css-gaps/grid/grid-gap-decorations-033.html
+css/css-gaps/grid/grid-gap-decorations-034.html
 css/css-gaps/grid/grid-gap-decorations-035.html
 css/css-gaps/grid/grid-gap-decorations-036.html
 css/css-gaps/grid/grid-gap-decorations-037.html
@@ -11874,9 +11903,11 @@ css/css-grid/alignment/grid-align-baseline-004.html # positions
 css/css-grid/alignment/grid-align-baseline-005.html
 css/css-grid/alignment/grid-align-baseline-explicit-placement.html
 css/css-grid/alignment/grid-align-baseline-flex-001.html # positions
+css/css-grid/alignment/grid-align-baseline-flex-002.html # positions
 css/css-grid/alignment/grid-align-baseline-flex-003.html # positions
 css/css-grid/alignment/grid-align-baseline-flex-004.html # positions
 css/css-grid/alignment/grid-align-baseline-grid-001.html # positions
+css/css-grid/alignment/grid-align-baseline-grid-002.html # positions
 css/css-grid/alignment/grid-align-baseline-grid-003.html # positions
 css/css-grid/alignment/grid-align-baseline-line-clamp-001.tentative.html # positions
 css/css-grid/alignment/grid-align-baseline-line-clamp-002.tentative.html # positions
@@ -11993,7 +12024,9 @@ css/css-grid/alignment/grid-column-axis-alignment-positioned-items-016.html # po
 css/css-grid/alignment/grid-column-axis-alignment-positioned-items-017.html # positions
 css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-001.html # positions
 css/css-grid/alignment/grid-column-axis-alignment-sticky-positioned-items-002.html # positions
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-001.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-002.html # positions
+css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-003.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-004.html # positions
 css/css-grid/alignment/grid-column-axis-self-baseline-synthesized-005.html # positions
 css/css-grid/alignment/grid-container-auto-margins-scrollbars-001.html
@@ -12229,6 +12262,7 @@ css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-014.html # positi
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-015.html # positions
 css/css-grid/alignment/grid-self-alignment-stretch-vertical-rl-016.html # positions
 css/css-grid/alignment/grid-self-alignment.html # positions
+css/css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-001.html # positions
 css/css-grid/alignment/replaced-alignment-with-aspect-ratio-001.html
 css/css-grid/alignment/replaced-alignment-with-aspect-ratio-002.html
 css/css-grid/alignment/replaced-alignment-with-aspect-ratio-003.tentative.html
@@ -12348,7 +12382,9 @@ css/css-grid/grid-definition/grid-auto-repeat-multiple-values-002.html
 css/css-grid/grid-definition/grid-auto-repeat-multiple-values-003.html
 css/css-grid/grid-definition/grid-auto-repeat-multiple-values-004.html
 css/css-grid/grid-definition/grid-auto-repeat-multiple-values-005.html
+css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html # positions
 css/css-grid/grid-definition/grid-change-fit-content-argument-001.html # positions
+css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html # positions
 css/css-grid/grid-definition/grid-item-grid-container-percentage-rows-001.html
 css/css-grid/grid-definition/grid-item-grid-container-percentage-rows-002.html
 css/css-grid/grid-definition/grid-layout-auto-tracks.html
@@ -12367,6 +12403,7 @@ css/css-grid/grid-definition/grid-repeat-integer-005.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-002.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-003.html
 css/css-grid/grid-definition/grid-template-columns-fit-content-001.html
+css/css-grid/grid-definition/grid-template-columns-rows-changes-001.html # positions
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 css/css-grid/grid-flex-spanning-items-001.html
 css/css-grid/grid-flexible-track-fractional-flex-factor.html
@@ -12917,6 +12954,8 @@ css/css-grid/grid-lanes/invalidation/grid-lanes-column-tracks-recompute-child-po
 css/css-grid/grid-lanes/invalidation/grid-lanes-direction-dynamic-change-001.tentative.html
 css/css-grid/grid-lanes/invalidation/grid-lanes-direction-dynamic-change-002.tentative.html # positions
 css/css-grid/grid-lanes/invalidation/grid-lanes-direction-dynamic-change-003.tentative.html # positions
+css/css-grid/grid-lanes/invalidation/grid-lanes-grid-template-columns-changes-001.html # positions
+css/css-grid/grid-lanes/invalidation/grid-lanes-grid-template-rows-changes-001.html # positions
 css/css-grid/grid-lanes/invalidation/grid-lanes-pack-dynamic-change.tentative.html
 css/css-grid/grid-lanes/invalidation/grid-lanes-remove-child-dynamic-change.html # positions
 css/css-grid/grid-lanes/invalidation/grid-lanes-reorder-child-dynamic-change.html
@@ -13624,6 +13663,8 @@ css/css-grid/grid-model/grid-min-max-width-001.html # positions
 css/css-grid/grid-model/grid-multicol-001.html
 css/css-grid/grid-model/grid-overflow-padding-001.html
 css/css-grid/grid-model/grid-overflow-padding-002.html
+css/css-grid/grid-model/grid-scrolled-painting-001.html
+css/css-grid/grid-model/grid-scrolled-painting-overflow-001.html
 css/css-grid/grid-model/grid-size-shrink-to-fit-001.html # positions
 css/css-grid/grid-model/grid-vertical-align-001.html
 css/css-grid/grid-overflow-001.html
@@ -13651,6 +13692,12 @@ css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-001.html
 css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-002.html
 css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-003.html
 css/css-grid/layout-algorithm/auto-margins-ignored-during-track-sizing-001.html
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-001.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-002.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-003.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-004.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-005.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-006.html # positions
 css/css-grid/layout-algorithm/flex-and-intrinsic-sizes-001.html # positions
 css/css-grid/layout-algorithm/flex-and-intrinsic-sizes-002.html
 css/css-grid/layout-algorithm/flex-sizing-columns-min-max-width-001.html # positions
@@ -14178,6 +14225,17 @@ css/css-images/repeating-conic-gradient.html
 css/css-images/tiled-conic-gradients.html
 css/css-images/tiled-gradients.html
 css/css-images/tiled-radial-gradients.html
+css/css-inline/alignment-baseline/alignment-baseline-atomic-inline-001.html
+css/css-inline/alignment-baseline/alignment-baseline-inline-box-001.html
+css/css-inline/alignment-baseline/alignment-baseline-inline-box-002.html
+css/css-inline/alignment-baseline/alignment-baseline-inline-box-003.html
+css/css-inline/alignment-baseline/alignment-baseline-inline-box-dynamic-001.html
+css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
+css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
+css/css-inline/baseline-shift/baseline-shift-bottom.html
+css/css-inline/baseline-shift/baseline-shift-center.html
+css/css-inline/baseline-shift/baseline-shift-length-percentage.html
+css/css-inline/baseline-shift/baseline-shift-top.html
 css/css-inline/baseline-source/baseline-source-inline-box.html
 css/css-inline/baseline-source/baseline-source-last-004.html
 css/css-inline/br-font-size.html
@@ -14592,6 +14650,7 @@ css/css-masking/clip/clip-rect-comma-004.html
 css/css-masking/clip/clip-rect-scroll.html
 css/css-masking/clip/clip-transform-order-2.html
 css/css-masking/clip/clip-transform-order.html
+css/css-masking/mask-image/backdrop-filter-mask-image-multi-layer-after-load.tentative.html
 css/css-masking/mask-image/mask-clip-7.html
 css/css-masking/mask-image/mask-clip-8.html
 css/css-masking/mask-image/mask-composite-1a.html
@@ -14682,6 +14741,7 @@ css/css-multicol/column-height-028.html
 css/css-multicol/column-height-029.html
 css/css-multicol/column-height-030.html
 css/css-multicol/column-pseudo-background-color.html
+css/css-multicol/column-rule-001.html
 css/css-multicol/column-rule-002.html
 css/css-multicol/column-wrap-no-constraints-001.html
 css/css-multicol/column-wrap-no-constraints-002.html
@@ -14708,6 +14768,7 @@ css/css-multicol/intrinsic-size-003.html
 css/css-multicol/intrinsic-size-004.html
 css/css-multicol/intrinsic-size-005.html
 css/css-multicol/intrinsic-width-change-column-count.html
+css/css-multicol/large-actual-column-count.html
 css/css-multicol/max-height-stretch-relayout.html
 css/css-multicol/move-with-text-after-paint.html
 css/css-multicol/multicol-basic-001.html
@@ -15572,6 +15633,7 @@ css/css-overflow/scrollbar-gutter-fixedpos-005.html
 css/css-overflow/scrollbar-gutter-with-background-gradient.html
 css/css-overflow/scrollbars-chrome-bug-001.html
 css/css-overflow/single-axis-overflow-clip-rtl.html
+css/css-overflow/single-axis-overflow-scroll-to-clip.html
 css/css-overflow/single-axis-scroll-container-independent-formatting-context.html
 css/css-overflow/table-max-content-with-scrollable-descendant.html
 css/css-overflow/text-overflow-001.html
@@ -15636,6 +15698,7 @@ css/css-painting/outline-huge-offset-not-clipped.html
 css/css-position/absolute-pos-box-inside-fixed-pos-box-with-changing-height.html
 css/css-position/block-axis-constraint-changes-for-out-of-flow-box.html
 css/css-position/change-insets-inside-strict-containment-nested.html
+css/css-position/containing-block-change-scrollframe.html
 css/css-position/hypothetical-box-scroll-parent.html
 css/css-position/hypothetical-dynamic-change-001.html
 css/css-position/hypothetical-dynamic-change-002.html
@@ -15776,6 +15839,10 @@ css/css-position/sticky/position-sticky-fixed-ancestor-002.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-fixed-ancestor-004.html
 css/css-position/sticky/position-sticky-fixed-ancestor-005.html
+css/css-position/sticky/position-sticky-flex-item-001.html
+css/css-position/sticky/position-sticky-flex-item-002.html
+css/css-position/sticky/position-sticky-flex-item-003.html
+css/css-position/sticky/position-sticky-flex-item-004.html
 css/css-position/sticky/position-sticky-fractional-offset.html
 css/css-position/sticky/position-sticky-hyperlink.html
 css/css-position/sticky/position-sticky-in-fixed-container.html
@@ -15788,6 +15855,8 @@ css/css-position/sticky/position-sticky-left-005.html
 css/css-position/sticky/position-sticky-left-006.html
 css/css-position/sticky/position-sticky-margins-002.html
 css/css-position/sticky/position-sticky-margins-003.html
+css/css-position/sticky/position-sticky-nested-table.html
+css/css-position/sticky/position-sticky-nested-thead-th.html
 css/css-position/sticky/position-sticky-overflow-clip-container.html
 css/css-position/sticky/position-sticky-padding-001.html
 css/css-position/sticky/position-sticky-padding-002.html
@@ -16055,6 +16124,7 @@ css/css-ruby/ruby-with-floats-001.html
 css/css-ruby/ruby-with-floats-002.html
 css/css-ruby/ruby-with-floats-003.html
 css/css-ruby/whitespace-ruby-beside-float.html
+css/css-scroll-anchoring/nested-overflow-subtree-layout-vertical.html
 css/css-scroll-snap/scroll-snap-root-003.html
 css/css-scroll-snap/snap-after-initial-layout/direction-rtl.html
 css/css-scroll-snap/snap-after-initial-layout/scroll-snap-initial-layout-000.html
@@ -17203,6 +17273,7 @@ css/css-text-decor/text-decoration-line-recalc.html
 css/css-text-decor/text-decoration-line-spelling-error-color-001.html
 css/css-text-decor/text-decoration-line-through-wavy-covers-whole-line-length-001.html
 css/css-text-decor/text-decoration-line.html
+css/css-text-decor/text-decoration-lines-001.html
 css/css-text-decor/text-decoration-overline-wavy-covers-whole-line-length-001.html
 css/css-text-decor/text-decoration-propagated-ink-overflow.html
 css/css-text-decor/text-decoration-propagation-02.html
@@ -17463,6 +17534,7 @@ css/css-text/hanging-punctuation/hanging-punctuation-last-whitespace.html
 css/css-text/hanging-punctuation/hanging-punctuation-last.html
 css/css-text/hanging-punctuation/hanging-punctuation-variable-font-size.html
 css/css-text/hanging-punctuation/hanging-punctuation-with-bidi.html
+css/css-text/hanging-punctuation/hanging-scrollable-001.html
 css/css-text/hyphens/hyphenate-character-001.html
 css/css-text/hyphens/hyphenate-character-002.html
 css/css-text/hyphens/hyphenate-character-003.html
@@ -18962,6 +19034,7 @@ css/css-transforms/transform-box/content-box-mutation-001.html
 css/css-transforms/transform-box/cssbox-content-box-002.html
 css/css-transforms/transform-clip-001.html
 css/css-transforms/transform-compound-001.html
+css/css-transforms/transform-containing-block-and-scrolling-area-for-fixed.html
 css/css-transforms/transform-containing-block-dynamic-1a.html
 css/css-transforms/transform-containing-block-dynamic-1b.html
 css/css-transforms/transform-descendant-001.html
@@ -19181,6 +19254,50 @@ css/css-ui/box-sizing-001.html
 css/css-ui/box-sizing-003.html
 css/css-ui/box-sizing-005.html
 css/css-ui/box-sizing-026.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-background-attachment-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-background-clip-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-background-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-background-image-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-background-origin-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-background-position-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-background-size-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-block-end-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-block-end-style-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-block-end-width-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-block-start-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-block-start-style-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-block-start-width-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-bottom-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-bottom-left-radius-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-bottom-right-radius-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-bottom-style-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-bottom-width-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-end-end-radius-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-end-start-radius-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-image-outset-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-image-repeat-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-image-slice-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-image-source-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-image-width-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-inline-end-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-inline-end-style-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-inline-end-width-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-inline-start-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-inline-start-style-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-inline-start-width-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-left-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-left-style-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-left-width-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-right-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-right-style-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-right-width-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-start-end-radius-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-start-start-radius-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-color-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-left-radius-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-right-radius-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-style-001.html
+css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-width-001.html
 css/css-ui/negative-outline-offset.html
 css/css-ui/outline-001.html
 css/css-ui/outline-002.html
@@ -21069,6 +21186,7 @@ css/motion/offset-path-url-011.html
 css/motion/offset-rotate-001.html
 css/motion/offset-rotate-002.html
 css/motion/offset-rotate-003.html
+css/motion/offset-rotate-004.html
 css/reference/pass_if_filler_text_match_bold.xht
 css/reference/pass_if_filler_text_match_smallcaps.xht
 css/reference/pass_if_filler_text_underlined.html

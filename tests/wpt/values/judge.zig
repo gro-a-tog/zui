@@ -103,6 +103,8 @@ fn Judged(comptime Backend: type) type {
         asks: std.ArrayList(Ask) = .empty,
         /// The names of the rules that `addKeyframes` added.
         keyframes: std.array_hash_map.String(void) = .empty,
+        /// The declarations of `surroundings` that the sheet has.
+        surrounded: std.array_hash_map.String(void) = .empty,
         /// What `isAlive` found, by the view and the name of `keyOf`.
         alive: std.array_hash_map.String(bool) = .empty,
 
@@ -230,8 +232,9 @@ fn Judged(comptime Backend: type) type {
                 if (text.len != 0 and !try stage.supports(name, text)) return .{ .verdict = .refused, .why = text };
             };
             const before = if (hasLines(name) and std.mem.find(u8, name, "style") == null) lines else "";
-            // Only a layer and a picture stand anywhere in a box.
-            if (std.mem.startsWith(u8, measured, "background-position")) stage.layer_rule = ":where(.target) { background-image: linear-gradient(red, red) }\n";
+            if (surroundings.get(measured)) |declarations| if (try judged.surrounded.fetchPut(arena, declarations, {}) == null) {
+                try stage.rules_added.print(arena, ":where(.target) {{ {s} }}\n", .{declarations});
+            };
             const element = if (std.mem.eql(u8, measured, "object-position")) "canvas" else "div";
             const none = try stage.movingOf(element, before, null);
             const right = try stage.movingOf(element, try declarationOf(arena, before, measured, check.expected[0]), null);
@@ -279,7 +282,7 @@ fn Judged(comptime Backend: type) type {
             const views: []const View = switch (check.kind) {
                 .valid => &.{.cascade},
                 .used => &.{ .cascade, .shown, .used, .layout },
-                else => if (isUsedValue(check.property)) &.{ .cascade, .shown, .used, .layout } else &.{ .cascade, .shown },
+                else => if (isUsedValue(check.property)) &.{ .cascade, .shown, .used, .layout } else if (isResolvedApart(check)) &.{ .cascade, .shown, .used } else if (std.ascii.eqlIgnoreCase(check.value, "inherit")) &.{ .cascade, .shown, .handed } else &.{ .cascade, .shown },
             };
             var sames: std.EnumSet(View) = .empty;
             var first: ?*const Copy = null;
@@ -299,7 +302,7 @@ fn Judged(comptime Backend: type) type {
             // It says what saying nothing says, as an initial value does.
             for (views) |view| if (sames.contains(view) and try judged.isAlive(view, check, asked, tolerance)) return judged.told(view, check, asked, tolerance);
             try judged.leave(asked, sames);
-            if (sames.contains(.cascade) or sames.contains(.used)) return .{ .verdict = .untold, .why = "means nothing" };
+            if (sames.contains(.cascade) or sames.contains(.used) or sames.contains(.handed)) return .{ .verdict = .untold, .why = "means nothing" };
             if (check.kind != .valid and std.mem.startsWith(u8, check.property, "grid-template-") and !std.mem.endsWith(u8, check.property, "areas")) return .{ .verdict = .unread, .why = "the used sizes of tracks" };
             return .{ .verdict = .wrong, .why = try stage.difference(.cascade, own, right, check.property) };
         }
@@ -507,6 +510,28 @@ fn decideRule(arena: Allocator, check: *const Check) Allocator.Error!Result {
     return .{ .verdict = .unread, .why = "another text of the rule" };
 }
 
+/// What an element must declare for a motion of each property to show: a layer
+/// to stand somewhere, a path to go along, a shape for lines to wrap around,
+/// and a place to be moved from. The path starts aslant, which tells `auto` from
+/// an angle, and is closed, which tells a distance below zero from zero. A share
+/// moves an element with an absolute position whatever the height around it.
+const surroundings = std.StaticStringMap([]const u8).initComptime(.{
+    .{ "background-position", a_layer },
+    .{ "background-position-x", a_layer },
+    .{ "background-position-y", a_layer },
+    .{ "offset-distance", a_path },
+    .{ "offset-rotate", a_path },
+    .{ "shape-margin", "float: left; shape-outside: circle(10px)" },
+    .{ "shape-image-threshold", "float: left; shape-outside: linear-gradient(red, transparent)" },
+    .{ "top", a_place },
+    .{ "right", a_place },
+    .{ "bottom", a_place },
+    .{ "left", a_place },
+});
+const a_layer = "background-image: linear-gradient(red, red)";
+const a_path = "offset-path: path('M 0 0 L 300 400 L 600 0 Z')";
+const a_place = "position: absolute";
+
 /// The styles that lines need, since the width of one with no style is 0.
 const lines = "border-style: solid; outline-style: solid; column-rule-style: solid; row-rule-style: solid";
 
@@ -527,6 +552,19 @@ fn isUsedValue(name: []const u8) bool {
     }
     for ([_][]const u8{ "margin", "padding", "inset" }) |prefix| {
         if (std.mem.startsWith(u8, name, prefix)) return true;
+    }
+    return false;
+}
+
+/// Whether the value of `check` is an `auto` in the place of which
+/// `getComputedStyle` gives a length, a time or a color (css-sizing-3
+/// §min-size-auto, css-animations-2 §animation-duration, CSSOM
+/// §resolved-values).
+fn isResolvedApart(check: *const Check) bool {
+    const value = if (check.kind == .initial) "auto" else check.value;
+    if (!std.ascii.startsWithIgnoreCase(value, "auto")) return false;
+    for ([_][]const u8{ "min-width", "min-height", "min-inline-size", "min-block-size", "animation-duration", "caret-color" }) |name| {
+        if (std.mem.eql(u8, check.property, name)) return true;
     }
     return false;
 }

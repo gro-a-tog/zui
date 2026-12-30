@@ -269,7 +269,7 @@ pub noinline fn append(
         .first = 0,
         .end = 0,
         .height = height,
-        .ascent = try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, n, scale) orelse height,
+        .ascent = if (try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, n, scale)) |stand| stand.y else height,
         .is_atomic = true,
         .text_start = start,
         .text_end = start + @as(u32, object_replacement.len),

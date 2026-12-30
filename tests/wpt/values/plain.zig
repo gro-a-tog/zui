@@ -64,8 +64,6 @@ pub fn plainOf(arena: Allocator, from: *const Style, property: Style.Property) A
         .text_emphasis_color => |tint| if (tint) |held| if (held.color == null) return .{ .text_emphasis_color = .{ .color = from.color } },
         // motion-1 §offset-rotate-property.
         .offset_rotate => |turn| if (turn.follows == .reverse) return .{ .offset_rotate = .{ .follows = .auto, .angle = turn.angle + 180 } },
-        // Raised by nothing.
-        .vertical_align => |held| if (held.kind == .length and held.amount == 0) return .{ .vertical_align = .baseline },
         .rule_colors => |list| {
             var plain = list;
             // `currentcolor`, of an element that has a color.
@@ -77,6 +75,13 @@ pub fn plainOf(arena: Allocator, from: *const Style, property: Style.Property) A
             return .{ .rule_colors = plain };
         },
         .rotate => |rotate| if (rotate) |turn| return .{ .rotate = turnOf(turn) },
+        // A fill without a shape has the shape of its line (css-text-decor-4
+        // §text-emphasis-style-property).
+        .text_emphasis_style => |mark| if (mark) |held| if (from.get(.writing_mode) == .writing_mode) if (from.get(.writing_mode).writing_mode) |mode| {
+            const plain = try arena.create(zui.text.emphasis.Mark);
+            plain.* = held.in(mode);
+            return .{ .text_emphasis_style = plain };
+        },
         .position_area => |area| if (area) |place| {
             var plain = place;
             // What is the same from both ends is so whichever end it is read from.
@@ -164,6 +169,9 @@ fn imageOf(arena: Allocator, image: style.paint.Image) Allocator.Error!style.pai
         };
         plain.conic.stops = stops;
     }
+    // One color that does not show, as `none` is in a `light-dark()`
+    // (css-color-5 §light-dark).
+    if (plain == .linear and plain.linear.stops.len == 1 and plain.linear.stops[0].color.a == 0) return .none;
     if (plain == .radial and plain.radial.extent == .radii) {
         const radii = plain.radial.extent.radii;
         plain.radial.circle = std.meta.eql(radii.x, radii.y);

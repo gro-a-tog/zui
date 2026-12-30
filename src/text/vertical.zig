@@ -62,9 +62,10 @@ pub fn appendCluster(gpa: Allocator, stretches: *std.ArrayList(Stretch), start: 
 
 /// The ends of a run at which its digits go on in the run beside it, past the
 /// edge of an inline box, and so share no room (css-writing-modes-4 §9.1.1).
-pub const Cut = struct {
+pub const Cut = bitpack struct(u8) {
     before: bool = false,
     after: bool = false,
+    _: u6 = 0,
 };
 
 /// The stretches of a text whose characters share the room of one, as

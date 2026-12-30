@@ -526,14 +526,16 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     };
     const flow: logical.Flow = if (contextual.is_far) .far else .initial;
     const compiled = try classes.compileUsing(arena, arena, &parsed, flow);
-    if (has_substituted) switch (contextual.property) {
-        .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
-            if (resolver.named == null) resolver.named = .init(gpa);
-            try fonts.find(&parsed, &.{}, &resolver.named.?);
-            resolver.has_new_names = true;
-        },
-        else => {},
+    const names_fonts = switch (contextual.property) {
+        .font_family, .font_variant_alternates, .font_palette => has_substituted,
+        .font_feature_settings, .font_variation_settings => true,
+        else => false,
     };
+    if (names_fonts) {
+        if (resolver.named == null) resolver.named = .init(gpa);
+        try fonts.find(&parsed, &.{}, &resolver.named.?);
+        resolver.has_new_names = true;
+    }
     const value = valueOf(&compiled, contextual.property) orelse {
         if (compiled.unmapped.len == 0) return if (contextual.is_shorthand) .{ .value = .initial } else .skip;
         const is_unmapped_value = for (compiled.unmapped) |unmapped| {
@@ -568,7 +570,8 @@ pub fn writeSample(writer: *std.Io.Writer, source: []const u8, tokens: []const T
 pub fn writeSampleOf(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token) std.Io.Writer.Error!bool {
     const font: css_values.Font = .fallback(16, 15, 20);
     const context: Context = .{ .font = font, .root = font, .viewport = .init(.{ .width = 1000, .height = 1000 }), .color = .transparent, .customs = .empty };
-    return writeValue(writer, source, property, tokens, context, &.{}, .regular);
+    // A property that takes no number under two takes a count held there.
+    return writeValue(writer, source, property, tokens, context, &.{ .siblings = .{ .index = 2, .count = 2 } }, .regular);
 }
 
 /// Writes a sheet of one class that declares `tokens`, which point into
@@ -580,7 +583,7 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
     const declaration = sheet.declarations[contextual.declaration];
     try writer.writeAll(".d { ");
     if (contextual.property == .column_em or contextual.property == .lanes_em) try writer.print("font-size: {d}px; ", .{context.font.size});
-    if (contextual.property == .vertical_align) if (context.font.line_height) |line_height| {
+    if (contextual.property == .vertical_align or contextual.property == .baseline_shift) if (context.font.line_height) |line_height| {
         try writer.print("font-size: {d}px; line-height: {d}px; ", .{ context.font.size, line_height });
     };
     // A `drop-shadow()` of no color takes the element's.
@@ -705,13 +708,14 @@ fn writeColor(writer: *std.Io.Writer, c: Color) std.Io.Writer.Error!void {
 
 /// Where the two arguments of the `light-dark()` whose name is at `open`
 /// lie in `tokens`, and the index of the `)` that closes it, or null when
-/// it has no comma at its top, which leaves it for the color parser to
-/// refuse.
+/// it has no comma at its top or an argument that is a string, which leaves
+/// it for the parser of the value to refuse.
 fn lightDarkArguments(tokens: []const Token, open: usize) ?struct { light: Sheet.Range, dark: Sheet.Range, end: usize } {
     var depth: usize = 0;
     var comma: ?usize = null;
     var i = open + 1;
     while (i < tokens.len) : (i += 1) switch (tokens[i].tag) {
+        .string => if (depth == 0) return null,
         .function, .l_paren, .l_bracket, .l_brace => depth += 1,
         .r_paren, .r_bracket, .r_brace => {
             if (depth == 0) {

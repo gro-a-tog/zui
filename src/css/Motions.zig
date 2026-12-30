@@ -1295,6 +1295,7 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .background_position_y => .background_position_y,
         .background_size => .background_size,
         .object_position => .object_position,
+        .flex_basis => .flex_basis,
         else => null,
     };
 }
@@ -1800,6 +1801,8 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "box-shadow", &.{.shadow} },
         .{ "color", &.{.color} },
         .{ "column-gap", &.{.column_gap} },
+        .{ "flex", &.{.flex_basis} },
+        .{ "flex-basis", &.{.flex_basis} },
         .{ "gap", &.{ .row_gap, .column_gap } },
         .{ "height", &.{.height} },
         .{ "object-position", &.{.object_position} },
@@ -2541,6 +2544,12 @@ const Builder = struct {
                     @field(lengths.calculations, name) = try deep.dupe(arena, calculation);
                     if (property == .width or property == .height) @field(lengths, "is_" ++ name ++ "_calc_size") = @field(held, "is_" ++ name ++ "_calc_size");
                 },
+                .flex_basis => {
+                    const basis = longhands.flex_basis orelse continue;
+                    frame.flex_basis = basis.length;
+                    lengths.basis = basis.offset;
+                    lengths.calculations.basis = try deep.dupe(arena, basis.calculation);
+                },
                 .padding => {
                     frame.padding = box.padding orelse continue;
                     const held = classes.lengthsOf(box);
@@ -2767,7 +2776,7 @@ const Builder = struct {
         const is_read = if (std.meta.eql(kind, .{ .longhand = .transform }))
             try b.readTransform(d, &read)
         else if (b.waits(kind, declaration.value, &read))
-            true
+            try b.mayCompute(kind, declaration.value, read.needs)
         else
             try b.readValue(kind, declaration.value, &read);
         if (!is_read) {
@@ -2803,6 +2812,30 @@ const Builder = struct {
         };
         if (read.sets.contains(.interpolate_size)) b.sets_sizes = true;
         return true;
+    }
+
+    /// Whether `value`, that of a declaration of `kind` which needs `needs`,
+    /// may be valid. One that only counts siblings has the type it has with any
+    /// count (css-values-5 §tree-counting).
+    fn mayCompute(b: *Builder, kind: Kind, value: Sheet.Range, needs: Rules.Needs) Allocator.Error!bool {
+        if (needs.contains(.customs) or needs.contains(.attributes)) return true;
+        var sample: std.Io.Writer.Allocating = .init(b.gpa);
+        defer sample.deinit();
+        const tokens = b.sheet.tokens[value.start..value.end];
+        sample.writer.writeAll("x { x: ") catch return error.OutOfMemory;
+        if (!(Resolver.writeSampleOf(&sample.writer, b.sheet.source, .opacity, tokens) catch return error.OutOfMemory)) return false;
+        sample.writer.writeAll(" }\x00") catch return error.OutOfMemory;
+        const written = sample.written();
+        var sheet = try Sheet.parseRecovering(b.gpa, written[0 .. written.len - 1 :0]);
+        defer sheet.deinit(b.gpa);
+        if (sheet.declarations.len != 1) return false;
+        const whole = b.sheet;
+        b.sheet = &sheet;
+        defer b.sheet = whole;
+        const mark = b.items.items.len;
+        defer b.items.shrinkRetainingCapacity(mark);
+        var read: Read = .{ .declaration = 0, .important = false, .sets = .empty, .lists = .initFill(.empty) };
+        return b.readValue(kind, sheet.declarations[0].value, &read);
     }
 
     fn shorthandOf(name: []const u8) ?Kind {
@@ -3208,6 +3241,11 @@ const Merging = struct {
                 @field(merging.lengths.calculations, name) = @field(lengths.calculations, name);
                 const mark = "is_" ++ name ++ "_calc_size";
                 if (@hasField(style.Keyframe.Lengths, mark)) @field(merging.lengths, mark) = @field(lengths, mark);
+            },
+            .flex_basis => {
+                merging.into.flex_basis = from.flex_basis;
+                merging.lengths.basis = lengths.basis;
+                merging.lengths.calculations.basis = lengths.calculations.basis;
             },
             inline else => |other| @field(merging.into, @tagName(other)) = @field(from, @tagName(other)),
         }

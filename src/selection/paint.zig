@@ -205,19 +205,8 @@ const Painter = struct {
         if (run.first_record & Tape.Text.held_flag != 0) {
             drawn.first &= ~Tape.Text.held_flag;
             drawn.end &= ~Tape.Text.held_flag;
-            const ends = tape.nodes.items(.end);
-            if (position.planeAround(tape.declaredTransforms(), ends, n) != Tape.Transform.none) {
-                if (painter.segment >= target.spatial.items.len) return null;
-                drawn.segment = target.spatial.items[painter.segment].segment;
-                drawn.planes_of = painter.segment;
-            } else {
-                const scratch = tape.positionScratch() orelse return null;
-                if (painter.segment >= target.lifted.items.len) return null;
-                const hands = target.lifted.items[painter.segment].hands.items;
-                drawn.segment = for (scratch.lifts.items[0..@min(hands.len, scratch.lifts.items.len)], hands[0..@min(hands.len, scratch.lifts.items.len)]) |lift, hand| {
-                    if (lift.proxy == position.none and n >= lift.node and n < ends[lift.node]) break hand.segment;
-                } else return null;
-            }
+            drawn.segment = scene.heldSegment(target, tape, painter.segment, n) orelse return null;
+            if (position.planeAround(tape.declaredTransforms(), tape.nodes.items(.end), n) != Tape.Transform.none) drawn.planes_of = painter.segment;
         }
         if (drawn.segment >= target.segments.items.len) return null;
         return if (drawn.first <= drawn.end and drawn.end <= target.segments.items[drawn.segment].records.items.len) drawn else null;

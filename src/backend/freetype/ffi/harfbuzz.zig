@@ -231,6 +231,37 @@ pub const Font = struct {
         return -c.hb_font_get_glyph_v_advance(font.handle, index);
     }
 
+    /// A baseline that a font's `BASE` table may give.
+    pub const Baseline = enum(c.hb_ot_layout_baseline_tag_t) {
+        roman = c.HB_OT_LAYOUT_BASELINE_TAG_ROMAN,
+        hanging = c.HB_OT_LAYOUT_BASELINE_TAG_HANGING,
+        math = c.HB_OT_LAYOUT_BASELINE_TAG_MATH,
+        ideographic_under = c.HB_OT_LAYOUT_BASELINE_TAG_IDEO_EMBOX_BOTTOM_OR_LEFT,
+        ideographic_over = c.HB_OT_LAYOUT_BASELINE_TAG_IDEO_EMBOX_TOP_OR_RIGHT,
+    };
+
+    /// The script whose baselines are read, in place of which HarfBuzz takes the
+    /// table's default for a font that does not list it.
+    const baseline_script = c.HB_TAG('l', 'a', 't', 'n');
+    const baseline_language = c.HB_TAG('d', 'f', 'l', 't');
+
+    /// How far above the zero of the glyphs the font's `BASE` table puts
+    /// `which` in a horizontal line, at the size set last, or null for a font that
+    /// does not say.
+    pub fn baseline(font: Font, which: Baseline) ?i32 {
+        var height: c.hb_position_t = 0;
+        if (c.hb_ot_layout_get_baseline(font.handle, @backingInt(which), c.HB_DIRECTION_LTR, baseline_script, baseline_language, &height) == 0) return null;
+        return height;
+    }
+
+    /// `baseline`, or what HarfBuzz works out from the font's glyphs and its other
+    /// metrics for one that does not say.
+    pub fn workedBaseline(font: Font, which: Baseline) i32 {
+        var height: c.hb_position_t = 0;
+        c.hb_ot_layout_get_baseline_with_fallback(font.handle, @backingInt(which), c.HB_DIRECTION_LTR, baseline_script, baseline_language, &height);
+        return height;
+    }
+
     /// Line metrics at the size set last. `descender` is below the
     /// baseline and negative.
     pub const Extents = struct {

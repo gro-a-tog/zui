@@ -1984,7 +1984,7 @@ noinline fn pruneStored(table: *Table, gpa: Allocator) void {
 /// The properties whose percentages add pixels that `style.Lengths` holds
 /// beside the rare layout record, which a motion between a length and a
 /// percentage writes, as `calc()` holds both parts.
-const mixed_properties: Property.Set = .initMany(&.{ .margin, .inset, .min_width, .max_width, .min_height, .max_height });
+const mixed_properties: Property.Set = .initMany(&.{ .margin, .inset, .min_width, .max_width, .min_height, .max_height, .flex_basis });
 
 /// Gives element `node` the records through which a motion of its
 /// `pointer-events` reaches a hit test: the one that holds the value, and a
@@ -2024,7 +2024,7 @@ const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width,
 
 /// The properties whose lengths a math function may give, and the color of a
 /// border, which a list holds where its sides are in more than one.
-const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .border_color, .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin })).unionWith(layer_properties);
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .border_color, .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin, .flex_basis })).unionWith(layer_properties);
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -4233,7 +4233,7 @@ pub noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fade
     }
     const isInside = struct {
         fn isInside(of: *const Tape, text: u32, from: u32, to: u32, of_source: u32) bool {
-            return text >= from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= of_source;
+            return text >= from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= of_source and !scene.isHeld(of, text);
         }
     }.isInside;
     if (tape.decorations != null) for (text_decoration.drawnOf(tape)) |drawn| {
@@ -4242,7 +4242,9 @@ pub noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fade
             .first_line => |paragraph| paragraph + 1,
             .decor, .first_letter => drawn.text,
         };
-        if (isInside(tape, text, first, end, source)) shown.add(drawn.first, drawn.end);
+        // An element draws them in its own color, whatever that of the text is.
+        const line_source = if (drawn.by == .decor) std.math.maxInt(u32) else source;
+        if (isInside(tape, text, first, end, line_source)) shown.add(drawn.first, drawn.end);
     };
     if (tape.text_shadows) |declared| for (declared.drawn.items) |drawn| {
         if (isInside(tape, drawn.text, first, end, source)) shown.add(drawn.first, drawn.end);
@@ -4488,7 +4490,7 @@ pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) Recolored {
             .icon => {
                 const drawn = tape.icons.items[payload];
                 if (drawn.color_source > node) continue;
-                if (drawn.record == Tape.Target.no_record) {
+                if (drawn.record & Tape.Text.held_flag != 0) {
                     is_lost = true;
                     continue;
                 }
@@ -4496,16 +4498,16 @@ pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) Recolored {
             },
         }
     }
-    if (tape.decorations != null) changed = recolorLines(tape, records, node) or changed;
+    if (tape.decorations != null) changed = recolorLines(tape, records, node, &is_lost) or changed;
     if (changed) segment.generation +%= 1;
     return .{ .is_changed = changed, .is_held = is_lost and scene.holdsElsewhere(&core.scene, index) };
 }
 
 /// Gives the lines in `currentcolor` that element `node` and those inside
 /// it drew across a text that takes its color from around it that text's
-/// color, and returns whether a record changed. Out of line, as few tapes
-/// decorate a text.
-noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) bool {
+/// color, and returns whether a record changed. Sets `is_lost` where the lines
+/// are in another segment. Out of line, as few tapes decorate a text.
+noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32, is_lost: *bool) bool {
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[node];
     var changed = false;
@@ -4518,6 +4520,10 @@ noinline fn recolorLines(tape: *const Tape, records: []scene.Record, node: u32) 
         if (element < node or element >= end) continue;
         const run = tape.texts.items[nodes.items(.payload)[drawn.text]];
         if (run.color_source > node) continue;
+        if (scene.isHeld(tape, drawn.text)) {
+            is_lost.* = true;
+            continue;
+        }
         changed = drawn.recolor(records, run.color, looks.alphaOf(tape, drawn.text)) or changed;
     }
     return changed;
@@ -4580,7 +4586,10 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     if (target.record == Tape.Target.no_record) return (repaintHeld(core, at.view, at.target) orelse false) or recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor)) |changed| return changed or recolored;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor)) |changed| {
+        core.relit.has_parts = true;
+        return changed or recolored;
+    }
     return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
 }
 
@@ -5335,7 +5344,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .translate => translateShown(individualOf(tape, node).translate, list),
         .rotate => rotateShown(individualOf(tape, node).rotate),
         .scale => scaleShown(individualOf(tape, node).scale),
-        .margin, .min_width, .max_width, .min_height, .max_height => rareLayoutShown(tape, node, property, list),
+        .margin, .min_width, .max_width, .min_height, .max_height, .flex_basis => rareLayoutShown(tape, node, property, list),
         .inset => insetShown(tape, node, list),
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
         .backdrop_filter => filterShown(if (decor) |found| found.effect.backdrop_filter else &.{}),
@@ -5642,6 +5651,7 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property, list: *leng
             calculationShown(calculation, basisOfLimit(@field(record, @tagName(limit)), limit), list)
         else
             lengthShown(@field(record, @tagName(limit)), @field(lengths, @tagName(limit))),
+        .flex_basis => flexBasisShown(record.flex.basis, lengths.basis, lengths.calculations.basis, list),
         else => unreachable,
     };
 }
@@ -6486,7 +6496,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                 else => unreachable,
             }
         },
-        .margin, .min_width, .max_width, .min_height, .max_height => {
+        .margin, .min_width, .max_width, .min_height, .max_height, .flex_basis => {
             if (shown.eql(calculated)) return false;
             if (shown.eql(stretch)) {
                 writeStretch(table, tape, node, property);
@@ -6512,6 +6522,13 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                         @field(found_lengths.calculations, name) = null;
                     } else {
                         @field(record, name) = lengthOf(v, 0);
+                    }
+                },
+                .flex_basis => {
+                    record.flex.basis = flexBasisOf(shown);
+                    if (lengths) |found_lengths| {
+                        found_lengths.basis = if (record.flex.basis == .percent) v[0] else 0;
+                        found_lengths.calculations.basis = null;
                     }
                 },
                 else => unreachable,
@@ -6821,6 +6838,19 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
             @field(held.calculations, name) = calculation;
             tape.layout_scratch.?.has_calculation = true;
         },
+        .flex_basis => {
+            const calculation = items[0].calculation orelse {
+                const distance = items[0].distance;
+                _ = write(table, tape, node, property, .{ .vector = numbers(2, .{ distance.px, distance.percent }).vector, .class = if (distance.percent == 0) .fixed else .percent });
+                return;
+            };
+            const found = rareLayoutOf(tape, node) orelse return;
+            const held = lengthsAt(tape, node) orelse return;
+            tape.rare_layouts.items[found].flex.basis = .{ .percent = 0 };
+            held.basis = style.Calculation.placeholder;
+            held.calculations.basis = calculation;
+            tape.layout_scratch.?.has_calculation = true;
+        },
         .margin => {
             const found = rareLayoutOf(tape, node) orelse return;
             const held = lengthsAt(tape, node) orelse return;
@@ -6961,6 +6991,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
             calculationShown(calculation, basisOfLimit(@field(keyframe, @tagName(limit)).?, limit), list)
         else
             lengthShown(@field(keyframe, @tagName(limit)).?, @field(keyframe.lengthsOf(), @tagName(limit))),
+        .flex_basis => flexBasisShown(keyframe.flex_basis.?, keyframe.lengthsOf().basis, keyframe.lengthsOf().calculations.basis, list),
         .filter => filterShown(keyframe.filter.?),
         .backdrop_filter => filterShown(keyframe.backdrop_filter.?),
         .clip_path => clipShown(if (keyframe.clip_path.?) |*clip| clip else null),
@@ -7009,6 +7040,31 @@ fn lengthShown(length: style.Length, offset: f32) Shown {
         .min_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 1 }).vector, .class = .discrete },
         .max_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 2 }).vector, .class = .discrete },
         .fit_content => .{ .vector = numbers(2, .{ -std.math.inf(f32), 3 }).vector, .class = .discrete },
+    };
+}
+
+/// The basis of a flex item as CSS interpolates it (css-flexbox-1 §7.2.3), as a
+/// width moves, with `offset` the pixels that a percentage adds. `list` is as
+/// `read` has it.
+fn flexBasisShown(basis: style.Basis, offset: f32, calculation: ?*const style.Calculation, list: *length_lists.List) Shown {
+    if (calculation) |found| return calculationShown(found, null, list);
+    return switch (basis) {
+        .fixed => |px| .{ .vector = numbers(1, .{px}).vector, .class = .fixed },
+        .percent => |fraction| .{ .vector = numbers(2, .{ offset, fraction }).vector, .class = .percent },
+        .auto, .content, .min_content, .max_content, .fit_content => .{ .vector = numbers(1, .{@floatFromInt(@backingInt(basis))}).vector, .class = .discrete },
+    };
+}
+
+/// The basis that `shown` holds, whose vector has the pixels that a percentage
+/// adds.
+fn flexBasisOf(shown: Shown) style.Basis {
+    const v = shown.vector;
+    if (shown.class == .fixed) return .{ .fixed = @max(v[0], 0) };
+    // Layout bounds the sum of a share and pixels.
+    if (shown.class == .percent) return .{ .percent = if (v[0] == 0) @max(v[1], 0) else v[1] };
+    return switch (@as(std.meta.Tag(style.Basis), @fromBackingInt(@intFromFloat(v[0])))) {
+        .fixed, .percent => unreachable,
+        inline else => |keyword| keyword,
     };
 }
 

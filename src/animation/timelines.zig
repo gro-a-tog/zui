@@ -30,6 +30,7 @@ pub const Range = ranges.Range;
 pub const RangeName = ranges.Name;
 pub const RangePoint = ranges.Point;
 pub const Length = ranges.Length;
+pub const Units = ranges.Units;
 pub const Inset = ranges.Inset;
 pub const Placement = placed_keyframes.Placement;
 
@@ -603,7 +604,7 @@ fn subjectOf(core: *Core, element: tree.Element, container: ?scroll.Container, v
     else
         .{ padding.scroll_padding_top, padding.scroll_padding_bottom };
     const before, const after = if (is_reversed) .{ far_padding, near_padding } else .{ near_padding, far_padding };
-    const units: ranges.Units = .{ .core = core, .element = element };
+    const units: Units = .{ .core = core, .element = element };
     return .{
         .tape = &tapes[port_view],
         .clip = if (container) |found| found.clip else null,

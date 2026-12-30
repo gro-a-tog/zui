@@ -125,8 +125,6 @@ pub fn Stage(comptime Backend: type) type {
         /// copies of the page's template.
         loose: ?Dom.Index = null,
         moving: ?Dom.Index = null,
-        /// A rule that every other one goes over.
-        layer_rule: []const u8 = "",
         /// Rules beside the page's own.
         rules_added: std.ArrayList(u8) = .empty,
         /// What `isKnown` found, by the property.
@@ -345,7 +343,7 @@ pub fn Stage(comptime Backend: type) type {
             errdefer window.deinit();
             window.core.scene.images.dir = source.root;
             const agent = if (page.has_namespaces) namespaces.html_ua_sheet else run.ua_sheet;
-            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.layer_rule, stage.rules_added.items }), null);
+            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.rules_added.items }), null);
             try stage.settle();
             if (has_moves) {
                 stage.plan = try .init(arena, page);
@@ -411,6 +409,7 @@ pub fn Stage(comptime Backend: type) type {
                 copy.computed = try compute(arena, styles, core, element);
                 copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
                 if (tape.decorOf(node)) |decor| try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
+                if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 // What `currentcolor` is.
                 copy.computed.color = copy.computed.color orelse copy.handed.color;
@@ -427,7 +426,8 @@ pub fn Stage(comptime Backend: type) type {
                 var parent = nodes.items(.parent)[node];
                 while (is_placed and parent != nodes.items(.parent)[parent]) : (parent = nodes.items(.parent)[parent]) {
                     const above = try compute(arena, styles, core, .{ .view = 0, .node = parent });
-                    if (above.get(.position).position != .static or above.get(.will_change).will_change.contains_absolute) break;
+                    const will = above.get(.will_change).will_change;
+                    if (above.get(.position).position != .static or will.contains_absolute or will.contains_fixed or will.transforms) break;
                 }
                 const around = nodes.items(.rect)[parent];
                 const padding: zui.geometry.Edges = if (is_placed) .{} else nodes.items(.layout)[parent].padding;
@@ -616,7 +616,7 @@ pub fn Stage(comptime Backend: type) type {
                 .cascade => return try stage.isSameStyle(&a.computed, &b.computed, property, tolerance) and std.mem.eql(u8, try stage.apartOf(a, property), try stage.apartOf(b, property)),
                 .shown => return stage.isSameStyle(&a.shown, &b.shown, property, tolerance),
                 .used => {
-                    if (!std.mem.eql(u8, try stage.apartOf(a, property), try stage.apartOf(b, property))) return false;
+                    if (!std.mem.eql(u8, try stage.apartAs(a, property, .resolved), try stage.apartAs(b, property, .resolved))) return false;
                     for (std.enums.values(Style.Property)) |part| {
                         if (try stage.isSameProperty(&a.computed, &b.computed, part, tolerance)) continue;
                         if (!stage.isSameLength(a, b, part, a.computed.get(part), b.computed.get(part))) return false;
@@ -636,6 +636,8 @@ pub fn Stage(comptime Backend: type) type {
                     for (Style.propertiesOf(property)) |part| {
                         const x = try stage.inheritedOf(a, part);
                         const y = try stage.inheritedOf(b, part);
+                        // The tape says of a box no more than that it scrolls.
+                        if (isScroller(x.get(part)) and isScroller(y.get(part))) continue;
                         if (!try stage.isSameProperty(&x, &y, part, tolerance)) return false;
                     }
                     return true;
@@ -676,6 +678,10 @@ pub fn Stage(comptime Backend: type) type {
                 own = try compute(stage.arena, core.styles.?, core, .{ .view = 0, .node = node });
             }
             return own;
+        }
+
+        fn isScroller(value: Style.Value) bool {
+            return value == .overflow and (value.overflow == .scroll or value.overflow == .auto);
         }
 
         /// Whether two values of `property` come to the same pixels. A length
@@ -731,8 +737,12 @@ pub fn Stage(comptime Backend: type) type {
         /// What zui keeps of `copy`'s declaration of `property` outside the
         /// style of an element, in words.
         pub fn apartOf(stage: *Self, copy: *const Copy, property: []const u8) Allocator.Error![]const u8 {
+            return stage.apartAs(copy, property, .computed);
+        }
+
+        fn apartAs(stage: *Self, copy: *const Copy, property: []const u8, form: elsewhere.Form) Allocator.Error![]const u8 {
             const at = stage.declarationIn(copy, property) orelse return "";
-            return elsewhere.describe(stage.arena, &stage.window.core, copy.tape.?, at);
+            return elsewhere.describe(stage.arena, &stage.window.core, copy.tape.?, at, form);
         }
 
         /// The same of the longhand `longhand` alone, which `copy` declares

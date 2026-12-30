@@ -113,6 +113,7 @@ pub const Given = struct {
                 .background_position_y = more_layers.background_position_y,
                 .background_size = layers.background_size,
                 .object_position = more_layers.object_position orelse .center,
+                .flex_basis = s.get(.flex_basis).mixed_basis,
                 .text_decoration_color = layers.text_decoration_color orelse ink,
                 .text_shadow = layers.text_shadow,
                 .translate = transforms.translate,
