@@ -4044,8 +4044,11 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: *const Tape.Tra
 /// has it away from its place, but does no more than move it. Letters under any
 /// other matrix are off the device pixels whether it moves or not.
 pub inline fn isGliding(table: *const Table, tape: *const Tape, declared: *const Tape.Transform, matrix: Mat4) bool {
-    if (matrix.r0.x != 1 or matrix.r1.y != 1) return false;
-    return (matrix.r0.w != 0 or matrix.r1.w != 0) and table.entries.count() != 0 and isMoving(table, tape, declared);
+    // A plane that is scaled ends here, and its bits compare in fewer instructions
+    // than its numbers.
+    const one: u32 = @bitCast(@as(f32, 1));
+    if (@as(u32, @bitCast(matrix.r0.x)) != one or @as(u32, @bitCast(matrix.r1.y)) != one) return false;
+    return table.entries.count() != 0 and (matrix.r0.w != 0 or matrix.r1.w != 0) and isMoving(table, tape, declared);
 }
 
 /// `isGliding` for any matrix. A motion that waits in its delay, is paused,
@@ -4789,7 +4792,9 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
             entry.value.transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
     }
     const matrix = shownOf(table, tape, declared);
-    if (!scene.setPlane(&core.scene, segment, declared.plane, matrix, isGliding(table, tape, declared, matrix))) return null;
+    if (!scene.setPlane(&core.scene, segment, declared.plane, matrix, false)) return null;
+    // Few planes glide, so the others only have the flag cleared.
+    if (isGliding(table, tape, declared, matrix)) _ = scene.setPlane(&core.scene, segment, declared.plane, matrix, true);
     return segment;
 }
 
