@@ -330,3 +330,32 @@ test "the text of a box in lines from the right starts as far past its device pi
     const paragraphs = window.core.tapeOf(0).paragraphScratch().?;
     try testing.expectEqual(0.25, paragraphs.kept.items[0].corner.offset().y);
 }
+
+test "a box that its insets put halfway between two device pixels stands with its text where one in flow does (css-writing-modes-4 §7)" {
+    const box: Element = .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) } };
+    const paragraph: Element = .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) }, .is_paragraph = true, .text = "a" };
+    inline for (.{ box, paragraph }) |child| {
+        const around: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{child} };
+        const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{around} };
+        // A page of one mode, and a box of another than its page's.
+        inline for (.{ ".root", ".around" }) |turned| inline for (.{ .{ "vertical-rl", 61, 91 }, .{ "vertical-lr", 11, 41 } }) |case| {
+            errdefer std.log.err("{s} {s}", .{ turned, case[0] });
+            const sheet = ".root, .around, .box { display: block } .around { position: relative; width: 101px; height: 60px } .box { width: 30px; height: 20px } " ++
+                turned ++ " { writing-mode: " ++ case[0] ++ " } ";
+            var placed = try open(&root, sheet ++ ".box { position: absolute; inset-block-start: 10.5px; inset-inline-start: 0 }");
+            defer placed.deinit();
+            // The padding keeps the margin inside its box.
+            var flowing = try open(&root, sheet ++ ".around { box-sizing: border-box; padding-block-start: 0.5px } .box { margin-block-start: 10px }");
+            defer flowing.deinit();
+            const corner = placed.core.tapeOf(0).nodes.items(.rect)[1].x;
+            const rect = placed.core.tapeOf(0).nodes.items(.rect)[examples.find(&placed, .named("box"))];
+            try testing.expectEqual(case[1], rect.x - corner);
+            try testing.expectEqual(case[2], rect.x + rect.w - corner);
+            const expected = try flowing.renderer.records(testing.allocator);
+            defer testing.allocator.free(expected);
+            const found = try placed.renderer.records(testing.allocator);
+            defer testing.allocator.free(found);
+            try testing.expectEqualDeep(expected, found);
+        };
+    }
+}

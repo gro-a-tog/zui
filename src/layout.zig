@@ -10326,7 +10326,7 @@ inline fn atMost(x: f32, most: f32) f32 {
 /// What to add to an edge along the vertical axis of a flow of `frame` before it is
 /// cut to a whole device pixel. An edge halfway between two goes to the right one
 /// on the screen, which is the one before where lines follow each other from there.
-fn halfOf(frame: style.WritingMode) f32 {
+pub fn halfOf(frame: style.WritingMode) f32 {
     return if (frame == .vertical_rl or frame == .sideways_rl) 0.5 - wrap.tolerance / 2.0 else 0.5;
 }
 
