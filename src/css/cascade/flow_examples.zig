@@ -716,6 +716,32 @@ test "a table in a grid is no smaller than its cells, and its column makes room 
     }
 }
 
+test "a line that runs out of its cell takes its view to the layers of CSS 2.2 Appendix E, which put it over the next cell" {
+    const words: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"cell"}) }, .is_paragraph = true, .text = "aaaaaaaa" };
+    const root = comptime box("root", &.{box("table", &.{box("row", &.{ words, words })})});
+    const plain =
+        \\.root { display: block; font-size: 10px; line-height: 14px }
+        \\.table { display: table; width: 40px }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell }
+        \\
+    ;
+    for ([_]struct { []const u8, bool }{
+        // The columns are as wide as the words in them.
+        .{ "", false },
+        .{ ".table { table-layout: fixed }", true },
+        .{ ".table { table-layout: fixed; width: 200px }", false },
+        .{ ".table { table-layout: fixed } .cell { overflow: hidden }", false },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectEqual(case[1], isLayered(&window));
+    }
+}
+
 test "a line that ends in an ellipsis is as wide at the least as all of it, since text-overflow changes no layout (css-overflow-4 §4.1)" {
     const line: Element = comptime .{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .text = "aaaa bbbb cccc" };
     const root = comptime box("root", &.{ box("item", &.{line}), box("after", &.{}) });
