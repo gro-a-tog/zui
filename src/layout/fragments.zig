@@ -248,6 +248,8 @@ pub const Cut = struct {
     /// The column whose part of a transformed box paint draws, or null while
     /// it draws every column.
     shown: ?Spot = null,
+    /// The column whose part of an element paint draws, or null for each.
+    column: ?u32 = null,
     /// What each step of paint that opens or closes a plane goes on to draw,
     /// and how many of them it has taken.
     turns: std.ArrayList(Turn) = .empty,
@@ -5353,7 +5355,7 @@ fn isOnPart(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bo
     const origin = position.lineOrigin(tape, lines.paragraph, lines.inset, n);
     for (lines.all) |fragment| {
         if (fragment.box != lines.box) continue;
-        const piece = pieceAround(tape, lines.paragraph, lines.inset.y + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
+        const piece = pieceOf(tape, lines.paragraph, fragment, scale);
         if (spot) |shown| if (piece) |held| if (!shown.holds(columns, placeOf(tape, n).flow, held.column)) continue;
         const by: Point = if (piece) |held| flow.vectorToTape(held.by) else .{};
         const corner: Point = .{ .x = origin.x + by.x, .y = origin.y + by.y };
@@ -5364,6 +5366,14 @@ fn isOnPart(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bo
 
 fn holds(rect: Rect, point: Point) bool {
     return point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h;
+}
+
+/// The part of the lines of paragraph `n` of `tape` that holds the line of
+/// `fragment`, as `pieceAround` finds it.
+pub fn pieceOf(tape: *const Tape, n: u32, fragment: inline_layout.Fragment, scale: f32) ?*const Piece {
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return null];
+    return pieceAround(tape, n, kept.inset.y + kept.middleOf(fragment) / scale, scale);
 }
 
 /// The part of the lines of element `n` of `tape` that holds the line at `y`,

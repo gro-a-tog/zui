@@ -5229,7 +5229,9 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
         if (marks.isOn(tape)) _ = try emphasis.paint(scene, gpa, system, tape, segment, own.find(m), @intCast(m));
         if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .over, color orelse white);
         if (position.hasShift(tape)) _ = moveRun(tape, segment, &own, m, start, nodes.items(.rect)[m]);
-        if (holder == .paragraph) _ = scene_fragments.moveLines(tape, segment, holder.paragraph, @intCast(m), start, scene.scale, null);
+        if (holder == .paragraph) if (scene_fragments.LineMover.of(tape, holder.paragraph, scene.scale)) |lines| {
+            _ = scene_fragments.moveLines(tape, segment, lines, @intCast(m), start, null);
+        };
     }
     for (segment.records.items[first..]) |*record| {
         if (record.kind != .glyph and record.kind != .image) continue;
