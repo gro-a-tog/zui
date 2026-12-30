@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
+const input = @import("../input.zig");
 const scroll = @import("../scroll.zig");
 const style = @import("../style.zig");
 const Harness = @import("../testing.zig").Harness;
@@ -335,6 +336,50 @@ test "scroll-behavior: smooth glides a scroll the program asks for, and a call t
     try notch(driver, .{ .y = 15 });
     try testing.expectEqual(Point{ .y = 15 }, try driver.scrollOffset(rows));
     try testing.expect(!driver.window.hasFrameTimers());
+}
+
+/// Four scrolls of `step` at `at` that a platform sends between two frames.
+fn scrollFour(driver: *Harness.Driver, at: Point, step: f32, source: input.Event.Scroll.Source) !void {
+    const one: input.Event = .{ .scroll_from = .{ .position = at, .delta = .{ .y = step }, .source = source } };
+    try driver.act(&.{ one, one, one, one });
+}
+
+test "each notch of a wheel between two frames moves the list where a row that it leaves asks for a layout" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Rows.State = .{};
+    const driver = try harness.openWindow(Rows, .{ .state = &state }, .{ .size = .{ .w = 120, .h = 200 }, .sheet = ".row:hover { padding-left: 4px }" });
+    try driver.act(&.{.{ .pointer_move = over_list }});
+    for ([_]input.Event.Scroll.Source{ .wheel, .finger }) |source| for ([_]f32{ 15, -15 }) |step| {
+        const at = (try driver.scrollOffset(rows)).y;
+        try scrollFour(driver, over_list, step, source);
+        try testing.expectEqual(at + (4 * step), (try driver.scrollOffset(rows)).y);
+    };
+}
+
+/// A bar over a list of fifty rows 30 high in a card, which a sheet reaches
+/// as `.bar` and `.card`.
+const Card = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Card, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const card = ui.open(.{ .id = .named("card"), .classes = &.{.named("card")}, .width = .fill, .height = .{ .fixed = 150 } });
+        defer ui.close(card);
+        ui.close(ui.open(.{ .classes = &.{.named("bar")}, .width = .fill, .height = .{ .fixed = 20 } }));
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 100 } });
+        for (0..50) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 } }));
+        ui.close(list);
+    }
+};
+
+test "a wheel scrolls the list under it where its hover gives an element before the list a cursor" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Card, .{}, .{ .size = .{ .w = 120, .h = 200 }, .sheet = ".card:hover .bar { cursor: pointer; padding-left: 4px }" });
+    try scrollFour(driver, .{ .x = 60, .y = 60 }, 15, .wheel);
+    try testing.expectEqual(60, (try driver.scrollOffset(rows)).y);
 }
 
 test "a wheel stops a glide where it is" {

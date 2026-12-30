@@ -688,15 +688,32 @@ pub fn scroll(core: *Core, at: Point, delta: Point) (Allocator.Error || error{No
     try event_pass.run(core, target.view, .{ .scroll = .{ .target = hit.keyOf(core, target), .delta = rest } });
 }
 
-/// As `scroll`, for a scroll that tells what scrolled. `chain` hears which
-/// container took each axis. When `chain` is a probe, the walk scrolls
-/// nothing and tells no body: it only finds where a scroll that way would
-/// go. The walk is written out twice, since sharing it with `scroll` cost
-/// each frame of the scroll scenes ten instructions in `Window.dispatch`.
-pub fn scrollChained(core: *Core, at: Point, delta: Point, chain: *scrolling.Chain) Allocator.Error!void {
+/// The element that a scroll at `at` starts from, or null when none there
+/// takes one. The window is laid out.
+pub fn scrolledAt(core: *const Core, at: Point) ?Over {
+    const found = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse return null;
+    return .{
+        .ref = .{ .view = core.views.items(.key)[found.view], .element = hit.keyOf(core, found) },
+        .flags = .{ .scrolls = true },
+        .handle = .{},
+        .target = found.target,
+    };
+}
+
+/// As `scroll`, for a scroll that tells what scrolled and that starts from
+/// `over`, which `scrolledAt` found before the pointer moved to `at`: a
+/// rule for `:hover` may ask for a layout, until which a test finds
+/// nothing. `chain` hears which container took each axis. When `chain` is a
+/// probe, the walk scrolls nothing and tells no body: it only finds where a
+/// scroll that way would go. The walk is written out twice, since sharing
+/// it with `scroll` cost each frame of the scroll scenes ten instructions
+/// in `Window.dispatch`.
+pub fn scrollChained(core: *Core, over: ?Over, at: Point, delta: Point, chain: *scrolling.Chain) Allocator.Error!void {
     const is_probe = chain.is_probe;
     if (!is_probe) try place(core, at);
-    const top = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse return;
+    const found = over orelse return;
+    // The rule may also have added a target before this one.
+    const top = locateNear(core, found.ref, found.target) orelse return;
     var rest = delta;
     var reader: ?hit.Hit = null;
     var ancestors: hit.Ancestors = .init(core, top);

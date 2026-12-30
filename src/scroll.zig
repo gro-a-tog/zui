@@ -378,10 +378,11 @@ pub noinline fn hear(core: *Core, event: input.Event.Scroll) Allocator.Error!voi
     const store = &core.scrolling;
     const time = event.time orelse clockOf(core);
     const is_finger = event.source == .finger;
+    const over = Pointer.scrolledAt(core, event.position);
     if (event.delta.x != 0 or event.delta.y != 0) {
         endCoasts(core, false);
         var chain: Chain = .{};
-        try Pointer.scrollChained(core, event.position, event.delta, &chain);
+        try Pointer.scrollChained(core, over, event.position, event.delta, &chain);
         if (is_finger) {
             store.flick.push(time, event.delta);
             for ([_]?Container{ chain.x, chain.y }) |taken| {
@@ -402,7 +403,7 @@ pub noinline fn hear(core: *Core, event: input.Event.Scroll) Allocator.Error!voi
     if (@abs(speed.x) < Curve.min_speed) speed.x = 0;
     if (@abs(speed.y) < Curve.min_speed) speed.y = 0;
     var coasting: Chain = .{ .is_probe = true };
-    if (speed.x != 0 or speed.y != 0) try Pointer.scrollChained(core, event.position, speed, &coasting);
+    if (speed.x != 0 or speed.y != 0) try Pointer.scrollChained(core, over, event.position, speed, &coasting);
     if (coasting.x) |container| coast(core, container, .{ .x = speed.x, .y = if (sameContainer(coasting.x, coasting.y)) speed.y else 0 });
     if (coasting.y) |container| if (!sameContainer(coasting.x, coasting.y)) coast(core, container, .{ .y = speed.y });
     endPan(core);

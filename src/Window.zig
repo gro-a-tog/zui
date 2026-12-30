@@ -2794,7 +2794,7 @@ pub fn Window(comptime Backend: type) type {
             // A second caller of `Pointer.scroll` would keep LLVM from
             // inlining it above.
             var chain: scroll.Chain = .{};
-            try Pointer.scrollChained(&window.core, at, delta, &chain);
+            try Pointer.scrollChained(&window.core, Pointer.scrolledAt(&window.core, at), at, delta, &chain);
         }
 
         /// Hands the frame overlay what it reads of `event`: the time of an
