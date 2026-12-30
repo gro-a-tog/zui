@@ -251,7 +251,7 @@ test "effect groups match the software renderer's pictures to within two steps, 
         defer window.deinit();
         try window.frame();
         var name_buffer: [32]u8 = undefined;
-        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "scale-{d}", .{scale}), 10, &report.writer);
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "scale-{d}", .{scale}), 9, &report.writer);
         failed = failed or difference.over != 0;
     }
     const cwd = std.Io.Dir.cwd();
@@ -526,7 +526,7 @@ test "backdrop filters beside other effects, and the effects of elements that a 
         defer window.deinit();
         try window.frame();
         var name_buffer: [32]u8 = undefined;
-        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "taken-scale-{d}", .{scale}), 11, &report.writer);
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "taken-scale-{d}", .{scale}), 9, &report.writer);
         failed = failed or difference.over != 0;
     }
     const cwd = std.Io.Dir.cwd();
@@ -543,26 +543,30 @@ test "backdrop filters beside other effects, and the effects of elements that a 
 /// and a pane of glass over them, or inside the glass, which together ask
 /// the layers for more room than they have.
 const Panes = struct {
-    pub const Props = struct { glass: ?f32 = null, boxes: u8 = 0, is_inside: bool = false };
+    /// A clip path cuts nothing of the glass and the pane, and has the records
+    /// of each drawn into a texture.
+    pub const Props = struct { glass: ?f32 = null, boxes: u8 = 0, is_inside: bool = false, is_clipped: bool = true };
 
     const at: style.Inset = .{ .top = .{ .fixed = 30 }, .left = .{ .fixed = 40 } };
     const across: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } };
+    const whole: style.ClipPath = .{ .shape = .{ .inset = .{ .top = .pixels(0), .right = .pixels(0), .bottom = .pixels(0), .left = .pixels(0) } } };
 
     pub fn render(_: *Panes, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes });
         defer ui.close(root);
+        const clip_path = if (props.is_clipped) &whole else null;
         if (props.glass) |height| {
-            const glass = ui.open(.{ .position = .absolute, .inset = &across, .height = .{ .fixed = height }, .background = .rgba(0xffffff40), .backdrop_filter = &frost, .padding = .all(20) });
+            const glass = ui.open(.{ .position = .absolute, .inset = &across, .height = .{ .fixed = height }, .background = .rgba(0xffffff40), .backdrop_filter = &frost, .clip_path = clip_path, .padding = .all(20) });
             defer ui.close(glass);
             ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 40 }, .backgrounds = &stripes }));
-            if (props.is_inside) pane(ui);
+            if (props.is_inside) pane(ui, clip_path);
         }
         for (0..props.boxes) |_| ui.close(ui.open(.{ .position = .absolute, .inset = &style.Inset.zero, .background = .rgba(0x2563eb80), .filter = &sharp_shadow }));
-        if (!props.is_inside) pane(ui);
+        if (!props.is_inside) pane(ui, clip_path);
     }
 
-    fn pane(ui: *Ui) void {
-        ui.close(ui.open(.{ .position = .absolute, .inset = &at, .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .radius = .all(8), .background = .rgba(0xffffff4d), .backdrop_filter = &frost }));
+    fn pane(ui: *Ui, clip_path: ?*const style.ClipPath) void {
+        ui.close(ui.open(.{ .position = .absolute, .inset = &at, .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .radius = .all(8), .background = .rgba(0xffffff4d), .backdrop_filter = &frost, .clip_path = clip_path }));
     }
 };
 
@@ -575,11 +579,16 @@ test "a pane of glass blurs what is behind it as the software renderer does, how
         // The glass's filter and its texture take twice the window.
         .{ .name = "after", .props = .{ .glass = size.h }, .groups = 2 },
         .{ .name = "inside", .props = .{ .glass = size.h, .is_inside = true }, .groups = 2 },
-        // The box finds no home, so its texture takes the glass's place, and
-        // the pane's filter then draws over it.
-        .{ .name = "over-box", .props = .{ .glass = 96, .boxes = 1 }, .groups = 1 },
+        // The second box finds no home, so its texture takes the glass's
+        // place, and the pane's filter then draws over it.
+        .{ .name = "over-box", .props = .{ .glass = 96, .boxes = 2 }, .groups = 2 },
         // The boxes and their shadows leave the pane's filter no home.
         .{ .name = "full", .props = .{ .boxes = 2 }, .groups = 1 },
+        // Without a clip path only glass around glass has a texture.
+        .{ .name = "bare-after", .props = .{ .glass = size.h, .is_clipped = false }, .groups = 0 },
+        .{ .name = "bare-inside", .props = .{ .glass = size.h, .is_inside = true, .is_clipped = false }, .groups = 2 },
+        .{ .name = "bare-over-box", .props = .{ .glass = 96, .boxes = 2, .is_clipped = false }, .groups = 1 },
+        .{ .name = "bare-full", .props = .{ .boxes = 2, .is_clipped = false }, .groups = 1 },
     };
     for (cases) |case| for ([_]f32{ 1, 2 }) |scale| {
         var window: zui.testing.Window = try .init(gpa, testing.io, Panes, case.props, .{ .size = size, .scale = scale, .background = .rgb(0xffffff) });
@@ -893,7 +902,7 @@ const Fading = struct {
     const sheet =
         \\.page { flex-direction: row; gap: 10px; padding: 10px; background-image: linear-gradient(90deg, #ff0000, #0000ff) }
         \\.group { width: 40px; height: 80px; gap: 5px; padding: 5px; border-radius: 9px; overflow: hidden }
-        \\.glass { backdrop-filter: blur(3px) }
+        \\.glass { backdrop-filter: blur(3px); clip-path: inset(0px) }
         \\.gray { filter: grayscale(0.5) }
         \\.box { width: 30px; height: 20px; background-color: #202020; transition: background-color 1s linear }
         \\.box:hover { background-color: #ffffff }
@@ -935,6 +944,64 @@ test "a frame that changes what records hold alone keeps the plan of its groups,
             drawn.damage.clear();
         }
     };
+}
+
+/// Glass that fades while the pointer is over it, which has a texture only
+/// then.
+const Glass = struct {
+    pub const Props = struct { blinks: bool = false };
+
+    const sheet =
+        \\.page { padding: 10px; background-image: linear-gradient(90deg, #ff0000, #0000ff) }
+        \\.glass { width: 60px; height: 60px; padding: 8px; background-color: #ffffff40; backdrop-filter: blur(3px); transition: opacity 0.4s linear }
+        \\.glass:hover { opacity: 0.3 }
+        \\.blinking { animation: blink 0.8s linear infinite }
+        \\.box { width: 30px; height: 20px; background-color: #202020a0 }
+        \\@keyframes blink { 0%, 40%, 100% { opacity: 1 } 60%, 80% { opacity: 0.3 } }
+    ;
+
+    pub fn render(_: *Glass, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xffffff), .classes = &.{.named("page")} });
+        defer ui.close(page);
+        const glass = ui.open(.{ .id = .named("glass"), .classes = if (props.blinks) &.{ .named("glass"), .named("blinking") } else &.{.named("glass")} });
+        defer ui.close(glass);
+        ui.close(ui.open(.{ .classes = &.{.named("box")} }));
+    }
+};
+
+test "glass that begins to fade gets a texture, and gives it up when it has faded back" {
+    const io = testing.io;
+    const context = try test_context.get();
+    // A hover's transition makes the plan anew at its start and at its end. An
+    // animation keeps it through both.
+    for ([_]bool{ false, true }) |blinks| {
+        var window: zui.testing.Window = try .init(gpa, io, Glass, .{ .blinks = blinks }, .{ .size = .{ .w = 90, .h = 90 }, .has_damage = true, .sheet = Glass.sheet });
+        defer window.deinit();
+        try window.frame();
+        const drawn = &window.core.scene;
+        var kept: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+        defer kept.deinit();
+        var counts: [2]usize = @splat(0);
+        for (0..16) |step| {
+            if (!blinks and step % 8 == 0) try window.dispatch(.{ .pointer_move = if (step == 0) .{ .x = 40, .y = 40 } else .{ .x = 85, .y = 85 } });
+            try window.runTimers(.fromNanoseconds(@as(i96, step + 1) * 100 * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            try window.frame();
+            try kept.draw(drawn);
+            const pixels = try kept.readPixels(gpa);
+            defer gpa.free(pixels);
+            var anew: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+            defer anew.deinit();
+            try anew.draw(drawn);
+            const expected = try anew.readPixels(gpa);
+            defer gpa.free(expected);
+            try testing.expectEqualSlices(u8, expected, pixels);
+            counts[anew.effects.kept.items.len] += 1;
+            drawn.damage.clear();
+        }
+        // Both with no texture and with one.
+        try testing.expect(counts[0] >= 4 and counts[1] >= 4);
+    }
 }
 
 test "the stamps of a plan kept through a fade are those of a plan made anew" {
@@ -1037,7 +1104,8 @@ const Deep = struct {
         const box = ui.open(.{ .id = .index(left), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .background = blue, .opacity = props.opacity });
         defer ui.close(box);
         hold(ui, props, left - 1);
-        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
+        // A positioned box draws after the box that fades before it.
+        ui.close(ui.open(.{ .position = .relative, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
     }
 };
 

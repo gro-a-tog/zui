@@ -302,3 +302,18 @@ test "a wheel over a rounded scroll container scrolls it" {
     try driver.scroll(list, .{ .y = 20 });
     try testing.expectEqual(Point{ .y = 20 }, try driver.scrollOffset(list));
 }
+
+test "a rounded clip cuts nothing of a rectangle that no corner reaches" {
+    // Corners of 20 by 10 and 5 by 5 pixels at the top, square ones below.
+    const curve: scene.PaddingCurve = .{ .box = .{ .x = 10, .y = 10, .w = 100, .h = 80 }, .across = .{ 20, 5, 0, 0 }, .down = .{ 10, 5, 0, 0 } };
+    const cases = [_]struct { rect: geometry.Rect, is_clear: bool }{
+        .{ .rect = .{ .x = 31, .y = 10, .w = 73, .h = 80 }, .is_clear = true },
+        .{ .rect = .{ .x = 10, .y = 21, .w = 100, .h = 69 }, .is_clear = true },
+        .{ .rect = .{ .x = 29, .y = 10, .w = 20, .h = 20 }, .is_clear = false },
+        .{ .rect = .{ .x = 80, .y = 14, .w = 30, .h = 20 }, .is_clear = false },
+        .{ .rect = .{ .x = 10, .y = 10, .w = 100, .h = 80 }, .is_clear = false },
+        // Within the margin of the first corner.
+        .{ .rect = .{ .x = 30.5, .y = 10, .w = 20, .h = 20 }, .is_clear = false },
+    };
+    for (cases) |case| try testing.expectEqual(case.is_clear, curve.clears(case.rect, 1));
+}
