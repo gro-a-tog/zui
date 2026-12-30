@@ -34,6 +34,9 @@ const State = struct {
         unkept,
         /// The box between the two is blurred, in a view of its own.
         blurred,
+        /// The menu casts more shadows than the layers have room for beside
+        /// the pane's filter.
+        crowded,
     };
 };
 
@@ -51,7 +54,7 @@ const Page = struct {
         const around = ui.open(.{ .classes = &.{ .named("mark"), named(state.look) } });
         _ = ui.mount(Mark, .{ .color = state.mark }, .{});
         ui.close(around);
-        const menu = ui.open(.{ .classes = &.{ .named("menu"), named(state.menu) } });
+        const menu = ui.open(.{ .classes = &.{ .named("menu"), named(state.menu), named(state.look) } });
         ui.close(ui.open(.{ .classes = &.{ .named("line"), if (state.has_caret) .named("lit") else .named("dark") } }));
         ui.close(menu);
         if (state.has_tip) ui.close(ui.open(.{ .classes = &.{.named("tip")} }));
@@ -74,6 +77,7 @@ const Page = struct {
         \\.mark.blurred { filter: blur(5px); left: 134px }
         \\.dot { width: 40px; height: 30px }
         \\.menu { position: absolute; width: 120px; height: 150px; background-color: #ffffff60; backdrop-filter: blur(6px); box-shadow: 0 6px 12px #11182780, 0 2px 6px #dc262680; border-shape: polygon(0 10%, 40% 10%, 50% 0, 60% 10%, 100% 10%, 100% 100%, 0 100%) }
+        \\.menu.crowded { box-shadow: 0 6px 22px #11182780, 0 2px 20px #dc262680, 0 0 21px #2563eb40, 0 4px 18px #11182740 }
         \\.near { top: 40px; left: 180px }
         \\.far { top: 50px; left: 200px }
         \\.line { position: absolute; top: 40px; left: 20px; width: 2px; height: 17px }
@@ -115,8 +119,9 @@ const steps = [_]Step{
     .{ .name = "open a tip over the menu", .has_tip = true },
     .{ .name = "recolor under all three", .mark = .red },
     .{ .name = "blink under the tip", .has_caret = false, .is_in_front = true },
+    .{ .name = "blink again under the tip", .has_caret = true, .is_in_front = true },
     .{ .name = "close the tip", .has_tip = false },
-    .{ .name = "blink after the tip", .has_caret = true, .is_in_front = true },
+    .{ .name = "blink after the tip", .has_caret = false, .is_in_front = true },
 };
 
 const window_size: zui.geometry.Size = .{ .w = 400, .h = 240 };
@@ -139,6 +144,7 @@ fn expectSteps(look: State.Look, scale: f32) !void {
     defer renderer.deinit();
     try renderer.draw(drawn);
     drawn.damage.clear();
+    var was_in_front = false;
     for (steps) |step| {
         inline for (.{ "has_caret", "swatch", "mark", "menu", "has_tip" }) |name| {
             if (@field(step, name)) |value| @field(state, name) = value;
@@ -157,12 +163,16 @@ fn expectSteps(look: State.Look, scale: f32) !void {
         const drew = try renderer.pixelsDrawn();
         const filtered = try renderer.pixelsFiltered();
         const filtered_whole = try whole.pixelsFiltered();
-        const is_wasteful = if (step.is_in_front) look != .unkept and (filtered != 0 or drew > caretPixels(scale)) else look != .unkept and filtered >= filtered_whole;
+        const layered = try renderer.pixelsLayered();
+        // A shadow with no room beside the filters lies where they draw.
+        const is_redrawn = look == .crowded and !was_in_front and layered != 0;
+        const is_wasteful = if (step.is_in_front) look != .unkept and (filtered != 0 or (layered != 0 and !is_redrawn) or drew > caretPixels(scale)) else look != .unkept and filtered >= filtered_whole;
         if (differs_at != null or is_wasteful) {
-            std.debug.print("{t} at scale {d}, {s}: drew {d} pixels and filtered {d} of {d}, and differs from the frame drawn whole at byte {?d}\n", .{ look, scale, step.name, drew, filtered, filtered_whole, differs_at });
+            std.debug.print("{t} at scale {d}, {s}: drew {d} pixels and {d} of the layers, filtered {d} of {d}, and differs from the frame drawn whole at byte {?d}\n", .{ look, scale, step.name, drew, layered, filtered, filtered_whole, differs_at });
             return error.TestUnexpectedResult;
         }
         drawn.damage.clear();
+        was_in_front = step.is_in_front;
     }
 }
 
@@ -178,6 +188,10 @@ test "glass over a blurred view shows a change of the view that only the blur ca
     for ([_]f32{ 1, 2 }) |scale| try expectSteps(.blurred, scale);
 }
 
+test "glass over glass with more shadows than the layers have room for keeps them until a filter draws there" {
+    for ([_]f32{ 1, 2 }) |scale| try expectSteps(.crowded, scale);
+}
+
 test "the texture of the backdrops is taller than the window by what lies over another" {
     var state: State = .{ .look = .plain };
     var window: zui.testing.Window = try .init(gpa, testing.io, Page, .{ .state = &state }, .{ .size = window_size, .background = .rgb(0xffffff), .has_damage = true, .sheet = Page.sheet });
@@ -188,4 +202,67 @@ test "the texture of the backdrops is taller than the window by what lies over a
     try renderer.draw(&window.core.scene);
     try renderer.waitIdle();
     try testing.expectEqual([2]u32{ 400, 240 + 150 }, renderer.effects.sizeOf(Effects.Layer.kept));
+}
+
+/// Glass over all of a window and a card of glass with round corners over it,
+/// both with boxes that let what is behind them through, one on a corner.
+const Card = struct {
+    pub const Props = struct { is_textured: bool };
+
+    /// A clip path that cuts nothing has the records of its element drawn into a
+    /// texture.
+    const sheet =
+        \\.page { width: 100%; height: 100%; background-image: repeating-linear-gradient(60deg, #1d4ed8 0 14px, #f59e0b 14px 28px) }
+        \\.glass { position: absolute; backdrop-filter: blur(6px) saturate(1.25); padding: 9px; gap: 7px }
+        \\.textured { clip-path: inset(-200px) }
+        \\.pane { inset: 0; background-color: #ffffff40 }
+        \\.card { top: 31px; left: 47px; width: 150px; height: 104px; border: 1px solid #ffffff66; border-radius: 17px; background-color: #11182766; box-shadow: 0 6px 18px #11182780 }
+        \\.box { width: 91px; height: 22px; border-radius: 7px; background-color: #16a34a55; border: 1.5px solid #dc262680 }
+        \\.thin { height: 5.5px; background-color: #ffffff22 }
+        \\.corner { position: absolute; top: -6px; left: -8px; width: 40px; height: 26px; background-image: linear-gradient(90deg, #dc262690, #2563eb30) }
+        \\.faded { opacity: 0.6 }
+    ;
+
+    pub fn render(_: *Card, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(root);
+        const how: Class = if (props.is_textured) .named("textured") else .named("straight");
+        const pane = ui.open(.{ .classes = &.{ .named("glass"), .named("pane"), how } });
+        boxes(ui);
+        ui.close(pane);
+        const card = ui.open(.{ .classes = &.{ .named("glass"), .named("card"), how } });
+        boxes(ui);
+        ui.close(card);
+    }
+
+    fn boxes(ui: *Ui) void {
+        for ([_]Class{ .named("box"), .named("thin"), .named("corner"), .named("faded") }) |class| ui.close(ui.open(.{ .classes = &.{ .named("box"), class } }));
+    }
+};
+
+/// The pixels of a frame of `Card`, and how many textures of groups it keeps.
+fn drawCard(is_textured: bool, scale: f32) !struct { []u8, usize } {
+    var window: zui.testing.Window = try .init(gpa, testing.io, Card, .{ .is_textured = is_textured }, .{ .size = .{ .w = 240, .h = 160 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Card.sheet });
+    defer window.deinit();
+    try window.frame();
+    var renderer: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+    defer renderer.deinit();
+    try renderer.draw(&window.core.scene);
+    const pixels = try renderer.readPixels(gpa);
+    return .{ pixels, renderer.effects.kept.items.len };
+}
+
+test "glass whose records draw straight onto it shows what a texture of them shows, to within two steps" {
+    for ([_]f32{ 1, 1.25, 1.5, 2 }) |scale| {
+        const straight, const kept = try drawCard(false, scale);
+        defer gpa.free(straight);
+        const textured, const kept_textured = try drawCard(true, scale);
+        defer gpa.free(textured);
+        // The faded box of each glass has a texture, inside that of the glass
+        // or alone.
+        try testing.expectEqual(kept_textured, kept + 2);
+        var largest: u8 = 0;
+        for (straight, textured) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
+        try testing.expect(largest <= 2);
+    }
 }

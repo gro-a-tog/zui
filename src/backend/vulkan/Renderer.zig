@@ -392,6 +392,9 @@ const Frame = struct {
     /// The pixels the passes of its backdrop filters drew, in the layers
     /// and in the texture of the backdrops.
     pixels_filtered: u64 = 0,
+    /// The pixels the frame draws of the layers of the effect groups, which
+    /// `pixelsLayered` returns.
+    pixels_layered: u64 = 0,
     /// What the frame draws of the target, which `pixels_drawn` counts.
     drawing: scene.Damage = .{},
     /// For each atlas that `draw` made again for the frame, what it held,
@@ -1094,7 +1097,7 @@ fn fillFrame(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !voi
     const has_videos = Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle());
     // A video takes a place among the contexts anew each frame.
     const arranged: Frame.Arranged = .{ .arrangement = drawn.arrangement, .size = renderer.target.size(), .largest = renderer.effects.largest };
-    const is_kept = drawn.arrangement != 0 and !has_videos and !frame.plan.has_faded_run and std.meta.eql(frame.arranged, arranged);
+    const is_kept = drawn.arrangement != 0 and !has_videos and !frame.plan.has_faded_run and std.meta.eql(frame.arranged, arranged) and frame.plan.standsFor(drawn);
     frame.arranged = .{};
     if (!is_kept and (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0)) try renderer.placeContexts(frame, drawn);
     if (has_videos) try renderer.placeVideos(frame, drawn);
@@ -1918,6 +1921,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     for (drawing.rects()) |rect| frame.pixels_drawn += rect.pixels();
     frame.drawing = drawing;
     frame.pixels_filtered = 0;
+    frame.pixels_layered = 0;
 
     const canvas = renderer.target.canvas();
     const size = renderer.target.size();
@@ -2130,6 +2134,16 @@ pub fn pixelsFiltered(renderer: *Renderer) !u64 {
     try renderer.waitForWorker(0);
     const frame = renderer.submitted orelse return 0;
     return frame.pixels_filtered;
+}
+
+/// The pixels of the layers of the effect groups that the last frame drew,
+/// counted once for the records of each texture and once for each pass. A
+/// frame that keeps a texture draws none of it. Waits for the worker to
+/// finish that frame.
+pub fn pixelsLayered(renderer: *Renderer) !u64 {
+    try renderer.waitForWorker(0);
+    const frame = renderer.submitted orelse return 0;
+    return frame.pixels_layered;
 }
 
 fn areaOf(rect: scene.PixelRect) vk.Area {
@@ -2542,8 +2556,9 @@ const Cursor = struct { item: usize, record: u32 };
 /// Records effect group `index` of the frame's plan, one that no group is
 /// around, inside the area `area` of the target, while the target is being
 /// drawn into: its backdrop filter, its records into its texture and its
-/// filters, unless its layer keeps the texture, and its composite. Leaves
-/// the target being drawn into, with no pipeline of the renderer's bound.
+/// filters, unless its layer keeps the texture, and its composite. A bare one
+/// has the first alone. Leaves the target being drawn into, with no pipeline
+/// of the renderer's bound.
 fn recordGroup(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area) Allocator.Error!void {
     const effects = &renderer.effects;
     const group = frame.plan.draws.items[index];
@@ -2555,10 +2570,10 @@ fn recordGroup(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
     const composites = steps[group.first_composite..group.end_composite];
     const has_backdrop = group.end_backdrop != group.first_backdrop;
     const is_backdrop_kept = !has_backdrop or (group.backdrop.mode != .none and !filtersIn(group.backdrop, rectOf(area)));
-    if (is_backdrop_kept and composites.len == 1 and effects.isKept(group)) {
+    if (is_backdrop_kept and (group.is_bare or (composites.len == 1 and effects.isKept(group)))) {
         const cuts = drawn.compositeCutsOf(index);
         if (has_backdrop) renderer.recordStepInto(commands, frame, drawn, steps[group.end_backdrop - 1], cuts, size, area);
-        renderer.recordStepInto(commands, frame, drawn, composites[0], cuts, size, area);
+        if (!group.is_bare) renderer.recordStepInto(commands, frame, drawn, composites[0], cuts, size, area);
         return;
     }
     commands.endRendering();
@@ -2579,7 +2594,8 @@ fn filtersIn(backdrop: Effects.Backdrop, area: scene.PixelRect) bool {
 /// Records the steps of effect group `index` of the frame's plan, while
 /// nothing is being drawn into: its backdrop filter, its records into its
 /// texture and its filters, unless its layer keeps the texture, and its
-/// composite into the target or into the texture of the group around it.
+/// composite into the target or into the texture of the group around it. A
+/// bare group has the first alone.
 /// A texture whose records changed only where they draw, which `isPatched`
 /// says, is drawn again only inside what the frame draws.
 fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area) Allocator.Error!void {
@@ -2604,6 +2620,7 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
         }
         if (!group.holds_backdrop) renderer.recordStep(commands, frame, drawn, backdrop[backdrop.len - 1], cuts, size, area);
     }
+    if (group.is_bare) return;
     if (!effects.isKept(group)) {
         if (renderer.isPatched(frame, index)) {
             // Every area of the frame at once, since the texture is then
@@ -2703,6 +2720,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
     const group = frame.plan.draws.items[index];
     const home = group.home;
     const region = patch orelse areaOf(home);
+    frame.pixels_layered += rectOf(region).pixels();
     const shift = Effects.shiftOf(group);
     // The layer being drawn into, and whether the mask's home is clear.
     var drawing: ?Effects.Layer = group.records;
@@ -2931,6 +2949,7 @@ fn recordLayerPass(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fram
     const pipeline = effects.pipelineOf(step);
     const view = effects.viewOf(step.to.?);
     const layer_size = effects.sizeOf(step.to.?);
+    frame.pixels_layered += rectOf(cut).pixels();
     commands.transition(view, .shader_read, .color_attachment);
     commands.beginRendering(view, layer_size, .keep);
     commands.setScissor(cut);

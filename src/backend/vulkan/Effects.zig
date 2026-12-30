@@ -325,8 +325,14 @@ pub const Draw = struct {
     is_local: bool = false,
     /// Whether its stamp says what its records are, and not only that some
     /// record of their segment changed. A change costs all of the texture of a
-    /// group that is not local, and of one inside such a group.
+    /// group that is not local, of one inside another, and of one around
+    /// another.
     is_exact: bool = false,
+    /// Whether it does nothing to what its records draw but fade it, as
+    /// `isPlain` says, and whether it has no texture then: a group that does
+    /// not fade draws its records over the picture of its backdrop filter.
+    is_plain: bool = false,
+    is_bare: bool = false,
     /// A hash of its own effects and the box they are measured in. A paint may
     /// change what they draw and no record, which the scene's damage does not
     /// hold then.
@@ -693,17 +699,42 @@ const Shelves = struct {
     size: [2]u32,
     /// The most pixels a layer may have along a side.
     largest: u32,
-    x: u32 = 0,
-    y: u32 = 0,
-    row: u32 = 0,
+    end: End = .{},
     /// The home that the filters of backdrops share, since each backdrop's
     /// picture is drawn before the next one's filters.
     shared: scene.PixelRect = .{},
+    /// The shared home that `spare` packs textures into, those that find no
+    /// room outside it.
+    spare_home: scene.PixelRect = .{},
+    spare: End = .{},
     /// Where the homes of what is inside the innermost open group begin, or
     /// null while none of them may give its home up.
     mark: ?Mark = null,
 
-    const Mark = struct { x: u32, y: u32, row: u32, shared: scene.PixelRect };
+    const Mark = struct { end: End, shared: scene.PixelRect };
+
+    /// Where the next home of an area goes: from `x` on in the row that begins
+    /// at `y` and is `row` tall so far.
+    const End = struct {
+        x: u32 = 0,
+        y: u32 = 0,
+        row: u32 = 0,
+
+        /// A home of `rect`'s size in `area`, or null when none is left.
+        fn place(end: *End, area: scene.PixelRect, rect: scene.PixelRect) ?scene.PixelRect {
+            if (rect.w > area.w) return null;
+            if (end.x + rect.w > area.w) {
+                end.y += end.row;
+                end.x = 0;
+                end.row = 0;
+            }
+            if (end.y + rect.h > area.h) return null;
+            const home: scene.PixelRect = .{ .x = area.x + end.x, .y = area.y + end.y, .w = rect.w, .h = rect.h };
+            end.x += rect.w;
+            end.row = @max(end.row, rect.h);
+            return home;
+        }
+    };
 
     /// How many times as tall as `size` the shelves are for the texture
     /// of a group with none around it, which has its own rectangle to go to.
@@ -719,17 +750,23 @@ const Shelves = struct {
     /// and whether it fits. One that does not is `rect` itself, which
     /// overlaps other homes.
     fn place(shelves: *Shelves, rect: scene.PixelRect, heights: u32) struct { scene.PixelRect, bool } {
-        if (rect.w > shelves.size[0]) return .{ rect, false };
-        if (shelves.x + rect.w > shelves.size[0]) {
-            shelves.y += shelves.row;
-            shelves.x = 0;
-            shelves.row = 0;
-        }
-        if (shelves.y + rect.h > heights * shelves.size[1]) return .{ rect, false };
-        const home: scene.PixelRect = .{ .x = shelves.x, .y = shelves.y, .w = rect.w, .h = rect.h };
-        shelves.x += rect.w;
-        shelves.row = @max(shelves.row, rect.h);
+        const area: scene.PixelRect = .{ .x = 0, .y = 0, .w = shelves.size[0], .h = heights * shelves.size[1] };
+        const home = shelves.end.place(area, rect) orelse return .{ rect, false };
         return .{ home, true };
+    }
+
+    /// A home for the texture of a group with none around it. With no room in
+    /// its shelves it is a part of the home that the filters of backdrops
+    /// share, which keeps it until a backdrop is filtered again, and with none
+    /// there it is `rect` itself.
+    fn placeTexture(shelves: *Shelves, rect: scene.PixelRect) scene.PixelRect {
+        const home, const is_own = shelves.place(rect, texture_heights);
+        if (is_own) return home;
+        if (!std.meta.eql(shelves.spare_home, shelves.shared)) {
+            shelves.spare_home = shelves.shared;
+            shelves.spare = .{};
+        }
+        return shelves.spare.place(shelves.spare_home, rect) orelse rect;
     }
 
     /// A home for something inside a group, or for a step of the innermost
@@ -751,13 +788,11 @@ const Shelves = struct {
     }
 
     fn here(shelves: *const Shelves) Mark {
-        return .{ .x = shelves.x, .y = shelves.y, .row = shelves.row, .shared = shelves.shared };
+        return .{ .end = shelves.end, .shared = shelves.shared };
     }
 
     fn rewind(shelves: *Shelves, mark: Mark) void {
-        shelves.x = mark.x;
-        shelves.y = mark.y;
-        shelves.row = mark.row;
+        shelves.end = mark.end;
         shelves.shared = mark.shared;
     }
 
@@ -867,6 +902,15 @@ pub const Plan = struct {
         return reach;
     }
 
+    /// Whether each group still has a texture where it needs one: a plain one
+    /// that begins to fade does, and one that ends does not.
+    pub fn standsFor(planned: *const Plan, drawn: *const scene.Scene) bool {
+        for (planned.draws.items) |draw| {
+            if (draw.is_plain and draw.is_bare != (groupOf(drawn, draw).alpha == 1)) return false;
+        }
+        return true;
+    }
+
     fn extend(reach: *[4][2]u32, layer: Layer, rect: scene.PixelRect) void {
         if (rect.isEmpty()) return;
         const extent = &reach[@backingInt(layer)];
@@ -903,7 +947,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
     var faded: f32 = 1;
     var shelves: Shelves = .{ .size = size, .largest = largest };
     // Where the pictures of backdrops that show over others are kept.
-    var pictures: Shelves = .{ .size = size, .largest = largest, .y = size[1] };
+    var pictures: Shelves = .{ .size = size, .largest = largest, .end = .{ .y = size[1] } };
     const has_videos = drawn.videos.entries.items.len != 0;
     for (items, 0..) |item, item_index| {
         if (item.len == 0) continue;
@@ -949,11 +993,12 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     // filter's steps, which draw into both of the first two
                     // layers, draw at the top of them.
                     const is_backdrop_first = parent == none and group.backdrop_filter.len != 0;
-                    // A home that does not fit is the group's own
-                    // rectangle, whose texture the next group there takes
-                    // over, as `keep` says. A group inside another has no
-                    // such place, and draws with no effect.
-                    const home, const is_own = if (held.isEmpty() or is_backdrop_first) .{ held, false } else if (parent == none) shelves.place(held, Shelves.texture_heights) else shelves.placeInside(held);
+                    const is_plain = parent == none and isPlain(drawn, item_index, index);
+                    const is_bare = is_plain and group.alpha == 1;
+                    // A texture that finds no room overlaps others, and the
+                    // one drawn last stays, as `keep` says. A group inside
+                    // another cannot share one, and draws with no effect.
+                    const home, const is_own = if (held.isEmpty() or is_backdrop_first or is_bare) .{ held, false } else if (parent == none) .{ shelves.placeTexture(held), true } else shelves.placeInside(held);
                     // A picture has no step that draws into the layer of
                     // the group around it, so its own rectangle in the
                     // other layer serves it inside a group too. Its
@@ -991,12 +1036,19 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .parent = parent,
                         .in_mask = parent != none and masking[depth - 1],
                         .alpha = group.alpha,
+                        .is_plain = is_plain,
+                        .is_bare = is_bare,
                         .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
                     // The filters of its backdrop keep out of its home.
                     shelves.mark = null;
                     try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &pictures, &draw, @intCast(item_index));
-                    if (is_backdrop_first) draw.home = shelves.place(held, Shelves.texture_heights)[0];
+                    if (is_bare) {
+                        endWhereItOpens(out, group, &draw);
+                        try out.draws.append(gpa, draw);
+                        break :open;
+                    }
+                    if (is_backdrop_first) draw.home = shelves.placeTexture(held);
                     try placeHeldBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &draw);
                     try out.draws.append(gpa, draw);
                     open[depth] = draw_index;
@@ -1069,7 +1121,10 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
         }
         if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = item.first + item.len, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records, .opacity = faded });
     }
-    for (out.draws.items) |*draw| draw.is_exact = !draw.is_local or (draw.parent != none and out.draws.items[draw.parent].is_exact);
+    for (out.draws.items) |*draw| {
+        if (draw.parent != none) out.draws.items[draw.parent].is_exact = true;
+        draw.is_exact = !draw.is_local or draw.parent != none;
+    }
     try stamp(gpa, out, drawn, half_planes);
 }
 
@@ -1193,6 +1248,65 @@ fn placementOf(drawn: *const scene.Scene, item: scene.DrawItem, run: Run) scene.
     var placement = drawn.placements.items[item.placement];
     placement.opacity *= run.opacity;
     return placement;
+}
+
+/// Whether the group that record `open_record` of item `open_item` opens does
+/// nothing to what its records draw but fade it, and nothing inside it reads
+/// only what the group drew, as a backdrop filter or a blend mode does
+/// (filter-effects-2 §BackdropRoot). A group that draws nothing and holds only
+/// its own backdrop filter is one too. A curve that cuts the group cuts its
+/// texture once, and would cut each of its records alone.
+fn isPlain(drawn: *const scene.Scene, open_item: usize, open_record: u32) bool {
+    const items = drawn.items.items;
+    const own_segment = items[open_item].segment;
+    const own_records = drawn.segments.items[own_segment].records.items;
+    const own = &drawn.effects.items[own_segment].groups.items[own_records[open_record].groupOf().?.index];
+    if (own.filter.len != 0 or own.blend != .normal or own.picture != null or own.has_mask) return false;
+    if (open_record + 1 < items[open_item].first + items[open_item].len) {
+        if (own_records[open_record + 1].groupOf()) |next| if (next.part == .close) return true;
+    }
+    if (own.clip_path != null or drawn.curveOf(items[open_item].placement) != scene.Curve.none) return false;
+    var depth: u32 = 0;
+    for (items[open_item..], open_item..) |item, item_index| {
+        if (item.segment >= drawn.effects.items.len) continue;
+        const groups = drawn.effects.items[item.segment].groups.items;
+        if (groups.len == 0) continue;
+        const first = if (item_index == open_item) open_record else item.first;
+        for (drawn.segments.items[item.segment].records.items[first .. item.first + item.len]) |record| {
+            const mark = record.groupOf() orelse continue;
+            switch (mark.part) {
+                .open => {
+                    const group = &groups[mark.index];
+                    if (depth != 0 and (group.backdrop_filter.len != 0 or group.blend != .normal)) return false;
+                    depth += 1;
+                },
+                .mask => {},
+                .close => {
+                    depth -= 1;
+                    if (depth == 0) return true;
+                },
+            }
+        }
+    }
+    return true;
+}
+
+/// Makes `draw`, a bare group, end where it opens, with no texture: the walk of
+/// the items goes on with its records.
+fn endWhereItOpens(out: *const Plan, group: *const scene.Group, draw: *Draw) void {
+    draw.is_local = true;
+    draw.look = group_stamp.look(group);
+    draw.home = .{};
+    draw.close_item = draw.open_item;
+    draw.close_record = draw.open_record;
+    draw.mask_item = draw.open_item;
+    draw.mask_record = draw.open_record;
+    draw.mask_run = draw.first_run;
+    draw.end_run = draw.first_run;
+    draw.first_step = @intCast(out.steps.items.len);
+    draw.end_step = draw.first_step;
+    draw.first_composite = draw.first_step;
+    draw.end_composite = draw.first_step;
 }
 
 /// Gives the passes that draw `draw` from its texture the alpha that its

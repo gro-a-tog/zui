@@ -321,7 +321,7 @@ const Pane = struct {
     pub const Props = struct { state: *const State };
 
     const State = struct { look: Look = .backdrop, menu_height: f32 = 60 };
-    const Look = enum { none, backdrop, menu, small_filter };
+    const Look = enum { none, backdrop, clipped, menu, small_filter };
 
     const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 60, .repeating = true, .stops = &.{
         .{ .color = .rgb(0x1d4ed8), .at = .pixels(0) },  .{ .color = .rgb(0x1d4ed8), .at = .pixels(14) },
@@ -330,6 +330,7 @@ const Pane = struct {
     /// The chat client's shell's filter.
     const shell_filter = [_]style.Filter{ .{ .blur = 23 }, .{ .saturate = 1.25 } };
     const small_filter = [_]style.Filter{.{ .blur = 2 }};
+    const whole: style.ClipPath = .{ .shape = .{ .inset = .{ .top = .pixels(0), .right = .pixels(0), .bottom = .pixels(0), .left = .pixels(0) } } };
     const all: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } };
     const menu: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 60 } };
 
@@ -346,6 +347,7 @@ const Pane = struct {
             .inset = &all,
             .background = .rgba(0xffffff40),
             .backdrop_filter = if (look != .none) &shell_filter else &.{},
+            .clip_path = if (look == .clipped) &whole else null,
         });
         ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 20 }, .background = .rgb(0x334155) }));
         ui.close(pane);
@@ -414,8 +416,8 @@ test "a window that draws no effect group makes no layer for one" {
     for (std.enums.values(Effects.Layer)) |layer| try expectLayer(&stage.renderer, "a window with no group", layer, .{ 0, 0 });
 }
 
-test "a backdrop filter over all of the window holds five window-sized images of layers, and a menu's over it the menu's rows more" {
-    for ([_]Pane.Look{ .backdrop, .menu }) |look| {
+test "a backdrop filter over all of the window holds four window-sized images of layers, a menu's over it the menu's rows more, and a clip path of its element two more" {
+    for ([_]Pane.Look{ .backdrop, .menu, .clipped }) |look| {
         var state: Pane.State = .{ .look = look };
         var stage: PaneStage = undefined;
         try stage.init(&state);
@@ -424,12 +426,14 @@ test "a backdrop filter over all of the window holds five window-sized images of
         try stage.renderer.waitIdle();
         const w: u32 = @intFromFloat(pane_size.w);
         const h: u32 = @intFromFloat(pane_size.h);
-        // What the filter reads and filters, at the first home, over the
-        // pane's own records, at the second; the filter's other side; what is
-        // behind; and the kept picture, with the menu's below it.
+        // What the filter reads and filters; the filter's other side; what is
+        // behind; and the kept picture, with the menu's below it. A clip path
+        // needs the pane's records in a texture, and cut in another, under the
+        // first two.
         const when = @tagName(look);
-        try expectLayer(&stage.renderer, when, .first, .{ w, 2 * h });
-        try expectLayer(&stage.renderer, when, .second, .{ w, h });
+        const rows = if (look == .clipped) 2 * h else h;
+        try expectLayer(&stage.renderer, when, .first, .{ w, rows });
+        try expectLayer(&stage.renderer, when, .second, .{ w, rows });
         try expectLayer(&stage.renderer, when, .third, .{ w, h });
         try expectLayer(&stage.renderer, when, .kept, .{ w, if (look == .menu) h + 60 else h });
     }
