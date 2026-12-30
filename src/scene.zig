@@ -2749,7 +2749,7 @@ inline fn paintPositionedTape(
     if (isOutOfTreeOrder(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
-    dropHands(scene, index);
+    try dropHands(scene, gpa, index);
     if (tabled) return paintTabled(scene, gpa, system, frame, tape, index, segments);
     // A tape with a paragraph has a list of transforms too, so it comes
     // here, and paints its runs and inline boxes as the lines placed them.
@@ -3554,6 +3554,7 @@ fn gatherProxies(scene: *const Scene, gpa: Allocator, tape: *const Tape, scratch
 fn readyLifts(scene: *Scene, gpa: Allocator, scratch: *const position.Scratch, index: u32) Allocator.Error!void {
     const lifts = scratch.lifts.items;
     if (lifts.len == 0 and index >= scene.lifted.items.len) return;
+    try keepUnlifted(scene, gpa, index);
     if (scene.lifted.items.len <= index) try scene.lifted.appendNTimes(gpa, .{}, index + 1 - scene.lifted.items.len);
     var painted: usize = 0;
     for (lifts) |lift| painted += @intFromBool(!(lift.proxy != position.none and lift.is_fixed));
@@ -3663,10 +3664,17 @@ fn emptyLift(scene: *Scene, index: u32) void {
 
 /// Says that view `index` hands nothing any more, for a paint that does not
 /// walk the steps of `position.plan`.
-fn dropHands(scene: *Scene, index: u32) void {
+fn dropHands(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
     if (index >= scene.lifted.items.len or scene.lifted.items[index].hands.items.len == 0) return;
+    try keepUnlifted(scene, gpa, index);
     dropLifts(scene, index);
     scene.is_lift_changed = true;
+}
+
+/// Sets aside which views segment `index` holds, even none, before a paint of it. A view
+/// that leaves a lift comes back among them, and its own records say nothing of that.
+fn keepUnlifted(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+    if (scene.has_damage and index < scene.drawn.items.len) try scene.setOrderAside(gpa, index);
 }
 
 /// Lets go of what the view whose segment is `index` hands, and empties the
@@ -9002,7 +9010,7 @@ noinline fn paintSpatial(
         _ = try readyPositions(tape);
     } else {
         forgetStacking(&scene.segments.items[index]);
-        dropHands(scene, index);
+        try dropHands(scene, gpa, index);
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
