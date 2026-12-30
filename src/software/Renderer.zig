@@ -584,7 +584,7 @@ const Kept = struct {
     /// The group, by its segment and the index of its open record there.
     segment: u32,
     record: u32,
-    /// A hash of everything that draws the group: the generation of each
+    /// A hash of everything that draws the group: the version of each
     /// segment of its items, their placements, and the scale.
     stamp: u64,
     /// `group_stamp.look` of the group. A paint may change it and no record,
@@ -703,9 +703,9 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
     const has_videos = scene.videos.entries.items.len != 0;
     for (items, 0..) |item, item_index| {
         const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
-        const generation = scene.segments.items[item.segment].generation;
+        const version: [2]u32 = .{ scene.segments.items[item.segment].generation, scene.texelMovesOf(item.segment) };
         const placement = scene.placements.items[item.placement];
-        for (hashers[0..depth]) |*hasher| hashItem(hasher, item, generation, placement);
+        for (hashers[0..depth]) |*hasher| hashItem(hasher, item, version, placement);
         var stops: Stops = .init(scene, item, depth != 0);
         while (stops.next()) |index| {
             const record = records[index - item.first];
@@ -751,7 +751,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     hashers[depth] = .init(0);
                     hashers[depth].update(std.mem.asBytes(&record.rect));
                     hashers[depth].update(std.mem.asBytes(&scene.scale));
-                    hashItem(&hashers[depth], item, generation, placement);
+                    hashItem(&hashers[depth], item, version, placement);
                     depth += 1;
                     kept.shown = texture.shown;
                     if (!std.meta.eql(kept.bounds, bounds) or !std.meta.eql(kept.held, texture.held)) {
@@ -851,9 +851,9 @@ fn stampBackdrop(renderer: *Renderer, scene: *const Scene, kept: *Kept) Allocato
     kept.backdrop.now = hasher.final();
 }
 
-fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, generation: u32, placement: Placement) void {
+fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, version: [2]u32, placement: Placement) void {
     hasher.update(std.mem.asBytes(&item.segment));
-    hasher.update(std.mem.asBytes(&generation));
+    hasher.update(std.mem.asBytes(&version));
     hasher.update(std.mem.asBytes(&item.first));
     hasher.update(std.mem.asBytes(&item.len));
     hasher.update(std.mem.asBytes(&placement));

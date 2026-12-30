@@ -10,7 +10,7 @@ const Scene = scenes.Scene;
 
 /// What moves on whenever a context draws something else while its view
 /// stays as it was painted.
-pub const Version = struct { stamp: [2]u16, generation: u32 };
+pub const Version = struct { stamp: [2]u16, generation: u32, texels: u32 };
 
 /// The version of the context that `record` of segment `segment` stands
 /// for, or null when only `of` tells one of its pictures from the next.
@@ -18,9 +18,15 @@ pub fn versionOf(scene: *const Scene, segment: u32, record: Record) ?Version {
     if (scene.videos.entries.items.len != 0) return null;
     const spatial = &scene.spatial.items[segment];
     const stamp = record.b[0..2].*;
-    if (spatial.segment == scenes.Plane.none) return .{ .stamp = stamp, .generation = 0 };
+    if (spatial.segment == scenes.Plane.none) return .{ .stamp = stamp, .generation = 0, .texels = texelsOfParts(scene) };
     if (!isSaid(scene, spatial)) return null;
-    return .{ .stamp = stamp, .generation = scene.segments.items[spatial.segment].generation };
+    return .{ .stamp = stamp, .generation = scene.segments.items[spatial.segment].generation, .texels = scene.texelMovesOf(spatial.segment) };
+}
+
+/// What moves on with any change of texels in the window: no paint makes the
+/// parts of `PlaneGroups` anew for one, and a part may draw any view's.
+fn texelsOfParts(scene: *const Scene) u32 {
+    return @truncate(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(scene.texel_moves.items)));
 }
 
 /// Whether the stamp of a context and the generation of the plane segment
@@ -41,9 +47,11 @@ pub fn of(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(space
     hasher.update(std.mem.asBytes(&record));
     const spatial = &scene.spatial.items[segment];
     var is_said = true;
-    if (spatial.segment != scenes.Plane.none) {
+    if (spatial.segment == scenes.Plane.none) {
+        hasher.update(std.mem.asBytes(&texelsOfParts(scene)));
+    } else {
         // Each paint counts the context's stamp from the start again.
-        hasher.update(std.mem.asBytes(&scene.segments.items[spatial.segment].generation));
+        hasher.update(std.mem.asBytes(&[_]u32{ scene.segments.items[spatial.segment].generation, scene.texelMovesOf(spatial.segment) }));
         is_said = isSaid(scene, spatial);
     }
     if (is_said and scene.videos.entries.items.len == 0) return hasher.final();
@@ -59,7 +67,7 @@ const Visitor = struct {
     pub fn drawItem(visitor: *Visitor, item: scenes.PlaneItem) void {
         const hasher = visitor.hasher;
         const segment = &visitor.scene.segments.items[item.segment];
-        hasher.update(std.mem.asBytes(&[_]u32{ item.segment, segment.generation, item.first, item.len }));
+        hasher.update(std.mem.asBytes(&[_]u32{ item.segment, segment.generation, visitor.scene.texelMovesOf(item.segment), item.first, item.len }));
         hasher.update(std.mem.asBytes(&item.matrix));
         hasher.update(std.mem.asBytes(&item.opacity));
         hasher.update(std.mem.sliceAsBytes(item.half_planes));

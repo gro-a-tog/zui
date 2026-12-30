@@ -45,6 +45,7 @@ pub fn behind(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(s
         hasher.update(std.mem.asBytes(&end));
         hasher.update(std.mem.asBytes(&placement));
         hashCurves(&hasher, scene, scene.curveOf(item.placement));
+        hasher.update(std.mem.asBytes(&scene.texelMovesOf(item.segment)));
         const records = segment.records.items[item.first..end];
         if (item.segment == open.segment) {
             hasher.update(std.mem.sliceAsBytes(records));

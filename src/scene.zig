@@ -2002,8 +2002,28 @@ pub const Scene = struct {
     /// Moves on with each layout of the window, which puts out of date what paint
     /// keeps of the one before.
     layouts: u32 = 0,
+    /// By a segment's index, how often texels that its records draw became
+    /// others in their place in the atlas. A segment past the end is at 0.
+    texel_moves: std.ArrayList(u32) = .empty,
 
     pub const empty: Scene = .{};
+
+    /// How often texels that records of segment `index` draw changed with none
+    /// of the records changed. A renderer that keeps what they drew asks it
+    /// beside the segment's generation.
+    pub fn texelMovesOf(scene: *const Scene, index: u32) u32 {
+        const moves = scene.texel_moves.items;
+        return if (index < moves.len) moves[index] else 0;
+    }
+
+    /// Counts a change of texels that records of segment `index` draw. Out of
+    /// line, as only an animated picture's next frame and an atlas that starts
+    /// over make one.
+    pub noinline fn countTexelMove(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+        const moves = &scene.texel_moves;
+        if (index >= moves.items.len) try moves.appendNTimes(gpa, 0, index + 1 - moves.items.len);
+        moves.items[index] +%= 1;
+    }
 
     /// The innermost curve that cuts placement `placement`, as an index
     /// into `curves`, or `Curve.none`.
@@ -2095,6 +2115,7 @@ pub const Scene = struct {
         scene.bars.shown.deinit(gpa);
         scene.curves.deinit(gpa);
         scene.placement_curves.deinit(gpa);
+        scene.texel_moves.deinit(gpa);
         scene.inserted.plane_groups.deinit(gpa);
         if (scene.inserted.highlight) |highlight| {
             highlight.deinit(gpa);

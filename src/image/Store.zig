@@ -917,6 +917,7 @@ pub fn step(store: *Store, gpa: Allocator, atlas: *const Atlas, target: *scene.S
             .shown => {},
         }
         try reserveUploads(gpa, picture, atlas, target);
+        for (playback.segments.items) |segment| try target.countTexelMove(gpa, segment);
         const next = (playback.frame + 1) % @as(u32, @intCast(playback.frames.len));
         showFrame(picture, playback, next);
         replaceResident(picture, atlas, target);
