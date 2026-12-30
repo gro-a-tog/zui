@@ -144,7 +144,7 @@ test "a view walks its elements in tree order while nothing after a transform re
         // One that makes a stacking context of its own goes over it in any order.
         placed ++ ".after { transform: rotate(0deg); box-shadow: 0 0 0 6px green }",
         // What a scroll container holds shows inside of it alone.
-        placed ++ ".around { flex-direction: column; height: 20px; overflow: auto } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px }",
+        placed ++ ".around { flex-direction: column; height: 20px; overflow: auto } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px; box-shadow: 0 4px 0 green }",
     }) |sheet| {
         const page = try std.mem.concat(testing.allocator, u8, &.{ base, sheet });
         defer testing.allocator.free(page);
