@@ -776,6 +776,9 @@ pub const Stats = struct {
     /// Elements whose declarations of custom properties were gathered and
     /// substituted, which those with rules and a parent met before spare.
     gathered: u64 = 0,
+    /// Elements whose transitions and animations were worked out for the custom
+    /// properties that may move, which those whose map stays spare.
+    looked: u64 = 0,
     /// Elements whose moving custom properties a frame followed with no
     /// restyle, by writing only what their live values reach.
     followed: u64 = 0,
@@ -1220,7 +1223,7 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
 /// Has the customs hold a caret and an accent color as a motion moves them,
 /// where something may move one.
 fn registerControls(styles: *Styles, gpa: Allocator) Allocator.Error!void {
-    if (!styles.motions.has_transitions and styles.motions.custom_frames.len == 0) return;
+    if (!styles.motions.moves_customs and !styles.motions.mayTransitionAll()) return;
     try styles.customs.registerControls(gpa, styles.rules.sheet.source, &Rules.control_colors);
 }
 
@@ -1331,7 +1334,7 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
 
 /// Whether the sheet's transitions may move custom properties.
 fn movesCustoms(styles: *const Styles) bool {
-    return styles.motions.moves_customs or (styles.motions.has_transitions and styles.customs.registrations.len != 0);
+    return styles.motions.moves_customs or (styles.customs.registrations.len != 0 and styles.motions.mayTransitionAll());
 }
 
 /// Whether a transition of a custom property or of a property of
@@ -2367,8 +2370,8 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 /// sheet needs around the restyle moves no value of either copy to the stack.
 noinline fn restyleExtended(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (!styles.rules.features.contains(.moved_customs)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
-    try styles.keepMaps(core.gpa, row);
-    defer styles.custom_motions.maps_before = null;
+    try styles.keepMaps(core, row);
+    defer styles.custom_motions.forgetKept();
     try @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
 }
 
@@ -5080,9 +5083,39 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
 /// `stepCustoms` on a sheet that moves custom properties, whose declarations
 /// make `target`. Out of line, as few sheets move one.
 noinline fn stepMovingCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map, target: Customs.Map) Allocator.Error!Customs.Map {
+    if (styles.isStill(element, target) or styles.keepsCustoms(core, element, target)) return target;
+    styles.stats.looked += 1;
     // A state's rule says how the element moves only while it matches.
     const applying = if (styles.motions.has_stated) try styles.statedAmong(entries, &.{ .core = core, .element = element }) else entries;
     return styles.followCustomMotions(core, element, applying, outer, target);
+}
+
+/// `keepsCustoms` by the place of `element`, where its view has not run since its
+/// last restyle and nothing moves a custom property.
+fn isStill(styles: *const Styles, element: tree.Element, target: Customs.Map) bool {
+    const motions = &styles.custom_motions;
+    if (motions.maps_before) |maps| return motions.is_still and maps[element.node] == target;
+    // `restyleAlone` reaches no element of a view that ran.
+    return styles.views.items[element.view].customs.items[element.node] == target and styles.motions.custom_frames.len == 0 and !motions.hasElements();
+}
+
+/// Whether `element`, whose declarations make `target`, has the custom properties
+/// that it had, moves none and declares no keyframes of one. Its transitions then
+/// start nothing, and need no look.
+fn keepsCustoms(styles: *Styles, core: *const Core, element: tree.Element, target: Customs.Map) bool {
+    if (styles.motions.custom_frames.len != 0) return false;
+    const motions = &styles.custom_motions;
+    const place = styles.placeOf(core, element);
+    if (motions.hasElement(place.element)) return false;
+    const showed = motions.showed.getPtr(place.element) orelse {
+        // Finding an element in the tape of an earlier render walks that tape,
+        // which what it showed then saves the next render.
+        return animation.keptTape(core, element.view) == null and styles.mapBefore(core, element, place.element) == target;
+    };
+    if (showed.map != target) return false;
+    showed.node = place.node;
+    showed.stamp = place.stamp;
+    return true;
 }
 
 /// The custom properties that the declarations of `element` make over its
@@ -5279,7 +5312,11 @@ fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element
         break :built try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = element });
     };
     const place = styles.placeOf(core, element);
-    if (built.customs.len == 0 and built.custom_animations.len == 0 and !motions.hasElement(place.element)) return target;
+    if (built.customs.len == 0 and built.custom_animations.len == 0 and !motions.hasElement(place.element)) {
+        // `CustomMotions.sweep` leaves it there.
+        if (motions.is_still) _ = motions.showed.swapRemove(place.element);
+        return target;
+    }
     const was_moving = motions.transitionsOf(place.element).len != 0;
     // The rule that changes a value may bring the first transition of it.
     if (built.customs.len != 0 and !motions.showed.contains(place.element)) {
@@ -5336,11 +5373,14 @@ fn stepsCustoms(styles: *const Styles, tape: *const Tape) bool {
 
 /// Keeps the maps of the elements of view `row`, which a restyle of the whole view
 /// writes over, for the transitions that it starts.
-fn keepMaps(styles: *Styles, gpa: Allocator, row: u32) Allocator.Error!void {
+fn keepMaps(styles: *Styles, core: *const Core, row: u32) Allocator.Error!void {
     const motions = &styles.custom_motions;
+    const view = &styles.views.items[row];
     motions.kept_maps.clearRetainingCapacity();
-    try motions.kept_maps.appendSlice(gpa, styles.views.items[row].customs.items);
+    try motions.kept_maps.appendSlice(core.gpa, view.customs.items);
     motions.maps_before = motions.kept_maps.items;
+    motions.is_still = view.renders == core.views.items(.renders)[row] and view.customs.items.len == core.views.items(.tape)[row].nodes.len and
+        styles.motions.custom_frames.len == 0 and !motions.hasElements();
 }
 
 /// The map that `element`, whose key is `key`, had before the restyle under
