@@ -7956,9 +7956,6 @@ noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect, segment: 
         count += 1;
         next = record + 1;
     }
-    // A look rewrote the record that reaches elsewhere before the paint set it
-    // aside.
-    if (count == 0 and !std.meta.eql(covered, drawn.covered)) return false;
     if (drawn.has_order) changes.damageReordered(scene, index, .{});
     for (changed[0..count]) |record| {
         scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(records[record]))));
