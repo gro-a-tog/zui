@@ -235,6 +235,11 @@ pub const AnyDistance = struct {
     pub fn isNothing(any: AnyDistance) bool {
         return any.calculation == null and any.distance.isNothing();
     }
+
+    /// Whether it moves to any other that does.
+    pub fn isMovable(any: AnyDistance) bool {
+        return if (any.calculation) |calculation| calculation.isMovable() else true;
+    }
 };
 
 /// A `Position`, or one that math functions give a side of. That of a
@@ -257,10 +262,7 @@ pub const AnyPosition = struct {
 
     /// Whether each distance moves to any other.
     pub fn isMovable(position: AnyPosition) bool {
-        for ([_]AnyDistance{ position.x, position.y }) |any| {
-            if (any.calculation) |calculation| if (!calculation.isMovable()) return false;
-        }
-        return true;
+        return position.x.isMovable() and position.y.isMovable();
     }
 
     /// `a` and `b`, each of which `isMovable`, each times its weight, together.

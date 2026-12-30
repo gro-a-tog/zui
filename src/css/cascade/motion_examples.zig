@@ -1068,6 +1068,43 @@ test "a color that an animation holds shows over a look in the texts that take i
     }
 }
 
+test "a color on its way shows over a look in the texts of a plane or of a clip that turns" {
+    var window = try Linked.open(
+        \\.page { width: 80px; overflow: hidden; transform: rotate(3deg) }
+        \\.box { width: 50px; height: 20px }
+        \\.link { width: 40px; height: 20px; color: #ff0000; text-decoration: underline; transition: color 1s linear }
+        \\.link:hover { color: #0000ff }
+    );
+    defer window.deinit();
+    for ([_]geometry.Point{ .{ .x = 30, .y = 30 }, .{ .x = 300, .y = 300 } }, [_][3]Color{
+        .{ .rgb(0xff0000), .rgb(0x800080), .rgb(0x0000ff) },
+        .{ .rgb(0x0000ff), .rgb(0x800080), .rgb(0xff0000) },
+    }, 0..) |at, colors, turn| {
+        try window.dispatch(.{ .pointer_move = at });
+        for ([_]i96{ 0, 500, 1000 }, colors) |ms, color| {
+            errdefer std.debug.print("turn {d} at {d} ms\n", .{ turn, ms });
+            try stepTo(&window, @as(i96, @intCast(turn)) * 1000 + ms);
+            try testing.expectEqual(0, glyphsOf(&window, Core.root));
+            var seen: std.EnumSet(scene.Record.Kind) = .empty;
+            for (window.core.scene.segments.items) |segment| for (segment.records.items) |record| {
+                // The mark of a stacking context draws nothing.
+                if (record.color.a == 0) continue;
+                try testing.expectEqual(color, record.color);
+                seen.insert(record.kind);
+            };
+            // The letters and the line under them.
+            try testing.expect(seen.eql(.initMany(&.{ .glyph, .quad })));
+        }
+    }
+}
+
+/// How many glyphs the segment of view `view` of `window` holds.
+fn glyphsOf(window: *const TestWindow, view: u32) usize {
+    var glyphs: usize = 0;
+    for (window.core.scene.segments.items[window.core.views.items(.segment)[view]].records.items) |record| glyphs += @intFromBool(record.kind == .glyph);
+    return glyphs;
+}
+
 /// Fails unless each glyph that the root of `window` paints has `color`.
 fn expectTextColor(window: *const TestWindow, color: Color) !void {
     var glyphs: usize = 0;
@@ -1384,6 +1421,123 @@ test "hovers that fade or move draw from their damage what a whole frame draws, 
             try testing.expectEqual(over, Chat.hovered(core));
         }
         try testing.expect(fades > 40 and scrolled > 30);
+    }
+}
+
+/// What an element declares, and the color or the radius that a hover gives it,
+/// which it shows in more than its box and its first shadow.
+const outreaching = [_][2][]const u8{
+    .{ "background-image: linear-gradient(45deg, #ff0000, #0000ff); background-size: 9px 9px", "border-radius: 8px" },
+    .{ "box-shadow: inset 0 0 5px #ff0000, 0 0 5px #0000ff", "border-radius: 8px" },
+    .{ "outline: 2px solid #00a000", "border-radius: 8px" },
+    .{ "border: 3px dotted #00a000; border-top-color: #ff0000", "border-radius: 8px" },
+    .{ "border: 6px groove #00a000", "border-radius: 8px" },
+    .{ "overflow: hidden", "border-radius: 8px" },
+    .{ "backdrop-filter: invert(1)", "border-radius: 8px" },
+    .{ "box-shadow: 3px 3px 2px #ff0000, 6px 6px 2px #0000ff", "background-color: #00800040" },
+    .{ "background-image: linear-gradient(45deg, #ff0000, #0000ff); background-size: 9px 9px; background-blend-mode: multiply", "background-color: #ffff00" },
+    .{ "background-clip: text; color: transparent", "background-color: #ff0000" },
+    .{ "background-image: linear-gradient(45deg, #ff0000, #0000ff); background-size: 9px 9px; border: 4px solid #008000; border-radius: 6px", "border-color: #00800040" },
+};
+
+/// A window over a `Card` with a renderer that draws its damage and one that draws
+/// all of it.
+const Pictured = struct {
+    is_on: bool,
+    window: TestWindow,
+    partial: Software,
+    whole: Software,
+
+    /// `pictured` stays where it is, since the window reads it.
+    fn init(pictured: *Pictured, sheet: []const u8, is_on: bool) !void {
+        pictured.is_on = is_on;
+        pictured.window = try .init(testing.allocator, testing.io, Card, .{ .is_on = &pictured.is_on }, .{ .sheet = sheet, .has_damage = true, .size = .{ .w = 60, .h = 40 } });
+        errdefer pictured.window.deinit();
+        const size = pictured.window.core.scene.pixelSize();
+        pictured.partial = try .init(testing.allocator, testing.io, .headless, size);
+        errdefer pictured.partial.deinit();
+        pictured.whole = try .init(testing.allocator, testing.io, .headless, size);
+        errdefer pictured.whole.deinit();
+        try pictured.draw();
+    }
+
+    fn deinit(pictured: *Pictured) void {
+        pictured.whole.deinit();
+        pictured.partial.deinit();
+        pictured.window.deinit();
+    }
+
+    fn draw(pictured: *Pictured) !void {
+        try expectSamePicture(&pictured.window, &pictured.partial, &pictured.whole);
+    }
+};
+
+test "an element shows the color or the radius that a hover gives it in all that it draws with it, on the way and at once" {
+    // A turned box that clips holds the records of what is in it.
+    for (outreaching) |given| for ([_][]const u8{ "all 1s linear", "none" }) |transition| for ([_][]const u8{ "", "; overflow: hidden; transform: rotate(3deg)" }) |around| {
+        errdefer std.debug.print("{s} | {s} | {s}{s}\n", .{ given[0], given[1], transition, around });
+        var buffer: [1024]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.card {{ width: 60px; height: 40px; padding: 10px; background-color: #ffffff{s} }}
+            \\.inner {{ width: 30px; height: 20px; background-color: #008000; {s}; transition: {s} }}
+            \\.on .inner, .inner:hover {{ {s} }}
+        , .{ around, given[0], transition, given[1] });
+        var hovered: Pictured = undefined;
+        try hovered.init(sheet, false);
+        defer hovered.deinit();
+        // Its element declares from the start what the hover gives.
+        var still: Pictured = undefined;
+        try still.init(sheet, true);
+        defer still.deinit();
+        const window = &hovered.window;
+        for ([_]geometry.Point{ .{ .x = 25, .y = 20 }, .{ .x = 1, .y = 1 } }, 0..) |at, turn| {
+            try window.dispatch(.{ .pointer_move = at });
+            for ([_]i96{ 0, 250, 750, 1000 }) |ms| {
+                errdefer std.debug.print("turn {d} at {d} ms\n", .{ turn, ms });
+                try window.runTimers(.fromNanoseconds((@as(i96, @intCast(turn)) * 1000 + ms) * std.time.ns_per_ms));
+                try window.runFrameTimers();
+                try hovered.draw();
+                // Paint writes the records again as the hover left them.
+                const kept = try testing.allocator.dupe(u8, hovered.whole.pixels());
+                defer testing.allocator.free(kept);
+                try animation.repaint(&window.core, Core.root);
+                try hovered.draw();
+                try testing.expectEqualSlices(u8, kept, hovered.whole.pixels());
+            }
+            if (turn == 0) try testing.expectEqualSlices(u8, still.whole.pixels(), hovered.whole.pixels());
+        }
+    };
+}
+
+test "a step of a color that an element shows in its box alone paints nothing" {
+    const cases = [_][2][]const u8{
+        .{ "background-image: linear-gradient(45deg, #ff0000, #0000ff); background-size: 9px 9px; border: 4px solid #008000", "border-color: #0000ff" },
+        .{ "background-image: linear-gradient(45deg, #ff0000, #0000ff); background-size: 9px 9px; background-blend-mode: multiply; border: 4px solid #008000", "border-color: #0000ff" },
+        .{ "box-shadow: 3px 3px 2px #ff0000, 6px 6px 2px #0000ff", "background-color: #0000ff" },
+    };
+    for (cases) |given| {
+        errdefer std.debug.print("{s} | {s}\n", .{ given[0], given[1] });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.card {{ width: 60px; height: 40px; padding: 10px; background-color: #ffffff }}
+            \\.inner {{ width: 30px; height: 20px; background-color: #008000; {s}; transition: all 1s linear }}
+            \\.inner:hover {{ {s} }}
+        , .{ given[0], given[1] });
+        var hovered: Pictured = undefined;
+        try hovered.init(sheet, false);
+        defer hovered.deinit();
+        const window = &hovered.window;
+        try window.dispatch(.{ .pointer_move = .{ .x = 25, .y = 20 } });
+        try hovered.draw();
+        for ([_]i96{ 250, 750 }) |ms| {
+            const before = try testing.allocator.dupe(u8, hovered.whole.pixels());
+            defer testing.allocator.free(before);
+            try window.runTimers(.fromNanoseconds(ms * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            try hovered.draw();
+            try testing.expectEqual(0, window.core.stats.segments_painted);
+            try testing.expect(!std.mem.eql(u8, before, hovered.whole.pixels()));
+        }
     }
 }
 

@@ -4659,7 +4659,7 @@ noinline fn paintDecorated(
     if (hasOwnEffect(&decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
-        if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
+        if (run.has_look and decor.effect.more_shadows_len != 0) try keepShadowed(gpa, segment, tape, n, decor, scene.scale);
     } else {
         drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     }
@@ -4778,6 +4778,8 @@ noinline fn paintContoured(
         .sides_len = painted.sides_len,
         .geometry = .contoured(decor.effect, element.insets, scene.scale),
         .painted = segment.records.items[painted.quad],
+        .background = element.look.background,
+        .border = element.look.border_color,
         .shadow = painted.shadow,
         .ring = painted.ring,
     });
@@ -4870,8 +4872,52 @@ noinline fn paintPieces(
 /// `segment` and whose decor `paintDecorated` just painted there without
 /// one.
 fn keepLook(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: Tape.Decor, first: usize, scale: f32) Allocator.Error!void {
-    const quad: u32 = @intCast(first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset));
-    try segment.effect_looks.append(gpa, .{ .quad = quad, .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale), .painted = segment.records.items[quad] });
+    const quad = first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset);
+    try keepQuad(gpa, segment, tape, n, &decor, quad, scale);
+}
+
+/// `passLaterShadows` and `keepLook` for element `n`, which has `decor`, casts more
+/// than one shadow and was just painted by `appendEffect`, unless that kept a look:
+/// the colors of one say how its shadows are cut. Out of line, as few elements cast
+/// two.
+noinline fn keepShadowed(gpa: Allocator, segment: *Segment, tape: *Tape, n: usize, decor: *const Tape.Decor, scale: f32) Allocator.Error!void {
+    @branchHint(.cold);
+    passLaterShadows(tape, n, decor.effect);
+    // A border over layers or an inset shadow goes apart, which keeps a look.
+    if (decor.effect.backgrounds.len != 0) return;
+    if (decor.shadow) |cast| if (cast.inset) return;
+    for (decor.effect.moreShadows()) |cast| if (cast.inset) return;
+    // The quad comes right after the shadows.
+    const records = segment.records.items;
+    var quad = records.len;
+    while (records[quad - 1].kind != .shadow) quad -= 1;
+    if (segment.effect_looks.last()) |kept| if (kept.quad == quad) return;
+    try keepQuad(gpa, segment, tape, n, decor, quad, scale);
+}
+
+/// Adds `made`, the look of an element that `appendEffect` painted in the colors of
+/// `look`, to those of `segment`, and the colors with it. Out of line, and `made` comes
+/// by pointer, since `appendEffect` runs for elements with no look, and a read of the
+/// colors or a copy of the look in it costs those too.
+noinline fn appendLook(gpa: Allocator, segment: *Segment, made: *const EffectLook, look: *const Tape.Paint) Allocator.Error!void {
+    try segment.effect_looks.ensureUnusedCapacity(gpa, 1);
+    const kept = segment.effect_looks.addOneAssumeCapacity();
+    kept.* = made.*;
+    kept.background = look.background;
+    kept.border = look.border_color;
+}
+
+/// Keeps a look for element `n`, which has `decor` and whose quad, the record
+/// `quad` of `segment`, draws its border.
+fn keepQuad(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: *const Tape.Decor, quad: usize, scale: f32) Allocator.Error!void {
+    const look = &tape.nodes.items(.paint)[n];
+    try segment.effect_looks.append(gpa, .{
+        .quad = @intCast(quad),
+        .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale),
+        .painted = segment.records.items[quad],
+        .background = look.background,
+        .border = look.border_color,
+    });
 }
 
 /// Appends the records of an element with a decor to `out`, which has room
@@ -5049,7 +5095,7 @@ fn appendEffect(
         }
         try records.ensureTotalCapacity(gpa, records.items.len + 2);
     }
-    if (looked) |found| try segment.effect_looks.append(gpa, found);
+    if (looked) |*made| try appendLook(gpa, segment, made, &look);
     if (effect.outline) |outline| if (appendOutline(records, rect, look.radius, outline)) |outer| {
         drawn = if (drawn) |inside| hull(inside, outer) else outer;
     };
@@ -5529,6 +5575,10 @@ pub const EffectLook = struct {
     /// The quad as the last paint or `repaint` wrote it, which tells it
     /// from a record that a later paint wrote in its place.
     painted: Record,
+    /// The colors that paint drew it in, before what fades them. The ones that
+    /// `repaint` wrote since show the same past the quad, or paint would run.
+    background: Color = undefined,
+    border: Color = undefined,
     /// The radii of an element whose contour paints as `Box.radius` does.
     radii: ?geometry.Corners = null,
     /// What draws the border of an element whose contour cuts it into runs,
@@ -5729,6 +5779,35 @@ pub inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
     if (look.background.a == 255) return true;
     const linear = gradient orelse return false;
     return linear.from.a == 255 and linear.to.a == 255;
+}
+
+/// The colors of the box of an element, its background color under `gradient`.
+pub const BoxColors = struct {
+    background: Color,
+    border: Color,
+    gradient: ?style.Gradient,
+
+    /// `scene.isOpaque` for the background of these.
+    fn isOpaque(colors: *const BoxColors) bool {
+        if (colors.background.a == 255) return true;
+        const linear = colors.gradient orelse return false;
+        return linear.from.a == 255 and linear.to.a == 255;
+    }
+};
+
+/// Whether an element of the layers `backgrounds` and of `later` shadows past
+/// its first shows the change of its colors from `from` to `to` in more than the
+/// records of its box and its first shadow.
+pub noinline fn recolorsMore(backgrounds: []const style.Background, later: usize, from: *const BoxColors, to: *const BoxColors) bool {
+    // An opaque background hides the shadows, which are cut under any other.
+    if (backgrounds.len == 0) return later != 0 and from.isOpaque() != to.isOpaque();
+    // Layers keep inside an opaque border, as `bleedInset` says.
+    if ((from.border.a == 255) != (to.border.a == 255)) return true;
+    return switch (LayerPaint.of(backgrounds)) {
+        .plain, .attached => false,
+        // The color is in the group of the layers.
+        .blended, .clipped_to_text, .clipped_and_blended => !std.meta.eql(from.background, to.background),
+    };
 }
 
 /// `isOpaque` for an element with an effect, a layer of which may cut the
@@ -6318,13 +6397,27 @@ inline fn repaintDecorated(
 /// The index of the effect look of the element whose records start at
 /// `first` in `segment` and whose shadow is `shadow`, when the record of its
 /// quad is still the one that look last wrote, or null.
-fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usize {
+inline fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usize {
     const outer = if (shadow) |cast| !cast.inset else false;
     const quad = first + @intFromBool(outer);
     const looks = segment.effect_looks.items;
     const found = std.sort.binarySearch(EffectLook, looks, quad, EffectLook.orderQuad) orelse return null;
     if (quad >= segment.records.items.len or !std.meta.eql(segment.records.items[quad], looks[found].painted)) return null;
     return found;
+}
+
+/// Whether element `n` of `tape`, whose records start at `first` in `segment`,
+/// shows the colors of `look` in more than its box and its first shadow, which
+/// is `shadow` and which `repaint` rewrites with the box.
+pub noinline fn recolorsPast(segment: *const Segment, first: u32, tape: *const Tape, n: u32, look: *const Tape.Paint, shadow: ?style.Shadow) bool {
+    const held = &segment.effect_looks.items[effectLookOf(segment, first, shadow) orelse return false];
+    const decor = &tape.decors.items[tape.decorOf(n) orelse return false];
+    return recolorsMore(
+        decor.effect.backgrounds,
+        decor.effect.more_shadows_len,
+        &.{ .background = held.background, .border = held.border, .gradient = decor.gradient },
+        &.{ .background = look.background, .border = look.border_color, .gradient = decor.gradient },
+    );
 }
 
 /// Cuts `painted`, the outer shadow `cast` that `appendShadow` made for a
@@ -8975,7 +9068,19 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         if (declared.role != .none) innermost = @intCast(i);
         if (declared.role == .participant) joined = @intCast(i);
     }
-    return ends_early != 0;
+    return ends_early != 0 or endsContext(transforms, ends);
+}
+
+/// Whether an element that what it declares beside a transform may make a stacking
+/// context, as `covering` then finds, ends before the last of `ends` does. Out of
+/// line, since in the loop of `placePlanes` it costs each transform seven
+/// instructions.
+noinline fn endsContext(transforms: []const Tape.Transform, ends: []const u32) bool {
+    for (transforms) |*declared| {
+        const will = declared.individual.will_change;
+        if ((declared.is_contained or declared.perspective != null or will.transforms or will.makes_context) and ends[declared.node] != ends.len) return true;
+    }
+    return false;
 }
 
 /// The parent of element `node` in the box tree, which has no box of an element
@@ -9383,7 +9488,8 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         },
         .participant => {
             context = spatial.planes.items[outer].context;
-            spatial.contexts.items[context].is_lone = false;
+            // The planes of a context drawn flat into a plane have none.
+            if (context != Plane.none) spatial.contexts.items[context].is_lone = false;
         },
         .flattened => {
             spatial.may_reach_out = true;

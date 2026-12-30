@@ -6830,21 +6830,14 @@ const Values = struct {
     fn decorationThickness(v: *Values) ?style.text_decoration.Thickness {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("from-font")) return .from_font;
-        if (v.calculation()) |found| return .{ .calculation = found };
-        return decorationLength(style.text_decoration.Thickness, v.lengthPercentage() orelse return null);
+        return .ofDistance(v.anyDistance() orelse return null);
     }
 
     /// A `text-underline-offset`: `auto`, or a length or a percentage of the
     /// font size (css-text-decor-4 §2.8).
     fn underlineOffset(v: *Values) ?style.text_decoration.Offset {
         if (v.isKeyword("auto")) return .auto;
-        if (v.calculation()) |found| return .{ .calculation = found };
-        return decorationLength(style.text_decoration.Offset, v.lengthPercentage() orelse return null);
-    }
-
-    fn decorationLength(comptime T: type, distance: style.Distance) T {
-        if (distance.percent == 0) return .{ .length = distance.px };
-        return if (distance.px == 0) .{ .percent = distance.percent } else .{ .sum = distance };
+        return .ofDistance(v.anyDistance() orelse return null);
     }
 
     /// A `text-underline-position`: `auto`, or `from-font` or `under` and

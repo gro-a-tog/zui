@@ -107,6 +107,19 @@ test "an element with a transform at rest goes over what a later one draws past 
     }
 }
 
+test "an element that something else makes a stacking context goes over what a later one draws past its box" {
+    @setEvalBranchQuota(100_000);
+    inline for (reaching) |sheet| {
+        const page = comptime of(sheet, "after");
+        inline for (.{ "will-change: transform", "will-change: opacity", "perspective: 100px", "contain: layout", "view-transition-name: card" }) |declared| {
+            errdefer std.log.err("{s} {s}", .{ page, declared });
+            var window = try open(page ++ ".box { " ++ declared ++ " }");
+            defer window.deinit();
+            try testing.expect(try hasPicture(&window, page ++ ".box { position: relative; z-index: 0 }"));
+        }
+    }
+}
+
 test "an element with a transform goes over what stands past a later box inside the clip around both" {
     const page = base ++ ".after .inner { margin-left: -8px; width: 28px; background: green } ";
     inline for (.{ ".around { overflow: hidden } ", ".root { overflow: hidden } " }) |clip| {
@@ -217,6 +230,23 @@ test "an element goes over what comes after it while it fades, and under it once
             try testing.expect(try hasPicture(&window, page));
         }
     };
+}
+
+test "an element goes over what comes after it from the first step of its filter on" {
+    @setEvalBranchQuota(1_000_000);
+    inline for (reaching) |sheet| {
+        const page = comptime of(sheet, "after");
+        errdefer std.log.err("{s}", .{page});
+        const rest = page ++ ".box { filter: brightness(1) }";
+        var window = try open(rest ++ ".box { transition: filter 1s linear } .root:hover .box { filter: brightness(0) }");
+        defer window.deinit();
+        try testing.expect(try hasPicture(&window, rest));
+        try stepTo(&window, 0);
+        try point(&window, true);
+        try testing.expect(try hasPicture(&window, rest));
+        try stepTo(&window, 500);
+        try testing.expect(try hasPicture(&window, page ++ ".box { filter: brightness(0.5) }"));
+    }
 }
 
 test "the pointer is on what an element with an effect draws over a later one" {

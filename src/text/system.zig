@@ -49,6 +49,9 @@ pub fn System(comptime Stack: type) type {
         /// pixels.
         overhang: f32 = 0,
         base_level: bidi.Level = 0,
+        /// Whether `shapeKept` found a run that the stack drew in a face other
+        /// than the one asked for since `spacedLine` or `spacedItem` began.
+        has_kept_fallback: bool = false,
         /// Where UAX #9 works, and the level of each byte of the segment it
         /// resolved last.
         bidi: bidi.Scratch = .empty,
@@ -261,14 +264,15 @@ pub fn System(comptime Stack: type) type {
                 try line_break.hyphenate(gpa, bytes, 0, @intCast(bytes.len), language, device.hyphenation.limits, &system.opportunities, 0);
             if (vertical.combines(device.writing)) vertical.dropBreaksInside(device.writing, bytes, 0, @intCast(bytes.len), .{}, &system.opportunities);
             const fallbacks_before = system.fallbacks();
+            system.has_kept_fallback = false;
             const levels: Levels = if (vertical.isUpright(device.writing)) .left_to_right else .{ .resolve = properties };
-            try system.shapeSegments(gpa, bytes, face, shaped_px, levels, .{ .device = device, .space = space, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
+            try system.shapeSegments(gpa, bytes, face, shaped_px, levels, .{ .device = device, .space = space, .font = font, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
             if (rooms) |found| try autospace.openLine(gpa, bytes, device.autospace, found, device.writing.mode.isVertical(), system.glyphs.items, system.breaks.items);
             if (device.indent != 0) spacing.indentLines(device, system.base_level & 1 == 1, system.glyphs.items, system.glyph_levels.items, system.breaks.items);
             var breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style };
             if (has_patterns) breaking = breaking.withPatterns();
             if (has_after_solidus) breaking = breaking.withAfterSolidus();
-            const inserted = if (key.line_height == LineCache.font_line_height and system.fallbacks() != fallbacks_before)
+            const inserted = if (key.line_height == LineCache.font_line_height and (system.has_kept_fallback or system.fallbacks() != fallbacks_before))
                 try system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, device.writing, true)
             else
                 try system.lines.insert(gpa, key, bytes, .{
@@ -474,6 +478,7 @@ pub fn System(comptime Stack: type) type {
             const spaced: ?Spaced = if (device) |found| .{
                 .device = found,
                 .space = if (spacing.needsSpace(bytes)) try system.spaceOf(gpa, face, shaped_px) else .{},
+                .font = font,
             } else null;
             system.opportunities.clearRetainingCapacity();
             const end = start + @as(u32, @intCast(bytes.len));
@@ -484,12 +489,13 @@ pub fn System(comptime Stack: type) type {
                 try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = true });
             }
             const fallbacks_before = system.fallbacks();
+            if (device != null) system.has_kept_fallback = false;
             if (levels.len == 0) {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .left_to_right, spaced);
             } else {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels }, spaced);
             }
-            if (system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{}, if (device) |found| found.writing else .{}, false);
+            if (system.fallbacks() != fallbacks_before or (device != null and system.has_kept_fallback)) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{}, if (device) |found| found.writing else .{}, false);
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
@@ -988,12 +994,46 @@ pub fn System(comptime Stack: type) type {
             if (system.fonts.count() != len) system.fonts.rehash();
         }
 
+        /// Shapes one run into `glyphs`, as `shapeAnew` does. Inline, so that a
+        /// run with nothing spaced compiles to the stack's `shape` alone.
+        inline fn shapeRun(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, spaced: ?Spaced) !void {
+            if (spaced) |*found| if (found.device.is_respaced) return system.shapeKept(gpa, content, face, px, direction, found);
+            return system.shapeAnew(gpa, content, face, px, direction, spaced);
+        }
+
+        /// Appends to `glyphs` those of a run whose spacing changes, before
+        /// `spacing.apply` moves them: the ones kept among the lines where the
+        /// stack shaped the run before, and else what `shapeAnew` gives, which it
+        /// keeps. Out of line, as few texts have a spacing that changes.
+        noinline fn shapeKept(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, spaced: *const Spaced) !void {
+            const device = &spaced.device;
+            // All that `shapeAnew` reads of the spacing.
+            const reads = [_]u8{ @backingInt(direction), @intFromBool(optionsOf(device).is_letter_spaced), @bitCast(device.writing), @backingInt(device.dominant_baseline) };
+            var hasher: std.hash.Wyhash = .init(3);
+            hasher.update(&reads);
+            if (!device.variant.isNone()) hasher.update(std.mem.asBytes(&device.variant));
+            const key: LineCache.Key = .init(content, spaced.font, text.GlyphKey.sizeFromPixels(px), LineCache.unspaced_run, hasher.final());
+            if (system.lines.find(key, content)) |ref| {
+                const kept = system.lines.at(ref);
+                if (kept.has_fallback) system.has_kept_fallback = true;
+                return system.glyphs.appendSlice(gpa, kept.glyphs);
+            }
+            const first = system.glyphs.items.len;
+            const fallbacks_before = system.fallbacks();
+            try system.shapeAnew(gpa, content, face, px, direction, spaced.*);
+            const glyphs = system.glyphs.items[first..];
+            const inserted = try system.lines.insert(gpa, key, content, .{
+                .glyphs = glyphs,
+                .breaks = &.{.{ .glyph = @intCast(glyphs.len), .x = 0, .content_end = 0, .mandatory = true }},
+                .metrics = .{ .ascent = 0, .descent = 0, .line_gap = 0 },
+            });
+            system.lines.at(inserted).has_fallback = system.fallbacks() != fallbacks_before;
+        }
+
         /// Shapes one run into `glyphs`: with the variant of `spaced` and
         /// whether it is letter spaced, where the stack declares
-        /// `shapeWith`, and as the stack shapes any run otherwise. Inline,
-        /// so that a run with nothing spaced compiles to the stack's
-        /// `shape` alone.
-        inline fn shapeRun(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, spaced: ?Spaced) !void {
+        /// `shapeWith`, and as the stack shapes any run otherwise.
+        inline fn shapeAnew(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, spaced: ?Spaced) !void {
             if (comptime @hasDecl(Stack, "shapeWith")) {
                 if (spaced) |*found| {
                     if (found.device.writing.mode.isVertical()) return system.shapeVertical(gpa, content, face, px, direction, &found.device);
@@ -1341,6 +1381,8 @@ pub fn System(comptime Stack: type) type {
         const Spaced = struct {
             device: spacing.Device,
             space: spacing.Space,
+            /// The font that the text's face was matched for.
+            font: text.Font,
             /// Whether `opportunities` holds a place that the patterns of
             /// the text's language gave, as `line_break.hyphenate` says.
             has_patterns: bool = false,
@@ -2096,6 +2138,55 @@ test "hyphens of a letter spacing that moves on go with the lines that show them
     }
     try std.testing.expect(system.lines.count() < 200);
     try std.testing.expect(system.hyphens.entries.count() < 400);
+}
+
+test "a text whose spacing changes again is not shaped again, and stands as one that is new does" {
+    const gpa = std.testing.allocator;
+    const FallbackSystem = System(@import("../testing/FallbackText.zig"));
+    var moved: FallbackSystem = try .init(gpa, std.testing.io, .{});
+    defer moved.deinit(gpa);
+    // Two rows of runs that read both ways, one with a ligature that letter
+    // spacing takes apart and one with a glyph of a taller face.
+    const bytes = "ab <= \u{5d0}(\u{5d1}) c\nd W 12 \u{5d0}";
+    const Step = struct { device: spacing.Device, shapes: bool };
+    const steps = [_]Step{
+        .{ .device = .{ .word = 1 }, .shapes = true },
+        .{ .device = .{ .word = 2, .indent = 7 }, .shapes = false },
+        .{ .device = .{ .word = 2, .letter = 1 }, .shapes = true },
+        .{ .device = .{ .word = 9, .letter = 2.5 }, .shapes = false },
+        .{ .device = .{ .word = 9 }, .shapes = false },
+        .{ .device = .{ .word = 9, .variant = .{ .oblique = 5 } }, .shapes = true },
+        .{ .device = .{ .word = 9, .writing = .{ .mode = .vertical_rl } }, .shapes = true },
+        .{ .device = .{ .word = 9, .dominant_baseline = .hanging }, .shapes = true },
+        .{ .device = .{ .word = 8, .dominant_baseline = .hanging }, .shapes = false },
+    };
+    for (steps) |step| {
+        var fresh: FallbackSystem = try .init(gpa, std.testing.io, .{});
+        defer fresh.deinit(gpa);
+        var device = step.device;
+        device.is_respaced = true;
+        const calls = moved.stack.inner.shape_calls;
+        for ([_]bool{ false, true }) |is_item| {
+            const refs: [2]text.LineRef = if (is_item) .{
+                try moved.spacedItem(gpa, bytes, .{}, 16, &.{}, 0, &.{}, device),
+                try fresh.spacedItem(gpa, bytes, .{}, 16, &.{}, 0, &.{}, step.device),
+            } else .{
+                try moved.spacedLine(gpa, bytes, .{}, 16, null, .{}, device),
+                try fresh.spacedLine(gpa, bytes, .{}, 16, null, .{}, step.device),
+            };
+            const line = moved.lines.at(refs[0]);
+            const expected = fresh.lines.at(refs[1]);
+            try std.testing.expectEqual(expected.glyphs.len, line.glyphs.len);
+            for (expected.glyphs, line.glyphs) |a, b| {
+                try std.testing.expectEqual(.{ a.glyph, a.font, a.x, a.y, a.advance, a.cluster }, .{ b.glyph, b.font, b.x, b.y, b.advance, b.cluster });
+            }
+            try std.testing.expectEqualSlices(wrap.Break, expected.breaks, line.breaks);
+            try std.testing.expectEqualSlices(bidi.Level, expected.levels, line.levels);
+            try std.testing.expectEqual(.{ true, true }, .{ expected.has_fallback, line.has_fallback });
+            try std.testing.expectEqual(expected.wrapped, line.wrapped);
+        }
+        try std.testing.expectEqual(step.shapes, moved.stack.inner.shape_calls != calls);
+    }
 }
 
 test "a number in right-to-left text keeps its digits in order" {

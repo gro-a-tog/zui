@@ -285,6 +285,10 @@ one_class: ?OneClass = null,
 /// Whether a motion gave an element a list, which ends with the restyle, so
 /// that what restyles compose is copied.
 has_moved_lists: bool = false,
+/// The element whose decoration a motion gave a length last, by its place in
+/// its tape, which keeps what each frame gives it apart from the decorations
+/// that elements share.
+moving_lines: u32 = Tape.Decor.none,
 /// The grid templates that restyles composed.
 templates: Interned(grid.Template) = .{},
 /// The names of the lines of grids that a motion gave an item.

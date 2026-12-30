@@ -609,12 +609,12 @@ const Loader = struct {
 
     /// Reads the picture that `url` names for the element at `node`, or
     /// blocks the page where zui cannot show it. An `img` that names none
-    /// and has no `alt` is an empty inline element (HTML §15.4.2).
+    /// and has no `alt` represents nothing (HTML §15.4.2).
     fn loadPicture(loader: *Loader, dir: []const u8, node: Document.Index, url: []const u8) InitError!void {
         const arena = loader.arena;
         if (loader.document.attribute(node, "srcset") != null) return loader.block(.element, "srcset");
         const source = std.mem.trim(u8, url, " \t\n\r\x0c");
-        if (source.len == 0 and loader.document.attribute(node, "alt") == null) return;
+        if (source.len == 0 and loader.document.attribute(node, "alt") == null) return loader.pictures.put(arena, node, "");
         if (std.ascii.startsWithIgnoreCase(source, "data:image/svg")) return loader.block(.element, "svg");
         const path = switch (try loader.resolve(dir, source)) {
             .path => |path| path,

@@ -440,7 +440,9 @@ noinline fn tintLines(core: *Core, index: u32, node: u32, looked: u32, state: St
         if (element < node or element >= end) continue;
         const source = colorSource(tape, element);
         if (source > node) continue;
-        const color = lookColorFrom(core, tape, element, source, looked, state) orelse around orelse text_decoration.restColor(tape, decor, drawn.text);
+        // A step recolors the lines across the texts that take the color alone.
+        const follows = tape.texts.items[tape.nodes.items(.payload)[drawn.text]].color_source <= node;
+        const color = lookColorFrom(core, tape, element, source, looked, state, if (follows) .on_its_way else .at_its_end) orelse around orelse text_decoration.restColor(tape, decor, drawn.text);
         const alpha = alphaOf(tape, drawn.text);
         if (!scene.isHeld(tape, drawn.text)) {
             changed.own = drawn.recolor(segment.records.items, color, alpha) or changed.own;
@@ -698,15 +700,17 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
 
 /// The color that the looks around element `n` of `tape` give it, from its
 /// parent out to element `source`, which it takes its color from: that of
-/// the innermost whose look sets a color and applies, or null when none
-/// does. Element `looked` is in `state`, and every other element in what
-/// the pointer and the keyboard are doing to it now.
+/// the innermost whose look sets a color and applies, as a motion of that
+/// color shows it, or null when none does. Element `looked` is in `state`,
+/// and every other element in what the pointer and the keyboard are doing to
+/// it now.
 fn lookColor(core: *const Core, tape: *const Tape, n: usize, source: u32, looked: u32, state: State) ?Color {
-    return lookColorFrom(core, tape, tape.nodes.items(.parent)[n], source, looked, state);
+    return lookColorFrom(core, tape, tape.nodes.items(.parent)[n], source, looked, state, .on_its_way);
 }
 
-/// `lookColor` from element `from` out, its own look first.
-fn lookColorFrom(core: *const Core, tape: *const Tape, from: u32, source: u32, looked: u32, state: State) ?Color {
+/// `lookColor` from element `from` out, its own look first, or with `at_its_end`
+/// the color that a transition goes to.
+fn lookColorFrom(core: *const Core, tape: *const Tape, from: u32, source: u32, looked: u32, state: State, shows: enum { on_its_way, at_its_end }) ?Color {
     const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     var at = from;
@@ -716,7 +720,12 @@ fn lookColorFrom(core: *const Core, tape: *const Tape, from: u32, source: u32, l
             if (target.flags.tints) {
                 const key = nodes.items(.key)[at];
                 const around = if (at == looked) state else stateOf(core, key);
-                if (colorOf(target.*, around)) |color| return if (animation.isHeld(&core.scene.animations, key, .initOne(.color))) null else color;
+                if (colorOf(target.*, around)) |color| {
+                    const table = &core.scene.animations;
+                    if (table.entries.count() == 0) return color;
+                    if (shows == .at_its_end) return if (animation.isHeld(table, key, .initOne(.color))) null else color;
+                    return text_color.shownOf(table, tape, key) orelse color;
+                }
             }
         }
         // The root is its own parent.

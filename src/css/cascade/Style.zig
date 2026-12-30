@@ -18,6 +18,7 @@ const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
+const scene = @import("../../scene.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
 const pictures = @import("../../image.zig");
 const text_shadow = @import("../../scene/text_shadow.zig");
@@ -2060,7 +2061,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         .backdrop_filter = l.backdrop_filter,
         .images = l.images,
         .blend = classes.isolated(l.blend, l.isolation),
-        .text_decoration = try decorationIndex(gpa, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
+        .text_decoration = try decorationIndex(gpa, rules, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
     var placed: [layers.len]style.paint.ComposedImage = undefined;
@@ -2095,6 +2096,24 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         decor.effect.outline = null;
     }
     return decor;
+}
+
+/// Whether an element of this style that takes the colors of `other`, which
+/// differs in nothing else, shows them in more than the records of its box and
+/// its first shadow, which a look rewrites.
+pub fn recolorsMore(computed: *const Style, other: *const Style) bool {
+    if (computed.layers == null) return false;
+    var layers: [16]style.Background = undefined;
+    var placed: [layers.len]style.paint.ComposedImage = undefined;
+    const made = computed.backgroundLayers(&layers, &placed);
+    // The record of the box draws a simple one.
+    const simple = classes.simpleGradient(made);
+    return scene.recolorsMore(
+        if (simple == null) made else &.{},
+        computed.rare(.layers).more_shadows.len,
+        &.{ .background = computed.background, .border = computed.border_color, .gradient = simple orelse computed.gradient },
+        &.{ .background = other.background, .border = other.border_color, .gradient = simple orelse other.gradient },
+    );
 }
 
 /// The background layers that a sheet's longhands give, written to `out`, or
@@ -2204,10 +2223,12 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
 /// layers are `computed` and declared ones `declared_layers`: the body's
 /// when no sheet set any part of it, and else the sheet's. A null color is
 /// `currentcolor`, with `current`, the element's color, beside it.
-fn decorationIndex(gpa: Allocator, tape: *Tape, node: u32, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
+fn decorationIndex(gpa: Allocator, rules: *const Rules, tape: *Tape, node: u32, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
     if (computed.isDecoratedAs(declared_layers)) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = computed.decoration() orelse return 0;
-    return text_decoration.Declared.intern(gpa, &tape.decorations, node, .{ .declared = made, .color = made.color orelse current });
+    const entry: text_decoration.Declared.Entry = .{ .declared = made, .color = made.color orelse current };
+    if (rules.moving_lines == node) return text_decoration.Declared.internMoving(gpa, tape, node, entry);
+    return text_decoration.Declared.intern(gpa, &tape.decorations, node, entry);
 }
 
 /// `shape`, which `clip` gives, where the element is absolutely positioned,
