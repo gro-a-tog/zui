@@ -853,7 +853,11 @@ pub fn refresh(core: *Core) Allocator.Error!void {
 
     pointer.spare.clearRetainingCapacity();
     if (pointer.position) |point| {
-        if (hit.find(core, point, .pointer)) |top| {
+        const found = if (core.overlays.open.items.len != 0) among: {
+            @branchHint(.unlikely);
+            break :among try findAmongOpen(core, point);
+        } else hit.findBelow(core, point, .pointer);
+        if (found) |top| {
             const keys = core.columns.items(.key);
             var ancestors: hit.Ancestors = .init(core, top);
             while (ancestors.next()) |at| {
@@ -867,7 +871,7 @@ pub fn refresh(core: *Core) Allocator.Error!void {
                 });
             }
             if (core.overlays.has_backdrop) cutAtModal(core, &pointer.spare);
-        } else if (core.overlays.open.items.len != 0) try gatherAround(core, point);
+        }
     }
     // The list that is about to be the spare gets as much room, so that
     // going back to elements this deep allocates nothing.
@@ -913,21 +917,26 @@ pub fn refresh(core: *Core) Allocator.Error!void {
     }
 }
 
-/// Adds the elements around the open anchored element that the pointer is on at
-/// `point`, where nothing in that takes it, to those the pointer is over: a
-/// selector finds each hovered (selectors-4 §9.1). A press reaches none of them,
-/// and none gives the pointer its shape.
-noinline fn gatherAround(core: *Core, point: Point) Allocator.Error!void {
+/// `hit.find` while an anchored element is open. Where the pointer is on one and
+/// nothing in it takes it, the elements around that are added to those the pointer
+/// is over, since a selector finds each hovered (selectors-4 §9.1). A press reaches
+/// none of them, and none gives the pointer its shape.
+noinline fn findAmongOpen(core: *Core, point: Point) Allocator.Error!?hit.Hit {
+    if (hit.find(core, point, .pointer)) |found| return found;
     const views = core.columns;
-    var around = hit.aroundOpen(core, point) orelse return;
+    const spare = &core.pointer.spare;
+    var around = hit.aroundOpen(core, point) orelse return null;
     while (around.next()) |at| {
-        try core.pointer.spare.append(core.gpa, .{
+        // With a second caller, `append` would no longer be inlined in `refresh`.
+        try spare.ensureUnusedCapacity(core.gpa, 1);
+        spare.appendAssumeCapacity(.{
             .ref = .{ .view = views.items(.key)[at.view], .element = hit.keyOf(core, at) },
             .flags = views.items(.tape)[at.view].targets.items[at.target].flags.intersectWith(.shown),
             .handle = .{},
             .target = at.target,
         });
     }
+    return null;
 }
 
 /// Leaves out of `overs`, the elements under the pointer from the

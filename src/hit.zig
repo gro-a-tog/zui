@@ -101,6 +101,11 @@ pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
         @branchHint(.unlikely);
         return findOver(core, point, wanted);
     }
+    return findBelow(core, point, wanted);
+}
+
+/// `find` while no anchored element is open.
+pub inline fn findBelow(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
     const views: Views = .of(core);
     return findIn(false, false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
 }

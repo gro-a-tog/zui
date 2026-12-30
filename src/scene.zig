@@ -6285,9 +6285,10 @@ pub fn laterShadows(records: []const Record) usize {
 /// Cuts the outer shadows after the first of an element, whose own records start
 /// at `first` in `segment`, where its background does not hide them, as
 /// `appendShadow` cuts them, and leaves them whole where it does. Its border box is
-/// `rect` with corners of `radii`. Returns whether that changed one, which moves the
-/// generation on twice, since they lie before the element's first record.
-noinline fn recutLaterShadows(segment: *Segment, first: u32, rect: Rect, radii: geometry.Corners, is_opaque: bool) bool {
+/// `rect` with corners of `radii`. Such a change comes with one of the box's own
+/// record, and moves the generation on once more, as for the border's sides in
+/// `repaintEffect`, since they lie before the element's first record.
+noinline fn recutLaterShadows(segment: *Segment, first: u32, rect: Rect, radii: geometry.Corners, is_opaque: bool) void {
     @branchHint(.cold);
     const records = segment.records.items;
     const corners = fitCorners(radii, .{ .w = rect.w, .h = rect.h });
@@ -6303,8 +6304,7 @@ noinline fn recutLaterShadows(segment: *Segment, first: u32, rect: Rect, radii: 
         record.* = if (is_opaque) record.uncut() else record.cutByCaster(offset, spread, corners);
         is_changed = true;
     }
-    if (is_changed) segment.generation +%= 2;
-    return is_changed;
+    if (is_changed) segment.generation +%= 1;
 }
 
 /// The first record that a look rewrites of contoured element `n`, which
@@ -6443,13 +6443,14 @@ pub noinline fn recolorsPast(segment: *const Segment, first: u32, tape: *const T
     );
 }
 
-/// Cuts `painted`, the outer shadow `cast` that `appendShadow` made for a
-/// look, where the element that `quad` draws has background layers. The bottom
-/// one may clip the color, so that an opaque color hides no shadow. Out of
-/// line, so that an element with no shadow pays nothing for it.
-noinline fn cutUnderLayers(painted: *Record, quad: *const EffectQuad, rect: Rect, look: Tape.Paint, cast: style.Shadow) void {
-    if (quad.clip == null) return;
-    painted.* = painted.cutByCaster(cast.offset, cast.spread, fitCorners(look.radius, .{ .w = rect.w, .h = rect.h }));
+/// Cuts the outer shadows of an element for the color of `look`: `painted`, the
+/// first, which is `cast` and which `appendShadow` made, where the element that
+/// `quad` draws has background layers, and those after it. The bottom layer may clip
+/// the color, so that an opaque color hides no shadow. Out of line, so that an
+/// element with no shadow pays nothing for it.
+noinline fn cutShadows(segment: *Segment, first: u32, painted: *Record, quad: *const EffectQuad, rect: Rect, look: Tape.Paint, cast: style.Shadow, gradient: ?style.Gradient) void {
+    if (quad.clip != null) painted.* = painted.cutByCaster(cast.offset, cast.spread, fitCorners(look.radius, .{ .w = rect.w, .h = rect.h }));
+    recutLaterShadows(segment, first, rect, look.radius, quad.clip == null and isOpaque(look, gradient));
 }
 
 /// `repaint` for an element whose border its effect paints apart from its
@@ -6472,17 +6473,13 @@ noinline fn repaintEffect(
     @branchHint(.cold);
     const at = found.quad - first;
     next[at] = found.geometry.record(rect, look, gradient);
-    var is_inset = false;
+    const is_inset = if (shadow) |cast| cast.inset else false;
     var is_changed = false;
-    if (shadow) |cast| {
-        is_inset = cast.inset;
-        if (first != 0 and segment.records.items[first - 1].kind == .shadow)
-            is_changed = recutLaterShadows(segment, first, rect, look.radius, found.geometry.clip == null and isOpaque(look, gradient));
-    }
     if (is_inset) {
-        if (repaintApart(segment, first, next, alpha)) is_changed = true;
+        is_changed = repaintApart(segment, first, next, alpha);
+        recutLaterShadows(segment, first, rect, look.radius, found.geometry.clip == null and isOpaque(look, gradient));
     } else {
-        if (shadow) |cast| cutUnderLayers(&next[0], &found.geometry, rect, look, cast);
+        if (shadow) |cast| cutShadows(segment, first, &next[0], &found.geometry, rect, look, cast, gradient);
         for (segment.records.items[first..][0..next.len], next) |*record, painted| {
             if (rewrite(record, painted, alpha)) is_changed = true;
         }
