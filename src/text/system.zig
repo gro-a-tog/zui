@@ -781,6 +781,44 @@ pub fn System(comptime Stack: type) type {
             return system.stack.xHeight(face, px * system.text_scale);
         }
 
+        /// How far above the zero of the glyphs of `face` its `baseline` is, at
+        /// `px` device pixels: as a stack that declares `baselines` reports it, or
+        /// as css-inline-3's appendix A.2 makes it up. Asserts that it is not
+        /// `auto`.
+        pub fn baselineHeight(system: *Self, face: text.FontId, px: f32, baseline: text.Baseline) f32 {
+            return system.stackBaselineHeight(face, px * system.text_scale, baseline);
+        }
+
+        /// `baselineHeight` with the size as the stack takes it, after the text
+        /// scale.
+        fn stackBaselineHeight(system: *Self, face: text.FontId, px: f32, baseline: text.Baseline) f32 {
+            const metrics = system.stack.metrics(face, px);
+            const x_height = if (comptime @hasDecl(Stack, "xHeight")) system.stack.xHeight(face, px) else px / 2;
+            const own: text.Baselines = if (comptime @hasDecl(Stack, "baselines"))
+                system.stack.baselines(face, px)
+            else
+                .{ .mathematical = x_height / 2, .hanging = 0.6 * px };
+            // The ascent and the descent stand in for the square of an ideograph.
+            const square = own.ideographic orelse .{ -@round(metrics.descent), @round(metrics.ascent) };
+            return switch (baseline) {
+                .auto => unreachable,
+                .alphabetic => own.alphabetic,
+                .ideographic => square[0],
+                .central => (square[0] + square[1]) / 2,
+                .mathematical => own.mathematical,
+                .hanging => own.hanging,
+                .middle => (own.alphabetic + x_height) / 2,
+                .text_top => @round(metrics.ascent),
+                .text_bottom => -@round(metrics.descent),
+            };
+        }
+
+        /// Whether a face puts its alphabetic baseline off the zero of its
+        /// glyphs, as a stack with the field `raises_alphabetic` says.
+        pub fn raisesAlphabetic(system: *const Self) bool {
+            return if (comptime @hasField(Stack, "raises_alphabetic")) system.stack.raises_alphabetic else false;
+        }
+
         /// The advance of "0" in `face` at `px` device pixels: what a stack
         /// that declares `zeroAdvance` reports, or what the face of its family
         /// list that draws it gives, or half the size, as css-values-4 takes
@@ -882,6 +920,7 @@ pub fn System(comptime Stack: type) type {
             if (comptime @hasDecl(Stack, "shapeWith")) {
                 if (spaced) |*found| {
                     if (found.device.writing.mode.isVertical()) return system.shapeVertical(gpa, content, face, px, direction, &found.device);
+                    if (found.device.dominant_baseline != .auto) return system.shapeStanding(gpa, content, face, px, direction, &found.device);
                     return system.stack.shapeWith(gpa, content, face, px, direction, optionsOf(&found.device), &system.glyphs);
                 }
             }
@@ -890,6 +929,26 @@ pub fn System(comptime Stack: type) type {
 
         fn optionsOf(device: *const spacing.Device) text.ShapeOptions {
             return .{ .variant = &device.variant, .is_letter_spaced = device.letter != 0 or device.is_spread };
+        }
+
+        /// Shapes one run of a horizontal text into `glyphs`, those of another font
+        /// than `face` where the dominant baseline of `device` stands on that of
+        /// `face` (css-inline-3 §4). Out of line, as few texts set one.
+        noinline fn shapeStanding(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, device: *const spacing.Device) !void {
+            const first = system.glyphs.items.len;
+            try system.stack.shapeWith(gpa, content, face, px, direction, optionsOf(device), &system.glyphs);
+            for (system.glyphs.items[first..]) |*glyph| glyph.y += system.zeroUnder(glyph.font, face, px, device);
+        }
+
+        /// How far under the baseline that a line of `face` stands on the zero of
+        /// the glyphs of `other` is, where a baseline of the two is one: the
+        /// dominant one of `device`, or that of its writing.
+        fn zeroUnder(system: *Self, other: text.FontId, face: text.FontId, px: f32, device: *const spacing.Device) f32 {
+            const is_central = vertical.isCentral(device.writing);
+            const shared: text.Baseline = if (device.dominant_baseline != .auto) device.dominant_baseline else if (is_central) .central else .alphabetic;
+            const own = if (is_central) vertical.alphabeticDrop(system.stack.metrics(face, px)) else 0;
+            if (other == face) return own;
+            return own + system.stackBaselineHeight(other, px, shared) - system.stackBaselineHeight(face, px, shared);
         }
 
         /// Shapes one run of a vertical text into `glyphs`, in visual order,
@@ -907,7 +966,6 @@ pub fn System(comptime Stack: type) type {
                 try system.stretches.append(gpa, .{ .start = stretch[0], .end = stretch[1], .turn = .upright, .is_combined = true });
             }
             try system.splitStretches(gpa, content, start, @intCast(content.len), face, px, device);
-            const is_central = vertical.isCentral(writing);
             const stretches = system.stretches.items;
             var pen: f32 = 0;
             for (0..stretches.len) |position| {
@@ -927,7 +985,7 @@ pub fn System(comptime Stack: type) type {
                     glyph.cluster += stretch.start;
                     width += glyph.advance;
                     if (stretch.turn == .upright) continue;
-                    if (is_central) glyph.y += vertical.alphabeticDrop(system.stack.metrics(glyph.font, px));
+                    glyph.y += system.zeroUnder(glyph.font, face, px, device);
                     glyph.font = glyph.font.turned(stretch.turn);
                     glyph.drop = 0;
                 }

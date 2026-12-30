@@ -21,10 +21,6 @@ css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 # Waits for the reference, which has no mask, to break its inline box around the block as the layout breaks the box of the test, so that both count the block as a line for `orphans` and `widows`. The test draws its box where Chrome does. (FPP)
 css/css-masking/mask-image/mask-image-ib-split.html
 
-# Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
-css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
-css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
-
 # Contradicts css-pseudo-4 §2.3.1: the text of a float is in the float's block container and not on the first formatted line of the block around it, so `::first-line` of that block does not color it, and the test expects it colored. Only Firefox passes. (FFP)
 css/CSS2/selectors/first-line-floats-002.xht
 

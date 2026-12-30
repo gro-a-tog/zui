@@ -75,6 +75,10 @@ pub const Class = struct {
         radius_top_right,
         radius_bottom_right,
         radius_bottom_left,
+        // Those of `line.vertical_align`.
+        alignment_baseline,
+        baseline_shift,
+        baseline_source,
     };
     pub const Parts = std.EnumSet(Part);
 
@@ -126,6 +130,23 @@ pub const Class = struct {
                 @field(result.line, name) = null;
                 result.inherits.insert(inherited);
             };
+        }
+        const align_parts = over.parts.intersectWith(all_align_parts);
+        if (align_parts.count() != 0 and !align_parts.eql(all_align_parts)) {
+            const merged = mergeAlign(class.line.vertical_align orelse .baseline, over.line.vertical_align orelse .baseline, align_parts);
+            result.line.vertical_align = merged;
+            result.box.vertical_align = cellAlignOf(merged);
+        }
+        return result;
+    }
+
+    const all_align_parts: Parts = .initMany(&.{ .alignment_baseline, .baseline_shift, .baseline_source });
+
+    /// `under` with the longhands of `parts` that `over` sets.
+    fn mergeAlign(under: inline_layout.VerticalAlign, over: inline_layout.VerticalAlign, parts: Parts) inline_layout.VerticalAlign {
+        var result = under;
+        inline for (.{ .alignment_baseline, .baseline_shift, .baseline_source }, .{ .alignment, .shift, .source }) |part, held| {
+            if (parts.contains(part)) result = result.with(held, over);
         }
         return result;
     }
@@ -290,6 +311,10 @@ fn partsOf(property: []const u8) Class.Parts {
     if (eql(u8, property, "flex-grow")) return .initOne(.flex_grow);
     if (eql(u8, property, "flex-shrink")) return .initOne(.flex_shrink);
     if (eql(u8, property, "flex-basis")) return .initOne(.flex_basis);
+    if (eql(u8, property, "vertical-align")) return Class.all_align_parts;
+    if (eql(u8, property, "alignment-baseline")) return .initOne(.alignment_baseline);
+    if (eql(u8, property, "baseline-shift")) return .initOne(.baseline_shift);
+    if (eql(u8, property, "baseline-source")) return .initOne(.baseline_source);
     if (eql(u8, property, "border") or eql(u8, property, "border-width")) return sidesOf("", .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
     if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
         return sidesOf(property["border-".len .. property.len - "-width".len], .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
@@ -714,6 +739,8 @@ pub const Longhands = struct {
     hanging_punctuation: ?style.text_spacing.Hanging = null,
     /// css-text-5's `text-fit` (§1.1).
     text_fit: ?style.text_spacing.Fit = null,
+    /// css-inline-3's `dominant-baseline` (§4.1).
+    dominant_baseline: ?text.Baseline = null,
     ruby_position: ?style.text_spacing.Ruby.Position = null,
     ruby_align: ?style.text_spacing.Ruby.Align = null,
     ruby_overhang: ?style.text_spacing.Ruby.Overhang = null,
@@ -917,7 +944,7 @@ pub const Longhands = struct {
         .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
         .wrap_inside,           .box_orient,            .font_size_adjust,          .font_palette,            .ruby_overhang,
-        .writing_mode,          .text_orientation,      .text_combine_upright,      .text_fit,
+        .writing_mode,          .text_orientation,      .text_combine_upright,      .text_fit,                .dominant_baseline,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2153,7 +2180,8 @@ const Builder = struct {
         // A line's properties that do not inherit start at their initial
         // values.
         if (mapping.target == .line) {
-            if (eql(u8, mapping.property, "vertical-align")) entry.class.line.vertical_align = .baseline;
+            const align_parts = parts.intersectWith(Class.all_align_parts);
+            if (align_parts.count() != 0) setAlign(entry, .baseline, align_parts);
             if (eql(u8, mapping.property, "unicode-bidi")) entry.class.line.unicode_bidi = .normal;
         }
     }
@@ -2421,10 +2449,15 @@ const Builder = struct {
                 .{ "bidi-override", .bidi_override }, .{ "isolate-override", .isolate_override }, .{ "plaintext", .plaintext },
             }) orelse return false;
         } else if (eql(u8, property, "vertical-align")) {
-            const vertical_align = values.verticalAlign() orelse return false;
-            entry.class.line.vertical_align = vertical_align;
-            // A table cell reads it as where its content sits.
-            box.vertical_align = cellAlignOf(vertical_align);
+            setAlign(entry, values.verticalAlign() orelse return false, Class.all_align_parts);
+        } else if (eql(u8, property, "alignment-baseline")) {
+            const alignment = values.alignmentBaseline(.longhand) orelse return false;
+            setAlign(entry, .{ .alignment = alignment }, .initOne(.alignment_baseline));
+        } else if (eql(u8, property, "baseline-shift")) {
+            setAlign(entry, values.baselineShift() orelse return false, .initOne(.baseline_shift));
+        } else if (eql(u8, property, "baseline-source")) {
+            const source = values.keyword(inline_layout.VerticalAlign.Source, &.{ .{ "auto", .auto }, .{ "first", .first }, .{ "last", .last } }) orelse return false;
+            setAlign(entry, .{ .source = source }, .initOne(.baseline_source));
         } else if (eql(u8, property, "cursor")) {
             box.cursor = values.cursor() orelse return false;
         } else if (eql(u8, property, "color")) {
@@ -3229,6 +3262,8 @@ const Builder = struct {
             setLonghand(entry, .hanging_punctuation, values.hangingPunctuation() orelse return false, at);
         } else if (eql(u8, property, "text-fit")) {
             setLonghand(entry, .text_fit, values.textFit() orelse return false, at);
+        } else if (eql(u8, property, "dominant-baseline")) {
+            setLonghand(entry, .dominant_baseline, if (values.isKeyword("auto")) .auto else values.baselineMetric() orelse return false, at);
         } else if (eql(u8, property, "ruby-position")) {
             setLonghand(entry, .ruby_position, values.keyword(style.text_spacing.Ruby.Position, &.{ .{ "over", .over }, .{ "under", .under } }) orelse return false, at);
         } else if (eql(u8, property, "ruby-align")) {
@@ -4408,14 +4443,21 @@ const Layout = enum {
 /// Where a table cell's content sits for a `vertical-align` that places an
 /// element on its line.
 pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAlign {
-    // A cell reads every value that puts no box on a line's edge or its
-    // middle as `baseline`, as CSS 2.2 §17.5.3 says.
-    return switch (vertical_align.kind) {
-        .middle => .middle,
+    return switch (vertical_align.shift) {
         .top => .top,
         .bottom => .bottom,
-        .baseline, .sub, .super, .text_top, .text_bottom, .length, .percent => .baseline,
+        // A cell reads each other value but `middle` as `baseline`, as CSS 2.2
+        // §17.5.3 says.
+        else => if (vertical_align.alignment == .middle) .middle else .baseline,
     };
+}
+
+/// Gives the class of `entry` the longhands of `parts` that `vertical_align`
+/// holds, and a table cell of it where its content sits by them.
+fn setAlign(entry: *Entry, vertical_align: inline_layout.VerticalAlign, parts: Class.Parts) void {
+    const merged = Class.mergeAlign(entry.class.line.vertical_align orelse .baseline, vertical_align, parts);
+    entry.class.line.vertical_align = merged;
+    entry.class.box.vertical_align = cellAlignOf(merged);
 }
 
 /// The mapping of `property`, a physical property zui maps.
@@ -4857,6 +4899,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
     .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
     .{ "text-fit", &[_]Longhands.Name{.text_fit} },
+    .{ "dominant-baseline", &[_]Longhands.Name{.dominant_baseline} },
     .{ "ruby-position", &[_]Longhands.Name{.ruby_position} },
     .{ "ruby-align", &[_]Longhands.Name{.ruby_align} },
     .{ "ruby-overhang", &[_]Longhands.Name{.ruby_overhang} },
@@ -5848,14 +5891,54 @@ const Values = struct {
         .{ "large", 18 },   .{ "x-large", 24 }, .{ "xx-large", 32 }, .{ "xxx-large", 48 },
     };
 
-    /// A `vertical-align` (CSS 2.2 §10.8.1): one of its keywords, a length
+    /// A `vertical-align` (css-inline-3 §4.2): the value of each of its
+    /// longhands at most once, in any order, and at least one.
+    fn verticalAlign(v: *Values) ?inline_layout.VerticalAlign {
+        const VerticalAlign = inline_layout.VerticalAlign;
+        var result: VerticalAlign = .baseline;
+        var read: std.EnumSet(VerticalAlign.Part) = .empty;
+        while (!v.isEnd()) {
+            const part: VerticalAlign.Part = if (v.maybeKeyword(VerticalAlign.Source, &.{ .{ "first", .first }, .{ "last", .last } })) |source| part: {
+                result.source = source;
+                break :part .source;
+            } else if (v.alignmentBaseline(.shorthand)) |metric| part: {
+                result.alignment = metric;
+                break :part .alignment;
+            } else part: {
+                result = result.with(.shift, v.baselineShift() orelse return null);
+                break :part .shift;
+            };
+            if (read.contains(part)) return null;
+            read.insert(part);
+        }
+        return if (read.count() == 0) null else result;
+    }
+
+    /// An `alignment-baseline` (css-inline-3 §4.2.2), or null, with nothing
+    /// read, where no keyword of it comes next. The longhand alone takes the
+    /// names that SVG gave two of them (§4.2.2.1).
+    fn alignmentBaseline(v: *Values, taken: enum { longhand, shorthand }) ?text.Baseline {
+        if (v.isKeyword("baseline")) return .auto;
+        if (taken == .longhand) if (v.maybeKeyword(text.Baseline, &.{ .{ "text-before-edge", .text_top }, .{ "text-after-edge", .text_bottom } })) |found| return found;
+        return v.baselineMetric();
+    }
+
+    /// A `<baseline-metric>` (css-inline-3 §4.1), or null with nothing read.
+    fn baselineMetric(v: *Values) ?text.Baseline {
+        return v.maybeKeyword(text.Baseline, &.{
+            .{ "text-bottom", .text_bottom },   .{ "alphabetic", .alphabetic }, .{ "ideographic", .ideographic }, .{ "middle", .middle }, .{ "central", .central },
+            .{ "mathematical", .mathematical }, .{ "hanging", .hanging },       .{ "text-top", .text_top },
+        });
+    }
+
+    /// A `baseline-shift` (css-inline-3 §4.2.3): one of its keywords, a length
     /// of either sign in pixels, a percentage of the element's line height,
     /// which layout resolves, or a math function of the two.
-    fn verticalAlign(v: *Values) ?inline_layout.VerticalAlign {
+    fn baselineShift(v: *Values) ?inline_layout.VerticalAlign {
         const token = v.peek() orelse return null;
         if (token.tag == .ident) return v.keyword(inline_layout.VerticalAlign, &.{
-            .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },           .{ "bottom", .bottom },
-            .{ "sub", .sub },           .{ "super", .super },   .{ "text-top", .text_top }, .{ "text-bottom", .text_bottom },
+            .{ "sub", .sub },       .{ "super", .super },   .{ "top", .top },
+            .{ "center", .center }, .{ "bottom", .bottom },
         });
         const is_function = (v.next() orelse return null).tag == .function;
         // `VerticalAlign` has room for one of the two, so the class or
@@ -11454,6 +11537,46 @@ test "vertical-align takes every keyword, a length of either sign and a percenta
     try std.testing.expectEqual(null, app.class("j").line.vertical_align);
     // A cell puts its content at its top only for `top`.
     try std.testing.expectEqual(style.VerticalAlign.baseline, app.class("c").box.vertical_align);
+}
+
+test "vertical-align takes the value of each of its longhands once, in any order (css-inline-3 §4.2)" {
+    @setEvalBranchQuota(400_000);
+    const VerticalAlign = inline_layout.VerticalAlign;
+    const app = comptime sheet(
+        \\.a { vertical-align: super middle first } .b { vertical-align: 1px last } .c { vertical-align: text-top first 10% }
+        \\.d { vertical-align: baseline 0 } .e { vertical-align: center } .f { vertical-align: hanging }
+        \\.g { alignment-baseline: text-before-edge; baseline-shift: -2px; baseline-source: last }
+    );
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .super, .source = .first }, app.class("a").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.length(1).with(.source, .{ .source = .last }), app.class("b").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.percent(10).with(.alignment, .text_top).with(.source, .{ .source = .first }), app.class("c").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.baseline, app.class("d").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.center, app.class("e").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .hanging }, app.class("f").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.length(-2).with(.alignment, .text_top).with(.source, .{ .source = .last }), app.class("g").line.vertical_align.?);
+    const invalid = comptime sheet(
+        \\.a { vertical-align: first last } .b { vertical-align: super 10px } .c { vertical-align: baseline middle } .d { vertical-align: auto }
+        \\.e { vertical-align: text-before-edge } .f { alignment-baseline: top } .g { alignment-baseline: middle central } .h { baseline-shift: baseline }
+        \\.i { baseline-shift: 1px 2px } .j { baseline-source: first last } .k { dominant-baseline: baseline } .l { vertical-align: 3 }
+    );
+    try expectReasons(invalid, &@as([12]Unmapped.Reason, @splat(.value)));
+}
+
+test "a class goes over another's vertical-align by the longhands it sets, and a cell sits by the two" {
+    const VerticalAlign = inline_layout.VerticalAlign;
+    const app = comptime sheet(
+        \\.a { vertical-align: last middle 3px } .top { baseline-shift: top } .hanging { alignment-baseline: hanging } .first { baseline-source: first } .whole { vertical-align: sub }
+        \\.apart { alignment-baseline: middle; baseline-source: first }
+    );
+    const top = app.class("a").with(app.class("top"));
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .top, .source = .last }, top.line.vertical_align.?);
+    try std.testing.expectEqual(style.VerticalAlign.middle, app.class("a").box.vertical_align);
+    try std.testing.expectEqual(style.VerticalAlign.top, top.box.vertical_align);
+    try std.testing.expectEqual(style.VerticalAlign.middle, app.class("a").with(app.class("first")).box.vertical_align);
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .hanging, .source = .first }, app.class("hanging").with(app.class("first")).line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.sub, top.with(app.class("whole")).line.vertical_align.?);
+    // A cell reads what the class set before its last longhand too.
+    try std.testing.expectEqual(style.VerticalAlign.middle, app.class("apart").box.vertical_align);
 }
 
 test "minimums, maximums, aspect-ratio and box-sizing" {

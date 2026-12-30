@@ -168,10 +168,10 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
     return .{ .node = edge orelse return null, .takes_first = is_first };
 }
 
-/// The cells of the first row of a laid-out table, which is the highest and
-/// not always the first declared, in declaration order. `rects` and `base` are
-/// as in `edgeItem`.
-pub const FirstRow = struct {
+/// The cells of the first row of a laid-out table, or those that start in its
+/// last where `is_first` is false, in declaration order. The first is the highest
+/// and not always the first declared. `rects` and `base` are as in `edgeItem`.
+pub const EdgeRow = struct {
     tape: *const Tape,
     rects: []const geometry.Rect,
     base: u32,
@@ -179,23 +179,26 @@ pub const FirstRow = struct {
     index: u32,
     top: f32,
 
-    pub fn init(tape: *const Tape, rects: []const geometry.Rect, base: u32, table: u32) FirstRow {
+    pub fn init(tape: *const Tape, rects: []const geometry.Rect, base: u32, table: u32, is_first: bool) EdgeRow {
         const end = @min(tape.nodes.items(.end)[table], base + @as(u32, @intCast(rects.len)));
-        var cells: FirstRow = .{ .tape = tape, .rects = rects, .base = base, .end = end, .index = table + 1, .top = std.math.inf(f32) };
+        var cells: EdgeRow = .{ .tape = tape, .rects = rects, .base = base, .end = end, .index = table + 1, .top = if (is_first) std.math.inf(f32) else -std.math.inf(f32) };
         var top = cells.top;
-        while (cells.nextCell()) |cell| top = @min(top, rects[cell - base].y);
+        while (cells.nextCell()) |cell| {
+            const y = rects[cell - base].y;
+            top = if (is_first) @min(top, y) else @max(top, y);
+        }
         cells.index = table + 1;
         cells.top = top;
         return cells;
     }
 
     /// Returns the next cell, or null after the last.
-    pub fn next(cells: *FirstRow) ?u32 {
+    pub fn next(cells: *EdgeRow) ?u32 {
         while (cells.nextCell()) |cell| if (cells.rects[cell - cells.base].y == cells.top) return cell;
         return null;
     }
 
-    fn nextCell(cells: *FirstRow) ?u32 {
+    fn nextCell(cells: *EdgeRow) ?u32 {
         while (cells.index < cells.end) {
             const c = cells.index;
             if (css_position.rareLayoutOf(cells.tape, c).display == .table_cell) {

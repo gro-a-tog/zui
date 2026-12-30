@@ -720,13 +720,28 @@ css/css-images/parsing/object-fit-valid.html: HAN7 _FD9 dF5h u4VV v5iV
 css/css-images/parsing/object-position-computed.html: 5em2 718D 7ZtD LFzL NY1d NskX OK-7 OxvN WEOh YJ_Q _Mik fjBJ kmEI t0__ x8Cs yLW0
 css/css-images/parsing/object-position-invalid.html: 81ns ANDT DmnO G4bv Lw8g XiY8 _Yqx awkA i9_b j_lo jpmc qwMt rzC8
 css/css-images/parsing/object-position-valid.html: -89p 9Hqs BHwv Gvwf IDWa JG2P JVWk Jld9 PHYA Q9pw XCnG Xb6E YiP3 eJI_ jzxG qbZZ zC3U zrfW
-css/css-inline/inheritance.html: 7B1K JF3z VOrD Y0ND
+css/css-inline/animation/alignment-baseline-no-interpolation.html: -BFw 4rxK 5RxM 62sw 6UCO 7gey FU60 GVoV KsbG PuTh Qt8a SWu9 VGaB VSGK WAF3 WUAB Z_pS eAbT evdu ieKq ij07 r4De so3i tS3k yi3i
+css/css-inline/animation/dominant-baseline-no-interpolation.html: -zay 0IDX 1Z_c 3E6U AwR1 Eetx JbC- JwtO L4jo P0If Up7p ZH7W ZYhb _AxK _QhG fDeH h_Sh jqMV lac5 m61M uw5X zpvw
+css/css-inline/baseline-source/baseline-source-computed.html: KXq3 YKtO nhg-
+css/css-inline/baseline-source/baseline-source-invalid.html: 9wPU FD0K cSq8 isqS
+css/css-inline/baseline-source/baseline-source-no-interpolation.html: 0B8D 211t 4gNo 5zzH 99Hw B3iX CZ1c JRHB NfOw SOUu U6kd VnXY YEWo ZGmz ZmQq byvd dhDt fhsn iHIT isgo k68V kEwN vb8k vevs zo_1
+css/css-inline/baseline-source/baseline-source-valid.html: -K41 1t5X 7S4g
+css/css-inline/inheritance.html: -ebV 7B1K JF3z PX1_ UWbS VOrD Y0ND h1FJ luDH nAZg
+css/css-inline/parsing/alignment-baseline-computed.html: 4UCo 4q7c aYvB azbo c17z ceGe nj1o w5pa z3Lp
+css/css-inline/parsing/alignment-baseline-invalid.html: AAQa C_46 S2vd gh0m v1Yd
+css/css-inline/parsing/alignment-baseline-valid.html: TjHp UnRH cKiD iCTW jtGU kBLb nhdP obo8 vnEq
+css/css-inline/parsing/baseline-shift-computed.html: 8i3x PTZL RZ6T XnjH Y-DR YAy5 qPlN x-zW
+css/css-inline/parsing/baseline-shift-invalid.html: 8Tzv tByP
+css/css-inline/parsing/baseline-shift-valid.html: 000j 0Yec 3jLP 3oq5 M6yJ XxWD g_Xe gnmc pPOD
+css/css-inline/parsing/dominant-baseline-computed.html: -Sd6 1qOw 4_AM 6rQK J3xu K8Uf dmIt fo4f wKAe
+css/css-inline/parsing/dominant-baseline-invalid.html: EXlN QG-U rOe5 xTi7
+css/css-inline/parsing/dominant-baseline-valid.html: BJOV NDMr TOv6 UK5U aeEJ amWK rR32 u0q5 ygBL
 css/css-inline/parsing/line-height-computed.html: 4hYz 5VQ- 8s0s 9yav DPqZ IIDb OEwN PGEH Ykze bAFD duu6 dxwJ jclY r1JO xcZX
 css/css-inline/parsing/line-height-invalid.html: 11Jl Roxs SWMi YSDD Yg7R bicb quBl vQdd
 css/css-inline/parsing/line-height-valid.html: 1WXU 4hD7 NP3j OZzV XYH0 Y-eV _AEZ mgtL
-css/css-inline/parsing/vertical-align-computed.html: 3O8_ 9rc3 K2Dj Ohq_ Qabm QrJn RXsu VzTq _pYY c5JW eOM4 l0z5 lUah phCu
+css/css-inline/parsing/vertical-align-computed.html: 14n6 3O8_ 9rc3 As0U Cdxb G3Ja J_k- K2Dj Ohq_ Qabm QrJn RXsu RjhM VzTq _mjc _pYY c5JW eOM4 l0z5 lUah mNfy ozEq phCu
 css/css-inline/parsing/vertical-align-invalid.html: -D6R 1nCd 619H DANR Ir44 JjNt Lgen Nmiv n4JJ
-css/css-inline/parsing/vertical-align-valid.html: 13pX LtsA N8AP OFHs RCda aceS g92r gmjk iSY4 mUYg mf5W pMuR xIEx yXrF
+css/css-inline/parsing/vertical-align-valid.html: 13pX 3lTx Htvz LtsA MFx5 N8AP OFHs RCda UF0D Zubj aceS b_h2 ey0p g92r gA9U gmjk iM0F iSY4 k1BI mUYg mf5W ni1K nln2 pMuR uEZQ vTFq wDDR wS05 xIEx yXrF
 css/css-inline/text-box-trim/parsing/inheritance.html: 26tw f00Y x9fz yuNu
 css/css-inline/text-box-trim/parsing/text-box-computed.html: -Br5 -bTU 4P2i 5RpY B_R6 Dg0q HDtV I_WL RXY4 VRci WkeN ijDB rDNF rFMV ywHf zfHd
 css/css-inline/text-box-trim/parsing/text-box-edge-invalid.html: -XEj 04_R 5CmV 5zYZ 7Mn8 9w2H AY9_ CH8n Gwz0 JcQ2 LZen OB-v QKTy Qf4p Yg7D bqrI c1j_ iNvr k4i7 l3Ae lism mpcI oZFO sZ3v uMdv
@@ -1164,7 +1179,7 @@ css/css-text/animations/line-break-no-interpolation.html: 4x4l 6ycN EmdL Jv07 Jv
 css/css-text/animations/tab-size-interpolation.html: 4759 65u_ 6Lox 9oM3 BY2G Bpa9 EQsG Fbnm GMGM Gcgw HP3h HWb3 Kpc3 OTV7 TZuy V8jN Vfk0 aerK cEAc ca0E e0RQ eXWp edQs edv1 gMYa jUPL juXe l9Qy o42L pIs1 tZbQ u2b6 u9W4 v7F5 vsGB x9eQ xDas zO4B zQMZ
 css/css-text/animations/text-indent-interpolation.html: -EeL 0uXA 3RZO 3ako 5OOR 7u4r 8lPk BNpv DSQ8 DZT3 EHBO Hs2i IniQ JDE2 KhNr L399 OLon OTSq OqXz PivZ Rc5B TrPl VU0m X-m1 YBB- YH80 Ynwi Z3_n ZCgY _faW _mF8 _qBm b9pG bVpo d14- eBC9 eYLh hBt- i7BK jZ8G l8yl lUz4 lkJY on38 pjp0 pvPW rQi8 rtvj sbv0 tz0z ubiU udCI uyiM vLye v_Ey wFs6 yRsD z_5I zfrL
 css/css-text/animations/word-spacing-interpolation.html: 0m_L 2Hef 4waS BDFw DoQP EEPS Ev8Q GOdE O4u0 aUK9 dt_c h7tN yM70 zrn_
-css/css-text/inheritance.html: 2BBC 4_5K 4pd0 7ZbW ARgz BG5u BV5f CtsD E-ok GpKO GudT JXFI KjJF Kq67 LlAO UOpj YD4U _jI8 eH68 h5rb i67R jB6e kE_q kKCU mU7r na-d oMVr odMP qJFo qcrI tFUa u28V uLAf x9Lz xWEm xZEF y_1x zENl zWha
+css/css-text/inheritance.html: 2BBC 4_5K 4pd0 7ZbW ARgz BG5u BV5f CtsD E-ok GpKO GudT JXFI KjJF Kq67 LlAO UOpj Xlrn YD4U _jI8 eH68 h5rb i67R jB6e kE_q kKCU mU7r na-d oMVr odMP qJFo qcrI tFUa u28V uLAf wBaZ x9Lz xWEm xZEF y_1x zENl zWha
 css/css-text/parsing/hanging-punctuation-invalid.html: 0V8P 4WzP Dg0J Nsb- SCgZ bzxa cjD4 eA6O hwRx p-Dp sAiC
 css/css-text/parsing/hanging-punctuation-valid.html: -Yos 2NSc BhW5 CoFY Cupm JlAY M3Sh Mugq Q-1l WGKe Wf4V X51K Y8R2 Z58G ZqrT bYWV fKBX wn6e
 css/css-text/parsing/hyphenate-character-computed.html: ElTR W0NU Yx5D bQoq fUq4
@@ -1202,6 +1217,9 @@ css/css-text/parsing/text-autospace-size-computed.html: 2c_h 6VFK Z1-5 g3Tw
 css/css-text/parsing/text-autospace-size-invalid.html: W_ox bXOw gH5c r2UE th8e
 css/css-text/parsing/text-autospace-size-valid.html: R0RM TxpG UMQf
 css/css-text/parsing/text-autospace-valid.html: -d6i D6Vv FNJ7 GPSi H7kM KDik UBC6 k_6C nMP3 t7si uqvk wSpS
+css/css-text/parsing/text-fit-computed.html: E7vv JrZ9 M2qy b_8z hzcd iy7z jfHT kUhu t6U- xDLm
+css/css-text/parsing/text-fit-invalid.html: 4DQv 6rlI DMRM NpKg Ugnw sI4r
+css/css-text/parsing/text-fit-valid.html: 3u0A DevZ NgKO OG8Z SHRH e_6A g1u1 olaG
 css/css-text/parsing/text-indent-computed.html: 4UQl 7mXE ER91 EWxc Eynv I8R8 YehN aOVV k5tE oOhL
 css/css-text/parsing/text-indent-invalid.html: 4lwg 56D6 CTwM DHiY I6qp JJwN RWA4
 css/css-text/parsing/text-indent-valid.html: -CeC 09EI 5yfh 7vr6 8ZCB JRkU Wg6t ZWp8 Zttk hgE6 i_gH j_fa kFnc rs5r

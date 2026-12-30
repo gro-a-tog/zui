@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const css_baseline = @import("baseline.zig");
+const css_position = @import("position.zig");
 const block_item = @import("block_item.zig");
 const float = @import("float.zig");
 const flows = @import("flows.zig");
@@ -32,62 +33,116 @@ const wrap = @import("../text/wrap.zig");
 const text_wrap = @import("../text/wrapping.zig");
 const white_space = @import("../text/white_space.zig");
 
-/// How a box sits on the line, as CSS's `vertical-align` says (CSS 2.2
-/// §10.8.1, css-inline-3 §4.2): a keyword, or a length or a percentage of
-/// the box's line height that raises its baseline above its parent's. It
-/// is two bytes, so that what holds one, as the cascade's `Style` does,
-/// keeps its size.
-pub const VerticalAlign = bitpack struct(u16) {
-    kind: Kind = .baseline,
-    /// For `length`, the raise in eighths of a logical pixel, and for
-    /// `percent`, in whole percents of the box's line height. Below 0 it
+/// How a box sits on the line, as CSS's `vertical-align` says with its three
+/// longhands (CSS 2.2 §10.8.1, css-inline-3 §4.2). It is four bytes, so that
+/// what holds one, as the cascade's `Style` does, keeps its size.
+pub const VerticalAlign = bitpack struct(u32) {
+    /// The baseline of the box that stands on the same one of its parent.
+    alignment: text.Baseline = .auto,
+    shift: Shift = .length,
+    /// Which line of an atomic inline gives its baseline.
+    source: Source = .auto,
+    /// For a shift of `length`, the raise in 64ths of a logical pixel, and for
+    /// `percent`, in 64ths of a percent of the box's line height. Below 0 it
     /// lowers the box.
-    amount: i12 = 0,
+    amount: i23 = 0,
 
-    pub const Kind = enum(u4) {
-        baseline,
-        middle,
-        top,
-        bottom,
-        sub,
-        super,
-        text_top,
-        text_bottom,
+    /// What moves the box once its baseline stands: CSS's `baseline-shift`.
+    pub const Shift = enum(u3) {
         length,
         percent,
+        sub,
+        super,
+        // The edges of the line box, and its middle.
+        top,
+        center,
+        bottom,
     };
 
+    /// CSS's `baseline-source`. `auto` is the last line of an inline block and
+    /// the first of anything else.
+    pub const Source = enum(u2) { auto, first, last };
+
     pub const baseline: VerticalAlign = .{};
-    pub const middle: VerticalAlign = .{ .kind = .middle };
-    pub const top: VerticalAlign = .{ .kind = .top };
-    pub const bottom: VerticalAlign = .{ .kind = .bottom };
-    pub const sub: VerticalAlign = .{ .kind = .sub };
-    pub const super: VerticalAlign = .{ .kind = .super };
-    pub const text_top: VerticalAlign = .{ .kind = .text_top };
-    pub const text_bottom: VerticalAlign = .{ .kind = .text_bottom };
+    pub const middle: VerticalAlign = .{ .alignment = .middle };
+    pub const top: VerticalAlign = .{ .shift = .top };
+    pub const center: VerticalAlign = .{ .shift = .center };
+    pub const bottom: VerticalAlign = .{ .shift = .bottom };
+    pub const sub: VerticalAlign = .{ .shift = .sub };
+    pub const super: VerticalAlign = .{ .shift = .super };
+    pub const text_top: VerticalAlign = .{ .alignment = .text_top };
+    pub const text_bottom: VerticalAlign = .{ .alignment = .text_bottom };
+
+    /// What each of its longhands sets.
+    pub const Part = enum { alignment, shift, source };
 
     /// The most a length raises or lowers a box, in logical pixels.
-    pub const max_length = @as(f32, std.math.maxInt(i12)) / length_steps;
-    const length_steps = 8;
+    pub const max_length = @as(f32, std.math.maxInt(i23)) / steps;
+    /// As fine as WebKit and Blink lay out.
+    const steps = 64;
 
-    /// A raise of `pixels` logical pixels, to the nearest eighth and no
+    /// A raise of `pixels` logical pixels, to the nearest 64th and no
     /// further than `max_length` either way.
     pub fn length(pixels: f32) VerticalAlign {
-        const steps = std.math.clamp(@round(pixels * length_steps), std.math.minInt(i12), std.math.maxInt(i12));
-        return .{ .kind = .length, .amount = @intFromFloat(steps) };
+        return .{ .amount = amountOf(pixels) };
     }
 
     /// A raise of `percents` percent of the box's line height, to the
-    /// nearest whole percent.
+    /// nearest 64th of one.
     pub fn percent(percents: f32) VerticalAlign {
-        const steps = std.math.clamp(@round(percents), std.math.minInt(i12), std.math.maxInt(i12));
-        return .{ .kind = .percent, .amount = @intFromFloat(steps) };
+        return .{ .shift = .percent, .amount = amountOf(percents) };
     }
 
-    /// Whether it puts the box against an edge of the line box, as `top`
-    /// and `bottom` do, rather than against its parent's baseline.
+    fn amountOf(value: f32) i23 {
+        return @intFromFloat(std.math.clamp(@round(value * steps), -max_length * steps, max_length * steps));
+    }
+
+    /// `vertical_align` with each length in it times `factor`.
+    pub fn scaled(vertical_align: VerticalAlign, factor: f32) VerticalAlign {
+        if (vertical_align.shift != .length) return vertical_align;
+        var result = vertical_align;
+        result.amount = amountOf(vertical_align.raise() * factor);
+        return result;
+    }
+
+    /// `vertical_align` with `part` of `over`.
+    pub fn with(vertical_align: VerticalAlign, part: Part, over: VerticalAlign) VerticalAlign {
+        var result = vertical_align;
+        switch (part) {
+            .alignment => result.alignment = over.alignment,
+            .shift => {
+                result.shift = over.shift;
+                result.amount = over.amount;
+            },
+            .source => result.source = over.source,
+        }
+        return result;
+    }
+
+    fn raise(vertical_align: VerticalAlign) f32 {
+        return @as(f32, @floatFromInt(vertical_align.amount)) / steps;
+    }
+
+    /// Whether it takes the box off its parent's baseline.
+    pub fn isMoving(vertical_align: VerticalAlign) bool {
+        var placed = vertical_align;
+        placed.source = .auto;
+        return placed != baseline;
+    }
+
+    /// Whether it puts the box against an edge or the middle of the line box,
+    /// rather than against its parent's baseline.
     pub fn isLineEdge(vertical_align: VerticalAlign) bool {
-        return vertical_align.kind == .top or vertical_align.kind == .bottom;
+        return @backingInt(vertical_align.shift) >= @backingInt(Shift.top);
+    }
+
+    /// Whether the baseline it aligns is one that only the font gives, which
+    /// `text/baselines.zig` turns into a length.
+    pub fn isOfFont(vertical_align: VerticalAlign) bool {
+        return switch (vertical_align.alignment) {
+            .auto, .middle, .text_top, .text_bottom => false,
+            .alphabetic, .ideographic, .central, .mathematical, .hanging => true,
+        };
     }
 
     /// How far below its parent's baseline it puts the baseline of a box
@@ -95,30 +150,38 @@ pub const VerticalAlign = bitpack struct(u16) {
     /// downward, in device pixels at `scale`. `line_height` is the box's
     /// line height, which a percentage is of. `sub` and `super` move it by
     /// a fifth and a third of its parent's font size and a pixel more, as
-    /// WebKit moves them. Asserts that it puts the box against its
-    /// parent's baseline.
+    /// WebKit moves them. `middle`, `text_top` and `text_bottom` take the
+    /// middle and the edges of those bounds, as CSS 2.2 has them. Asserts that
+    /// it puts the box against its parent's baseline.
     pub fn shiftIn(vertical_align: VerticalAlign, parent: Box, own: [2]f32, line_height: f32, scale: f32) f32 {
-        return switch (vertical_align.kind) {
-            .baseline => 0,
+        return vertical_align.dropIn(parent, line_height, scale) + switch (vertical_align.alignment) {
+            .auto, .alphabetic, .ideographic, .central, .mathematical, .hanging => 0,
             .middle => -(parent.x_height / 2 + (own[0] + own[1]) / 2),
-            .sub => parent.size / 5 + scale,
-            .super => -(parent.size / 3 + scale),
             .text_top => -parent.ascent - own[0],
             .text_bottom => parent.descent - own[1],
-            .length => -@as(f32, @floatFromInt(vertical_align.amount)) / length_steps * scale,
-            .percent => -@as(f32, @floatFromInt(vertical_align.amount)) / 100 * line_height,
-            .top, .bottom => unreachable,
         };
     }
 
-    /// `vertical_align` for a box of `line_height` whose baseline stands `drop`
-    /// device pixels further below that of `parent`, to an eighth of a logical
-    /// pixel. A keyword that places an edge of the box stays as it is.
-    pub fn lowered(vertical_align: VerticalAlign, drop: f32, parent: Box, line_height: f32, scale: f32) VerticalAlign {
-        return switch (vertical_align.kind) {
-            .baseline, .sub, .super, .length, .percent => .length(-(vertical_align.shiftIn(parent, .{ 0, 0 }, line_height, scale) + drop) / scale),
-            .middle, .top, .bottom, .text_top, .text_bottom => vertical_align,
+    /// How far its shift alone lowers a box.
+    fn dropIn(vertical_align: VerticalAlign, parent: Box, line_height: f32, scale: f32) f32 {
+        return switch (vertical_align.shift) {
+            .length => -vertical_align.raise() * scale,
+            .percent => -vertical_align.raise() / 100 * line_height,
+            .sub => parent.size / 5 + scale,
+            .super => -(parent.size / 3 + scale),
+            .top, .center, .bottom => unreachable,
         };
+    }
+
+    /// `vertical_align` for a box of `line_height` that stands `drop` device
+    /// pixels lower in `parent`, to a 64th of a logical pixel. Asserts that it
+    /// puts the box against its parent's baseline.
+    pub fn lowered(vertical_align: VerticalAlign, drop: f32, parent: Box, line_height: f32, scale: f32) VerticalAlign {
+        if (drop == 0) return vertical_align;
+        var result = vertical_align;
+        result.shift = .length;
+        result.amount = amountOf(-(vertical_align.dropIn(parent, line_height, scale) + drop) / scale);
+        return result;
     }
 };
 
@@ -132,7 +195,7 @@ pub fn shiftWithin(boxes: []const Box, inner: u32, outer: u32, scale: f32) ?f32 
     var b = inner;
     while (b != 0 and boxes[b].element != outer) : (b = boxes[b].parent) {
         const box = boxes[b];
-        if (box.vertical_align.kind == .baseline) continue;
+        if (box.vertical_align == VerticalAlign.baseline) continue;
         if (box.vertical_align.isLineEdge()) return null;
         shift += box.vertical_align.shiftIn(boxes[box.parent], box.bounds(), box.line_height, scale);
     }
@@ -200,6 +263,7 @@ pub const FirstLook = struct {
     word_spacing: ?style.paint.AnyDistance = null,
     text_transform: ?style.text_spacing.Transform = null,
     ruby_position: ?ruby.Ruby.Position = null,
+    dominant_baseline: ?text.Baseline = null,
 
     /// Whether it changes where a glyph goes, and not only its color.
     pub fn isSized(look: FirstLook) bool {
@@ -243,6 +307,7 @@ pub const FirstLook = struct {
         if (look.text_transform) |transform| made.text_transform = transform;
         if (look.variant) |variant| made.variant = variant;
         if (look.ruby_position) |position| made.ruby.position = position;
+        if (look.dominant_baseline) |baseline| made.dominant_baseline = baseline;
         return made;
     }
 };
@@ -393,6 +458,13 @@ pub const Firsts = struct {
         if (firsts.line) |line| if (line.decoration) |own| if (!own.line.isNone()) return true;
         const letter = firsts.letter orelse return false;
         return if (letter.decoration) |own| !own.line.isNone() else false;
+    }
+
+    /// Whether the line or the letter names a baseline that only the font gives.
+    pub fn isAligning(firsts: Firsts) bool {
+        if (firsts.line) |line| if (line.look.dominant_baseline != null) return true;
+        const letter = firsts.letter orelse return false;
+        return letter.vertical_align.isOfFont() or letter.look.dominant_baseline != null;
     }
 };
 
@@ -2196,7 +2268,7 @@ pub const Lines = struct {
                 extents[b] = own;
             } else {
                 shifts[b] = shifts[box.parent];
-                if (box.vertical_align.kind != .baseline) shifts[b] += box.vertical_align.shiftIn(parent, own, box.line_height, content.scale);
+                if (box.vertical_align != VerticalAlign.baseline) shifts[b] += box.vertical_align.shiftIn(parent, own, box.line_height, content.scale);
                 roots[b] = roots[box.parent];
             }
             grow(&extents[roots[b]], shifts[b] + own[0], shifts[b] + own[1]);
@@ -2219,7 +2291,7 @@ pub const Lines = struct {
                 extents[at] = own;
             } else {
                 shifts[at] = base;
-                if (unit.vertical_align.kind != .baseline) shifts[at] += unit.vertical_align.shiftIn(parent, own, parent.line_height, content.scale);
+                if (unit.vertical_align != VerticalAlign.baseline) shifts[at] += unit.vertical_align.shiftIn(parent, own, parent.line_height, content.scale);
                 roots[at] = roots[unit.box];
             }
             // A float is out of the flow, and leaves the line's height alone.
@@ -2233,7 +2305,8 @@ pub const Lines = struct {
 
         // The subtrees aligned with the top or the bottom grow the line box
         // when they are taller, as WebKit's `adjustMaxAscentAndDescent` grows
-        // it: one at the top below, and one at the bottom above.
+        // it: one at the top below, one at the bottom above, and one in the
+        // middle on both sides.
         var high = extents[0][0];
         var low = extents[0][1];
         var places = on.places(boxes.len);
@@ -2241,7 +2314,14 @@ pub const Lines = struct {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
             const height = extents[r][1] - extents[r][0];
             if (low - high >= height) continue;
-            if (alignOf(content, r).kind == .top) low = high + height else high = low - height;
+            switch (alignOf(content, r).shift) {
+                .top => low = high + height,
+                .center => {
+                    high -= (height - (low - high)) / 2;
+                    low = high + height;
+                },
+                else => high = low - height,
+            }
         }
         line.height = low - high;
         line.baseline = -high;
@@ -2250,7 +2330,11 @@ pub const Lines = struct {
         places = on.places(boxes.len);
         while (places.next()) |r| {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
-            const offset = if (alignOf(content, r).kind == .top) high - extents[r][0] else low - extents[r][1];
+            const offset = switch (alignOf(content, r).shift) {
+                .top => high - extents[r][0],
+                .center => (high + low - extents[r][0] - extents[r][1]) / 2,
+                else => low - extents[r][1],
+            };
             extents[r] = .{ offset, offset };
         }
         if (is_rare and lines.rubies.items.len != 0) ruby.makeRoom(lines, content, line, above.len);
@@ -4856,6 +4940,9 @@ pub const Scratch = struct {
     has_avoids: bool = false,
     /// Whether one repeats its edges on every line.
     has_clones: bool = false,
+    /// Whether one aligns a baseline that only the font gives, or says which
+    /// line of an atomic inline gives its own.
+    has_baselines: bool = false,
     /// Whether a paragraph ever had an annotation of `ruby.zig`, whose white
     /// space `cuts` holds too, so that `is_trimming` then holds.
     has_rubies: bool = false,
@@ -5196,6 +5283,7 @@ pub const Scratch = struct {
         if (record.white_space_trim != text.white_space_trim.Trim.none) scratch.is_trimming = true;
         if (record.wrap_inside == .avoid) scratch.has_avoids = true;
         if (record.decoration_break == .clone) scratch.has_clones = true;
+        if (record.vertical_align.isOfFont() or record.vertical_align.source != .auto) scratch.has_baselines = true;
     }
 
     /// Notes that a paragraph has a ruby, whose white space trims.
@@ -5258,11 +5346,12 @@ pub const Scratch = struct {
     /// What element `node` declared of its place on its line, its vertical
     /// alignment, its embedding, its trim, its `wrap-inside` and its
     /// `box-decoration-break`, as one number for a paragraph's inputs, 0 when it
-    /// declared none.
-    pub fn placeOf(scratch: *const Scratch, node: u32) u32 {
+    /// declared none. The vertical alignment is the lower half.
+    pub fn placeOf(scratch: *const Scratch, node: u32) u64 {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return 0;
         const record = scratch.alignments.items[found];
-        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16) | (@as(u32, @backingInt(record.decoration_break)) << 23) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 24) | (@as(u32, @backingInt(record.wrap_inside)) << 31);
+        const rest = @backingInt(record.unicode_bidi) | (@as(u32, @backingInt(record.decoration_break)) << 7) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 8) | (@as(u32, @backingInt(record.wrap_inside)) << 15);
+        return @backingInt(record.vertical_align) | (@as(u64, rest) << 32);
     }
 
     /// The paragraph whose lines hold element `n` of `tape`, which is inside
@@ -5497,15 +5586,27 @@ fn isBlockContainer(tape: *const Tape, record: *const Tape.RareLayout) bool {
     };
 }
 
+/// Where the baseline of an atomic inline stands, and what gives it.
+pub const Stand = struct {
+    /// How far below the top of its margin box, in device pixels.
+    y: f32,
+    /// The text, the paragraph or the container of columns whose line gives it, or
+    /// what `is_box` says stands in for a line: an item, a cell or a scroller.
+    node: u32,
+    is_box: bool = false,
+};
+
 /// How far below the top of the margin box of atomic inline `n` of `tape`
 /// its baseline lies, in device pixels: that of its last line box in flow
 /// for an `inline_block` (CSS 2.2 §10.8.1), of its first for an
 /// `inline_flex` and an `inline_table` (css-flexbox-1 §8.5, CSS 2.2
-/// §17.5.1), and its bottom margin edge where it has none or scrolls.
-/// `system` is the text system, which gives a font's metrics.
-pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
+/// §17.5.1), and of the one that `baseline-source` names. Null for one that
+/// stands on its bottom margin edge, as it has none or scrolls. `system` is the
+/// text system, which gives a font's metrics.
+pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?Stand {
     const nodes = tape.nodes.slice();
     const layouts = nodes.items(.layout);
+    if (scratch.has_baselines) if (try sourcedBaseline(system, gpa, tape, scratch, kept, paragraph, n, scale)) |baseline| return baseline;
     if (layouts[n].scroll != .none) return null;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
@@ -5518,35 +5619,63 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     // §containment-paint).
     const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
     if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
-    if (rare_layouts[found].display == .inline_table and !rare_layouts[found].contain.layout) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, scale);
-    return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, takes_last, scale);
+    if (rare_layouts[found].display == .inline_table and !rare_layouts[found].contain.layout) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, .first, scale);
+    return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, if (takes_last) .auto else .first, scale);
+}
+
+/// `atomicBaseline` for an atomic inline that declares a `baseline-source`, or
+/// null for any other. One that scrolls keeps the baseline of its line inside its
+/// border edges (css-align-3 §9.1). Out of line, as few declare one.
+noinline fn sourcedBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?Stand {
+    const source = scratch.alignmentOf(n).source;
+    if (source == .auto) return null;
+    const is_table = css_position.rareLayoutOf(tape, n).display == .inline_table and !hasNoBaseline(tape, paragraph, n);
+    var stand = (if (is_table)
+        try tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, source, scale)
+    else
+        try baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, scale)) orelse return null;
+    if (css_baseline.isScroller(tape, n)) stand.y = heldInside(kept.float_rects.items[n - paragraph - 1], scale, stand.y);
+    return stand;
+}
+
+/// Whether atomic inline `n` of `tape` takes its baseline from its last line, as
+/// its `baseline-source` says or as an inline block does (css-inline-3 §4.2.1).
+pub fn takesLastLine(tape: *const Tape, scratch: *const Scratch, n: u32) bool {
+    return switch (scratch.alignmentOf(n).source) {
+        .auto => isInlineBlock(tape, n),
+        .first => false,
+        .last => true,
+    };
 }
 
 /// The baseline of table `n`, as `atomicBaseline` measures it: that of a line
-/// in its first row, or the bottom of the row where it holds none (CSS 2.2
-/// §17.5.1, css-align-3 §9.1).
-noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
+/// in its first row, or in its last where `source` is not `first`, or the bottom
+/// of the row where it holds none (CSS 2.2 §17.5.1, css-align-3 §9.1).
+noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, source: VerticalAlign.Source, scale: f32) @TypeOf(system.*).Error!?Stand {
     const rects = kept.float_rects.items;
-    var cells: css_baseline.FirstRow = .init(tape, rects, paragraph + 1, n);
-    var edge: ?f32 = null;
+    var cells: css_baseline.EdgeRow = .init(tape, rects, paragraph + 1, n, source == .first);
+    var edge: ?Stand = null;
     while (cells.next()) |cell| {
-        if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, false, scale)) |line| return line;
+        if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, .first, scale)) |line| return line;
         const rect = rects[cell - paragraph - 1];
-        edge = @min(edge orelse std.math.inf(f32), (rect.y + rect.h) * scale);
+        const y = (rect.y + rect.h) * scale;
+        if (edge == null or y < edge.?.y) edge = .{ .y = y, .node = cell, .is_box = true };
     }
     // What stands in a table without a cell is in none of its rows.
-    return edge orelse baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, false, scale);
+    return edge orelse baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, scale);
 }
 
-/// The first baseline inside element `n` of an atomic inline, or the last
-/// where `takes_last` is true, as `atomicBaseline` measures it.
-fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, takes_last: bool, scale: f32) @TypeOf(system.*).Error!?f32 {
+/// The first baseline inside element `n` of an atomic inline, or the last where
+/// `source` is not `first`, as `atomicBaseline` measures it. For `auto`, what
+/// scrolls inside it stands on its bottom margin edge.
+fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, source: VerticalAlign.Source, scale: f32) @TypeOf(system.*).Error!?Stand {
+    const takes_last = source != .first;
     if (hasNoBaseline(tape, paragraph, n)) return null;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
     const layouts = nodes.items(.layout);
-    var baseline: ?f32 = null;
+    var stand: ?Stand = null;
     var c = n;
     while (c < ends[n]) {
         if (c - paragraph - 1 >= kept.float_rects.items.len) break;
@@ -5566,19 +5695,32 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 // A block container in flow that scrolls or clips has its
                 // last baseline on its bottom margin edge, whatever lines
                 // it holds (css-align-3 section 9.1).
-                if (takes_last and c != n and (layouts[c].scroll != .none or tape.clipOf(c) != null)) {
+                if (source == .auto and c != n and (layouts[c].scroll != .none or tape.clipOf(c) != null)) {
                     if (marginBelowBlock(tape, kept, paragraph, c)) |below| {
-                        baseline = (rect.y + rect.h + below) * scale;
+                        stand = .{ .y = (rect.y + rect.h + below) * scale, .node = c, .is_box = true };
                         c = ends[c];
                         continue;
                     }
                 }
-                if (!takes_last and c != n and css_baseline.isScroller(tape, c)) {
-                    baseline = heldInside(rect, scale, try baselineWithin(system, gpa, tape, scratch, kept, paragraph, c, false, scale) orelse {
-                        c = ends[c];
-                        continue;
-                    });
-                    break;
+                if (source != .auto and c != n and css_baseline.isScroller(tape, c)) {
+                    if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, c, source, scale)) |held| {
+                        stand = held;
+                        stand.?.y = heldInside(rect, scale, held.y);
+                        if (!takes_last) break;
+                    }
+                    c = ends[c];
+                    continue;
+                }
+                if (columnBaseline(tape, c, !takes_last)) |held| {
+                    stand = .{ .y = (rect.y + layouts[c].padding.top + held) * scale, .node = c };
+                    if (!takes_last) break;
+                    c = ends[c];
+                    continue;
+                }
+                if (source == .last and css_position.rareLayoutOf(tape, c).display == .table) {
+                    stand = try tableBaseline(system, gpa, tape, scratch, kept, paragraph, c, source, scale) orelse stand;
+                    c = ends[c];
+                    continue;
                 }
                 const q = scratch.paragraphOfNode(c) orelse {
                     if (!css_baseline.hasItems(tape, c)) {
@@ -5589,8 +5731,10 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     // item (css-align-3 section 9.1).
                     if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, !takes_last)) |item| {
                         const own = kept.float_rects.items[item.node - paragraph - 1];
-                        baseline = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, !item.takes_first, scale) orelse (standInBaseline(tape, scratch, paragraph, own) * scale);
-                        if (css_baseline.isScroller(tape, c)) baseline = heldInside(rect, scale, baseline.?);
+                        var held = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, if (item.takes_first) .first else if (takes_last) source else .auto, scale) orelse
+                            Stand{ .y = standInBaseline(tape, scratch, paragraph, own) * scale, .node = item.node, .is_box = true };
+                        if (css_baseline.isScroller(tape, c)) held.y = heldInside(rect, scale, held.y);
+                        stand = held;
                         if (!takes_last) break;
                     }
                     c = ends[c];
@@ -5604,7 +5748,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     // which layout found for a box that stood `shift` from one.
                     const anchor = c - paragraph;
                     const top = if (anchor < kept.float_rects.items.len) kept.float_rects.items[anchor].y * scale + inside.corner.offset().y - inside.shift.offset().y else (rect.y + layouts[c].padding.top) * scale;
-                    baseline = top + line.top + line.baseline;
+                    stand = .{ .y = top + line.top + line.baseline, .node = c };
                     if (!takes_last) break;
                 }
                 c = ends[c];
@@ -5635,14 +5779,25 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const over = if (is_central) text_vertical.centered(metrics).ascent else ascent;
                 const leading = line_height - ascent - descent;
                 const above = (if (distance > 0) leading / 2 else text_vertical.halfGap(leading, is_central)) + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
-                baseline = if (takes_last and !hangs) (rect.y + rect.h) * scale - line_height + above else top * scale + above;
+                stand = .{ .y = if (takes_last and !hangs) (rect.y + rect.h) * scale - line_height + above else top * scale + above, .node = c };
                 if (!takes_last) break;
                 c += 1;
             },
             .icon, .slot => c += 1,
         }
     }
-    return baseline;
+    return stand;
+}
+
+/// Where the columns of element `n` put its first baseline, or its last, from the
+/// top of its content box, or null for one without columns. Layout runs again once
+/// it has cut them.
+fn columnBaseline(tape: *const Tape, n: u32, is_first: bool) ?f32 {
+    const columns = tape.layout_scratch.?.columns orelse return null;
+    if (!columns.is_running) return null;
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
+    return columns.baselineOf(&rare_layouts[found], is_first);
 }
 
 /// The baseline of an item at `rect` that has none, for the line of the
@@ -6267,17 +6422,28 @@ test "an icon is an atomic inline whose box stands on the baseline, and a taller
     }
 }
 
-test "a lowered box keeps where vertical-align puts it, to an eighth of a pixel" {
+test "a lowered box stands as far under where vertical-align puts it, to a 64th of a pixel" {
     const parent: Box = .{ .element = 0, .parent = 0, .ascent = 11, .descent = 4, .line_height = 15, .x_height = 7, .size = 14, .first = 0, .end = 0, .start_x = 0, .end_x = 0 };
     for ([_]f32{ 1, 1.5, 2 }) |scale| {
-        for ([_]VerticalAlign{ .baseline, .sub, .super, .length(-3), .percent(20) }) |vertical_align| {
+        for ([_]VerticalAlign{ .baseline, .middle, .sub, .super, .length(-3), .percent(20) }) |vertical_align| {
             const lowered = vertical_align.lowered(3.5, parent, 30, scale);
-            const expected = vertical_align.shiftIn(parent, .{ 0, 0 }, 30, scale) + 3.5;
-            try std.testing.expectApproxEqAbs(expected, lowered.shiftIn(parent, .{ 0, 0 }, 30, scale), scale / 16);
+            const expected = vertical_align.shiftIn(parent, .{ -9, 2 }, 30, scale) + 3.5;
+            try std.testing.expectApproxEqAbs(expected, lowered.shiftIn(parent, .{ -9, 2 }, 30, scale), scale / 128);
         }
     }
-    try std.testing.expectEqual(VerticalAlign.top, VerticalAlign.top.lowered(3.5, parent, 30, 1));
-    try std.testing.expectEqual(VerticalAlign.text_top, VerticalAlign.text_top.lowered(3.5, parent, 30, 1));
+    try std.testing.expectEqual(VerticalAlign.percent(20), VerticalAlign.percent(20).lowered(0, parent, 30, 1));
+}
+
+test "a longhand of vertical-align leaves what the others set (css-inline-3 4.2)" {
+    var held: VerticalAlign = .percent(-20.5);
+    held = held.with(.alignment, .middle).with(.source, .{ .source = .last });
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .percent, .source = .last, .amount = -1312 }, held);
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .top, .source = .last }, held.with(.shift, .top));
+    try std.testing.expect(held.with(.shift, .top).isLineEdge() and !held.isLineEdge());
+    // A source moves nothing by itself.
+    try std.testing.expect(!VerticalAlign.baseline.with(.source, held).isMoving() and held.isMoving());
+    try std.testing.expectEqual(VerticalAlign.length(-7), VerticalAlign.length(-3.5).scaled(2));
+    try std.testing.expectEqual(held, held.scaled(2));
 }
 
 test "vertical-align places an icon by its middle, by the line's top and by the line's bottom" {
