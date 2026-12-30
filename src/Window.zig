@@ -875,7 +875,6 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
 }
 
@@ -894,7 +893,6 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     if (system.isCrowded()) try text_faces.closeUnused(core, system);
 }
 
@@ -2009,20 +2007,23 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
         return;
     }
-    const views = core.views.slice();
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
+    const views = &core.columns;
+    const dirty = views.items(.dirty);
+    const tapes = views.items(.tape);
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
-        const marks = &views.items(.dirty)[index];
+        const marks = &dirty[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        const tape = &views.items(.tape)[index];
+        const tape = &tapes[index];
         const segment = segments[index];
         if (core.scene.has_damage) try core.keepDrawn(index, tape, segment);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
         if (core.scene.has_damage) {
             try core.notePainted(system, tape, segment);
             const hidden = hiddenOf(tape);
-            if (hidden.len != 0) core.damageHidden(&views, index, hidden);
+            if (hidden.len != 0) core.damageHidden(views, index, hidden);
         }
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;

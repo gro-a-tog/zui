@@ -17,6 +17,7 @@ const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
 const WindowOf = @import("../Window.zig").Window;
 const Atlas = @import("../text/Atlas.zig");
+const expectSamePicture = @import("../css/cascade/motion_examples.zig").expectSamePicture;
 
 /// A picture `width` by `height` texels whose texel at `x`, `y` is
 /// `texel(x, y)`, with pixels from `gpa` for a window to take.
@@ -282,6 +283,73 @@ test "the room of the pictures no view draws comes back, and the next picture ta
     try testing.expectEqual(2, records.len);
     try testing.expectEqual(third_cell.page, records[1].page);
     try testing.expectEqual(third_cell.rect.x, records[1].a[0]);
+}
+
+fn brick(_: u32, _: u32) [4]u8 {
+    return .{ 0xff, 0, 0, 0xff };
+}
+
+test "a picture that takes the room of the one before it in the atlas shows in a frame that draws its damage alone" {
+    const gpa = testing.allocator;
+    for ([_]style.Box{
+        .{},
+        .{ .opacity = 0.5 },
+        .{ .transform = .rotationZ(0.1) },
+        .{ .transform = .rotationZ(0.1), .opacity = 0.5 },
+        .{ .position = .absolute },
+        .{ .position = .absolute, .opacity = 0.5 },
+    }, 0..) |box, case| {
+        errdefer std.debug.print("case {d}\n", .{case});
+        var runs: u32 = 0;
+        var sources: []const image.Source = &.{};
+        var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .runs = &runs, .boxes = &.{box} }, .{ .size = .{ .w = 100, .h = 100 }, .has_damage = true });
+        defer window.deinit();
+        // Each takes a page of its own, so the second four go where the first were.
+        var shown: [8]image.Source = undefined;
+        for (&shown, 0..) |*source, i| source.* = .{ .handle = try window.addImage(if (i < 4) try makePicture(gpa, 1100, 1100, gray) else try makePicture(gpa, 1100, 1100, brick)) };
+        var partial: software.Renderer = try .init(gpa, testing.io, .headless, window.core.scene.pixelSize());
+        defer partial.deinit();
+        var whole: software.Renderer = try .init(gpa, testing.io, .headless, window.core.scene.pixelSize());
+        defer whole.deinit();
+        for ([_][]const image.Source{ shown[0..4], shown[4..8], shown[0..4] }) |next| {
+            sources = next;
+            window.invalidate();
+            try expectSamePicture(&window, &partial, &whole);
+        }
+    }
+}
+
+/// A column of boxes with a picture for each one's background.
+const Papered = struct {
+    pub const Props = struct { papers: *const []const [1]style.Background, images: *const style.Images };
+
+    pub fn render(_: *Papered, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        for (props.papers.*) |*paper| ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .backgrounds = paper, .images = props.images }));
+    }
+};
+
+test "a background's picture that takes the room of another in the atlas shows in a frame that draws its damage alone" {
+    const gpa = testing.allocator;
+    for ([_]style.paint.Rendering{ .auto, .pixelated }) |rendering| {
+        errdefer std.debug.print("{t}\n", .{rendering});
+        var papers: []const [1]style.Background = &.{};
+        var window: TestWindow = try .init(gpa, testing.io, Papered, .{ .papers = &papers, .images = &.{ .rendering = rendering } }, .{ .size = .{ .w = 100, .h = 100 }, .has_damage = true });
+        defer window.deinit();
+        // Each takes a page of its own, so the second four go where the first were.
+        var shown: [8][1]style.Background = undefined;
+        for (&shown, 0..) |*paper, i| paper.* = .{.{ .image = .{ .picture = try window.addImage(if (i < 4) try makePicture(gpa, 1100, 1100, gray) else try makePicture(gpa, 1100, 1100, brick)) } }};
+        var partial: software.Renderer = try .init(gpa, testing.io, .headless, window.core.scene.pixelSize());
+        defer partial.deinit();
+        var whole: software.Renderer = try .init(gpa, testing.io, .headless, window.core.scene.pixelSize());
+        defer whole.deinit();
+        for ([_][]const [1]style.Background{ shown[0..4], shown[4..8], shown[0..4] }) |next| {
+            papers = next;
+            window.invalidate();
+            try expectSamePicture(&window, &partial, &whole);
+        }
+    }
 }
 
 /// A window that the software renderer draws.

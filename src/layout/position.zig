@@ -1409,14 +1409,18 @@ noinline fn indexRecords(scratch: *Scratch, tape: *const Tape) void {
         // containing block (css-display-3 §2.5).
         if (has_rare_layout and record.position != .static and rareLayoutOf(tape, record.node).display == .contents) continue;
         index[record.node] = @intCast(i);
-        if (record.position == .relative and isPartShift(&record.inset, scratch.space.scale)) scratch.met.has_part_shift = true;
-        if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
+        if (!record.position.isOutOfFlow()) {
+            if (record.position == .relative and isPartShift(&record.inset, scratch.space.scale)) scratch.met.has_part_shift = true;
+            continue;
+        }
+        if (record.node == 0 or scratch.isHidden(ends, record.node)) continue;
         scratch.outs.appendAssumeCapacity(record.node);
     }
 }
 
-/// Whether `inset` may move an element by a part of a device pixel.
-fn isPartShift(inset: *const style.Inset, scale: f32) bool {
+/// Whether `inset` may move an element by a part of a device pixel. Out of line,
+/// so that the loop of `indexRecords` stays small.
+noinline fn isPartShift(inset: *const style.Inset, scale: f32) bool {
     inline for (@typeInfo(style.Inset).@"struct".field_names) |name| switch (@field(inset, name)) {
         .fixed => |length| if (length * scale != @floor(length * scale)) return true,
         .percent => return true,
@@ -2689,6 +2693,12 @@ fn staticBox(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayLi
     return inside(exactRect(scratch, tape, nodes, parent), nodes.items(.layout)[parent].padding);
 }
 
+/// The content box of element `n` before its edges moved to device pixels. Out
+/// of line, so that `leafRect` keeps the registers for the boxes that insets place.
+noinline fn contentBox(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) Rect {
+    return inside(exactRect(scratch, tape, nodes, n), nodes.items(.layout)[n].padding);
+}
+
 /// Whether element `n` is a box with no children and no flexbox or grid
 /// record, whose size its own fields give with no layout.
 fn isPlainLeaf(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) bool {
@@ -2789,7 +2799,7 @@ inline fn leafRect(comptime against: Against, scratch: *Scratch, tape: *const Ta
     else if (against.hasGrid(tape))
         staticBox(scratch, tape, nodes, n, parent, record.position, cb)
     else
-        inside(exactRect(scratch, tape, nodes, parent), nodes.items(.layout)[parent].padding);
+        contentBox(scratch, tape, nodes, parent);
     const across = along(own.width, cb.w, left, right, if (across_static) content.x - cb.x else left orelse 0, 0, true);
     const down = along(own.height, cb.h, top, bottom, 0, 0, false);
     var w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);

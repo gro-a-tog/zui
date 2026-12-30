@@ -59,12 +59,12 @@ pub fn paint(
         for (0..columns) |column| {
             const across = span(placed.x, placed.w, scale.w, column, level.width, cut.x, cut.w) orelse continue;
             const cell = level.tiles[row * columns + column];
-            const record: scene.Record = .image(
+            const record = scene.Record.image(
                 .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },
                 .{ .x = cell.rect.x + across.first, .y = cell.rect.y + down.first, .w = across.texels, .h = down.texels },
                 cell.page,
                 entry.tint,
-            );
+            ).withSerial(cell.serial);
             segment.records.appendAssumeCapacity(if (is_round) record.cutBy(content, radii) else record);
         }
     }
