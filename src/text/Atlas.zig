@@ -34,6 +34,9 @@ recent: []Recent = &.{},
 wide: Glyph = undefined,
 /// How many cells of pictures `addImage` uploaded.
 images_uploaded: u64 = 0,
+/// The `ImageCell.serial` of the next picture, and whether one has it already.
+serial: u6 = 0,
+is_serial_taken: bool = false,
 
 pub const empty: Atlas = .{};
 
@@ -576,6 +579,9 @@ pub const ImageCell = struct {
     page: u16,
     /// The texels, without the border.
     rect: scene.AtlasRect,
+    /// Tells a picture from those that had its room before it. It may wrap,
+    /// since a frame's records are compared with those of the last frame alone.
+    serial: u6 = 0,
 };
 
 /// A rectangle of a picture's texels: `height` rows of `width` texels, four
@@ -599,14 +605,21 @@ pub const Texels = struct {
 /// their owner removes them. Asserts that neither side is zero or past
 /// `max_glyph_size`.
 pub fn addImage(atlas: *Atlas, gpa: Allocator, texels: Texels, target: *scene.Scene) Allocator.Error!?ImageCell {
-    const cell = try atlas.addCell(gpa, .rgba8, texels.width, texels.height, texels.stride, texels.bytes, target) orelse return null;
+    var cell = try atlas.addCell(gpa, .rgba8, texels.width, texels.height, texels.stride, texels.bytes, target) orelse return null;
     atlas.images_uploaded += 1;
+    cell.serial = atlas.serial;
+    atlas.is_serial_taken = true;
     return cell;
 }
 
 /// Gives back the room of a cell that `addImage` returned under the current
 /// `generation`. A cell from before the last `clear` has no room to give.
 pub fn removeImage(atlas: *Atlas, cell: ImageCell) void {
+    // The pictures that go together take one serial, however many cells they had.
+    if (atlas.is_serial_taken) {
+        atlas.serial +%= 1;
+        atlas.is_serial_taken = false;
+    }
     atlas.removeCell(.rgba8, cell);
 }
 
