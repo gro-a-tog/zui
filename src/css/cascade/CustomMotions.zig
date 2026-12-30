@@ -41,6 +41,11 @@ animating: std.ArrayList(Animating) = .empty,
 /// What each element whose transition moves custom properties showed the
 /// last time the cascade reached it, by the element's key.
 showed: std.array_hash_map.Auto(Tape.Key, Showed) = .empty,
+/// The maps that the elements of the view being restyled had before, in a sheet
+/// whose transitions may move custom properties.
+maps_before: []const Customs.Map = &.{},
+/// A copy of those that a restyle writes over.
+kept_maps: std.ArrayList(Customs.Map) = .empty,
 /// The font size of each element whose transition moves it, by the
 /// element's key, which `font_sizes.zig` steps.
 sizes: std.array_hash_map.Auto(Tape.Key, Size) = .empty,
@@ -276,6 +281,7 @@ pub const Shown = struct {
 pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     for (motions.running.items) |running| gpa.free(running.text);
     motions.running.deinit(gpa);
+    motions.kept_maps.deinit(gpa);
     motions.animated.deinit(gpa);
     for (motions.animating.items) |*animating| freeAnimating(gpa, animating);
     motions.animating.deinit(gpa);
@@ -688,7 +694,8 @@ pub fn follow(
         }
         i += 1;
     }
-    if (list.len != 0) if (motions.showed.get(place.element)) |before| {
+    // Two values of one map are the same.
+    if (list.len != 0) if (motions.showed.get(place.element)) |before| if (before.map != target) {
         for (list) |item| {
             if (item.name) |name| {
                 if (!motions.animates(place.element, animations, name)) try motions.start(gpa, customs, sheet_source, place, list, name, before.map, target, now);
@@ -778,10 +785,7 @@ fn change(
     switch (running.way) {
         .typed => |*typed| {
             const item = CustomTransition.of(list, name, true) orelse return false;
-            const next = switch (try customs.computedOf(gpa, sheet_source, typed.syntax, after)) {
-                .typed => |value| value.vector(),
-                .kept, .invalid => return false,
-            };
+            const next = try vectorOf(customs, gpa, sheet_source, typed.syntax, after) orelse return false;
             if (motion.css.eql(next, typed.transition.to)) return true;
             typed.transition = typed.transition.change(next, now, item.timing, item.delay) orelse return false;
             return true;
@@ -836,18 +840,16 @@ fn start(
     const registration = customs.registrationOf(name);
     const syntax: registered.Syntax = if (registration) |found| found.syntax else .universal;
     const is_typed = syntax != .universal;
-    const item = CustomTransition.of(list, name, is_typed) orelse return;
+    const ends: ?[2]motion.css.Vector = if (is_typed) found: {
+        const start_value = try vectorOf(customs, gpa, sheet_source, syntax, from) orelse break :found null;
+        break :found .{ start_value, try vectorOf(customs, gpa, sheet_source, syntax, to) orelse break :found null };
+    } else null;
+    // `auto` moves into no color, and flips half way where a transition lets it.
+    if (is_typed and ends == null and syntax != .control_color) return;
+    const item = CustomTransition.of(list, name, ends != null) orelse return;
     try motions.running.ensureUnusedCapacity(gpa, 1);
-    if (is_typed) {
-        const start_value = switch (try customs.computedOf(gpa, sheet_source, syntax, from)) {
-            .typed => |value| value.vector(),
-            .kept, .invalid => return,
-        };
-        const end_value = switch (try customs.computedOf(gpa, sheet_source, syntax, to)) {
-            .typed => |value| value.vector(),
-            .kept, .invalid => return,
-        };
-        const transition = motion.css.Transition.init(start_value, end_value, now, item.timing, item.delay) orelse return;
+    if (ends) |between| {
+        const transition = motion.css.Transition.init(between[0], between[1], now, item.timing, item.delay) orelse return;
         motions.running.insertAssumeCapacity(span.end, .{
             .element = place.element,
             .view = place.view,
@@ -1208,7 +1210,16 @@ fn keyframeValue(customs: *const Customs, source: []const u8, outer: Customs.Map
 fn typedOf(customs: *Customs, gpa: Allocator, sheet_source: []const u8, syntax: registered.Syntax, map: Customs.Map, tokens: []const Token) Allocator.Error!?motion.css.Vector {
     const source = customs.sourceOf(sheet_source);
     const value = if (!css_values.hasVar(tokens, source)) tokens else try customs.substitute(gpa, sheet_source, map, tokens) orelse return null;
-    return switch (try customs.computedOf(gpa, sheet_source, syntax, value)) {
+    return vectorOf(customs, gpa, sheet_source, syntax, value);
+}
+
+/// `typedOf` for tokens with no `var()`.
+fn vectorOf(customs: *Customs, gpa: Allocator, sheet_source: []const u8, syntax: registered.Syntax, tokens: []const Token) Allocator.Error!?motion.css.Vector {
+    if (syntax == .control_color) {
+        if (customs.typedOf(tokens)) |live| return live.vector();
+        if (tokens.len == 1 and tokenizer.eqlKeyword(tokens[0].loc.slice(customs.sourceOf(sheet_source)), "currentcolor")) return registered.Typed.current_color;
+    }
+    return switch (try customs.computedOf(gpa, sheet_source, syntax, tokens)) {
         .typed => |typed| typed.vector(),
         .kept, .invalid => null,
     };

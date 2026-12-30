@@ -227,7 +227,7 @@ fn Judged(comptime Backend: type) type {
             const name = check.property;
             if (!try stage.isKnown(name)) return .{ .verdict = .unknown };
             const measured = check.longhand;
-            if (!stages.Stage(Backend).isTransform(measured) and Style.propertiesOf(measured).len == 0) return .{ .verdict = .unknown, .why = "a property that no motion moves" };
+            if (Style.propertiesOf(measured).len == 0 and !stages.Stage(Backend).moves(measured)) return .{ .verdict = .unknown, .why = "a property that no motion moves" };
             for ([_]?[]const u8{ motion.from, motion.to, motion.underlying }) |given| if (given) |text| {
                 if (text.len != 0 and !try stage.supports(name, text)) return .{ .verdict = .refused, .why = text };
             };

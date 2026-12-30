@@ -1865,6 +1865,7 @@ fn propertyItem(word: []const u8) Item {
     if (std.ascii.eqlIgnoreCase(word, "all")) return .{ .properties = .full };
     if (std.ascii.eqlIgnoreCase(word, "none")) return .{ .properties = .empty };
     if (std.mem.startsWith(u8, word, "--")) return .{ .custom = word };
+    if (Rules.controlColorOf(word)) |name| return .{ .custom = name };
     var stepping = Stepped.setBy(word);
     stepping.remove(.gap_ink);
     if (stepping.count() != 0) return .{ .stepped = .{ .moves = stepping, .properties = animatedBy(word) } };
@@ -2523,7 +2524,8 @@ const Builder = struct {
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
             if (d.important) continue;
             const name = sheet.propertyName(d);
-            if (!std.mem.startsWith(u8, name, "--")) continue;
+            if (!std.mem.startsWith(u8, name, "--") and
+                !(Rules.isControlColor(d) and Rules.isValidControlColor(sheet.tokens[d.value.start..d.value.end], sheet.source))) continue;
             const found: CustomFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .name = name, .value = sheet.tokens[d.value.start..d.value.end] };
             if (found.range != null) if (earlierOf(CustomFrame, b.custom_frames.items[start..], &found)) |k| {
                 _ = b.custom_frames.orderedRemove(start + k);
