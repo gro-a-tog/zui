@@ -76,7 +76,9 @@ fn writePart(out: *Writer, arena: Allocator, source: [:0]const u8, part: selecto
         .complex, .nesting => {},
         .combinator => |combinator| try out.print(" {t}", .{combinator}),
         .type => |of| {
-            try writeNamespace(out, source, of.namespace);
+            // The page of a check names no default namespace, so that no prefix
+            // is every one (selectors-4 §type-nmsp).
+            if (of.namespace != .any) try writeNamespace(out, source, of.namespace);
             try writeName(out, of.name.slice(source));
         },
         .id, .class => |name| try writeName(out, name.slice(source)),
@@ -199,6 +201,9 @@ test isSameSelector {
     try std.testing.expect(try isSameSelector(arena, ":nth-child(even)", ":nth-child(2n)"));
     try std.testing.expect(try isSameSelector(arena, "[a=b]", "[a=\"b\"]"));
     try std.testing.expect(try isSameSelector(arena, "*::before", "::before"));
+    try std.testing.expect(try isSameSelector(arena, ":has(*|*)", ":has(*)"));
+    try std.testing.expect(!try isSameSelector(arena, ":has(|*)", ":has(*)"));
+    try std.testing.expect(!try isSameSelector(arena, "[*|a]", "[a]"));
     try std.testing.expect(try isSameSelector(arena, "::highlight(\\31\\32)", "::highlight(\\31 2)"));
     try std.testing.expect(!try isSameSelector(arena, "a b", "a > b"));
     try std.testing.expect(!try isSameSelector(arena, ".a", "#a"));

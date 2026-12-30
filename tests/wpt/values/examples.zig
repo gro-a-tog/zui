@@ -82,6 +82,54 @@ test "a value that zui keeps outside the style of an element" {
     });
 }
 
+test "two texts of one value that zui keeps outside the style" {
+    try expectEach("<style>#target { font-size: 20px; color: blue }</style>" ++ target, &.{
+        .{ "test_computed_value('animation-range-start', 'entry 2em', 'entry 40px')", &.{.pass} },
+        .{ "test_computed_value('animation-range-start', 'entry 2em', 'entry 41px')", &.{.wrong} },
+        .{ "test_computed_value('animation-range-start', 'entry 2em', 'exit 40px')", &.{.wrong} },
+        .{ "test_computed_value('animation-range-end', 'calc(70% + 10% * sign(1em - 1px))', '80%')", &.{.pass} },
+        .{ "test_computed_value('animation-range-end', 'calc(70% + 10% * sign(1em - 1px))', '80px')", &.{.wrong} },
+        .{ "test_computed_value('animation-duration', 'auto', '0s'); test_computed_value('animation-duration', '1s')", &.{ .pass, .pass } },
+        .{ "test_computed_value('animation-duration', 'auto', '1s')", &.{.wrong} },
+        .{ "test_computed_value('caret-color', 'auto', 'rgb(0, 0, 255)')", &.{.pass} },
+        .{ "test_computed_value('caret-color', 'auto', 'rgb(255, 0, 0)')", &.{.wrong} },
+        .{ "test_valid_value('content', '-webkit-image-set(url(a.png) 1x)', 'image-set(url(a.png) 1x)')", &.{.pass} },
+        .{ "test_valid_value('content', '-webkit-image-set(url(a.png) 1x)', 'image-set(url(a.png) 2x)')", &.{.wrong} },
+        .{ "test_valid_value('list-style-type', 'symbols(symbolic \"a\")', 'symbols(\"a\")')", &.{.pass} },
+        .{ "test_valid_value('list-style-type', 'symbols(cyclic \"a\")', 'symbols(\"a\")')", &.{.wrong} },
+        .{ "test_valid_value('list-style-type', 'symbols(\"a\")', 'symbols(\"b\")')", &.{.wrong} },
+    });
+}
+
+test "a share of the box that will-change makes the containing block" {
+    const body = "<style>#around { will-change: transform; width: 200px } #between { width: 0 } #target { position: absolute; writing-mode: vertical-lr }</style><div id=around><div id=between>" ++ target ++ "</div></div>";
+    try expectEach(body, &.{
+        .{ "test_computed_value('margin-bottom', '10%', '20px')", &.{.pass} },
+        .{ "test_computed_value('margin-bottom', '10%', '0px')", &.{.wrong} },
+        .{ "test_computed_value('min-inline-size', 'auto', '0px'); test_computed_value('min-inline-size', '5px')", &.{ .pass, .pass } },
+        .{ "test_computed_value('min-inline-size', 'auto', '5px')", &.{.wrong} },
+        .{ "test_computed_value('text-emphasis-style', 'open', 'open sesame')", &.{.pass} },
+        .{ "test_computed_value('text-emphasis-style', 'open', 'open circle')", &.{.wrong} },
+    });
+}
+
+test "a value from around the element" {
+    const body = "<div id=container style='text-indent: 2rem'>" ++ target ++ "</div>";
+    try expectEach(body, &.{
+        .{ "test_computed_value('text-indent', 'inherit', '32px'); test_computed_value('text-indent', '5px')", &.{ .pass, .pass } },
+        .{ "test_computed_value('text-indent', 'inherit', '31px'); test_computed_value('text-indent', '5px')", &.{ .wrong, .pass } },
+        .{ "assert_not_inherited('overflow-x', 'visible', 'scroll')", &.{ .pass, .pass } },
+        .{ "assert_inherited('overflow-x', 'visible', 'scroll')", &.{ .pass, .wrong } },
+    });
+}
+
+test "no image in a light-dark() is an image that does not show" {
+    try expectEach(target, &.{
+        .{ "test_computed_value('background-image', 'light-dark(none, none)', 'image(rgba(0, 0, 0, 0))'); test_computed_value('background-image', 'image(red)')", &.{ .pass, .pass } },
+        .{ "test_computed_value('background-image', 'light-dark(none, none)', 'image(rgba(0, 0, 0, 0.5))')", &.{.wrong} },
+    });
+}
+
 test "a calculation is used as the expected one is" {
     try expectEach(target, &.{
         .{ "test_math_used('calc(1px + 2px)', '3px')", &.{.pass} },
