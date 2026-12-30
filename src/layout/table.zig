@@ -126,6 +126,9 @@ pub const Column = struct {
     /// table's content box, and its width.
     offset: f32 = 0,
     size: f32 = 0,
+    /// Written by `sizeColumns`: how far right the line that it starts at
+    /// moved to stand on a device pixel.
+    moved: f32 = 0,
 };
 
 pub const RowGroup = struct {
@@ -210,6 +213,8 @@ pub const Cell = struct {
     /// on each side, which stand in for its declared border. Equal to the
     /// declared border in the separated model.
     used: Insets = .{},
+    /// Written by layout: the `takenWidth` that its padding makes up for.
+    taken: f32 = 0,
 
     /// The least height of its border box: its content's or the one it
     /// declares.
@@ -1069,6 +1074,7 @@ pub const Table = struct {
         for (columns, 0..) |*column, i| {
             const end = offset + column.size;
             column.offset = table.lineAt(i, offset);
+            column.moved = column.offset - offset;
             column.size = (if (i + 1 == columns.len) end else table.lineAt(i + 1, end)) - column.offset;
             offset = end + spacing;
         }
@@ -1342,6 +1348,15 @@ pub const Table = struct {
         if (columns.len == 0) return 0;
         const last = columns[columns.len - 1];
         return last.offset + last.size - columns[0].offset;
+    }
+
+    /// How much narrower cell `i` got as the lines it stands between moved to
+    /// device pixels, less than none where it got wider.
+    pub fn takenWidth(table: *const Table, i: usize) f32 {
+        const cell = table.cells.items[i];
+        const columns = table.columns.items;
+        const end = cell.column + cell.columns;
+        return columns[cell.column].moved - if (end < columns.len) columns[end].moved else 0;
     }
 
     /// The tracks a cell spans up to the last that shows, since the spacing
@@ -6367,6 +6382,74 @@ test "a cell is as wide as its text, between device pixels, also in an inline bl
     try testing.expectEqual(15, glyphs[2].x);
     try testing.expectEqual(15, glyphs[5].x);
     try testing.expectEqual(15, glyphs[8].x);
+}
+
+/// A table of four rows whose borders collapse, in which each cell holds a few
+/// words: as its own text, in a block, or across two columns. Beside a float or
+/// in a flex container that wraps, layout places it across more than once.
+const BorderedWords = struct {
+    pub const Props = struct { border: f32, first: style.Sizing, place: enum { alone, beside_float, in_column } };
+
+    pub fn render(_: *BorderedWords, ui: *Ui, props: Props) !void {
+        const root = ui.open(switch (props.place) {
+            .alone, .beside_float => .{ .display = .block },
+            .in_column => .{ .display = .flex, .direction = .column, .wrap = .wrap, .height = .{ .fixed = 200 } },
+        });
+        defer ui.close(root);
+        if (props.place == .beside_float) ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = 20.3 }, .height = .{ .fixed = 10 } }));
+        ui.styleText(.{ .size = 13.3 });
+        const table = ui.open(.{ .display = .table, .border_collapse = .collapse });
+        defer ui.close(table);
+        for ([4][3][]const u8{ .{ "a bc de", "a", "ab cd" }, .{ "a", "a b cd ef gh", "" }, .{ "a b cd ef gh", "", "a b" }, .{ "ab", "ab c", "a b c d" } }, 0..) |texts, r| {
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            for (texts, 0..) |text, c| {
+                if (text.len == 0) continue;
+                const is_wide = c < 2 and texts[c + 1].len == 0;
+                const box: style.Box = .{
+                    .display = .table_cell,
+                    .padding = .symmetric(3, 1),
+                    .border = .{ .widths = .all(props.border), .color = .rgb(0xff0000) },
+                    .width = if (c == 0 and !is_wide) props.first else .auto,
+                    .column_span = if (is_wide) 2 else 1,
+                };
+                if (r == 3) {
+                    const cell = ui.open(box);
+                    defer ui.close(cell);
+                    const block = ui.openParagraph(.{ .display = .block }, .{});
+                    defer ui.closeParagraph(block);
+                    ui.write(text, .{});
+                } else {
+                    const cell = ui.openParagraph(box, .{});
+                    defer ui.closeParagraph(cell);
+                    ui.write(text, .{});
+                }
+            }
+        }
+    }
+};
+
+test "a text that fits its column stays on one line, though the collapsed borders beside it move to device pixels (CSS 2.2 §17.5.2, §17.6.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    for ([_]f32{ 1, 1.25, 1.5, 2 }) |scale| for ([_]f32{ 1, 2, 3 }) |border| for ([_]BorderedWords.Props{
+        .{ .border = border, .first = .auto, .place = .alone },
+        .{ .border = border, .first = .{ .fixed = 60.4 }, .place = .alone },
+        .{ .border = border, .first = .{ .percent = 0.45 }, .place = .alone },
+        .{ .border = border, .first = .auto, .place = .beside_float },
+        .{ .border = border, .first = .auto, .place = .in_column },
+    }) |props| {
+        const driver = try harness.openWindow(BorderedWords, props, .{ .size = .{ .w = 300, .h = 200 }, .scale = scale });
+        const glyphs = try paintedOf(driver, .glyph);
+        defer testing.allocator.free(glyphs);
+        var lines: usize = 0;
+        for (glyphs, 0..) |glyph, i| {
+            for (glyphs[0..i]) |other| {
+                if (other.y == glyph.y) break;
+            } else lines += 1;
+        }
+        try testing.expectEqual(4, lines);
+    };
 }
 
 test "the lines of a cell go inside its half of the borders that collapse, of which a hidden one takes nothing (CSS 2.2 §17.6.2)" {
