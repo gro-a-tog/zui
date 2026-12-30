@@ -537,10 +537,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         else => false,
     };
     if (names_fonts) {
-        if (resolver.named == null) resolver.named = .init(gpa);
-        if (!resolver.has_new_names and resolver.named.?.nameCount() >= max_named) resolver.named.?.reset();
-        try fonts.find(&parsed, &.{}, &resolver.named.?);
-        resolver.has_new_names = true;
+        try fonts.find(&parsed, &.{}, try resolver.roomForNames(gpa));
     }
     const value = valueOf(&compiled, contextual.property) orelse {
         if (compiled.unmapped.len == 0) return if (contextual.is_shorthand) .{ .value = .initial } else .skip;
@@ -563,6 +560,16 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     const kept_compiled = try classes.compileFlowing(gpa, &kept_sheet, flow);
     resolver.kept.appendAssumeCapacity(.{ .sheet = kept_sheet, .compiled = kept_compiled });
     return .{ .value = valueOf(&kept_compiled, contextual.property).? };
+}
+
+/// `named`, to which the caller adds a name for the text stack, without those
+/// that the stack was told where they are many.
+pub noinline fn roomForNames(resolver: *Resolver, gpa: Allocator) Allocator.Error!*fonts.Found {
+    if (resolver.named == null) resolver.named = .init(gpa);
+    const named = &resolver.named.?;
+    if (!resolver.has_new_names and named.nameCount() >= max_named) named.reset();
+    resolver.has_new_names = true;
+    return named;
 }
 
 /// How many names `named` keeps once the text stack was told them.

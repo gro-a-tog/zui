@@ -27,6 +27,7 @@ const tree = @import("../tree.zig");
 const anchors = @import("anchors.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const flips = @import("flips.zig");
+const font_mixes = @import("font_mixes.zig");
 const font_sizes = @import("font_sizes.zig");
 const line_snap = @import("line_snap.zig");
 const Style = @import("Style.zig");
@@ -140,8 +141,9 @@ pub const Moving = struct {
 
     /// What `property` shows at `now` on its way from `before` to `end`, which
     /// the element's declarations make of it now, or null where nothing moves
-    /// it. A value goes to `arena`, or stays in a run.
-    fn step(moving: *Moving, gpa: Allocator, arena: Allocator, property: Property, before: Value, end: Value, change: Change, ink: Color, now: Io.Timestamp) Allocator.Error!?Value {
+    /// it. A value goes to the arena of `mixer`, or stays in a run.
+    fn step(moving: *Moving, mixer: *const Mixer, property: Property, before: Value, end: Value, change: Change, now: Io.Timestamp) Allocator.Error!?Value {
+        const gpa = mixer.gpa;
         var at = moving.runOf(property);
         if (at) |i| if (change == .jumps or moving.runs.items[i].transition.isDone(now)) {
             moving.drop(gpa, i);
@@ -155,18 +157,18 @@ pub const Moving = struct {
             },
             .moves => |timed| if (at) |i| {
                 const run = &moving.runs.items[i];
-                if (!try run.turn(gpa, try run.shownAt(arena, ink, now), end, timed, now)) {
+                if (!try run.turn(mixer, try run.shownAt(mixer, now), end, timed, now)) {
                     moving.drop(gpa, i);
                     at = null;
                 }
-            } else if (try Run.start(gpa, property, before, end, timed, now)) |started| {
+            } else if (try Run.start(mixer, property, before, end, timed, now)) |started| {
                 var run = started;
                 errdefer run.deinit(gpa);
                 try moving.runs.append(gpa, run);
                 at = moving.runs.items.len - 1;
             },
         };
-        return if (at) |i| try moving.runs.items[i].shownAt(arena, ink, now) else null;
+        return if (at) |i| try moving.runs.items[i].shownAt(mixer, now) else null;
     }
 
     fn drop(moving: *Moving, gpa: Allocator, i: usize) void {
@@ -212,12 +214,12 @@ const Run = struct {
 
     /// The transition of `property` from `from` to `to`, or null for a change
     /// that starts none (css-transitions-1 §3).
-    fn start(gpa: Allocator, property: Property, from: Value, to: Value, timed: *const Motions.StepTransition, now: Io.Timestamp) Allocator.Error!?Run {
-        if (eql(from, to) or !(timed.allows_discrete or isMovable(property, from, to))) return null;
+    fn start(mixer: *const Mixer, property: Property, from: Value, to: Value, timed: *const Motions.StepTransition, now: Io.Timestamp) Allocator.Error!?Run {
+        if (eql(from, to) or !(timed.allows_discrete or try mixer.isMovable(property, from, to))) return null;
         const transition = css.Transition.init(vectorOf(0), vectorOf(1), now, timed.timing, timed.delay) orelse return null;
-        var first: Held = try .init(gpa, from);
-        errdefer first.deinit(gpa);
-        return .{ .property = property, .ends = .{ first, try .init(gpa, to) }, .transition = transition };
+        var first: Held = try .init(mixer.gpa, from);
+        errdefer first.deinit(mixer.gpa);
+        return .{ .property = property, .ends = .{ first, try .init(mixer.gpa, to) }, .transition = transition };
     }
 
     fn deinit(run: *Run, gpa: Allocator) void {
@@ -226,27 +228,27 @@ const Run = struct {
 
     /// Goes from `shown`, what it shows at `now`, to `end`, or back where it
     /// came from there (css-transitions-1 §3). Returns whether it still runs.
-    fn turn(run: *Run, gpa: Allocator, shown: Value, end: Value, timed: *const Motions.StepTransition, now: Io.Timestamp) Allocator.Error!bool {
+    fn turn(run: *Run, mixer: *const Mixer, shown: Value, end: Value, timed: *const Motions.StepTransition, now: Io.Timestamp) Allocator.Error!bool {
         const other = 1 - run.end;
         if (eql(shown, end) or !eql(run.ends[other].value, end)) {
-            const next = try Run.start(gpa, run.property, shown, end, timed, now) orelse return false;
-            run.deinit(gpa);
+            const next = try Run.start(mixer, run.property, shown, end, timed, now) orelse return false;
+            run.deinit(mixer.gpa);
             run.* = next;
             return true;
         }
         run.transition = run.transition.change(vectorOf(other), now, timed.timing, timed.delay) orelse return false;
         // Half way to `end` is half of the way that is left.
-        if (!isMovable(run.property, shown, end)) run.transition.from = vectorOf(run.end);
+        if (!try mixer.isMovable(run.property, shown, end)) run.transition.from = vectorOf(run.end);
         run.end = other;
         return true;
     }
 
-    fn shownAt(run: *Run, arena: Allocator, ink: Color, now: Io.Timestamp) Allocator.Error!Value {
+    fn shownAt(run: *Run, mixer: *const Mixer, now: Io.Timestamp) Allocator.Error!Value {
         const from = run.ends[0].value;
         const to = run.ends[1].value;
-        if (isMovable(run.property, from, to)) {
+        if (try mixer.isMovable(run.property, from, to)) {
             run.flipped = null;
-            return between(arena, run.property, ink, from, to, run.transition.at(now)[0]);
+            return mixer.between(run.property, from, to, run.transition.at(now)[0]);
         }
         const is_flipped = run.isFlipped(now);
         run.flipped = is_flipped;
@@ -579,7 +581,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     var around: Around = .ofParent(up);
     const own = try valuesOf(up.arena, properties, computed, &around);
     const shown = try up.arena.dupe(Value, own);
-    const ink = computed.rare(.gap_rules).gap_ink;
+    const mixer: Mixer = .of(styles, up, computed);
     var held: Stepped.Set = .empty;
     if (step.animations.len != 0) {
         const framed = framedBy(step.animations);
@@ -589,7 +591,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         var each = properties.iterator();
         for (own, shown) |value, *moved| {
             const property = each.next().?;
-            if (framed.contains(property) and try animate(styles, core, entries, up, step, property, ink, value, moved)) held.insert(property);
+            if (framed.contains(property) and try animate(&mixer, core, entries, up, step, property, value, moved)) held.insert(property);
         }
     }
     if (step.transitions.moves.intersectWith(Stepped.valued).count() != 0) {
@@ -635,7 +637,7 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
     moving.node = place.node;
     moving.stamp = place.stamp;
     const was_moving = moving.isMoving();
-    var steps: Steps = .{ .core = core, .up = up, .step = step, .moving = moving, .was_moving = was_moving, .ink = computed.rare(.gap_rules).gap_ink };
+    var steps: Steps = .{ .core = core, .up = up, .step = step, .moving = moving, .was_moving = was_moving, .mixer = .of(styles, up, computed) };
     const before = try moving.all(up.arena, properties);
     // An element that is not drawn, before the change or after it, starts no
     // transition (css-transitions-1 §3), and one that keeps its `display` on the
@@ -669,7 +671,7 @@ const Steps = struct {
     step: *const CustomMotions.Step,
     moving: *Moving,
     was_moving: bool,
-    ink: Color,
+    mixer: Mixer,
     /// Whether the element's declarations make another value of one.
     has_changed: bool = false,
 
@@ -688,7 +690,7 @@ const Steps = struct {
             if (!is_same and font_sizes.isCarried(steps.core, &steps.core.styles.?.custom_motions, steps.up.element, true, now)) .follows else .{ .moves = timed }
         else
             .jumps;
-        return steps.moving.step(steps.core.gpa, steps.up.arena, property, before, end, change, steps.ink, now);
+        return steps.moving.step(&steps.mixer, property, before, end, change, now);
     }
 };
 
@@ -702,7 +704,8 @@ fn framedBy(animations: []const Motions.CustomAnimation) Stepped.Set {
 /// Gives `shown` the value of `property` that the animations of `step` show over
 /// `own`, that of the element of `up`, each over what the one before it does.
 /// Returns whether one applies.
-fn animate(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles.Parent, step: *const CustomMotions.Step, property: Property, ink: Color, own: Value, shown: *Value) Allocator.Error!bool {
+fn animate(mixer: *const Mixer, core: *const Core, entries: []const u32, up: *Styles.Parent, step: *const CustomMotions.Step, property: Property, own: Value, shown: *Value) Allocator.Error!bool {
+    const styles = mixer.styles;
     var applies = false;
     for (step.animations) |*item| {
         const at = styles.custom_motions.progressOf(step.place.element, item, step.now) orelse continue;
@@ -715,15 +718,15 @@ fn animate(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles
             // left out as it draws no line of its own.
             if (property == .gap_ink) stops.own = value;
             const is_over = (frame.composition orelse item.composition) == .replace;
-            stops.add(&frame, if (is_over) value else try sum(up.arena, property, shown.*, value));
+            stops.add(&frame, if (is_over) value else try mixer.sum(property, shown.*, value));
         }
         const interval = stops.between(at) orelse continue;
         if (font_sizes.isImportant(&styles.rules, entries, property)) return false;
         applies = true;
         const from = interval.from;
         const to = interval.to;
-        if (isMovable(property, from, to)) {
-            shown.* = try between(up.arena, property, ink, from, to, interval.fraction);
+        if (try mixer.isMovable(property, from, to)) {
+            shown.* = try mixer.between(property, from, to, interval.fraction);
             continue;
         }
         const is_flipped = isFlippedAt(property, from, to, interval.fraction);
@@ -808,9 +811,49 @@ fn isFlippedAt(property: Property, from: Value, to: Value, t: f32) bool {
     return t >= 0.5;
 }
 
+/// What it takes to mix two values of an element.
+const Mixer = struct {
+    styles: *Styles,
+    gpa: Allocator,
+    /// Where the list of a mix goes.
+    arena: Allocator,
+    /// The color of a line that names none.
+    ink: Color,
+
+    fn of(styles: *Styles, up: *const Styles.Parent, computed: *const Style) Mixer {
+        return .{ .styles = styles, .gpa = up.core.gpa, .arena = up.arena, .ink = computed.rare(.gap_rules).gap_ink };
+    }
+
+    fn isMovable(mixer: *const Mixer, property: Property, a: Value, b: Value) Allocator.Error!bool {
+        return switch (a) {
+            .font_palette => true,
+            .font_variation_settings => |from| font_mixes.areAlike(mixer.styles, mixer.gpa, from.?.list, b.font_variation_settings.?.list),
+            else => isMovableAlone(property, a, b),
+        };
+    }
+
+    fn between(mixer: *const Mixer, property: Property, a: Value, b: Value, t: f32) Allocator.Error!Value {
+        return switch (a) {
+            .font_palette => |from| .{ .font_palette = try font_mixes.paletteBetween(mixer.styles, mixer.gpa, from.?, b.font_palette.?, t) },
+            .font_variation_settings => |from| .{ .font_variation_settings = .{ .list = try font_mixes.sumOfAxes(mixer.styles, mixer.gpa, from.?.list, 1 - @as(f64, t), b.font_variation_settings.?.list, t) } },
+            else => betweenAlone(mixer.arena, property, mixer.ink, a, b, t),
+        };
+    }
+
+    /// `value` added to the one `under` it, or `value` alone where the two have no
+    /// sum (css-values-4 §combining-values).
+    fn sum(mixer: *const Mixer, property: Property, under: Value, value: Value) Allocator.Error!Value {
+        if (!try mixer.isMovable(property, under, value)) return value;
+        return switch (value) {
+            .font_variation_settings => |settings| .{ .font_variation_settings = .{ .list = try font_mixes.sumOfAxes(mixer.styles, mixer.gpa, under.font_variation_settings.?.list, 1, settings.?.list, 1) } },
+            else => sumAlone(mixer.arena, property, under, value),
+        };
+    }
+};
+
 /// Whether a motion between `a` and `b`, two values of `property`, goes
 /// through values of their kind, and not from one to the other half way.
-fn isMovable(property: Property, a: Value, b: Value) bool {
+fn isMovableAlone(property: Property, a: Value, b: Value) bool {
     return switch (a) {
         inline .rule_widths, .rule_colors => |from, tag| from.isMovable(&@field(b, @tagName(tag))),
         .rule_inset => |from| from == .distance and b.rule_inset == .distance,
@@ -889,11 +932,11 @@ const Colors = struct {
     }
 };
 
-/// The value of `property` `t` of the way from `a` to `b`, which `isMovable`
+/// The value of `property` `t` of the way from `a` to `b`, which `isMovableAlone`
 /// says move into each other, with its list or its function in `arena`. A line
 /// of no color is drawn in `ink`. An easing may overshoot, and the value stays
 /// in the range of its property (css-values-4 §combining-range).
-fn between(arena: Allocator, property: Property, ink: Color, a: Value, b: Value, t: f32) Allocator.Error!Value {
+fn betweenAlone(arena: Allocator, property: Property, ink: Color, a: Value, b: Value, t: f32) Allocator.Error!Value {
     return switch (a) {
         .rule_widths => |from| .{ .rule_widths = try .between(arena, &from, &b.rule_widths, t, style.gap_rules.Widths{}) },
         .rule_colors => |from| .{ .rule_colors = try .between(arena, &from, &b.rule_colors, t, Colors{ .ink = ink }) },
@@ -997,11 +1040,10 @@ fn integerBetween(a: i32, b: i32, t: f32) i32 {
     return @intFromFloat(std.math.clamp(@floor(mixed + 0.5), std.math.minInt(i32), std.math.maxInt(i32)));
 }
 
-/// `value` of `property` added to the one `under` it where both are numbers of
-/// one kind, and `value` alone where not (css-values-4 §combining-values).
-/// What it adds lies in `arena`.
-fn sum(arena: Allocator, property: Property, under: Value, value: Value) Allocator.Error!Value {
-    if (!isMovable(property, under, value)) return value;
+/// `value` of `property` added to the one `under` it, which `isMovableAlone`
+/// says are of one kind, or `value` where that kind has no sum. What it adds
+/// lies in `arena`.
+fn sumAlone(arena: Allocator, property: Property, under: Value, value: Value) Allocator.Error!Value {
     return switch (value) {
         .length => |length| .{ .length = if (property == .line_height) heightIn(under.length + length, under.length, length) else under.length + length },
         .integer => |integer| .{ .integer = under.integer +| integer },
@@ -1097,8 +1139,8 @@ test "a line height moves among those of its kind, and shows none below zero as 
         .{ style.line_height.normal, 20, 0.5, null },
     }) |case| {
         const from, const to, const t, const expected = case;
-        try std.testing.expectEqual(expected != null, isMovable(.line_height, .{ .length = from }, .{ .length = to }));
-        if (expected) |height| try std.testing.expectEqual(height, (try between(std.testing.failing_allocator, .line_height, .rgb(0), .{ .length = from }, .{ .length = to }, t)).length);
+        try std.testing.expectEqual(expected != null, isMovableAlone(.line_height, .{ .length = from }, .{ .length = to }));
+        if (expected) |height| try std.testing.expectEqual(height, (try betweenAlone(std.testing.failing_allocator, .line_height, .rgb(0), .{ .length = from }, .{ .length = to }, t)).length);
     }
 }
 

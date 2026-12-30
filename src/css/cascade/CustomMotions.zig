@@ -18,6 +18,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
+const font_mixes = @import("font_mixes.zig");
 const Interned = @import("interned.zig").Interned;
 const Style = @import("Style.zig");
 const value_motions = @import("value_motions.zig");
@@ -67,6 +68,8 @@ clips: Interned(style.ClipPath) = .{},
 /// What it gave them for their anchors, whose names the tapes point to. None
 /// goes, since a value that flips is one that the sheet has.
 anchorings: Interned(Style.Anchoring) = .{},
+/// The lists of axes that `font_mixes.zig` looked at.
+axes: font_mixes.Axes = .{},
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
@@ -359,6 +362,7 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.kept_maps.deinit(gpa);
     motions.clips.deinit(gpa);
     motions.anchorings.deinit(gpa);
+    motions.axes.deinit(gpa);
     motions.animated.deinit(gpa);
     motions.chains.deinit(gpa);
     for (motions.animating.items) |*animating| freeAnimating(gpa, animating);
@@ -391,6 +395,8 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     motions.shapes.clearRetainingCapacity();
     for (motions.values.values()) |*moving| moving.deinit(gpa);
     motions.values.clearRetainingCapacity();
+    motions.axes.deinit(gpa);
+    motions.axes = .{};
 }
 
 /// Forgets what every element showed, whose maps `Customs.forget` forgot.
