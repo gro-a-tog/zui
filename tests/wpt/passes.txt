@@ -1601,6 +1601,7 @@ css/CSS2/floats/floats-wrap-bfc-008.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-001.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-001a.tentative.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-002.tentative.html
+css/CSS2/floats/floats-wrap-bfc-with-margin-003.tentative.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-004.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-005.html
 css/CSS2/floats/floats-wrap-bfc-with-margin-010.html
@@ -9708,6 +9709,7 @@ css/css-flexbox/abspos/flexbox-abspos-child-001b.html
 css/css-flexbox/abspos/flexbox-abspos-child-002.html
 css/css-flexbox/abspos/flexbox_absolute-atomic.html
 css/css-flexbox/abspos/flexbox_inline-abspos.html
+css/css-flexbox/abspos/position-absolute-001.html # positions
 css/css-flexbox/abspos/position-absolute-003.html # positions
 css/css-flexbox/abspos/position-absolute-004.html # positions
 css/css-flexbox/abspos/position-absolute-005.html
@@ -9717,6 +9719,8 @@ css/css-flexbox/abspos/position-absolute-008.html
 css/css-flexbox/abspos/position-absolute-009.html
 css/css-flexbox/abspos/position-absolute-010.html
 css/css-flexbox/abspos/position-absolute-011.html
+css/css-flexbox/abspos/position-absolute-012.html # positions
+css/css-flexbox/abspos/position-absolute-013.html # positions
 css/css-flexbox/abspos/position-absolute-015.html # positions
 css/css-flexbox/abspos/position-absolute-containing-block-001.html
 css/css-flexbox/abspos/position-absolute-containing-block-002.html
@@ -12348,7 +12352,9 @@ css/css-grid/grid-definition/grid-auto-repeat-multiple-values-002.html
 css/css-grid/grid-definition/grid-auto-repeat-multiple-values-003.html
 css/css-grid/grid-definition/grid-auto-repeat-multiple-values-004.html
 css/css-grid/grid-definition/grid-auto-repeat-multiple-values-005.html
+css/css-grid/grid-definition/grid-change-auto-repeat-tracks.html # positions
 css/css-grid/grid-definition/grid-change-fit-content-argument-001.html # positions
+css/css-grid/grid-definition/grid-change-intrinsic-size-with-auto-repeat-tracks-001.html # positions
 css/css-grid/grid-definition/grid-item-grid-container-percentage-rows-001.html
 css/css-grid/grid-definition/grid-item-grid-container-percentage-rows-002.html
 css/css-grid/grid-definition/grid-layout-auto-tracks.html
@@ -12367,6 +12373,7 @@ css/css-grid/grid-definition/grid-repeat-integer-005.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-002.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-003.html
 css/css-grid/grid-definition/grid-template-columns-fit-content-001.html
+css/css-grid/grid-definition/grid-template-columns-rows-changes-001.html # positions
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 css/css-grid/grid-flex-spanning-items-001.html
 css/css-grid/grid-flexible-track-fractional-flex-factor.html
@@ -12917,6 +12924,8 @@ css/css-grid/grid-lanes/invalidation/grid-lanes-column-tracks-recompute-child-po
 css/css-grid/grid-lanes/invalidation/grid-lanes-direction-dynamic-change-001.tentative.html
 css/css-grid/grid-lanes/invalidation/grid-lanes-direction-dynamic-change-002.tentative.html # positions
 css/css-grid/grid-lanes/invalidation/grid-lanes-direction-dynamic-change-003.tentative.html # positions
+css/css-grid/grid-lanes/invalidation/grid-lanes-grid-template-columns-changes-001.html # positions
+css/css-grid/grid-lanes/invalidation/grid-lanes-grid-template-rows-changes-001.html # positions
 css/css-grid/grid-lanes/invalidation/grid-lanes-pack-dynamic-change.tentative.html
 css/css-grid/grid-lanes/invalidation/grid-lanes-remove-child-dynamic-change.html # positions
 css/css-grid/grid-lanes/invalidation/grid-lanes-reorder-child-dynamic-change.html
@@ -13651,6 +13660,12 @@ css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-001.html
 css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-002.html
 css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-003.html
 css/css-grid/layout-algorithm/auto-margins-ignored-during-track-sizing-001.html
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-001.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-002.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-003.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-004.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-005.html # positions
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-006.html # positions
 css/css-grid/layout-algorithm/flex-and-intrinsic-sizes-001.html # positions
 css/css-grid/layout-algorithm/flex-and-intrinsic-sizes-002.html
 css/css-grid/layout-algorithm/flex-sizing-columns-min-max-width-001.html # positions
@@ -17203,6 +17218,7 @@ css/css-text-decor/text-decoration-line-recalc.html
 css/css-text-decor/text-decoration-line-spelling-error-color-001.html
 css/css-text-decor/text-decoration-line-through-wavy-covers-whole-line-length-001.html
 css/css-text-decor/text-decoration-line.html
+css/css-text-decor/text-decoration-lines-001.html
 css/css-text-decor/text-decoration-overline-wavy-covers-whole-line-length-001.html
 css/css-text-decor/text-decoration-propagated-ink-overflow.html
 css/css-text-decor/text-decoration-propagation-02.html
