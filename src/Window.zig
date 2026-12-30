@@ -2185,6 +2185,7 @@ fn receiveImages(core: *Self) void {
 /// window's text does not fit at once and the frame fails with
 /// `error.AtlasFull`.
 fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (0..2) |_| {
@@ -2197,6 +2198,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
             if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
             core.askForGroups();
             core.stats.segments_painted += 1;
+            core.checkLists(@intCast(index), tape);
         }
         if (system.atlas.generation == generation) {
             // A glyph may be where the atlas held another, so that its record
