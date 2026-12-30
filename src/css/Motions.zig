@@ -1295,6 +1295,7 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .background_position_y => .background_position_y,
         .background_size => .background_size,
         .object_position => .object_position,
+        .flex_basis => .flex_basis,
         else => null,
     };
 }
@@ -1800,6 +1801,8 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "box-shadow", &.{.shadow} },
         .{ "color", &.{.color} },
         .{ "column-gap", &.{.column_gap} },
+        .{ "flex", &.{.flex_basis} },
+        .{ "flex-basis", &.{.flex_basis} },
         .{ "gap", &.{ .row_gap, .column_gap } },
         .{ "height", &.{.height} },
         .{ "object-position", &.{.object_position} },
@@ -2541,6 +2544,12 @@ const Builder = struct {
                     @field(lengths.calculations, name) = try deep.dupe(arena, calculation);
                     if (property == .width or property == .height) @field(lengths, "is_" ++ name ++ "_calc_size") = @field(held, "is_" ++ name ++ "_calc_size");
                 },
+                .flex_basis => {
+                    const basis = longhands.flex_basis orelse continue;
+                    frame.flex_basis = basis.length;
+                    lengths.basis = basis.offset;
+                    lengths.calculations.basis = try deep.dupe(arena, basis.calculation);
+                },
                 .padding => {
                     frame.padding = box.padding orelse continue;
                     const held = classes.lengthsOf(box);
@@ -3232,6 +3241,11 @@ const Merging = struct {
                 @field(merging.lengths.calculations, name) = @field(lengths.calculations, name);
                 const mark = "is_" ++ name ++ "_calc_size";
                 if (@hasField(style.Keyframe.Lengths, mark)) @field(merging.lengths, mark) = @field(lengths, mark);
+            },
+            .flex_basis => {
+                merging.into.flex_basis = from.flex_basis;
+                merging.lengths.basis = lengths.basis;
+                merging.lengths.calculations.basis = lengths.calculations.basis;
             },
             inline else => |other| @field(merging.into, @tagName(other)) = @field(from, @tagName(other)),
         }
