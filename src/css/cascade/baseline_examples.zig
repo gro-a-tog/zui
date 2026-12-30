@@ -228,3 +228,74 @@ test "a column is as wide as the items that share an edge across it take beside 
     try testing.expectEqual(112, examples.rect(&window, .named("first")).w);
     try testing.expectEqual(112, examples.rect(&window, .named("last")).w);
 }
+
+test "a turned paragraph gives a column its last baseline from its lines, however high they are (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{
+        .{ .box = .{ .id = .named("low"), .classes = examples.classes(&.{"low"}) }, .is_paragraph = true, .text = "a" },
+        .{ .box = .{ .id = .named("high"), .classes = examples.classes(&.{"high"}) }, .is_paragraph = true, .text = "a" },
+    });
+    // Both baselines lie in the middle of the one line.
+    inline for (.{ .{ "baseline", 20, 0 }, .{ "last baseline", 160, 140 } }) |case| {
+        errdefer std.log.err("align-items: {s}", .{case[0]});
+        var window = try examples.open(&root,
+            \\.root { display: flex; flex-direction: column; width: 200px }
+            \\.low, .high { display: block; writing-mode: vertical-lr; line-height: 20px }
+            \\.high { line-height: 60px }
+            \\
+        ++ ".root { align-items: " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("low")).x);
+        try testing.expectEqual(case[2], examples.rect(&window, .named("high")).x);
+    }
+}
+
+test "a box with no baseline stands by its middle where its container has the central one, also when the axis runs along its lines (css-align-3 §9.1, §9.3)" {
+    const root = comptime box("root", &.{ named("large", "large", &.{}), named("small", "small", &.{}) });
+    inline for (.{ .{ "mixed", 10 }, .{ "sideways", 20 } }) |case| {
+        errdefer std.log.err("text-orientation: {s}", .{case[0]});
+        var window = try examples.open(&root,
+            \\.root { display: flex; flex-direction: column; align-items: baseline; writing-mode: vertical-rl; height: 100px }
+            \\.large { width: 40px; height: 40px }
+            \\.small { width: 20px; height: 20px }
+            \\
+        ++ ".root { text-orientation: " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(0, examples.rect(&window, .named("large")).y);
+        try testing.expectEqual(case[1], examples.rect(&window, .named("small")).y);
+    }
+}
+
+test "a grid in a line of flipped lines stands by the edge that is under them (css-align-3 §9.1, css-writing-modes-4 §6.3)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("block", "block", &.{}),
+        named("grid", "grid", &.{box("item", &.{})}),
+    } }});
+    inline for (.{ "vertical-lr", "vertical-rl" }) |mode| {
+        errdefer std.log.err("writing-mode: {s}", .{mode});
+        var window = try examples.open(&root,
+            \\.root { display: block }
+            \\.line { display: block; text-orientation: sideways; line-height: 0; width: 75px }
+            \\.block { display: inline-block; width: 20px; height: 10px }
+            \\.grid { display: inline-grid }
+            \\.item { width: 75px; height: 50px }
+            \\
+        ++ ".line { writing-mode: " ++ mode ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(0, examples.rect(&window, .named("block")).x);
+        try testing.expectEqual(0, examples.rect(&window, .named("grid")).x);
+    }
+}
+
+test "a turned box in a line lays out with a baseline to share, which only a grid asks it for (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        .{ .box = .{ .id = .named("first"), .classes = examples.classes(&.{"turned"}), .display = .@"inline" }, .text = "a" },
+        .{ .box = .{ .id = .named("second"), .classes = examples.classes(&.{"turned"}), .display = .@"inline" }, .text = "a" },
+    } }});
+    var window = try examples.open(&root,
+        \\.root, .line { display: block }
+        \\.turned { display: inline-block; justify-self: baseline; writing-mode: vertical-lr; line-height: 20px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(0, examples.rect(&window, .named("first")).x);
+    try testing.expectEqual(20, examples.rect(&window, .named("second")).x);
+}

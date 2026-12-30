@@ -1295,6 +1295,9 @@ pub const Transform = struct {
     /// The animations it runs through keyframes, which `animation` reads as
     /// it reads `transition`.
     animation: ?*const style.Animation,
+    /// Written by the take-in of the motions: the functions of the transform,
+    /// where a transition of the sheet may start from them.
+    functions: ?*const style.TransformList = null,
     /// What a sheet's individual transform properties give it, which
     /// css-transforms-2 §ctm applies before `matrix`.
     individual: style.Individual = .none,
@@ -2313,6 +2316,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: `has_content_limit` or `has_height_share`, which a
     /// flex container asks in one test.
     has_late_limit: bool = false,
+    /// Written by layout: whether the root is a table or has a limit that is a
+    /// size of content, so that only the pass going up knows what holds it.
+    has_late_root: bool = false,
     /// Written by layout: whether an element measured in this layout has a
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
@@ -2413,7 +2419,7 @@ pub const LayoutScratch = struct {
     has_block: bool = false,
     /// Whether in the last layout an element that clips nothing had content past
     /// the height it declares, which paints over the background of a block after
-    /// it.
+    /// it, or for the first element, over what comes after the view.
     has_spill: bool = false,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.

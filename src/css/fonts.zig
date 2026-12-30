@@ -17,7 +17,6 @@ const Token = tokenizer.Token;
 const Custom = css_values.Custom;
 const Substitution = css_values.Substitution;
 const eqlCustomName = css_values.eqlCustomName;
-const isVar = css_values.isVar;
 const Features = text.Features;
 
 /// The tokens of one value, read in order past the whitespace between
@@ -1175,18 +1174,15 @@ fn findFamilies(arena: Allocator, value: Reader, lists: *std.ArrayList(Found.Lis
 }
 
 fn holdsVar(sheet: *const Sheet, declaration: Sheet.Declaration) bool {
-    for (sheet.tokens[declaration.value.start..declaration.value.end]) |token| {
-        if (token.tag == .function and isVar(token.loc.slice(sheet.source))) return true;
-    }
-    return false;
+    return css_values.hasVar(sheet.tokens[declaration.value.start..declaration.value.end], sheet.source);
 }
 
 /// Adds to `found` the lists that each `font-family` and `font` of `sheet`
-/// with a `var()` comes to over the custom properties the sheet declares,
-/// so that a text stack knows them before an element asks. Of a property
-/// declared more than once, as themes do, each value is taken in turn with
-/// the last of every other. A list that only an element's place gives is
-/// left for the cascade to find.
+/// with a substitution function comes to over the custom properties the
+/// sheet declares, so that a text stack knows them before an element asks. Of
+/// a property declared more than once, as themes do, each value is taken in
+/// turn with the last of every other. A list that only an element's place
+/// gives is left for the cascade to find.
 noinline fn findSubstituted(sheet: *const Sheet, found: *Found) Allocator.Error!void {
     const arena = found.arena.allocator();
     var customs: std.ArrayList(Custom) = .empty;
