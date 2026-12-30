@@ -204,6 +204,9 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bi
                 glyph.glyph = space_of.glyph;
                 glyph.font = space_of.font;
             }
+        } else if (unit.len == 1 and unit[0] < 0x80) {
+            // Most units are one such byte, of which only the space separates words.
+            extra = device.letter + if (unit[0] == ' ') device.word else 0;
         } else {
             if (device.letter != 0) extra += device.letter * @as(f32, @floatFromInt(unitsIn(unit)));
             const separators = separatorsIn(unit);
