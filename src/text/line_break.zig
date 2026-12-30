@@ -178,8 +178,7 @@ pub fn opportunitiesUnder(gpa: Allocator, text: []const u8, rules: Rules, out: *
 /// for all of `text`. A place between two grapheme clusters that the rules
 /// allow is added, one they forbid is dropped, and a mandatory one stays.
 pub fn tailor(gpa: Allocator, text: []const u8, start: u32, end: u32, rules: Rules, out: *std.ArrayList(Break), first: usize) Allocator.Error!void {
-    var from = first;
-    while (from < out.items.len and out.items[from].offset <= start) from += 1;
+    const from = first + std.sort.partitionPoint(Break, out.items[first..], start + 1, isBefore);
     var to = from;
     while (to < out.items.len and out.items[to].offset <= end) to += 1;
     var made: std.ArrayList(Break) = .empty;
@@ -320,8 +319,7 @@ pub fn hyphenate(
 ) Allocator.Error!bool {
     assert(language != .none);
     if (!hyphenation.is_enabled) return false;
-    var from = first;
-    while (from < out.items.len and out.items[from].offset <= start) from += 1;
+    const from = first + std.sort.partitionPoint(Break, out.items[first..], start + 1, isBefore);
     var to = from;
     while (to < out.items.len and out.items[to].offset <= end) to += 1;
     var made: std.ArrayList(Break) = .empty;

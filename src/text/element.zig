@@ -2028,7 +2028,7 @@ fn buildParagraph(
     if (paragraphs.has_avoids) try paragraphs.gatherAvoids(p);
     kept.lines.clones.clearRetainingCapacity();
     if (paragraphs.has_clones) try paragraphs.gatherClones(p);
-    kept.lines.noteRare(shaped.tailored);
+    kept.lines.noteRare(shaped.tailored, shaped.boxes.items.len);
 }
 
 /// Keeps in the content of paragraph `p` each tab of a run that a sheet
@@ -2964,8 +2964,8 @@ noinline fn shapeAlike(tape: *const Tape, ids: [2]style_text_spacing.Id) bool {
 /// parent's baseline (css-text-3 §7.3). `levels` has the level of each byte,
 /// or nothing when all read left to right.
 inline fn meetsAt(shaped: *const inline_layout.Shaped, edges: []const inline_layout.Edge, levels: []const bidi.Level, offset: u32) bool {
-    for (edges) |edge| {
-        if (edge.offset != offset) continue;
+    for (edges[std.sort.partitionPoint(inline_layout.Edge, edges, offset, standsBefore)..]) |edge| {
+        if (edge.offset != offset) break;
         const box = shaped.boxes.items[edge.box];
         // The text, and not the box, says which edge stands between the two.
         const is_right_to_left = offset < levels.len and levels[offset] & 1 == 1;
@@ -2974,6 +2974,10 @@ inline fn meetsAt(shaped: *const inline_layout.Shaped, edges: []const inline_lay
         if (room != 0 or box.vertical_align.isMoving()) return false;
     }
     return true;
+}
+
+fn standsBefore(offset: u32, edge: inline_layout.Edge) bool {
+    return edge.offset < offset;
 }
 
 /// How the text of a paragraph from the start of `unit` to `end`, which shapes
