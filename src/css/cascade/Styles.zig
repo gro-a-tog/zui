@@ -5567,8 +5567,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     }
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
-    if (is_rare and rules.hands_look) try inheritLook(rules, parent, computed);
-    if (is_rare and rules.hands_legacy) inheritLegacy(rules, &winners, parent, computed);
+    if (is_rare and rules.hands_inside) try inheritInside(rules, &winners, parent, computed);
     if (is_rare and rules.settles) try settleComputed(rules, entries, declared, parent, computed);
 }
 
@@ -5939,11 +5938,17 @@ noinline fn inheritTable(rules: *const Rules, winners: *const Winners, parent: *
     }
 }
 
+/// Gives an element that a rule names what `Rules.hands_inside` names. Out of
+/// line, as few sheets set any of it.
+noinline fn inheritInside(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) Allocator.Error!void {
+    if (rules.hands_look) try inheritLook(rules, parent, computed);
+    if (rules.hands_legacy) inheritLegacy(rules, winners, parent, computed);
+}
+
 /// Gives an element that a rule names and that may show a picture the
 /// `image-rendering` and the `image-orientation` that neither a rule nor its
-/// body gives it, which CSS inherits (css-images-3 §the-image-rendering). Out
-/// of line, as few sheets set either.
-noinline fn inheritLook(rules: *const Rules, parent: *Parent, computed: *Style) Allocator.Error!void {
+/// body gives it, which CSS inherits (css-images-3 §the-image-rendering).
+fn inheritLook(rules: *const Rules, parent: *Parent, computed: *Style) Allocator.Error!void {
     const tape = &parent.core.views.items(.tape)[parent.element.view];
     const is_picture = if (tape.decorOf(parent.element.node)) |found| tape.decors.items[found].image != null else false;
     if (!is_picture and !computed.hasRare(.layers) and !computed.hasRare(.more_layers)) return;
@@ -5959,8 +5964,8 @@ noinline fn inheritLook(rules: *const Rules, parent: *Parent, computed: *Style) 
 /// Gives an element that a rule names the `justify-items` that one around it
 /// sets with `legacy`, where the element has the initial value, which is
 /// `legacy` alone, and `normal` where none does (css-align-3
-/// §justify-items-property). Out of line, as few sheets write it.
-noinline fn inheritLegacy(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) void {
+/// §justify-items-property).
+fn inheritLegacy(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) void {
     const own = computed.justify_items;
     if (own.alignment != .normal) return;
     if (!own.is_legacy and winners.has(.justify_items)) {
