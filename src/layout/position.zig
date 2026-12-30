@@ -277,10 +277,7 @@ pub const Scratch = struct {
     /// Whether element `n` is inside an element whose `display` is `none`,
     /// or is one, by the last layout.
     pub fn isHidden(scratch: *const Scratch, ends: []const u32, n: u32) bool {
-        const hidden = scratch.hidden.items;
-        if (hidden.len == 0) return false;
-        const after = std.sort.upperBound(u32, hidden, n, orderU32);
-        return after != 0 and n < ends[hidden[after - 1]];
+        return isAmongHidden(scratch.hidden.items, ends, n);
     }
 
     /// Adds to `stacked`, which has room, what each proxy from `first` on that
@@ -1523,6 +1520,14 @@ noinline fn cutOut(scratch: *Scratch, tape: *Tape, n: u32, own_space: layout.Spa
         .is_static = if (!is_placed) .{ false, false } else if (held) |taken| .{ is_static[0] and !taken.isPlacing(0), is_static[1] and !taken.isPlacing(1) } else is_static,
     });
     try moveRelative(true, scratch, tape, n, tape.nodes.items(.end)[n], space);
+}
+
+/// Whether element `n` is one of `hidden`, which are inside no other of them, or
+/// inside one.
+pub fn isAmongHidden(hidden: []const u32, ends: []const u32, n: u32) bool {
+    if (hidden.len == 0) return false;
+    const after = std.sort.upperBound(u32, hidden, n, orderU32);
+    return after != 0 and n < ends[hidden[after - 1]];
 }
 
 /// Notes the elements that paint passes over, as `gatherHidden` finds them.

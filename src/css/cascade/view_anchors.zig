@@ -9,6 +9,8 @@ const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
 const Core = @import("../../Window.zig");
 const anchor = @import("../../layout/anchor.zig");
+const position = @import("../../layout/position.zig");
+const scene = @import("../../scene.zig");
 const style = @import("../../style.zig");
 const visibility = @import("../../visibility.zig");
 const Point = geometry.Point;
@@ -88,6 +90,20 @@ const Place = struct {
         return .{ .view = core.views.items(.parent)[place.view], .node = core.views.items(.slot)[place.view] };
     }
 
+    /// Whether the element has a box for others to stand against, by the last
+    /// layout of its view and of those around it.
+    fn hasBox(place: Place, core: *const Core) bool {
+        const tapes = core.views.items(.tape);
+        const own = &tapes[place.view];
+        if (!anchor.hasBox(scene.hiddenOf(own), own, place.node)) return false;
+        var at = place;
+        while (at.around(core)) |outer| : (at = outer) {
+            const tape = &tapes[outer.view];
+            if (position.isAmongHidden(scene.hiddenOf(tape), tape.nodes.items(.end), outer.node)) return false;
+        }
+        return true;
+    }
+
     fn depth(place: Place, core: *const Core) u32 {
         var count: u32 = 0;
         var at = place;
@@ -152,7 +168,7 @@ fn anchorOf(core: *const Core, row: u32, origin: Origin, one: *const anchor.Outs
         for (declared.entries.items) |*entry| {
             if (!style.anchor.isAmong(entry.properties.anchor_name, one.name)) continue;
             const place: Place = .{ .view = view, .node = entry.node };
-            if (!anchor.hasBox(tape.positionScratch().?, tape, entry.node)) continue;
+            if (!place.hasBox(core)) continue;
             if (!std.meta.eql(place.scope(core, one.name, true), scope)) continue;
             const seen, const from = place.meet(box, core);
             // One inside the element is laid out after it.

@@ -925,7 +925,7 @@ const Finder = struct {
     /// Whether `n` may stand against `anchor`: whether that has a box, which
     /// is laid out before the one of `n` (§2.3).
     fn isAcceptable(finder: *const Finder, anchor: u32, n: u32) bool {
-        if (!hasBox(finder.scratch, finder.tape, anchor)) return false;
+        if (!hasBox(finder.scratch.hidden.items, finder.tape, anchor)) return false;
         const around = finder.containerOf(n);
         var at = anchor;
         while (true) {
@@ -1040,9 +1040,10 @@ fn isPlain(scratch: *const position.Scratch) bool {
     return scratch.records.items.len == 0;
 }
 
-/// Whether element `n` of `tape` has a box for others to stand against.
-pub fn hasBox(scratch: *const position.Scratch, tape: *const Tape, n: u32) bool {
-    return !scratch.isHidden(tape.nodes.items(.end), n) and position.rareLayoutOf(tape, n).display != .contents;
+/// Whether element `n` of `tape`, whose `display` hides the elements `hidden` with
+/// what they hold, has a box for others to stand against.
+pub fn hasBox(hidden: []const u32, tape: *const Tape, n: u32) bool {
+    return !position.isAmongHidden(hidden, tape.nodes.items(.end), n) and position.rareLayoutOf(tape, n).display != .contents;
 }
 
 /// Where the box of element `n` of `tape` is drawn in the coordinates of that,
