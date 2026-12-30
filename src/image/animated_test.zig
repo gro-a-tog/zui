@@ -132,7 +132,9 @@ fn expectMovingOn(around: *const style.Box, has_glass: bool) !void {
     try testing.expectEqual(red, pixelAt(&window.renderer, 5, 5));
 
     for ([_][4]u8{ green, blue, red, green }, 1..) |color, turn| {
+        const moves = texelMoves(&window.core.scene);
         try testing.expect(try frameAt(&window, at(@intCast(turn * 100))));
+        try testing.expect(texelMoves(&window.core.scene) != moves);
         try testing.expectEqual(color, pixelAt(&window.renderer, 5, 5));
         try testing.expectEqual(white, pixelAt(&window.renderer, 25, 5));
         try testing.expectEqual(@as(?Io.Timestamp, at(@intCast((turn + 1) * 100))), window.nextDeadline());
@@ -141,6 +143,14 @@ fn expectMovingOn(around: *const style.Box, has_glass: bool) !void {
         try testing.expectEqual(0, window.core.stats.segments_painted);
     }
     try testing.expectEqual(1, runs);
+}
+
+/// The moves of texels that a renderer asks for beside the generations of the
+/// segments, whether or not it keeps something yet.
+fn texelMoves(target: *const scene.Scene) u32 {
+    var moves: u32 = 0;
+    for (0..target.segments.items.len) |segment| moves +%= target.texelMovesOf(@intCast(segment));
+    return moves;
 }
 
 test "a frame that moves a picture on damages the picture's rectangle and nothing else" {
