@@ -1193,7 +1193,9 @@ pub const Lines = struct {
         } else {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
-        if ((limit <= 0 or std.math.isInf(limit)) and (lines.startOf(limit, true, false) < 0 or lines.startOf(limit, false, false) < 0)) {
+        // `text-overflow` changes no line's width for the least one (css-overflow-4 §4.1).
+        const is_least = limit <= 0 and lines.wrapping.overflow == .ellipsis;
+        if (is_least or ((limit <= 0 or std.math.isInf(limit)) and (lines.startOf(limit, true, false) < 0 or lines.startOf(limit, false, false) < 0))) {
             lines.size.w = @max(lines.size.w, lines.widestPiece(content, limit));
         }
         if (lines.rubies.items.len != 0) ruby.growLast(lines, content.boxes);

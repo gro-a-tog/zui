@@ -684,3 +684,33 @@ test "a box as wide as its content is as wide as an inline block without the sha
     try testing.expectEqual(200, examples.rect(&window, .named("outer")).w);
     try testing.expectEqual(100, examples.rect(&window, .named("part")).w);
 }
+
+test "a line that ends in an ellipsis is as wide at the least as all of it, since text-overflow changes no layout (css-overflow-4 §4.1)" {
+    const line: Element = comptime .{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .text = "aaaa bbbb cccc" };
+    const root = comptime box("root", &.{ box("item", &.{line}), box("after", &.{}) });
+    const plain =
+        \\.root { display: flex; width: 80px; font-size: 10px; line-height: 14px }
+        \\.item { display: block }
+        \\.line { display: block; white-space: nowrap; overflow: hidden }
+        \\.after { width: 10px; height: 10px; flex: none }
+        \\
+    ;
+    const ellipsis = ".line { text-overflow: ellipsis }";
+    for ([_][]const u8{ "", ".item { width: min-content; flex: none }", ".line { width: min-content }" }) |case| {
+        var widths: [2]f32 = undefined;
+        for (&widths, [_][]const u8{ "", ellipsis }) |*width, last| {
+            const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case, last });
+            defer testing.allocator.free(sheet);
+            var window = try examples.open(&root, sheet);
+            defer window.deinit();
+            width.* = examples.rect(&window, .named("line")).w;
+        }
+        errdefer std.log.err("{s}", .{case});
+        try testing.expectEqual(70, widths[0]);
+        try testing.expectEqual(widths[0], widths[1]);
+    }
+    // A line that shrinks by itself still ends in one.
+    var window = try examples.open(&root, plain ++ ellipsis ++ ".item { min-width: 0; flex: 1 }");
+    defer window.deinit();
+    try testing.expectEqual(70, examples.rect(&window, .named("line")).w);
+}
