@@ -72,11 +72,30 @@ pub fn behind(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(s
     return hasher.final();
 }
 
+/// Adds to `hasher` what records `first` up to `end` of segment `segment` draw
+/// in placement `placement`, an index into the scene's placements: the records,
+/// their texels and the curves that cut them. An effect group that the records
+/// open, a 3D context and a video each count by a stamp of their own.
+pub fn hashRecords(hasher: *std.hash.Wyhash, scene: *const Scene, segment: u32, first: u32, end: u32, placement: u32) void {
+    hasher.update(std.mem.sliceAsBytes(scene.segments.items[segment].records.items[first..end]));
+    hasher.update(std.mem.asBytes(&scene.texelMovesOf(segment)));
+    hashCurves(hasher, scene, scene.curveOf(placement));
+}
+
 /// A hash of everything of `group` that draws.
 pub fn look(group: *const Group) u64 {
     var hasher: std.hash.Wyhash = .init(0);
     hashGroup(&hasher, group);
     return hasher.final();
+}
+
+/// `look` of `group` but for what changes how it shows and no texel of its
+/// texture: its opacity and its picture.
+pub fn lookOfTexture(group: *const Group) u64 {
+    var still = group.*;
+    still.alpha = 1;
+    still.picture = null;
+    return look(&still);
 }
 
 /// Adds to `hasher` the curves that cut what `curve`, an index into the
@@ -104,6 +123,7 @@ fn hashGroup(hasher: *std.hash.Wyhash, group: *const Group) void {
     hashFilters(hasher, group.filter);
     hashFilters(hasher, group.backdrop_filter);
     if (group.clip_path) |*figure| figure.hash(hasher);
+    if (group.backdrop_path) |figure| figure.hash(hasher);
     hasher.update(std.mem.asBytes(&@backingInt(group.blend)));
     hasher.update(std.mem.asBytes(&group.alpha));
     hasher.update(std.mem.asBytes(&group.backdrop_alpha));

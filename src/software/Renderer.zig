@@ -45,6 +45,7 @@ const Curve = @import("../scene.zig").Curve;
 const PlaneItem = @import("../scene.zig").PlaneItem;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
+const Group = @import("../scene.zig").Group;
 const Stops = @import("../scene/Stops.zig");
 const context_stamp = @import("../scene/context_stamp.zig");
 const group_stamp = @import("../scene/group_stamp.zig");
@@ -573,7 +574,7 @@ const OpenGroup = struct {
     /// The curve of the rounded clip that cuts that placement, as an index
     /// into `Scene.curves`, or `Curve.none`.
     curve: u32,
-    group: *const @import("../scene.zig").Group,
+    group: *const Group,
     /// Whether the texture was kept, so that nothing draws into it.
     was_kept: bool,
 };
@@ -584,9 +585,14 @@ const Kept = struct {
     /// The group, by its segment and the index of its open record there.
     segment: u32,
     record: u32,
-    /// A hash of everything that draws the group: the version of each
-    /// segment of its items, their placements, and the scale.
+    /// A hash of everything that draws the group: its records where
+    /// `is_exact`, and otherwise the version of each segment of its items, with
+    /// their placements and the scale.
     stamp: u64,
+    /// Whether the stamp says what its records are, and not only that some
+    /// record of their segment changed: a change draws all of a group that
+    /// does not `patches`, and of one inside such a group.
+    is_exact: bool = false,
     /// `group_stamp.look` of the group. A paint may change it and no record,
     /// which the scene's damage does not hold then.
     look: u64 = 0,
@@ -638,8 +644,8 @@ const Kept = struct {
 
     /// Whether what `group` draws in a pixel of its texture is up to its
     /// records there alone, so that its texture can be drawn in part.
-    fn patches(kept: *const Kept, group: *const @import("../scene.zig").Group) bool {
-        return !kept.is_masked and group.filter.len == 0 and group.clip_path == null and group.picture == null and !group.holdsBackdrop();
+    fn patches(kept: *const Kept, group: *const Group) bool {
+        return !kept.is_masked and patchesUnmasked(group);
     }
 
     fn find(list: []Kept, segment: u32, record: u32) ?u32 {
@@ -649,6 +655,11 @@ const Kept = struct {
         return null;
     }
 };
+
+/// `Kept.patches` of a group that no mask of records cuts.
+fn patchesUnmasked(group: *const Group) bool {
+    return group.filter.len == 0 and group.clip_path == null and group.picture == null and !group.holdsBackdrop();
+}
 
 /// The backdrop filter of a group, and a copy of what it left inside the
 /// group's border box: the pixels of the image, or of the texture of the group
@@ -699,13 +710,18 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
     // The groups open at each step of the walk, as indices into `kept`.
     var stack: [32]u32 = undefined;
     var hashers: [32]std.hash.Wyhash = undefined;
+    // The first record of the item at hand that each draws.
+    var starts: [32]u32 = undefined;
     var depth: usize = 0;
     const has_videos = scene.videos.entries.items.len != 0;
     for (items, 0..) |item, item_index| {
         const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
         const version: [2]u32 = .{ scene.segments.items[item.segment].generation, scene.texelMovesOf(item.segment) };
         const placement = scene.placements.items[item.placement];
-        for (hashers[0..depth]) |*hasher| hashItem(hasher, item, version, placement);
+        for (stack[0..depth], hashers[0..depth], starts[0..depth]) |open, *hasher, *start| {
+            hashItem(hasher, item, if (renderer.kept.items[open].is_exact) null else version, placement);
+            start.* = item.first;
+        }
         var stops: Stops = .init(scene, item, depth != 0);
         while (stops.next()) |index| {
             const record = records[index - item.first];
@@ -751,7 +767,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     hashers[depth] = .init(0);
                     hashers[depth].update(std.mem.asBytes(&record.rect));
                     hashers[depth].update(std.mem.asBytes(&scene.scale));
-                    hashItem(&hashers[depth], item, version, placement);
+                    kept.is_exact = group.has_mask or !patchesUnmasked(group) or (outer != null and outer.?.is_exact);
+                    hashItem(&hashers[depth], item, if (kept.is_exact) null else version, placement);
+                    if (kept.is_exact) hashers[depth].update(std.mem.asBytes(&group_stamp.lookOfTexture(group)));
+                    starts[depth] = index + 1;
                     depth += 1;
                     kept.shown = texture.shown;
                     if (!std.meta.eql(kept.bounds, bounds) or !std.meta.eql(kept.held, texture.held)) {
@@ -780,6 +799,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     }
                     // A picture moves and a group fades with no record
                     // changed, so a group around either draws again.
+                    for (hashers[0 .. depth - 1]) |*hasher| hasher.update(std.mem.asBytes(&group_stamp.lookOfTexture(group)));
                     if (group.picture) |shown| for (hashers[0 .. depth - 1]) |*hasher| group_stamp.hashPicture(hasher, shown);
                     if (group.alpha != 1) for (hashers[0 .. depth - 1]) |*hasher| hasher.update(std.mem.asBytes(&group.alpha));
                 },
@@ -790,6 +810,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     if (depth == 0) continue;
                     depth -= 1;
                     const kept = &renderer.kept.items[stack[depth]];
+                    if (kept.is_exact) group_stamp.hashRecords(&hashers[depth], scene, item.segment, starts[depth], index, item.placement);
                     const stamp = hashers[depth].final();
                     if (kept.stamp != stamp) {
                         kept.stamp = stamp;
@@ -799,6 +820,9 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     if (!kept.is_drawn and renderer.is_kept and !((kept.is_whole or kept.is_behind) and kept.patches(group))) areas.add(kept.bounds);
                 },
             }
+        }
+        for (stack[0..depth], hashers[0..depth], starts[0..depth]) |open, *hasher, start| {
+            if (renderer.kept.items[open].is_exact) group_stamp.hashRecords(hasher, scene, item.segment, start, item.first + item.len, item.placement);
         }
     }
     var i: usize = 0;
@@ -851,11 +875,15 @@ fn stampBackdrop(renderer: *Renderer, scene: *const Scene, kept: *Kept) Allocato
     kept.backdrop.now = hasher.final();
 }
 
-fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, version: [2]u32, placement: Placement) void {
+/// Adds to `hasher` where `item` draws in `placement`, and `version`, that of
+/// its segment, or null for a stamp that hashes the records it takes.
+fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, version: ?[2]u32, placement: Placement) void {
     hasher.update(std.mem.asBytes(&item.segment));
-    hasher.update(std.mem.asBytes(&version));
-    hasher.update(std.mem.asBytes(&item.first));
-    hasher.update(std.mem.asBytes(&item.len));
+    if (version) |moves| {
+        hasher.update(std.mem.asBytes(&moves));
+        hasher.update(std.mem.asBytes(&item.first));
+        hasher.update(std.mem.asBytes(&item.len));
+    }
     hasher.update(std.mem.asBytes(&placement));
 }
 
@@ -930,7 +958,7 @@ fn openGroup(
 
 /// Draws the backdrop filter of `group` over what is behind it `inside` a part
 /// of what draws now, or puts the pixels there that it left before.
-fn drawUnder(renderer: *Renderer, scene: *const Scene, kept: *Kept, group: *const @import("../scene.zig").Group, placement: Placement, inside: filter_reach.Extent) Allocator.Error!void {
+fn drawUnder(renderer: *Renderer, scene: *const Scene, kept: *Kept, group: *const Group, placement: Placement, inside: filter_reach.Extent) Allocator.Error!void {
     const backdrop = &kept.backdrop;
     const reads = backdrop.reads;
     const area = reads.intersect(inside);
@@ -1112,7 +1140,7 @@ fn compositeArea(renderer: *Renderer, layer: *const effects.Layer, mode: style.B
 /// `target`, a layer that holds nothing yet. A filter that runs a row at a
 /// time keeps no plane of what is under the box, as `drawBackdropRows` says.
 /// Any other takes a plane of it.
-fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer) Allocator.Error!void {
+fn drawBackdrop(renderer: *Renderer, group: *const Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer) Allocator.Error!void {
     try renderer.setCutRows();
     // A texture that holds the backdrop fades with the group.
     const alpha = group.backdrop_alpha * placement.opacity * (if (target == null) group.alpha else 1);
