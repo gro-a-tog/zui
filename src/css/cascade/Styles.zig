@@ -519,9 +519,9 @@ const Sharing = struct {
         /// Whether the picture of its `content` stands in place of the element,
         /// in a sheet of `Rules.Feature.replaced`.
         is_replaced: bool = false,
-        /// Whether a transition may move a value of it that the next restyle
-        /// changes, in a sheet of `Rules.Feature.value_motions`.
-        changes_value: bool = false,
+        /// Of a transition that may move a value of it, in a sheet of
+        /// `Rules.Feature.value_motions`, whether the next restyle may change one.
+        values: enum { none, resting, changing } = .none,
 
         const never = std.math.maxInt(u64);
 
@@ -1279,12 +1279,16 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
     // properties move.
     const steps_animations = !styles.steps_customs or !styles.moves_customs;
     const now = core.scene.animations.now;
-    const stepping = styles.motions.steppingBy(&styles.rules, entries);
-    const changes_value = stepping.changes_value or (stepping.values and value_motions.isDeclared(styles.motions.value_steps, declared));
+    // Only a sheet of `Rules.Feature.value_motions` writes and reads it.
+    var need: value_motions.Need = undefined;
+    const is_moved = if (styles.rules.features.contains(.value_motions))
+        try value_motions.isMoved(styles, entries, declared, up, computed, &need)
+    else
+        styles.motions.asks_element or styles.motions.movesStepped(&styles.rules, entries);
     // An element that moves none ends what moved it before.
-    if (!styles.motions.asks_element and (!stepping.moves() or (stepping.movesValuesAlone() and try value_motions.isStill(styles, up, computed, changes_value)))) {
+    if (!is_moved) {
         const has_animated = steps_animations and motions.animated.items.len != 0;
-        const drops_values = !stepping.values and motions.values.count() != 0;
+        const drops_values = motions.values.count() != 0 and !(styles.rules.features.contains(.value_motions) and need.stepping.values);
         if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0 and !drops_values) return;
         const place = styles.placeOf(core, up.element);
         if (has_animated) try motions.stepAnimations(gpa, &styles.customs, place, &.{}, now);
@@ -1301,7 +1305,7 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
         .place = place,
         .now = now,
         .animations = animations,
-        .transitions = built.steps orelse &.{},
+        .transitions = styles.motions.stepTransitionsOf(&built),
         .transition = built.transition,
     };
     if (styles.rules.features.contains(.font_sizes)) {
@@ -1311,7 +1315,7 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
     }
     // A shape and a value may be in `em` of the size that moves.
     if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
-    if (styles.rules.features.contains(.value_motions)) try value_motions.apply(styles, core, entries, up, styled, &step, stepping, changes_value);
+    if (styles.rules.features.contains(.value_motions)) try value_motions.apply(styles, core, entries, up, styled, &step, &need);
 }
 
 /// Whether the sheet's transitions may move custom properties.
@@ -2961,6 +2965,13 @@ fn isAlone(styles: *const Styles, entries: []const u32) bool {
     return styles.rules.features.contains(.measures) or styles.rules.readsAttributes(entries);
 }
 
+/// Whether all that the rules `entries` may move of `Motions.Stepped` are values
+/// that a transition names, which an element that takes the style of a sibling
+/// asks `value_motions.isStillBeside` of. Out of line, as few sheets move one.
+noinline fn movesValuesAlone(styles: *const Styles, entries: []const u32) bool {
+    return styles.motions.steppingBy(&styles.rules, entries).movesValuesAlone();
+}
+
 /// The slot of `styles.sharing` that holds what the sheet gives
 /// `element`, whose parent in its view is `parent` and whose rules are
 /// `entries`: a sibling's, when one declared the same, with the same
@@ -2987,14 +2998,13 @@ fn shareOrCascade(
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .auto;
-    const may_share = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !styles.isAlone(entries)));
-    const stepping: Motions.Stepping = if (extended and may_share) styles.motions.steppingBy(&styles.rules, entries) else .{};
-    const is_shareable = may_share and (!extended or !stepping.moves() or stepping.movesValuesAlone());
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !styles.isAlone(entries) and
+        (!styles.motions.movesStepped(&styles.rules, entries) or (styles.rules.features.contains(.value_motions) and styles.movesValuesAlone(entries)))));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
     if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, is_look_short) and
-        (!extended or !stepping.values or try value_motions.isStillBeside(styles, core, element, &core.groups.get(outer), &slot.styled.computed, slot.changes_value)))
+        (!extended or slot.values == .none or try value_motions.isStillBeside(styles, core, element, &core.groups.get(outer), &slot.styled.computed, slot.values == .changing)))
     {
         styles.stats.shared += 1;
         return slot;
@@ -3044,17 +3054,19 @@ fn shareOrCascade(
         slot.parent = parent;
         slot.hash = hash;
         slot.generation = sharing.generation;
-        if (extended and stepping.values) styles.shareValues(core, element, slot);
+        if (extended and styles.rules.features.contains(.value_motions)) styles.shareValues(core, entries, element, slot);
     }
     return slot;
 }
 
-/// Notes in `slot`, which holds the style of `element`, whether a transition may
-/// move a value of a sibling that takes it, and keeps it from them where one moves
-/// the element's. Out of line, as few sheets move one.
-noinline fn shareValues(styles: *const Styles, core: *const Core, element: tree.Element, slot: *Sharing.Shared) void {
+/// Notes in `slot`, which holds the style of `element`, matched by `entries`,
+/// whether a transition may move a value of a sibling that takes it, and keeps it
+/// from them where one moves the element's. Out of line, as few sheets move one.
+noinline fn shareValues(styles: *const Styles, core: *const Core, entries: []const u32, element: tree.Element, slot: *Sharing.Shared) void {
+    slot.values = .none;
+    if (!styles.motions.steppingBy(&styles.rules, entries).values) return;
     const kept = styles.custom_motions.values.getPtr(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]);
-    slot.changes_value = kept != null;
+    slot.values = if (kept != null) .changing else .resting;
     if (kept) |moving| if (moving.isMoving()) {
         slot.generation = Sharing.Shared.never;
     };

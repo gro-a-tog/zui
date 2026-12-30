@@ -114,6 +114,8 @@ step_runs: []const Sheet.Range = &.{},
 /// For each rule of the sheet, what it does to the properties of `Stepped`.
 /// Empty where no transition and no keyframes may move one.
 stepping: []Stepping = &.{},
+/// The transitions of the properties of `Stepped` that `built` names.
+step_transitions: std.ArrayList(*const StepTransitions) = .empty,
 /// The properties of `Stepped` that a rule sets, which are those that `all`
 /// moves.
 set_steps: Stepped.Set = .empty,
@@ -326,8 +328,8 @@ pub const Built = struct {
     /// The items of its animation whose keyframes declare custom properties
     /// or a property of `Stepped`, in the order of its lists.
     custom_animations: []const CustomAnimation = &.{},
-    /// Its transitions of the properties of `Stepped`, or null for none.
-    steps: ?*const StepTransitions = null,
+    /// Its transitions of the properties of `Stepped`, in `step_transitions`.
+    steps: StepIndex = .none,
     /// The `interpolate-size` the element declares, or null where it
     /// inherits it.
     sizes: ?style.InterpolateSize = null,
@@ -493,6 +495,9 @@ pub const StepTransitions = struct {
         }
     }
 };
+
+/// An index into `step_transitions`.
+const StepIndex = enum(u32) { none = std.math.maxInt(u32), _ };
 
 /// An item of an element's animation whose keyframes declare custom
 /// properties or a property of `Stepped`.
@@ -682,6 +687,7 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     gpa.free(motions.step_frames);
     gpa.free(motions.step_runs);
     gpa.free(motions.stepping);
+    motions.step_transitions.deinit(gpa);
     gpa.free(motions.waiting_rules);
     motions.waiting.deinit(gpa);
     motions.timelines.deinit(gpa);
@@ -1130,6 +1136,20 @@ fn isEvery(item: Item) bool {
     return item == .properties and item.properties.eql(.full);
 }
 
+/// Whether a rule among `entries` may move a property of `Stepped` of the
+/// element they match.
+pub fn movesStepped(motions: *const Motions, rules: *const Rules, entries: []const u32) bool {
+    if (motions.stepping.len == 0) return false;
+    return for (entries) |entry| {
+        if (motions.stepping[rules.index.entries[entry].rule].moves()) break true;
+    } else false;
+}
+
+/// The transitions of the properties of `Stepped` that `built` holds.
+pub fn stepTransitionsOf(motions: *const Motions, built: *const Built) *const StepTransitions {
+    return if (built.steps == .none) &.{} else motions.step_transitions.items[@backingInt(built.steps)];
+}
+
 /// What the rules among `entries` do to the properties of `Stepped` of the
 /// element that they match.
 pub fn steppingBy(motions: *const Motions, rules: *const Rules, entries: []const u32) Stepping {
@@ -1420,7 +1440,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         }
         if (list.len != 0) built.transition = &list[0];
         built.customs = try customTransitions(arena, names, list, behaviors);
-        if (motions.stepping.len != 0) built.steps = try motions.stepTransitions(arena, names, list);
+        if (motions.stepping.len != 0) built.steps = try motions.addStepTransitions(gpa, arena, names, list);
     }
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
@@ -1703,9 +1723,9 @@ fn customTransitions(arena: Allocator, names: []const Item, list: []const style.
     return customs;
 }
 
-/// The transitions of the properties of `Stepped` that the items `names` of a
-/// transition and their timing in `list` make, or null for none.
-fn stepTransitions(motions: *const Motions, arena: Allocator, names: []const Item, list: []const style.Transition) Allocator.Error!?*const StepTransitions {
+/// Adds the transitions of the properties of `Stepped` that the items `names` of a
+/// transition and their timing in `list` make, or none, in `arena`.
+fn addStepTransitions(motions: *Motions, gpa: Allocator, arena: Allocator, names: []const Item, list: []const style.Transition) Allocator.Error!StepIndex {
     var items: std.ArrayList(StepTransitions.Moved) = .empty;
     var moves: Stepped.Set = .empty;
     for (names, list) |name, item| {
@@ -1714,10 +1734,11 @@ fn stepTransitions(motions: *const Motions, arena: Allocator, names: []const Ite
         try items.append(arena, .{ .moves = moved, .transition = .{ .timing = item.timing, .delay = item.delay, .allows_discrete = item.allows_discrete } });
         moves.setUnion(moved);
     }
-    if (items.items.len == 0) return null;
+    if (items.items.len == 0) return .none;
     const made = try arena.create(StepTransitions);
     made.* = .{ .items = items.items, .moves = moves };
-    return made;
+    try motions.step_transitions.append(gpa, made);
+    return @fromBackingInt(@intCast(motions.step_transitions.items.len - 1));
 }
 
 /// What an item of `transition-property` names of custom properties: one
