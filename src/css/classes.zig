@@ -3406,10 +3406,12 @@ const Builder = struct {
             defer values.context = values.context or r.waits;
             setLonghand(entry, .font_stretch, fonts.readStretch(&r) orelse return false, at);
         } else if (eql(u8, property, "font-feature-settings")) {
+            defer values.context = values.context or r.waits;
             setLonghand(entry, .font_feature_settings, fonts.readSettings(&r) orelse return false, at);
         } else if (eql(u8, property, "font-palette")) {
             setLonghand(entry, .font_palette, fonts.readPalette(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variation-settings")) {
+            defer values.context = values.context or r.waits;
             setLonghand(entry, .font_variation_settings, fonts.readVariations(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant")) {
             const variants = fonts.readVariants(&r) orelse return false;

@@ -526,14 +526,16 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     };
     const flow: logical.Flow = if (contextual.is_far) .far else .initial;
     const compiled = try classes.compileUsing(arena, arena, &parsed, flow);
-    if (has_substituted) switch (contextual.property) {
-        .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
-            if (resolver.named == null) resolver.named = .init(gpa);
-            try fonts.find(&parsed, &.{}, &resolver.named.?);
-            resolver.has_new_names = true;
-        },
-        else => {},
+    const names_fonts = switch (contextual.property) {
+        .font_family, .font_variant_alternates, .font_palette => has_substituted,
+        .font_feature_settings, .font_variation_settings => true,
+        else => false,
     };
+    if (names_fonts) {
+        if (resolver.named == null) resolver.named = .init(gpa);
+        try fonts.find(&parsed, &.{}, &resolver.named.?);
+        resolver.has_new_names = true;
+    }
     const value = valueOf(&compiled, contextual.property) orelse {
         if (compiled.unmapped.len == 0) return if (contextual.is_shorthand) .{ .value = .initial } else .skip;
         const is_unmapped_value = for (compiled.unmapped) |unmapped| {

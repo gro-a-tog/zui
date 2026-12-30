@@ -17,6 +17,7 @@ const Rules = @import("Rules.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
 const style = @import("../../style.zig");
+const text = @import("../../text.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Harness = @import("../../testing/Harness.zig");
@@ -461,4 +462,30 @@ test "justify-items with legacy goes to the elements inside that set none (css-a
             for ([_]Tape.Id{ .named("normal"), .named("under") }) |id| try testing.expectEqual(grid.SelfAlignment.normal, computed(window, id).justify_items.alignment);
         }
     }
+}
+
+test "a number of a font's settings waits for the font and the container, and the text stack learns the list" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) }, .children = &.{.{ .box = .{ .id = .named("c"), .classes = classes(&.{"c"}) } }} },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) } },
+    } };
+    var window = try open(&root,
+        \\.a { container-type: inline-size; width: 400px; height: 10px; font-size: 20px; font-variation-settings: "wght" calc(10 * sign(1em - 1px)) }
+        \\.b { font-size: 20px; font-variation-settings: "wght" calc(10 * sign(1em - 30px)) }
+        \\.c { font-feature-settings: "ss01" calc(3 + 2 * sign(2cqw - 7px)) }
+    );
+    defer window.deinit();
+    const groups = &window.core.groups;
+    var expected = [_]text.FeatureList.Entry{
+        .{ .variation = .{ .tag = "wght".*, .value = 10 } },
+        .{ .variation = .{ .tag = "wght".*, .value = -10 } },
+        .{ .setting = .{ .tag = "ss01".*, .value = 5 } },
+    };
+    try testing.expectEqual(text.FeatureList.of(expected[0..1]), groups.spacingOf(examples.inherited(&window, .named("a")).spacing).variant.variations);
+    try testing.expectEqual(text.FeatureList.of(expected[1..2]), groups.spacingOf(examples.inherited(&window, .named("b")).spacing).variant.variations);
+    try testing.expectEqual(text.FeatureList.of(expected[2..3]), groups.spacingOf(examples.inherited(&window, .named("c")).spacing).variant.settings);
+    const told = window.core.styles.?.resolver.named.?.feature_lists.items;
+    for (&expected) |entry| for (told) |listed| {
+        if (std.meta.eql(listed.entries[0], entry)) break;
+    } else return error.TestUnexpectedResult;
 }
