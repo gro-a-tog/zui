@@ -301,6 +301,9 @@ const Growth = struct {
 const vertex_shader: [@embedFile("record.vert.spv").len]u8 align(4) = @embedFile("record.vert.spv").*;
 const fragment_shader: [@embedFile("record.frag.spv").len]u8 align(4) = @embedFile("record.frag.spv").*;
 
+/// The SPIR-V that the renderer makes its pipelines from.
+pub const shaders: []const []const u8 = &.{ &vertex_shader, &fragment_shader };
+
 /// How the fields of a `scene.Record` reach the vertex shader.
 const attributes = [_]vk.Pipeline.Attribute{
     .{ .location = 0, .format = .r32g32b32a32_sfloat, .offset = @offsetOf(scene.Record, "rect") },

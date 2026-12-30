@@ -12,9 +12,20 @@ const vk = @import("ffi/vk.zig");
 const PipelineCache = @import("PipelineCache.zig");
 const Names = @import("debug/Names.zig");
 const RenderDoc = @import("debug/RenderDoc.zig");
+const Renderer = @import("Renderer.zig");
+const Video = @import("Video.zig");
 const trace = @import("zui").trace;
 
 const log = std.log.scoped(.vulkan);
+
+/// The hash of all that the pipelines of this program are made from, which names the
+/// file of its pipeline cache.
+const shaders_hash: u64 = hash: {
+    @setEvalBranchQuota(1 << 24);
+    var hasher: std.hash.Wyhash = .init(0);
+    for (Renderer.shaders ++ Video.shaders) |shader| hasher.update(shader);
+    break :hash hasher.final();
+};
 
 gpa: Allocator,
 instance: vk.Instance,
@@ -80,7 +91,7 @@ pub fn initOptions(gpa: Allocator, io: std.Io, options: Options) !Context {
     var device: vk.Device = try initDevice(physical, .{ .swapchain = can_present });
     errdefer device.deinit();
     trace.mark("context/vk-device");
-    const pipeline_cache: PipelineCache = try .init(gpa, io, device, .of(physical), options.pipeline_cache_dir);
+    const pipeline_cache: PipelineCache = try .init(gpa, io, device, .of(physical), shaders_hash, options.pipeline_cache_dir);
 
     return .{ .gpa = gpa, .instance = instance, .device = device, .pipeline_cache = pipeline_cache, .can_present = can_present, .names = .init(instance), .capture = capture };
 }
@@ -118,8 +129,8 @@ pub fn deinit(context: *Context) void {
 }
 
 /// Writes the pipeline cache to its file when the driver compiled pipelines
-/// that the file lacks, as on the first launch of a program after its
-/// shaders changed. A context with no directory for it writes nothing.
+/// that the file lacks, as on the first launch of a program whose shaders no
+/// other one has. A context with no directory for it writes nothing.
 ///
 /// Threadsafe.
 pub fn savePipelineCache(context: *Context, io: std.Io) !void {
@@ -162,7 +173,7 @@ const testing = std.testing;
 
 /// Whether every pipeline of `renderer` came from its context's pipeline
 /// cache, and none was compiled.
-fn isEveryPipelineCached(renderer: *const @import("Renderer.zig")) bool {
+fn isEveryPipelineCached(renderer: *const Renderer) bool {
     var is_cached = renderer.pipeline.is_cached;
     for (renderer.effects.reading) |pipeline| is_cached = is_cached and pipeline.is_cached;
     for (renderer.effects.compositing) |pipeline| is_cached = is_cached and pipeline.is_cached;
@@ -175,10 +186,31 @@ fn isEveryPipelineCached(renderer: *const @import("Renderer.zig")) bool {
 fn makeRenderer(dir: []const u8, is_saved: bool) !bool {
     var context: Context = try .initOptions(testing.allocator, testing.io, .{ .pipeline_cache_dir = dir });
     defer context.deinit();
-    var renderer: @import("Renderer.zig") = try .init(testing.allocator, testing.io, &context, .headless, .{ 8, 8 });
-    defer renderer.deinit();
+    const is_cached = try makeRendererOf(&context);
     if (is_saved) try context.savePipelineCache(testing.io);
+    return is_cached;
+}
+
+fn makeRendererOf(context: *Context) !bool {
+    var renderer: Renderer = try .init(testing.allocator, testing.io, context, .headless, .{ 8, 8 });
+    defer renderer.deinit();
     return isEveryPipelineCached(&renderer);
+}
+
+/// Gives `context` the pipeline cache in `dir` of a program whose shaders have the
+/// hash `shaders`.
+fn setShaders(context: *Context, dir: []const u8, shaders: u64) !void {
+    const cache: PipelineCache = try .init(testing.allocator, testing.io, context.device, context.pipeline_cache.identity, shaders, dir);
+    context.pipeline_cache.deinit(testing.allocator, context.device);
+    context.pipeline_cache = cache;
+}
+
+/// How many files are in `dir`.
+fn countFiles(dir: std.Io.Dir) !usize {
+    var count: usize = 0;
+    var entries = dir.iterate();
+    while (try entries.next(testing.io)) |_| count += 1;
+    return count;
 }
 
 test "a context makes its pipelines from the file that another context saved, and compiles them when the file is cut short" {
@@ -197,4 +229,88 @@ test "a context makes its pipelines from the file that another context saved, an
     defer testing.allocator.free(bytes);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = bytes[0 .. bytes.len - 1] });
     try testing.expect(!try makeRenderer(dir, false));
+}
+
+test "programs with other shaders that start at once each keep a pipeline cache of their own" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const dir = try std.Io.Dir.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(dir);
+    var saved: [2]usize = @splat(0);
+    for (0..2) |start| {
+        var contexts: [2]Context = undefined;
+        for (&contexts, 0..) |*context, program| {
+            context.* = try .init(testing.allocator, testing.io);
+            errdefer for (contexts[0 .. program + 1]) |*made| made.deinit();
+            try setShaders(context, dir, program);
+        }
+        defer for (&contexts) |*context| context.deinit();
+        for (&contexts, &saved) |*context, *len| {
+            try testing.expectEqual(len.*, context.pipeline_cache.saved_len);
+            try testing.expectEqual(start == 1, try makeRendererOf(context));
+            try context.savePipelineCache(testing.io);
+            len.* = context.pipeline_cache.saved_len;
+        }
+        try testing.expectEqual(2, try countFiles(tmp.dir));
+    }
+}
+
+test "a save deletes the pipeline caches that no program has read for a month, and nothing else" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const dir = try std.Io.Dir.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(dir);
+    const device = "10de-1f08-94dc01c0-2023ab31fb531283eeae0f83f60a14f8";
+    const files = [_]struct { name: []const u8, days: i64, stays: bool }{
+        .{ .name = device ++ "-0123456789abcdef", .days = 31, .stays = false },
+        // The name before it had the hash of the shaders, and a vendor of five digits.
+        .{ .name = device, .days = 31, .stays = false },
+        .{ .name = "10005-0000-00000001-2023ab31fb531283eeae0f83f60a14f8-0123456789abcdef", .days = 400, .stays = false },
+        .{ .name = device ++ "-fedcba9876543210", .days = 29, .stays = true },
+        // Files that no pipeline cache has the name of.
+        .{ .name = device ++ "-0123456789abcdef.old", .days = 400, .stays = true },
+        .{ .name = device ++ "-0123456789abcdef-1", .days = 400, .stays = true },
+        .{ .name = "10de-1f08-94dc01c0", .days = 400, .stays = true },
+        .{ .name = "notes", .days = 400, .stays = true },
+    };
+    for (files) |file| {
+        try tmp.dir.writeFile(io, .{ .sub_path = file.name, .data = "" });
+        const time = std.Io.Timestamp.now(io, .real).subDuration(.fromSeconds(file.days * std.time.s_per_day));
+        try tmp.dir.setTimestamps(io, file.name, .{ .modify_timestamp = .{ .new = time } });
+    }
+    try testing.expect(!try makeRenderer(dir, true));
+    for (files) |file| {
+        errdefer std.log.err("{s}", .{file.name});
+        if (file.stays) try tmp.dir.access(io, file.name, .{}) else try testing.expectError(error.FileNotFound, tmp.dir.access(io, file.name, .{}));
+    }
+    // A program that compiled nothing looks at no file.
+    try tmp.dir.writeFile(io, .{ .sub_path = files[0].name, .data = "" });
+    try tmp.dir.setTimestamps(io, files[0].name, .{ .modify_timestamp = .{ .new = .zero } });
+    try testing.expect(try makeRenderer(dir, true));
+    try tmp.dir.access(io, files[0].name, .{});
+}
+
+test "a pipeline cache past its limit starts anew with the next program" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const dir = try std.Io.Dir.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(dir);
+    try testing.expect(!try makeRenderer(dir, true));
+    {
+        var context: Context = try .initOptions(testing.allocator, testing.io, .{ .pipeline_cache_dir = dir });
+        defer context.deinit();
+        const cache = &context.pipeline_cache;
+        cache.limit = cache.saved_len;
+        // As a pipeline that the file lacks leaves it.
+        cache.saved_len -= 1;
+        try context.savePipelineCache(testing.io);
+        try testing.expectEqual(0, try countFiles(tmp.dir));
+        // It writes none that is as large.
+        try context.savePipelineCache(testing.io);
+        try testing.expectEqual(0, try countFiles(tmp.dir));
+    }
+    try testing.expect(!try makeRenderer(dir, true));
+    try testing.expect(try makeRenderer(dir, true));
+    try testing.expectEqual(1, try countFiles(tmp.dir));
 }
