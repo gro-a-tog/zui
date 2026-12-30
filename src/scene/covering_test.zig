@@ -189,7 +189,7 @@ test "a long view looks once at each element where nothing draws over a transfor
         .{ 400, sheet ++ ".box { transform: translateX(3px) }", false },
         .{ 12, sheet ++ beside ++ ".after { box-shadow: 0 -4px 0 black }", false },
         .{ 400, sheet ++ beside ++ ".after { box-shadow: 0 -4px 0 black }", true },
-        .{ 400, sheet ++ beside ++ ".after:last-child { box-shadow: 0 -4px 0 black }", false },
+        .{ 400, sheet ++ beside ++ ".after:last-child { box-shadow: 0 -10px 0 black }", false },
     }) |case| {
         var window: Window = try .init(testing.allocator, testing.io, Column, .{ .len = case[0] }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = case[1] });
         defer window.deinit();
