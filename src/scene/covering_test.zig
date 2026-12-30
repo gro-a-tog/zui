@@ -689,3 +689,55 @@ test "a view that starts or stops to hand something on moves nothing beside it" 
         for (window.core.scene.damage.rects()) |rect| try testing.expect(inner.contains(rect));
     }
 }
+
+/// A view around one that draws inside of its slot or past it, after an element that
+/// turns, or no view.
+const Following = struct {
+    pub const Props = struct { is_wide: *const ?bool };
+
+    pub fn render(_: *Following, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(10), .classes = named("root") });
+        defer ui.close(root);
+        if (props.is_wide.*) |is_wide| _ = ui.mount(Outer, .{ .is_wide = is_wide }, .{});
+    }
+
+    const Outer = struct {
+        pub const Props = struct { is_wide: bool };
+
+        pub fn render(_: *Outer, ui: *Ui, props: Outer.Props) !void {
+            const root = ui.open(.{ .direction = .column });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .classes = named("turned") }));
+            _ = ui.mount(Inner, .{ .is_wide = props.is_wide }, .{});
+        }
+    };
+
+    const Inner = struct {
+        pub const Props = struct { is_wide: bool };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            ui.close(ui.open(.{ .classes = if (props.is_wide) named("wide") else named("plain") }));
+        }
+    };
+};
+
+test "a view that takes the place of a closed one looks at what the views in it draw, though those of the closed one drew inside of their slots" {
+    const sheet = ".root { background: white } .turned, .plain, .wide { width: 30px; height: 12px; background: red } .turned { transform: translateX(0) } .plain, .wide { background: blue } .wide { box-shadow: 0 0 0 5px green }";
+    var is_wide: ?bool = false;
+    var window: Window = try .init(testing.allocator, testing.io, Following, .{ .is_wide = &is_wide }, .{ .size = .{ .w = 60, .h = 50 }, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    for ([_]?bool{ null, true, null, false, null, true }) |next| {
+        // The note of the view that closes, whose place the next one takes.
+        const was_tight = window.core.scene.mounted.views.items[window.core.views.items(.segment)[1]].is_tight;
+        if (is_wide) |wide| try testing.expectEqual(!wide, was_tight);
+        is_wide = next;
+        window.invalidate();
+        try window.frame();
+        var fresh: Window = try .init(testing.allocator, testing.io, Following, .{ .is_wide = &is_wide }, .{ .size = .{ .w = 60, .h = 50 }, .sheet = sheet });
+        defer fresh.deinit();
+        try fresh.frame();
+        try testing.expectEqualSlices(u8, fresh.renderer.pixels(), window.renderer.pixels());
+    }
+    try testing.expectEqual(3, window.core.views.len);
+}
