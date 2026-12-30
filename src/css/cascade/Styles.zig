@@ -4780,7 +4780,7 @@ pub const Parent = struct {
         }
     }
 
-    fn isRoot(parent: *const Parent) bool {
+    pub fn isRoot(parent: *const Parent) bool {
         return parent.element.view == Core.root and parent.element.node == 0;
     }
 
@@ -6403,7 +6403,7 @@ pub noinline fn resolveFrom(
 /// `start` and `end` as the sides the parent's direction puts them on
 /// (css-text-3 §6.1). An `auto` of `text-align-last` is where the parent's
 /// last lines go.
-noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.Value {
+pub noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.Value {
     const own: *const Own = parent.own orelse &.{};
     const is_rtl = own.flow.is_rtl;
     const all = own.text_align.physical(is_rtl);

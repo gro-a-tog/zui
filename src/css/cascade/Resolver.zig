@@ -351,7 +351,7 @@ noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, ra
     const source = customs.sourceOf(sheet.source);
     // A CSS-wide keyword alone acts as if it had been written
     // (css-variables-1 §substitute-a-var).
-    const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
+    const keyword = if (has_customs) Customs.keywordFor(contextual.property, found, source) else null;
     // What `normal` is in a gap is of the element itself, whatever it inherits.
     const is_em = contextual.property == .column_em or contextual.property == .lanes_em;
     var outcome: Outcome = if (is_em) .{ .value = .{ .length = @floatCast(context.font.size) } } else if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);

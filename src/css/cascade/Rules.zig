@@ -3650,7 +3650,7 @@ const Builder = struct {
                 var needs = b.widened(needsOf(value, sheet.source, property));
                 // `Resolver` reads a CSS-wide keyword where a `var()` may make
                 // one.
-                if (Customs.keywordOf(value, sheet.source) != null) needs.insert(.customs);
+                if (Customs.keywordFor(property, value, sheet.source) != null) needs.insert(.customs);
                 try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = property, .needs = needs, .is_shorthand = stepping.count() > 1 or std.ascii.eqlIgnoreCase(name, "font") });
             }
         }

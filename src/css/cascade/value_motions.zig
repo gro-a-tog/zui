@@ -783,6 +783,8 @@ fn keyframeValue(styles: *Styles, core: *const Core, up: *Styles.Parent, propert
     var frame: Style = .{};
     try frame.set(up.arena, property, if (inherits)
         (if (passes) try valueOf(up.arena, &frame, &around, property) else Styles.inheritedByName(&styles.rules, property, up))
+    else if (read == .match_parent and !up.isRoot())
+        Styles.matchParent(property, up)
     else if (read.isKeyword())
         Style.initial.get(property)
     else

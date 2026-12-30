@@ -436,6 +436,23 @@ test "a box goes from one anchor to another half way and stays there, also where
     try testing.expectEqual(0, driver.window.core.styles.?.custom_motions.under_way);
 }
 
+test "match-parent is the alignment around an element in keyframes and in a custom property too (css-text-3 §text-align-property)" {
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Tip, .{ .renders = &renders }, .{ .sheet =
+        \\@keyframes go { from { text-align-last: end } to { text-align-last: match-parent } }
+        \\.page { text-align: center; --last: match-parent }
+        \\.first { animation: go 1s linear forwards }
+        \\.second { text-align-last: var(--last) }
+    });
+    defer window.deinit();
+    try window.frame();
+    try stepTo(&window, 600);
+    for ([_]Tape.Id{ .named("first"), .named("second") }) |id| {
+        const spacing = window.core.groups.spacingOf(examples.inherited(&window, id).spacing);
+        try testing.expectEqual(.center, spacing.wrapping.align_last);
+    }
+}
+
 test "a part of a table that keyframes bring to an element that floats is a block (css-display-3 §2.7)" {
     var dial: Dial = .{};
     try dial.init("@keyframes go { from { display: table-cell } to { display: table-cell } } .card { float: left } .on { animation: go 1s linear }");
