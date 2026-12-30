@@ -25,6 +25,9 @@ pub const none = std.math.maxInt(u32);
 const vertex_shader: [@embedFile("video.vert.spv").len]u8 align(4) = @embedFile("video.vert.spv").*;
 const fragment_shader: [@embedFile("video.frag.spv").len]u8 align(4) = @embedFile("video.frag.spv").*;
 
+/// The SPIR-V that the pipelines of a video are made from, none where no video plays.
+pub const shaders: []const []const u8 = if (is_enabled) &.{ &vertex_shader, &fragment_shader } else &.{};
+
 /// How many pictures can have their planes named at once: the textures of
 /// the videos a window shows, and each image a GPU decoder of one of them
 /// writes its pictures into in turn, which is a few more than the pictures
