@@ -111,7 +111,7 @@ fn noteContexts(tape: *const Tape) void {
 }
 
 fn isContext(tape: *const Tape, declared: *const Tape.Transform) bool {
-    return declared.role != .none or position.makesContainer(tape, declared);
+    return declared.role != .none or declared.individual.will_change.makes_context or position.makesContainer(tape, declared);
 }
 
 /// What the elements of a tape draw past their boxes, by the last layout.
