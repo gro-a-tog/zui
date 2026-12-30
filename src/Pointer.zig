@@ -883,10 +883,11 @@ pub fn refresh(core: *Core) Allocator.Error!void {
 
     pointer.spare.clearRetainingCapacity();
     if (pointer.position) |point| {
-        const found = if (core.overlays.open.items.len != 0) among: {
+        var found: ?hit.Hit = undefined;
+        if (core.overlays.open.items.len != 0) {
             @branchHint(.unlikely);
-            break :among try findAmongOpen(core, point);
-        } else hit.findBelow(core, point, .pointer);
+            found = try findAmongOpen(core, point);
+        } else found = hit.findBelow(core, point, .pointer);
         if (found) |top| {
             const keys = core.columns.items(.key);
             var ancestors: hit.Ancestors = .init(core, top);
