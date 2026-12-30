@@ -46,6 +46,27 @@ fn expectRefused(declarations: []const []const u8) !void {
     }
 }
 
+/// Expects the elements of `window` named `a` and `b` to compute to the same and
+/// to hand down the same.
+fn expectAlike(window: *const TestWindow) !void {
+    const a = computed(window, .named("a"));
+    const b = computed(window, .named("b"));
+    for (std.enums.values(Style.Property)) |property| {
+        errdefer std.debug.print("in {t}\n", .{property});
+        try testing.expect(Style.eqlProperty(&a, &b, property));
+    }
+    const from_a = examples.inherited(window, .named("a"));
+    var from_b = examples.inherited(window, .named("b"));
+    const spacing = window.core.groups.spacingOf(from_a.spacing);
+    var other = window.core.groups.spacingOf(from_b.spacing);
+    // Each is the element that trims its own text box.
+    other.text_box.start_owner = spacing.text_box.start_owner;
+    other.text_box.end_owner = spacing.text_box.end_owner;
+    try testing.expectEqualDeep(spacing, other);
+    from_b.spacing = from_a.spacing;
+    try testing.expectEqualDeep(from_a, from_b);
+}
+
 /// Expects the two declarations of each pair to compute to the same.
 fn expectSame(pairs: []const [2][]const u8) !void {
     const root: Element = .{ .children = &.{
@@ -58,12 +79,7 @@ fn expectSame(pairs: []const [2][]const u8) !void {
         defer testing.allocator.free(source);
         var window = try open(&root, source);
         defer window.deinit();
-        const a = computed(&window, .named("a"));
-        const b = computed(&window, .named("b"));
-        for (std.enums.values(Style.Property)) |property| {
-            errdefer std.debug.print("in {t}\n", .{property});
-            try testing.expect(Style.eqlProperty(&a, &b, property));
-        }
+        try expectAlike(&window);
     }
 }
 
@@ -509,12 +525,7 @@ test "a length in what affects a font measures the font around (css-values-4 §f
         defer testing.allocator.free(source);
         var window = try open(&root, source);
         defer window.deinit();
-        const a = computed(&window, .named("a"));
-        const b = computed(&window, .named("b"));
-        for (std.enums.values(Style.Property)) |property| {
-            errdefer std.debug.print("in {t}\n", .{property});
-            try testing.expect(Style.eqlProperty(&a, &b, property));
-        }
+        try expectAlike(&window);
     };
 }
 
