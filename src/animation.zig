@@ -4921,6 +4921,7 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     if (shown.decor.shadow) |shadow| {
         if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
+    if (segment.effect_looks.items.len != 0 and scene.recolorsPast(segment, target.record, tape, element.node, &shown.paint, shown.decor.shadow)) return false;
     if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return true;
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
@@ -4956,8 +4957,9 @@ fn alphaAround(tape: *const Tape, index: u32) f32 {
 /// Repaints target `found` of the view at row `view`, whose record a plane
 /// of CSS's 3D space holds, or a segment its view hands to the view around
 /// it, as `looks.applyHeld` does. Returns whether that changed the record,
-/// or null where only a paint shows the element: neither holds it, or its
-/// shadow moved, which may leave the box that paint measured for its context.
+/// or null where only a paint shows the element: neither holds it, its colors
+/// reach past its box, or its shadow moved, which may leave the box that paint
+/// measured for its context.
 noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     @branchHint(.cold);
     const views = core.views.slice();
@@ -4967,6 +4969,7 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     const target = tape.targets.items[found];
     const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
     const segment = &core.scene.segments.items[held];
+    if (scene.recolorsPast(segment, record, tape, target.node, &shown.paint, shown.decor.shadow)) return null;
     if (looks.repaintParts(tape, segment, &tape.targets.items[found], record, shown.paint, &shown.decor)) |is_changed| {
         if (is_changed) scene.damageHeld(&core.scene, index, held, null);
         return if (shown.decor.shadow == null) is_changed else null;
@@ -7000,22 +7003,6 @@ noinline fn shapesMore(tape: *const Tape, node: u32) bool {
         effect.outline != null or effect.images != null or effect.border_colors != null or effect.border_styles.isShaded();
 }
 
-/// Whether element `node` of `tape`, whose colors were `background` and `border`, shows
-/// those of now in more than its box and its first shadow, whose records a move
-/// rewrites.
-noinline fn recolorsMore(tape: *const Tape, node: u32, background: Color, border: Color) bool {
-    const decor = &tape.decors.items[tape.decorOf(node) orelse return false];
-    const effect = &decor.effect;
-    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0) return false;
-    const paint = &tape.nodes.items(.paint)[node];
-    return scene.recolorsMore(
-        effect.backgrounds,
-        effect.more_shadows_len,
-        &.{ .background = background, .border = border, .gradient = decor.gradient },
-        &.{ .background = paint.background, .border = paint.border_color, .gradient = decor.gradient },
-    );
-}
-
 /// `write` for radii that move from or to some that are not one length at each
 /// corner: the decor points at a copy of the element's images that holds those
 /// of now wherever they are not the declared ones. Null where the element's
@@ -7086,18 +7073,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
     const v = shown.vector;
     switch (property) {
         .transform => unreachable,
-        .background => {
-            const was = paint.background;
-            paint.background = colorOf(v, 0);
-            return tape.decors.items.len != 0 and recolorsMore(tape, node, was, paint.border_color);
-        },
+        .background => paint.background = colorOf(v, 0),
         .border_color => {
-            const was = paint.border_color;
-            const written = if (table.stored.count() != 0) writeSideColors(table, tape, node, shown) else null;
-            if (written) |is_apart| {
-                if (is_apart) return true;
-            } else paint.border_color = colorOf(v, 0);
-            return tape.decors.items.len != 0 and recolorsMore(tape, node, paint.background, was);
+            if (table.stored.count() != 0) if (writeSideColors(table, tape, node, shown)) |is_reshaped| return is_reshaped;
+            paint.border_color = colorOf(v, 0);
         },
         .radius => {
             if (table.stored.count() != 0 or shown.class != .number) if (writeRadii(table, tape, node, shown)) |is_reshaped| return is_reshaped;

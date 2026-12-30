@@ -4756,6 +4756,8 @@ noinline fn paintContoured(
         .sides_len = painted.sides_len,
         .geometry = .contoured(decor.effect, element.insets, scene.scale),
         .painted = segment.records.items[painted.quad],
+        .background = element.look.background,
+        .border = element.look.border_color,
         .shadow = painted.shadow,
         .ring = painted.ring,
     });
@@ -4849,7 +4851,14 @@ noinline fn paintPieces(
 /// one.
 fn keepLook(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: Tape.Decor, first: usize, scale: f32) Allocator.Error!void {
     const quad: u32 = @intCast(first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset));
-    try segment.effect_looks.append(gpa, .{ .quad = quad, .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale), .painted = segment.records.items[quad] });
+    const look = &tape.nodes.items(.paint)[n];
+    try segment.effect_looks.append(gpa, .{
+        .quad = quad,
+        .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale),
+        .painted = segment.records.items[quad],
+        .background = look.background,
+        .border = look.border_color,
+    });
 }
 
 /// Appends the records of an element with a decor to `out`, which has room
@@ -4981,8 +4990,15 @@ fn appendEffect(
     const boxes: layers.Boxes = if (has_layers) quad.boxesOf(rect, look) else undefined;
     // A look rewrites the quad of an element whose border goes apart in
     // the boxes this paint drew it in, and leaves out the border that an
-    // image draws in place of, as `repaint` reads this.
-    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged)) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
+    // image draws in place of, as `repaint` reads this. What the colors
+    // reach past the quad, `recolorsPast` reads.
+    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged or has_layers or more.len != 0)) .{
+        .quad = @intCast(records.items.len),
+        .geometry = quad,
+        .painted = undefined,
+        .background = look.background,
+        .border = look.border_color,
+    } else null;
     if (always or shows) {
         const record = quad.record(rect, look, decor.gradient);
         records.appendAssumeCapacity(record);
@@ -5507,6 +5523,10 @@ pub const EffectLook = struct {
     /// The quad as the last paint or `repaint` wrote it, which tells it
     /// from a record that a later paint wrote in its place.
     painted: Record,
+    /// The colors that paint drew it in, before what fades them. The ones that
+    /// `repaint` wrote since show the same past the quad, or paint would run.
+    background: Color,
+    border: Color,
     /// The radii of an element whose contour paints as `Box.radius` does.
     radii: ?geometry.Corners = null,
     /// What draws the border of an element whose contour cuts it into runs,
@@ -6321,6 +6341,20 @@ fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usi
     const found = std.sort.binarySearch(EffectLook, looks, quad, EffectLook.orderQuad) orelse return null;
     if (quad >= segment.records.items.len or !std.meta.eql(segment.records.items[quad], looks[found].painted)) return null;
     return found;
+}
+
+/// Whether element `n` of `tape`, whose records start at `first` in `segment`,
+/// shows the colors of `look` in more than its box and its first shadow, which
+/// is `shadow` and which `repaint` rewrites with the box.
+pub noinline fn recolorsPast(segment: *const Segment, first: u32, tape: *const Tape, n: u32, look: *const Tape.Paint, shadow: ?style.Shadow) bool {
+    const held = &segment.effect_looks.items[effectLookOf(segment, first, shadow) orelse return false];
+    const decor = &tape.decors.items[tape.decorOf(n) orelse return false];
+    return recolorsMore(
+        decor.effect.backgrounds,
+        decor.effect.more_shadows_len,
+        &.{ .background = held.background, .border = held.border, .gradient = decor.gradient },
+        &.{ .background = look.background, .border = look.border_color, .gradient = decor.gradient },
+    );
 }
 
 /// Cuts `painted`, the outer shadow `cast` that `appendShadow` made for a

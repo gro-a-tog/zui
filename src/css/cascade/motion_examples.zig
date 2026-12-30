@@ -1473,14 +1473,15 @@ const Pictured = struct {
 };
 
 test "an element shows the color or the radius that a hover gives it in all that it draws with it, on the way and at once" {
-    for (outreaching) |given| for ([_][]const u8{ "all 1s linear", "none" }) |transition| {
-        errdefer std.debug.print("{s} | {s} | {s}\n", .{ given[0], given[1], transition });
+    // A turned box that clips holds the records of what is in it.
+    for (outreaching) |given| for ([_][]const u8{ "all 1s linear", "none" }) |transition| for ([_][]const u8{ "", "; overflow: hidden; transform: rotate(3deg)" }) |around| {
+        errdefer std.debug.print("{s} | {s} | {s}{s}\n", .{ given[0], given[1], transition, around });
         var buffer: [1024]u8 = undefined;
         const sheet = try std.mem.print(&buffer,
-            \\.card {{ width: 60px; height: 40px; padding: 10px; background-color: #ffffff }}
+            \\.card {{ width: 60px; height: 40px; padding: 10px; background-color: #ffffff{s} }}
             \\.inner {{ width: 30px; height: 20px; background-color: #008000; {s}; transition: {s} }}
             \\.on .inner, .inner:hover {{ {s} }}
-        , .{ given[0], transition, given[1] });
+        , .{ around, given[0], transition, given[1] });
         var hovered: Pictured = undefined;
         try hovered.init(sheet, false);
         defer hovered.deinit();
