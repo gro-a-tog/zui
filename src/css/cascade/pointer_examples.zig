@@ -788,3 +788,118 @@ test "a view that a rule for the pointer puts over or under what is beside it is
         }
     }
 }
+
+/// A card of the class `card` around words, a box of the class `word`, a button
+/// that takes clicks and one that is disabled, each 20 pixels high and in that
+/// order from the top, with a box of the class `next` after the card. It counts
+/// its runs.
+const Activated = struct {
+    pub const Props = struct { runs: *u32 };
+
+    pub fn render(_: *Activated, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            const card = ui.open(.{ .display = .block, .width = .{ .fixed = 100 }, .classes = classesOf(&.{"card"}) });
+            defer ui.close(card);
+            ui.write("some words", .{ .size = 16, .line_height = 20 });
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 }, .classes = classesOf(&.{"word"}) }));
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 }, .classes = classesOf(&.{"button"}), .clickable = true }));
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 }, .classes = classesOf(&.{"button"}), .states = .init(.{ .disabled = true }) }));
+        }
+        ui.close(ui.open(.{ .display = .block, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .classes = classesOf(&.{"next"}) }));
+    }
+
+    const sheet =
+        \\.card, .word, .button, .next { background-color: #101010 }
+        \\.card:active { background-color: #202020 }
+        \\.word:active { background-color: #303030 }
+        \\.button:active { background-color: #404040 }
+        \\.card:active + .next { background-color: #505050 }
+    ;
+
+    /// Expects the colors of the card, the word, the two buttons and the box after
+    /// them, in a window with no body left to run.
+    fn expect(window: *TestWindow, colors: [5]u24) !void {
+        try window.frame();
+        var shown: [5]geometry.Color = undefined;
+        var len: usize = 0;
+        for (window.core.scene.segments.items[0].records.items) |record| if (record.kind == .quad) {
+            shown[len] = record.color;
+            len += 1;
+        };
+        try testing.expectEqual(shown.len, len);
+        for (colors, shown) |color, actual| try testing.expectEqual(geometry.Color.rgb(color), actual);
+    }
+
+    fn button(window: *TestWindow, y: f32, pressed: bool) !void {
+        try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 50, .y = y }, .button = .left, .pressed = pressed } });
+    }
+};
+
+test "a press activates what it lands on and the elements around it, which nothing need click, and runs no body" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Activated, .{ .runs = &runs }, .{ .sheet = Activated.sheet });
+    defer window.deinit();
+    const rest: [5]u24 = @splat(0x101010);
+    try Activated.expect(&window, rest);
+    const cases = [_]struct { y: f32, colors: [5]u24 }{
+        // The words, which the press begins to select.
+        .{ .y = 10, .colors = .{ 0x202020, 0x101010, 0x101010, 0x101010, 0x505050 } },
+        .{ .y = 30, .colors = .{ 0x202020, 0x303030, 0x101010, 0x101010, 0x505050 } },
+        .{ .y = 50, .colors = .{ 0x202020, 0x101010, 0x404040, 0x101010, 0x505050 } },
+        // The disabled button, and what is around it.
+        .{ .y = 70, .colors = .{ 0x202020, 0x101010, 0x101010, 0x101010, 0x505050 } },
+        // The box after the card.
+        .{ .y = 90, .colors = rest },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("at {d}\n", .{case.y});
+        const before = runs;
+        try Activated.button(&window, case.y, true);
+        try Activated.expect(&window, case.colors);
+        // The pointer leaves everything, and comes to another box.
+        for ([_]f32{ 150, 30 }) |y| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = y } });
+            try Activated.expect(&window, case.colors);
+        }
+        try testing.expectEqual(before, runs);
+        try Activated.button(&window, 150, false);
+        try Activated.expect(&window, rest);
+        try testing.expectEqual(before, runs);
+    }
+}
+
+test "a press whose rule moves the element from under the pointer holds until the release" {
+    var runs: u32 = 0;
+    for ([_][]const u8{ "position: relative; left: 120px", "transform: translateX(120px)", "margin-top: 100px", "pointer-events: none" }) |moved| {
+        const sheet = try testing.allocator.print(".word:active, .button:active {{ background-color: #404040; {s} }}", .{moved});
+        defer testing.allocator.free(sheet);
+        for ([_]f32{ 30, 50 }) |y| {
+            errdefer std.debug.print("{s} at {d}\n", .{ moved, y });
+            var window: TestWindow = try .init(testing.allocator, testing.io, Activated, .{ .runs = &runs }, .{ .sheet = sheet });
+            defer window.deinit();
+            try window.frame();
+            try Activated.button(&window, y, true);
+            for (0..3) |_| {
+                try window.frame();
+                try testing.expect(showsActive(&window));
+            }
+            try testing.expect(!window.needsFrame());
+            try Activated.button(&window, y, false);
+            try window.frame();
+            try testing.expect(!showsActive(&window));
+        }
+    }
+}
+
+/// Whether a record of `window`, in a plane or not, has the background that a
+/// press gives an element.
+fn showsActive(window: *const TestWindow) bool {
+    return for (window.core.scene.segments.items) |segment| {
+        for (segment.records.items) |record| {
+            if (std.meta.eql(record.color, geometry.Color.rgb(0x404040))) return true;
+        }
+    } else false;
+}

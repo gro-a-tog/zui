@@ -114,6 +114,11 @@ pub const Held = struct {
     /// container under it, which a drag near an edge scrolls, or an element
     /// that no key names, and no body hears of the press or the drag.
     selects: bool = false,
+    /// The innermost element that the left button went down on, past the last
+    /// that is disabled, where a rule of the sheet reads `:active`. It and the
+    /// elements around it are active until the release (selectors-4 §9.2), wherever
+    /// the pointer goes.
+    activated: ?Ref = null,
 };
 
 const Last = struct {
@@ -535,6 +540,7 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         pointer.held = .{ .over = over, .button = button, .start = at, .count = count };
         pointer.last = .{ .ref = over.ref, .button = button, .position = at, .at = now, .count = count };
         if (button == .left) {
+            activate(core);
             updateElement(core, over, .{ .press = true });
             // A window has one selection, as a document has, and the field
             // takes it.
@@ -588,6 +594,28 @@ fn chooseAsked(core: *Core, at: Point) Allocator.Error!void {
     } });
 }
 
+/// Has the rules for `:active` follow the press of the left button that is now
+/// held. A sheet with no such rule pays a test for it.
+inline fn activate(core: *Core) void {
+    const styles = core.styles orelse return;
+    if (styles.readsPress()) activateInnermost(core);
+}
+
+noinline fn activateInnermost(core: *Core) void {
+    const hovered = core.pointer.hovered.items;
+    // HTML gives `:active` to no disabled control.
+    var innermost: usize = 0;
+    for (hovered, 1..) |over, around| {
+        const at = locateNear(core, over.ref, over.target) orelse continue;
+        const tape = &core.columns.items(.tape)[at.view];
+        if (tape.declaredBy(tape.targets.items[at.target].node).states.contains(.disabled)) innermost = around;
+    }
+    if (innermost == hovered.len) return;
+    const over = hovered[innermost];
+    core.pointer.held.?.activated = over.ref;
+    looks.refresh(core, over.ref, over.target);
+}
+
 /// Starts or extends a selection of text with a press of the left button
 /// at `at` that no element takes. The press is held as any other, so that
 /// a move follows it with the test every move makes already.
@@ -599,6 +627,7 @@ fn pressText(core: *Core, at: Point) Allocator.Error!void {
         over.target = found.target;
     }
     core.pointer.held = .{ .over = over, .button = .left, .start = at, .count = 1, .selects = true };
+    activate(core);
     try selection.press(core, at, core.modifiers.shift);
 }
 
@@ -747,6 +776,7 @@ fn letGo(core: *Core, phase: ?Drag.Phase) Allocator.Error!void {
     const pointer = &core.pointer;
     const held = pointer.held.?;
     pointer.held = null;
+    if (held.activated) |ref| looks.refresh(core, ref, held.over.target);
     if (held.selects) return selection.release(core);
     if (held.button == .left) updateElement(core, held.over, .{ .press = true });
     const previous = held.dragged orelse return;

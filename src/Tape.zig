@@ -1043,7 +1043,8 @@ pub const Target = struct {
         clickable: bool = false,
         /// The element has a hover look.
         hover: bool = false,
-        /// The element has an active look.
+        /// The element has an active look, or a rule of the sheet reads `:active`
+        /// on it.
         active: bool = false,
         /// The element has a focus look.
         focus: bool = false,
@@ -1075,7 +1076,7 @@ pub const Target = struct {
         _: u2 = 0,
 
         /// What makes an element take the pointer.
-        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true, .droppable = true, .menu = true };
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .active = true, .focusable = true, .handle = true, .droppable = true, .menu = true };
 
         /// The looks an element may have, and its motion, which rewrites
         /// its record as a look does.
