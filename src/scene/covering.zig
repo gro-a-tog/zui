@@ -28,10 +28,12 @@ pub noinline fn coversLater(target: *const scene.Scene, gpa: Allocator, tape: *T
     // and a shadow or an outline on its way may grow.
     if (animation.movesOrigins(&target.animations, index) or animation.movesInk(&target.animations, index)) return true;
     const ends = tape.nodes.items(.end);
+    const transforms = tape.transforms orelse return false;
     var contexts: usize = 0;
     var moved: usize = 0;
-    for (tape.declaredTransforms()) |*declared| {
-        if (!mayCover(tape, ends, declared)) continue;
+    for (transforms.items) |*declared| {
+        declared.makes_context = declared.role != .none or position.makesContainer(tape, declared);
+        if (!mayCover(ends, declared)) continue;
         // Keyframes may take it anywhere.
         if (declared.animation) |list| if (list.setsPlane()) return true;
         contexts += 1;
@@ -40,28 +42,24 @@ pub noinline fn coversLater(target: *const scene.Scene, gpa: Allocator, tape: *T
     if (contexts == 0) return false;
     try tape.ensureLayoutScratch(gpa);
     var view: View = .init(tape);
-    const is_apart = view.isApart();
-    if (is_apart and moved == 0) return false;
+    var buffer: [4]Ink = undefined;
+    const strays = view.findStrays(&buffer);
+    if (moved == 0) if (strays) |found| if (found.len == 0) return false;
     // A few that move cost less one by one than a look at every element.
-    if (!(is_apart and moved <= 4) and !Walk.findsMeeting(&view)) return false;
-    for (tape.declaredTransforms(), 0..) |*declared, i| {
-        if (!mayCover(tape, ends, declared) or (is_apart and declared.role == .none)) continue;
+    if ((strays == null or moved > 4) and !Walk.findsMeeting(&view)) return false;
+    for (transforms.items, 0..) |*declared, i| {
+        if (!mayCover(ends, declared)) continue;
+        if (declared.role == .none) if (strays) |found| if (!view.isMet(declared.node, found)) continue;
         const reach = Reach.of(tape, @intCast(i), view.inkOf(declared.node)) orelse return true;
         if (view.isReached(declared.node, reach)) return true;
     }
     return false;
 }
 
-/// Whether the element whose 3D record of `tape` is `declared` makes a stacking
-/// context with an element after it that it may go over.
-fn mayCover(tape: *const Tape, ends: []const u32, declared: *const Tape.Transform) bool {
-    return ends[declared.node] != ends.len and declared.role != .participant and isContext(tape, declared);
-}
-
-/// Whether the element whose 3D record of `tape` is `declared` makes a stacking
-/// context by what it declares of 3D space.
-fn isContext(tape: *const Tape, declared: *const Tape.Transform) bool {
-    return declared.role != .none or position.makesContainer(tape, declared);
+/// Whether the element whose 3D record is `declared` makes a stacking context
+/// with an element after it that it may go over.
+fn mayCover(ends: []const u32, declared: *const Tape.Transform) bool {
+    return declared.makes_context and declared.role != .participant and ends[declared.node] != ends.len;
 }
 
 /// What the elements of a tape draw past their boxes, by the last layout.
@@ -135,6 +133,36 @@ const View = struct {
         return view.overlaps == .none and !view.has_decors and !view.has_text_shadows;
     }
 
+    /// What of the shadows and the outlines draws past the stacking context at rest
+    /// that is the innermost around it, which `buffer` holds. Null where that has no
+    /// room for all, or where the boxes themselves may lie over each other.
+    fn findStrays(view: *const View, buffer: []Ink) ?[]const Ink {
+        if (view.overlaps != .none) return null;
+        const declared = view.tape.declaredTransforms();
+        var found: std.ArrayList(Ink) = .initBuffer(buffer);
+        var inks: Inks = .init(view, 0, @intCast(view.ends.len));
+        var at: usize = 0;
+        while (inks.next()) |ink| {
+            // The shadows of texts follow the decors, from the first element on.
+            if (declared[at].node > ink.node) at = 0;
+            while (at + 1 < declared.len and declared[at + 1].node <= ink.node) at += 1;
+            const around = &declared[at];
+            if (around.makes_context and around.role == .none and around.node <= ink.node and ink.node < view.ends[around.node] and
+                Reach.ofRect(ink.rect).isInside(view.rects[around.node])) continue;
+            found.appendBounded(ink) catch return null;
+        }
+        return found.items;
+    }
+
+    /// Whether one of `strays` is in the stacking context at rest of `node`, or
+    /// comes after it and draws where its box is.
+    fn isMet(view: *const View, node: u32, strays: []const Ink) bool {
+        const reach: Reach = .ofRect(view.rects[node]);
+        return for (strays) |ink| {
+            if (ink.node >= node and (ink.node < view.ends[node] or reach.isOver(ink.rect))) break true;
+        } else false;
+    }
+
     /// Whether something after `node`, in no stacking context of its own, draws
     /// in `first_reach`, where the element draws, or may in a view too long to say.
     fn isReached(view: *View, node: u32, first_reach: Reach) bool {
@@ -177,7 +205,7 @@ const View = struct {
         const declared = view.tape.declaredTransforms();
         var at = node;
         while (at > earlier) : (at = view.parents[at]) {
-            if (view.tape.transformOf(at)) |found| if (isContext(view.tape, &declared[found])) return true;
+            if (view.tape.transformOf(at)) |found| if (declared[found].makes_context) return true;
         }
         return false;
     }
@@ -306,7 +334,7 @@ const Walk = struct {
         while (walk.decors.len != 0 and (walk.decors[0].node < n or !castsInk(&walk.decors[0]))) walk.decors = walk.decors[1..];
         while (walk.shadows.len != 0 and walk.shadows[0].node < n) walk.shadows = walk.shadows[1..];
         while (walk.clips.len != 0 and walk.clips[0].node < n) walk.clips = walk.clips[1..];
-        while (walk.transforms.len != 0 and (walk.transforms[0].node < n or !isContext(walk.view.tape, &walk.transforms[0]))) walk.transforms = walk.transforms[1..];
+        while (walk.transforms.len != 0 and (walk.transforms[0].node < n or !walk.transforms[0].makes_context)) walk.transforms = walk.transforms[1..];
     }
 
     /// Whether something inside element `n`, which the walk has just opened, draws

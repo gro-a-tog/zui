@@ -153,7 +153,7 @@ fn isPlanned(window: *const Window) bool {
     return positions.is_planned;
 }
 
-/// A column of `len` boxes and one after them.
+/// A column of `len` boxes and five after them.
 const Column = struct {
     pub const Props = struct { len: usize };
 
@@ -161,14 +161,14 @@ const Column = struct {
         const root = ui.open(.{ .direction = .column });
         defer ui.close(root);
         for (0..props.len) |_| ui.close(ui.open(.{ .classes = named("box") }));
-        ui.close(ui.open(.{ .classes = named("after") }));
+        for (0..5) |_| ui.close(ui.open(.{ .classes = named("after") }));
     }
 };
 
 test "a long view looks once at each element where nothing draws over a transform, and else no more than its length says" {
     const sheet = ".box, .after { width: 20px; height: 2px; flex-shrink: 0 } .box { transform: translateX(0) } .after { margin-top: 20px }";
-    // Its shadow is right of every box but the first, in the rectangle around all.
-    const beside = ".box, .after { width: 4px } .box:first-child { width: 20px } .after { margin: 0 0 0 10px; box-shadow: 0 -4px 0 black }";
+    // Their shadows are right of every box but the first, in the rectangle around all.
+    const beside = ".box, .after { width: 4px } .box:first-child { width: 20px } .after { margin: 0 0 0 10px } ";
     const Case = struct { usize, []const u8, bool };
     for ([_]Case{
         .{ 20, sheet, false },
@@ -176,8 +176,9 @@ test "a long view looks once at each element where nothing draws over a transfor
         .{ 400, sheet ++ ".after { box-shadow: 0 0 2px black }", false },
         .{ 400, sheet ++ ".box { outline: 1px solid black; margin-top: 2px }", false },
         .{ 400, sheet ++ ".box { transform: translateX(3px) }", false },
-        .{ 20, sheet ++ beside, false },
-        .{ 400, sheet ++ beside, true },
+        .{ 12, sheet ++ beside ++ ".after { box-shadow: 0 -4px 0 black }", false },
+        .{ 400, sheet ++ beside ++ ".after { box-shadow: 0 -4px 0 black }", true },
+        .{ 400, sheet ++ beside ++ ".after:last-child { box-shadow: 0 -4px 0 black }", false },
     }) |case| {
         var window: Window = try .init(testing.allocator, testing.io, Column, .{ .len = case[0] }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = case[1] });
         defer window.deinit();
@@ -233,6 +234,8 @@ test "a view asks again what lies over what once a layout has moved it, in a tap
 const Forest = struct {
     pub const Props = struct { seed: u64 };
 
+    /// Those of the pages with an odd seed, whose boxes stand beside each other.
+    const calm = named("lift") ++ named("lift") ++ named("cast") ++ named("plain") ++ named("plain") ++ named("plain");
     const kinds = named("lift") ++ named("lift") ++ named("cast") ++ named("line") ++ named("far") ++ named("clip") ++ named("wide") ++ named("plain");
     const colors = named("red") ++ named("green") ++ named("blue") ++ named("gray");
 
@@ -241,17 +244,17 @@ const Forest = struct {
         var left: usize = 24;
         const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(20), .classes = named("root") });
         defer ui.close(root);
-        grow(ui, prng.random(), 3, &left);
+        if (props.seed % 2 == 0) grow(ui, prng.random(), 3, &left, kinds) else grow(ui, prng.random(), 2, &left, calm);
     }
 
-    fn grow(ui: *Ui, random: std.Random, depth: usize, left: *usize) void {
+    fn grow(ui: *Ui, random: std.Random, depth: usize, left: *usize, comptime among: []const Tape.Class) void {
         for (0..random.intRangeAtMost(usize, 1, 4)) |_| {
             if (left.* == 0) return;
             left.* -= 1;
-            var classes: [3]Tape.Class = .{ .named("box"), kinds[random.uintLessThan(usize, kinds.len)], colors[random.uintLessThan(usize, colors.len)] };
+            var classes: [3]Tape.Class = .{ .named("box"), among[random.uintLessThan(usize, among.len)], colors[random.uintLessThan(usize, colors.len)] };
             const box = ui.open(.{ .direction = if (random.boolean()) .row else .column, .classes = &classes });
             defer ui.close(box);
-            if (depth != 0) grow(ui, random, depth - 1, left);
+            if (depth != 0) grow(ui, random, depth - 1, left, among);
         }
     }
 };
@@ -264,6 +267,7 @@ test "boxes in boxes go over each other as those with a position in place of eac
         \\
     ;
     var planned: [2]usize = .{ 0, 0 };
+    var beside: [2]usize = .{ 0, 0 };
     inline for (.{
         .{ "translateX(0)", "" },
         .{ "translate(3px, -2px)", "; left: 3px; top: -2px" },
@@ -282,9 +286,11 @@ test "boxes in boxes go over each other as those with a position in place of eac
         try placed.frame();
         try testing.expectEqualSlices(u8, placed.renderer.pixels(), moved.renderer.pixels());
         planned[@intFromBool(isPlanned(&moved))] += 1;
+        if (moved.core.views.items(.tape)[0].layout_scratch.?.overlaps == .none) beside[@intFromBool(isPlanned(&moved))] += 1;
     };
-    // The pages hold views that keep the order of the tree and views that leave it.
-    for (planned) |count| try testing.expect(count > 10);
+    // The pages hold views that keep the order of the tree and views that leave it,
+    // and of each some whose boxes do not meet.
+    for (planned ++ beside) |count| try testing.expect(count > 10);
 }
 
 /// A box with a transform under the shadow of the box after it, and a view that

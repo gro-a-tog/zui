@@ -1207,7 +1207,8 @@ pub fn makesContainer(tape: *const Tape, declared: *const Tape.Transform) bool {
     const will = declared.individual.will_change;
     const is_transformed = declared.individual.isSet() or declared.is_contained or declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d or will.transforms;
     if (!is_transformed and !will.contains_fixed) return false;
-    return switch (rareLayoutOf(tape, n).display) {
+    const found = rareRecordOf(tape, n) orelse return true;
+    return switch (tape.rare_layouts.items[found].display) {
         .@"inline" => will.contains_fixed or !isInlineBox(tape, n),
         .contents => false,
         else => true,

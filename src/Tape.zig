@@ -1311,6 +1311,9 @@ pub const Transform = struct {
     /// Written by paint: whether the element draws in the plane around it only
     /// while it rests, and has a plane of its own while it moves.
     rests: bool = false,
+    /// Written by `scene.covering`: whether the element is a stacking context by
+    /// what it declares of 3D space.
+    makes_context: bool = false,
     /// Written by paint, for an element with a plane: the record of the
     /// innermost element around it with a plane, as an index into
     /// `transforms`, or `none`.
@@ -2104,7 +2107,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
         Icon => &.{"record"},
         Target => &.{ "record", "alpha" },
         Decor => &.{ "alpha", "parent" },
-        Transform => &.{ "role", "outer", "plane" },
+        Transform => &.{ "role", "makes_context", "outer", "plane" },
         Grid => &.{ "role", "layout", "first", "last" },
         RareLayout => &.{"padding_added"},
         Clip => &.{ "rect", "content", "is_round" },
