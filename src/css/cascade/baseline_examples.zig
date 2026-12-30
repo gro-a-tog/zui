@@ -416,3 +416,45 @@ test "a box in a line of another writing mode has no baseline for it, whatever i
         try testing.expectEqual(!std.mem.eql(u8, around, mode), below == 0);
     };
 }
+
+/// How far below the top of an inline block that holds `children` under `sheet`
+/// the baseline of its line is, and how high the inline block is.
+fn expectOnLine(comptime children: []const Element, sheet: []const u8, expected: [2]f32) !void {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("mark", "mark", &.{}),
+        named("subject", "subject", children),
+    } }});
+    const all = try std.mem.concat(testing.allocator, u8, &.{
+        \\.root, .line, .held { display: block }
+        \\.mark, .subject { display: inline-block }
+        \\.mark { width: 10px; height: 100px }
+        \\.ten { display: block; width: 10px; height: 10px }
+        \\
+        ,
+        sheet,
+    });
+    defer testing.allocator.free(all);
+    errdefer std.log.err("{s}", .{sheet});
+    var window = try examples.open(&root, all);
+    defer window.deinit();
+    const mark = examples.rect(&window, .named("mark"));
+    const subject = examples.rect(&window, .named("subject"));
+    try testing.expectEqual(expected, .{ mark.y + mark.h - subject.y, subject.h });
+}
+
+test "an inline block has no baseline from a table in it (css-align-3 §9.1)" {
+    const cell: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"cell"}) }, .is_paragraph = true, .text = "a" };
+    const table = comptime box("table", &.{box("row", &.{cell})});
+    const sheet = ".table { display: table; border-spacing: 0 } .row { display: table-row } .cell { display: table-cell; padding: 10px; font-size: 10px; line-height: 10px } ";
+    try expectOnLine(&.{table}, sheet, .{ 30, 30 });
+    try expectOnLine(&.{table}, sheet ++ ".subject { baseline-source: first }", .{ 30, 30 });
+    try expectOnLine(&.{ table, box("ten", &.{}) }, sheet, .{ 40, 40 });
+    try expectOnLine(&.{box("held", &.{table})}, sheet ++ ".held { padding: 5px 0 }", .{ 40, 40 });
+}
+
+test "an inline block has the first baseline of a flex or a grid container in it, as browsers have it" {
+    const held = comptime box("held", &.{ box("ten", &.{}), box("ten", &.{}) });
+    try expectOnLine(&.{held}, ".held { display: flex; flex-direction: column }", .{ 10, 20 });
+    try expectOnLine(&.{held}, ".held { display: grid }", .{ 10, 20 });
+    try expectOnLine(&.{held}, ".held { display: grid } .subject { baseline-source: last }", .{ 20, 20 });
+}

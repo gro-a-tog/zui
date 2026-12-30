@@ -401,7 +401,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
     for (tape.rare_layouts.items, 0..) |*record, i| {
         scratch.records.items[record.node] = @intCast(i);
         const of = tape.lengthsOf(record) orelse continue;
-        if (!of.columns.isContainer() or !isBlockContainer(record.display)) continue;
+        if (!of.columns.isContainer() or !(isBlockContainer(record.display) or isBlockified(tape, record))) continue;
         if (count == scratch.containers.items.len) try scratch.containers.append(gpa, .{ .node = 0, .key = undefined, .declared = .{} });
         const container = &scratch.containers.items[count];
         const is_same = container.held != null and container.key == keys[record.node];
@@ -542,4 +542,21 @@ fn isBlockContainer(display: style.Display) bool {
         .flow_root, .inline_block, .table_cell, .table_caption => true,
         else => false,
     };
+}
+
+/// Whether the element of `record`, whose `display` is `inline`, is a block all
+/// the same: a float, one out of flow, or one on no line of a paragraph
+/// (css-display-3 §2.7).
+fn isBlockified(tape: *const Tape, record: *const Tape.RareLayout) bool {
+    if (record.display != .@"inline") return false;
+    if (record.float != .none) return true;
+    if (tape.positionScratch()) |positions| if (declaredPosition(positions, record.node).isOutOfFlow()) return true;
+    var at = record.node;
+    while (at != 0) {
+        at = tape.nodes.items(.parent)[at];
+        if (position.isParagraphBox(tape, at)) return false;
+        const display = position.rareLayoutOf(tape, at).display;
+        if (display != .flex and display != .contents and !display.isInlineBox()) break;
+    }
+    return true;
 }

@@ -663,6 +663,26 @@ test "the columns of a cell with a height take what their content needs, whateve
     }.declare);
 }
 
+test "the gap of columns that an element inherits follows its font size (css-align-3 §8.1)" {
+    try expectRenewed(
+        \\.around { display: block; width: 300px; columns: 1; font-size: 10px }
+        \\.larger { font-size: 20px }
+        \\.inside { display: block; columns: 50px 2; font-size: 2em }
+        \\.two { display: block; columns: inherit; width: 300px }
+        \\.content { display: block; height: 20px; background-color: green }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .classes = if (is_changed) classesOf(&.{ "around", "larger" }) else classesOf(&.{"around"}) });
+            defer ui.close(around);
+            const inside = ui.open(.{ .classes = classesOf(&.{"inside"}) });
+            defer ui.close(inside);
+            const two = ui.open(.{ .classes = classesOf(&.{"two"}) });
+            defer ui.close(two);
+            for (0..2) |_| ui.close(ui.open(.{ .classes = classesOf(&.{"content"}) }));
+        }
+    }.declare);
+}
+
 test "columns inside columns take what their content needs, whatever they held before (css-multicol-1 §7)" {
     try expectRenewed(
         \\.around { display: block; width: 200px; height: 200px; columns: 2; column-gap: 0; column-fill: auto }
