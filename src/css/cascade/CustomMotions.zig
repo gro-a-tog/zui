@@ -590,20 +590,26 @@ noinline fn stepLiveAnimations(motions: *CustomMotions, customs: *Customs, eleme
     const first = known orelse if (motions.chains.get(element)) |chain| chain.first else return true;
     const items = motions.animated.items;
     var i = first;
+    // How far through its keyframes the one at `i` is.
+    var progress: ?f32 = undefined;
     while (true) {
         const animated = &items[i];
-        if (!animated.is_live or animated.applied != (animated.progressAt(now) != null)) return false;
+        progress = animated.progressAt(now);
+        if (!animated.is_live or animated.applied != (progress != null)) return false;
         animated.stamp = stamp;
         animated.is_over = animated.isPast(now);
         if (animated.timeline) |*timeline| timeline.has_moved = false;
+        if (animated.next == first) break;
         i = animated.next;
-        if (i == first) break;
     }
     for (motions.animating.items) |*animating| {
         if (animating.element != element) continue;
         if (!hasOneRegion(customs, animating.slot)) return false;
-        while (items[i].place != animating.place) i = items[i].next;
-        const shown = animating.valueAt(items[i].progressAt(now) orelse return false);
+        if (items[i].place != animating.place) {
+            while (items[i].place != animating.place) i = items[i].next;
+            progress = items[i].progressAt(now);
+        }
+        const shown = animating.valueAt(progress orelse return false);
         if (!customs.isLiveFor(animating.slot.?, shown)) return false;
         customs.moveLive(animating.slot.?, shown, stamp);
     }
