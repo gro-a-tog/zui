@@ -248,6 +248,8 @@ may_state_unlooked: bool = false,
 /// where a box may draw in the color of an element around it, which no look
 /// of that element reaches.
 states_ink: bool = false,
+/// Whether a declaration sets how an element stands or shows in 3D space.
+has_transforms: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -1089,6 +1091,10 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.has_filters = rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter);
+    rules.has_transforms = rules.sets.intersectWith(comptime .initMany(&.{
+        .transform,       .translate,   .rotate,             .scale,               .transform_origin,
+        .transform_style, .perspective, .perspective_origin, .backface_visibility,
+    })).count() != 0;
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.hands_look = rules.sets.contains(.image_rendering) or rules.sets.contains(.image_orientation);
     rules.hands_legacy = setsLegacyItems(rules);

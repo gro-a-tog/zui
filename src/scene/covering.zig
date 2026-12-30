@@ -92,8 +92,8 @@ const View = struct {
             .left = 8 * (nodes.len + 16),
         };
         view.overlaps = if (tape.layout_scratch) |scratch| kept: {
-            if (scratch.overlaps == .unknown) scratch.overlaps = view.findOverlaps();
-            break :kept scratch.overlaps;
+            if (scratch.asked.overlaps == .unknown) scratch.asked.overlaps = view.findOverlaps();
+            break :kept scratch.asked.overlaps;
         } else view.findOverlaps();
         return view;
     }

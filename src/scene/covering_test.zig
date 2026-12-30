@@ -286,7 +286,7 @@ test "boxes in boxes go over each other as those with a position in place of eac
         try placed.frame();
         try testing.expectEqualSlices(u8, placed.renderer.pixels(), moved.renderer.pixels());
         planned[@intFromBool(isPlanned(&moved))] += 1;
-        if (moved.core.views.items(.tape)[0].layout_scratch.?.overlaps == .none) beside[@intFromBool(isPlanned(&moved))] += 1;
+        if (moved.core.views.items(.tape)[0].layout_scratch.?.asked.overlaps == .none) beside[@intFromBool(isPlanned(&moved))] += 1;
     };
     // The pages hold views that keep the order of the tree and views that leave it,
     // and of each some whose boxes do not meet.

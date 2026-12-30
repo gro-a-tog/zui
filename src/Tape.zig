@@ -1166,7 +1166,7 @@ pub const Decor = struct {
 
 /// What lies over what comes before it in a tape, by its last layout: nothing,
 /// boxes alone, or what an element or a text shows past the box around it.
-pub const Overlaps = enum(u8) { unknown, none, boxes, spills };
+pub const Overlaps = enum(u2) { unknown, none, boxes, spills };
 
 /// What an element paints of `style/paint.zig`, its fields as `style.Box`
 /// names them.
@@ -2357,9 +2357,8 @@ pub const LayoutScratch = struct {
     /// Written by layout: a copy of `lengths` in which each calculation of an
     /// item's size stands resolved, and empty for a tape that never had one.
     resolved_lengths: std.ArrayList(style.Lengths) = .empty,
-    /// Whether a rare layout record lays its content out in columns, and
-    /// whether the passes lay the tape out now, which layout writes.
-    columns_use: ColumnsUse = .none,
+    /// What layout asks of the tape in one test with its grids.
+    asked: Asked = .{},
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
@@ -2428,10 +2427,6 @@ pub const LayoutScratch = struct {
     /// the height it declares, which paints over the background of a block after
     /// it, or for the first element, over what comes after the view.
     has_spill: bool = false,
-    /// Written by paint: what of the tape lies over what comes before it, as
-    /// `scene/covering.zig` finds when it first asks. Unknown since the last
-    /// layout.
-    overlaps: Overlaps = .unknown,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,
@@ -2507,9 +2502,21 @@ pub const LayoutScratch = struct {
         }
     };
 
-    /// What a tape does with columns. A number, so that layout asks for grids
-    /// and columns in one test.
-    pub const ColumnsUse = enum(u32) { none, declared, running };
+    /// Not 0 where a layout has more to do than for a tape that nothing sets
+    /// apart. A number, so that one test asks for it and for grids.
+    pub const Asked = bitpack struct(u32) {
+        /// Whether a rare layout record lays its content out in columns, and
+        /// whether the passes lay the tape out now, which layout writes.
+        columns_use: ColumnsUse = .none,
+        /// Written by paint: what of the tape lies over what comes before it, as
+        /// `scene/covering.zig` finds when it first asks. Unknown since the last
+        /// layout.
+        overlaps: Overlaps = .unknown,
+        _: u28 = 0,
+    };
+
+    /// What a tape does with columns.
+    pub const ColumnsUse = enum(u2) { none, declared, running };
 
     /// The rare layout record of a picture, and what it and its element
     /// declared.
@@ -2682,7 +2689,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         scratch.lengths.clearRetainingCapacity();
         scratch.has_natural_width = false;
         scratch.apart.has_shape_image = false;
-        scratch.columns_use = .none;
+        scratch.asked.columns_use = .none;
     }
     // Room first, so that the record is written once, into the list.
     try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
@@ -2744,14 +2751,14 @@ noinline fn markGaps(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator
 noinline fn markColumns(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator.Error!void {
     if (record.display == .block) record.display = .flow_root;
     try tape.markTable(gpa);
-    tape.layout_scratch.?.columns_use = .declared;
+    tape.layout_scratch.?.asked.columns_use = .declared;
 }
 
 /// What layout and paint keep for the columns of the tape, or null for a
 /// tape that has none.
 pub fn columnScratch(tape: *const Tape) ?*css_columns.Scratch {
     const scratch = tape.layout_scratch orelse return null;
-    if (scratch.columns_use == .none or tape.rare_layouts.items.len == 0) return null;
+    if (scratch.asked.columns_use == .none or tape.rare_layouts.items.len == 0) return null;
     return scratch.columns;
 }
 

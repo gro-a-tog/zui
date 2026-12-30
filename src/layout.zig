@@ -401,10 +401,12 @@ inline fn runWith(
     // and runs passes that never look.
     if (tape.layout_scratch) |scratch| {
         if (comptime leaf_callback.isNested(@TypeOf(context))) if (css_flows.hasRegions(scratch)) return runRegions(positioned, Error, tape, space, context, leafSize);
-        // Grids and columns share a test, so that the others pay for one.
-        if ((tape.grids.items.len | @backingInt(scratch.columns_use)) != 0) {
+        // Grids and what paint noted share a test with columns, so that the
+        // others pay for one.
+        if ((tape.grids.items.len | @as(u32, @bitCast(scratch.asked))) != 0) {
             @branchHint(.unlikely);
-            if (positioned and scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
+            scratch.asked.overlaps = .unknown;
+            if (positioned and scratch.asked.columns_use == .declared and tape.rare_layouts.items.len != 0) return @call(.never_inline, runColumns, .{ Error, tape, space, context, leafSize });
             if (tape.declaredParagraphs().len != 0) return runLines(positioned, Error, tape, space, context, leafSize);
             if (positioned and tape.hasPositions()) return @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize });
             if (isGridded(tape)) return runScratch(positioned, true, Error, tape, space, context, leafSize);
@@ -421,7 +423,6 @@ inline fn runWith(
             @branchHint(.unlikely);
             return runScratch(positioned, false, Error, tape, space, context, leafSize);
         }
-        scratch.overlaps = .unknown;
     }
     // A tape with no text keeps no corner, and runs passes that never look
     // for one. A part that `position.run` lays out has no texts of its own
@@ -453,9 +454,10 @@ fn runRegions(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     const scratch = tape.layout_scratch.?;
+    scratch.asked.overlaps = .unknown;
     const frames: css_flows.Frames = .{ .uniform = scratch.flows.?.frame };
     if (!positioned) return css_regions.run(Error, tape, frames, tape.declaredParagraphs().len != 0, space, context, leafSize);
-    if (scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return runColumns(Error, tape, space, context, leafSize);
+    if (scratch.asked.columns_use == .declared and tape.rare_layouts.items.len != 0) return runColumns(Error, tape, space, context, leafSize);
     if (tape.hasPositions()) return runPositioned(Error, tape, space, context, leafSize);
     try forgetLast(tape);
     try prepareCorners(Error, tape, context);
@@ -500,7 +502,7 @@ inline fn runLines(
 /// Whether the passes of `tape`, which has scratch, are those that look for
 /// grids. They alone look for columns too, so that the others pay for neither.
 inline fn isGridded(tape: *const Tape) bool {
-    return tape.grids.items.len != 0 or tape.layout_scratch.?.columns_use == .running;
+    return tape.grids.items.len != 0 or tape.layout_scratch.?.asked.columns_use == .running;
 }
 
 /// `run` for a tape that lays an element's content out in columns: as one
@@ -519,10 +521,10 @@ fn runColumns(
     columns.is_running = true;
     columns.scale = space.scale;
     columns.room_height = space.height;
-    scratch.columns_use = .running;
+    scratch.asked.columns_use = .running;
     defer {
         columns.is_running = false;
-        scratch.columns_use = .declared;
+        scratch.asked.columns_use = .declared;
     }
     var rounds: u32 = 0;
     while (true) : (rounds += 1) {
@@ -590,7 +592,6 @@ fn forgetLast(tape: *Tape) Allocator.Error!void {
     scratch.is_ordered = false;
     scratch.has_block = false;
     scratch.has_spill = false;
-    scratch.overlaps = .unknown;
     scratch.end_margin = null;
     if (tape.grids.items.len != 0) {
         @branchHint(.unlikely);
