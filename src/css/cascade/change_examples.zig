@@ -867,3 +867,51 @@ test "a part of a line as high as its item takes the height that the item has af
         }
     }
 }
+
+test "a transform that a hover gives shows as one that stood there before, and lays out only what stands by it (css-transforms-1 §2)" {
+    const declare = struct {
+        fn declare(ui: *Ui, _: bool) void {
+            const port = ui.open(.{ .classes = classesOf(&.{"port"}) });
+            defer ui.close(port);
+            const box = ui.open(.{ .classes = classesOf(&.{"box"}) });
+            defer ui.close(box);
+            ui.close(ui.open(.{ .classes = classesOf(&.{"inside"}) }));
+        }
+    }.declare;
+    const is_changed = false;
+    const props: Page.Props = .{ .declare = declare, .is_changed = &is_changed };
+    const Case = struct { []const u8, u32 };
+    for ([_]Case{
+        .{ "", 0 },
+        // Paint measures what this one scrolls, and layout what the next does.
+        .{ ".port { overflow: auto }", 0 },
+        .{ ".port { overflow: auto; flex-direction: row-reverse }", 1 },
+        .{ ".inside { position: absolute; left: 4px }", 1 },
+        .{ ".port { display: block; columns: 1 }", 1 },
+        .{ "@keyframes grow { from { width: 10px } } .box:hover { animation: grow 1s paused }", 1 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var sheets: [2][512]u8 = undefined;
+        const base =
+            \\.port {{ width: 22px; height: 22px }} .box {{ width: 20px; height: 20px; background: red }} .inside {{ width: 5px; height: 5px; background: blue }}
+            \\{s} .box{s} {{ transform: translate(4px, 4px) }}
+        ;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, props, .{ .sheet = try std.mem.print(&sheets[0], base, .{ case[0], ":hover" }) });
+        defer window.deinit();
+        try window.frame();
+        for ([_][]const u8{ "", ":active" }, [_]geometry.Point{ .{ .x = 12, .y = 12 }, .{ .x = 80, .y = 80 } }) |state, place| {
+            errdefer std.debug.print("the pointer at {any}\n", .{place});
+            try window.dispatch(.{ .pointer_move = place });
+            try window.frame();
+            try testing.expectEqual(case[1], window.core.stats.layouts);
+            // A new window would have no animation to compare with.
+            if (std.mem.startsWith(u8, case[0], "@")) continue;
+            var renewed: TestWindow = try .init(testing.allocator, testing.io, Page, props, .{ .sheet = try std.mem.print(&sheets[1], base, .{ case[0], state }) });
+            defer renewed.deinit();
+            try renewed.frame();
+            try expectSameRecords(&renewed, &window);
+            const tapes = [_]*const Tape{ &renewed.core.views.items(.tape)[0], &window.core.views.items(.tape)[0] };
+            for (tapes[0].clips.items, tapes[1].clips.items) |a, b| try testing.expectEqual(a.content, b.content);
+        }
+    }
+}

@@ -769,7 +769,7 @@ noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     }
     if (!has_learned) return;
     core.relayoutText();
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
 }
 
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
@@ -834,7 +834,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
 fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!void {
     try core.render();
     markStage(stages, .declare);
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
     if (core.overlays.is_active) try Layer.sync(core);
     markStage(stages, .layout);
     try core.paint(system);
@@ -852,7 +852,7 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     }
     core.is_stale = true;
     if (core.views.items(.dirty)[root].render) try core.render();
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
@@ -870,10 +870,18 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const height = core.scene.viewport.h;
     if (core.isLaidOut(&core.columns, root, width, height)) return;
     const views = core.columns;
+    core.scene.layouts +%= 1;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
     if (core.lists.states.count() != 0) measured_list.followScrolls(core);
+}
+
+/// Lays out the root view in the window where a view waits for it, after the
+/// layout of the frame or outside of one. Inlined, as each caller is rare.
+inline fn layoutAgain(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    core.scene.layouts +%= 1;
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Moves the animations whose timelines the layout placed, and lays out again,
@@ -883,7 +891,7 @@ noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     const is_measured = try animation.measure(core);
     const is_followed = if (core.styles) |styles| try styles.followTimelines(core) else false;
     if (!is_measured and !is_followed) return;
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
 }
 
 /// Measures the fonts that a restyle met where `cap` or `lh` measure them,
@@ -897,11 +905,11 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     // frame lays out again with the element's own.
     if (styles.fonts.is_wanting) {
         try core.measureFonts(system);
-        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        try core.layoutAgain(system);
     }
     for (0..3) |_| {
         if (!try styles.requery(core)) break;
-        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        try core.layoutAgain(system);
     }
 }
 
