@@ -1,6 +1,7 @@
 //! The part of JavaScript that a test page may use to change itself, read
 //! into statements: variables, functions, conditions, loops, calls,
-//! assignments and sums. A script that holds any other form is unread whole.
+//! assignments, sums and the patterns that take a value apart. A script that
+//! holds any other form is unread whole.
 //! `Script.zig` runs the statements. Modelled on std/zig/Parse.zig.
 
 const std = @import("std");
@@ -52,7 +53,32 @@ pub const Expression = union(enum) {
     pub const Binary = struct { operator: Operator, left: Expression, right: Expression };
     pub const Step = struct { target: Expression, by: f64, is_prefix: bool };
     pub const Condition = struct { condition: Expression, then: Expression, otherwise: Expression };
-    pub const Field = struct { name: []const u8, value: Expression };
+    pub const Field = union(enum) {
+        named: struct { key: Key, value: Expression },
+        /// Every field of another object.
+        spread: Expression,
+    };
+};
+
+/// The name of a field, written out or what an expression gives.
+pub const Key = union(enum) { name: []const u8, computed: Expression };
+
+/// What takes a value: a name, or patterns for the parts of a list or of an
+/// object (ECMAScript §14.3.3).
+pub const Pattern = union(enum) {
+    name: []const u8,
+    /// One for each item of a list, or null for one that is skipped.
+    items: []const ?Part,
+    fields: []const Field,
+
+    pub const Part = struct {
+        pattern: Pattern,
+        /// What it takes in place of `undefined`.
+        default: ?Expression = null,
+        /// Whether it takes all that is left, in a list or an object of its own.
+        is_rest: bool = false,
+    };
+    pub const Field = struct { key: Key, part: Part };
 };
 
 /// `equal` is `===`, and `like` is `==`, which may turn one side into the kind
@@ -61,7 +87,7 @@ pub const Operator = enum { add, subtract, multiply, divide, remainder, equal, u
 
 pub const Function = struct {
     name: ?[]const u8,
-    parameters: []const []const u8,
+    parameters: []const Pattern.Part,
     body: []const Statement,
     is_async: bool,
 };
@@ -83,14 +109,14 @@ pub const Statement = union(enum) {
         is_var: bool,
         variables: []const Variable,
 
-        pub const Variable = struct { name: []const u8, value: ?Expression };
+        pub const Variable = struct { pattern: Pattern, value: ?Expression };
     };
     pub const If = struct { condition: Expression, then: Statement, otherwise: ?Statement };
     /// A `for` of three parts, or a `while`, which has the second alone.
     pub const For = struct { start: ?Statement, condition: ?Expression, step: ?Expression, body: Statement };
     /// A loop over what a list holds, or over the names in an object.
-    pub const Each = struct { name: []const u8, holder: Holder, is_names: bool, list: Expression, body: Statement };
-    /// What holds the variable of an `Each`: one round of it, its function, or
+    pub const Each = struct { pattern: Pattern, holder: Holder, is_names: bool, list: Expression, body: Statement };
+    /// What holds the variables of an `Each`: one round of it, its function, or
     /// what holds the name already.
     pub const Holder = enum { round, function, outside };
 };
@@ -281,20 +307,25 @@ const Parser = struct {
         const token = parser.peek();
         var start: ?Statement = null;
         const is_declared = token.is("let") or token.is("const") or token.is("var");
-        const before = parser.at;
+        const before = parser.mark();
         if (is_declared) _ = parser.next();
-        const name = parser.next();
-        const is_names = name.tag == .word and parser.take("in");
-        if (is_names or (name.tag == .word and parser.take("of"))) {
-            if (reserved.has(name.text)) return error.Unread;
-            // A name that nothing declares becomes the window's.
-            try parser.declared.append(parser.arena, name.text);
-            const over = try parser.expression();
-            try parser.expect(")");
-            const holder: Statement.Holder = if (token.is("var")) .function else if (is_declared) .round else .outside;
-            return .{ .each = try parser.make(Statement.Each{ .name = name.text, .holder = holder, .is_names = is_names, .list = over, .body = try parser.statement() }) };
+        // A name that nothing declares becomes the window's.
+        const maybe_pattern: ?Pattern = parser.pattern() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unread => null,
+        };
+        if (maybe_pattern) |pattern_read| {
+            const is_names = parser.take("in");
+            if (is_names or parser.take("of")) {
+                // An assignment to the parts of a value is not read.
+                if (!is_declared and pattern_read != .name) return error.Unread;
+                const over = try parser.expression();
+                try parser.expect(")");
+                const holder: Statement.Holder = if (token.is("var")) .function else if (is_declared) .round else .outside;
+                return .{ .each = try parser.make(Statement.Each{ .pattern = pattern_read, .holder = holder, .is_names = is_names, .list = over, .body = try parser.statement() }) };
+            }
         }
-        parser.at = before;
+        parser.goBack(before);
         if (is_declared) {
             start = try parser.declaration();
         } else if (!token.is(";")) start = .{ .expression = try parser.expression() };
@@ -310,11 +341,110 @@ const Parser = struct {
         const is_var = parser.next().is("var");
         var variables: std.ArrayList(Statement.Declare.Variable) = .empty;
         while (true) {
-            const name = try parser.newName();
-            try variables.append(parser.arena, .{ .name = name, .value = if (parser.take("=")) try parser.expression() else null });
+            const taker = try parser.pattern();
+            const value = if (parser.take("=")) try parser.expression() else null;
+            if (taker != .name and value == null) return error.Unread;
+            try variables.append(parser.arena, .{ .pattern = taker, .value = value });
             if (!parser.take(",")) break;
         }
         return .{ .declare = .{ .is_var = is_var, .variables = variables.items } };
+    }
+
+    /// Reads what takes a value, and notes each name it declares.
+    fn pattern(parser: *Parser) Error!Pattern {
+        try parser.enter();
+        defer parser.depth -= 1;
+        if (parser.take("[")) {
+            var items: std.ArrayList(?Pattern.Part) = .empty;
+            while (!parser.take("]")) {
+                if (parser.take(",")) {
+                    try items.append(parser.arena, null);
+                    continue;
+                }
+                try items.append(parser.arena, try parser.part());
+                if (!parser.peek().is("]")) try parser.expect(",");
+            }
+            return .{ .items = items.items };
+        }
+        if (!parser.take("{")) return .{ .name = try parser.newName() };
+        var fields: std.ArrayList(Pattern.Field) = .empty;
+        while (!parser.take("}")) {
+            if (parser.peek().is("...")) {
+                const rest = try parser.part();
+                if (rest.pattern != .name) return error.Unread;
+                try fields.append(parser.arena, .{ .key = .{ .name = "" }, .part = rest });
+            } else {
+                const token = parser.peek();
+                const field_key = try parser.key();
+                if (parser.take(":")) {
+                    try fields.append(parser.arena, .{ .key = field_key, .part = try parser.part() });
+                } else {
+                    if (token.tag != .word or reserved.has(token.text)) return error.Unread;
+                    try parser.declared.append(parser.arena, token.text);
+                    const default = if (parser.take("=")) try parser.expression() else null;
+                    try fields.append(parser.arena, .{ .key = field_key, .part = .{ .pattern = .{ .name = token.text }, .default = default } });
+                }
+            }
+            if (!parser.peek().is("}")) try parser.expect(",");
+        }
+        return .{ .fields = fields.items };
+    }
+
+    /// Reads one part of a pattern or a parameter, which with `...` is the last.
+    fn part(parser: *Parser) Error!Pattern.Part {
+        const is_rest = parser.take("...");
+        const taker = try parser.pattern();
+        if (!is_rest) return .{ .pattern = taker, .default = if (parser.take("=")) try parser.expression() else null };
+        const token = parser.peek();
+        if (!token.is("]") and !token.is("}") and !token.is(")")) return error.Unread;
+        return .{ .pattern = taker, .is_rest = true };
+    }
+
+    /// Reads the name of a field, in an object or in a pattern.
+    fn key(parser: *Parser) Error!Key {
+        const token = parser.next();
+        if (token.is("[")) {
+            const computed = try parser.expression();
+            try parser.expect("]");
+            return .{ .computed = computed };
+        }
+        const name = switch (token.tag) {
+            .word => token.text,
+            .string => try parser.unescaped(token.text),
+            // One written as JavaScript writes the number is that text.
+            .number => for (token.text, 0..) |c, i| {
+                if (!std.ascii.isDigit(c) or (c == '0' and i == 0 and token.text.len != 1)) return error.Unread;
+            } else token.text,
+            .template, .symbol, .end => return error.Unread,
+        };
+        try parser.fields.append(parser.arena, name);
+        return .{ .name = name };
+    }
+
+    /// Reads parameters after their opening parenthesis.
+    fn parameterList(parser: *Parser) Error![]const Pattern.Part {
+        var parameters: std.ArrayList(Pattern.Part) = .empty;
+        while (!parser.take(")")) {
+            try parameters.append(parser.arena, try parser.part());
+            if (!parser.peek().is(")")) try parser.expect(",");
+        }
+        return parameters.items;
+    }
+
+    /// Where the parser stands and what it has noted.
+    const Mark = struct { at: usize, names: usize, declared: usize, members: usize, fields: usize };
+
+    fn mark(parser: *const Parser) Mark {
+        return .{ .at = parser.at, .names = parser.names.items.len, .declared = parser.declared.items.len, .members = parser.members.items.len, .fields = parser.fields.items.len };
+    }
+
+    /// Forgets all that was read since `to`.
+    fn goBack(parser: *Parser, to: Mark) void {
+        parser.at = to.at;
+        parser.names.shrinkRetainingCapacity(to.names);
+        parser.declared.shrinkRetainingCapacity(to.declared);
+        parser.members.shrinkRetainingCapacity(to.members);
+        parser.fields.shrinkRetainingCapacity(to.fields);
     }
 
     /// Whether a statement ends before the next token, by a semicolon, a
@@ -362,26 +492,23 @@ const Parser = struct {
 
     /// Reads an arrow function, or returns null where none starts.
     fn arrow(parser: *Parser) Error!?*const Function {
-        const start = parser.at;
+        const before = parser.mark();
         const is_async = parser.peek().is("async");
         if (is_async) _ = parser.next();
-        var parameters: std.ArrayList([]const u8) = .empty;
-        const first = parser.next();
-        if (first.tag == .word and !reserved.has(first.text)) {
-            try parameters.append(parser.arena, first.text);
-        } else if (first.is("(")) {
-            while (!parser.take(")")) {
-                const name = parser.next();
-                if (name.tag != .word) break;
-                try parameters.append(parser.arena, name.text);
-                if (!parser.take(",") and !parser.peek().is(")")) break;
-            }
-        }
-        if (!parser.take("=>")) {
-            parser.at = start;
+        const maybe_parameters: ?[]const Pattern.Part = parameters: {
+            const first = parser.next();
+            if (first.is("(")) break :parameters parser.parameterList() catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unread => null,
+            };
+            if (first.tag != .word or reserved.has(first.text)) break :parameters null;
+            try parser.declared.append(parser.arena, first.text);
+            break :parameters (try parser.make([1]Pattern.Part{.{ .pattern = .{ .name = first.text } }}));
+        };
+        if (maybe_parameters == null or !parser.take("=>")) {
+            parser.goBack(before);
             return null;
         }
-        try parser.declared.appendSlice(parser.arena, parameters.items);
         const is_outer_async = parser.is_async;
         parser.is_async = is_async;
         defer parser.is_async = is_outer_async;
@@ -389,7 +516,7 @@ const Parser = struct {
             const value: Statement = .{ .@"return" = try parser.expression() };
             break :body (try parser.make([1]Statement{value}));
         };
-        return try parser.make(Function{ .name = null, .parameters = parameters.items, .body = body, .is_async = is_async });
+        return try parser.make(Function{ .name = null, .parameters = maybe_parameters.?, .body = body, .is_async = is_async });
     }
 
     fn isFunction(parser: *Parser) bool {
@@ -404,16 +531,12 @@ const Parser = struct {
         try parser.expect("function");
         const name = if (parser.peek().tag == .word) try parser.newName() else null;
         try parser.expect("(");
-        var parameters: std.ArrayList([]const u8) = .empty;
-        while (!parser.take(")")) {
-            try parameters.append(parser.arena, try parser.newName());
-            if (!parser.peek().is(")")) try parser.expect(",");
-        }
+        const parameters = try parser.parameterList();
         try parser.expect("{");
         const is_outer_async = parser.is_async;
         parser.is_async = is_async;
         defer parser.is_async = is_outer_async;
-        return parser.make(Function{ .name = name, .parameters = parameters.items, .body = try parser.statementsUntil("}"), .is_async = is_async });
+        return parser.make(Function{ .name = name, .parameters = parameters, .body = try parser.statementsUntil("}"), .is_async = is_async });
     }
 
     fn binary(parser: *Parser, least: u8) Error!Expression {
@@ -518,16 +641,33 @@ const Parser = struct {
                 if (!token.is("{")) return error.Unread;
                 var fields: std.ArrayList(Expression.Field) = .empty;
                 while (!parser.take("}")) {
-                    const name = parser.next();
-                    if (name.tag != .word and name.tag != .string) return error.Unread;
-                    try parser.fields.append(parser.arena, name.text);
-                    try parser.expect(":");
-                    try fields.append(parser.arena, .{ .name = name.text, .value = try parser.expression() });
+                    try fields.append(parser.arena, try parser.field());
                     if (!parser.peek().is("}")) try parser.expect(",");
                 }
                 return .{ .object = fields.items };
             },
         }
+    }
+
+    /// Reads a field of an object that a script writes out.
+    fn field(parser: *Parser) Error!Expression.Field {
+        if (parser.take("...")) return .{ .spread = try parser.expression() };
+        const token = parser.peek();
+        const field_key = try parser.key();
+        if (parser.take(":")) return .{ .named = .{ .key = field_key, .value = try parser.expression() } };
+        if (parser.take("(")) {
+            const is_outer_async = parser.is_async;
+            parser.is_async = false;
+            defer parser.is_async = is_outer_async;
+            const parameters = try parser.parameterList();
+            try parser.expect("{");
+            const method = try parser.make(Function{ .name = null, .parameters = parameters, .body = try parser.statementsUntil("}"), .is_async = false });
+            return .{ .named = .{ .key = field_key, .value = .{ .function = method } } };
+        }
+        // A name alone is a field and what it holds.
+        if (token.tag != .word or reserved.has(token.text)) return error.Unread;
+        try parser.names.append(parser.arena, token.text);
+        return .{ .named = .{ .key = field_key, .value = .{ .name = token.text } } };
     }
 
     /// Reads a template after its opening quote.
@@ -715,7 +855,7 @@ test "a statement ends at its line where the next one cannot join it" {
     );
     const statements = result.syntax.statements;
     try testing.expectEqual(6, statements.len);
-    try testing.expectEqualStrings("a", statements[0].declare.variables[0].name);
+    try testing.expectEqualStrings("a", statements[0].declare.variables[0].pattern.name);
     try testing.expectEqual(2, statements[1].expression.call.arguments.len);
     try testing.expectEqual(null, statements[2].@"return");
     try testing.expectEqual(1, statements[3].expression.minus.number);
@@ -761,7 +901,7 @@ test "a template, an escape, an object and a function are read" {
     try testing.expectEqualStrings("b", arguments[0].template[1].name);
     try testing.expectEqualStrings("\u{2014}", arguments[0].template[2].string);
     try testing.expectEqualStrings("it's", arguments[1].string);
-    try testing.expectEqualStrings("behavior", arguments[2].object[0].name);
+    try testing.expectEqualStrings("behavior", arguments[2].object[0].named.key.name);
     try testing.expect(arguments[3].function.is_async);
     try testing.expectEqual(2, arguments[4].function.parameters.len);
     try testing.expectEqual(0.5, arguments[5].number);
@@ -782,6 +922,52 @@ test "a list spreads in a list and in a call, and a loop takes a name of outside
     try testing.expectEqualStrings("g", result.syntax.declared[result.syntax.declared.len - 1]);
 }
 
+test "a declaration, a loop and a parameter take a value apart" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const result = try parse(arena.allocator(),
+        \\const [a, , b = 1, ...c] = d, {e, f: {g}, 'h': i = 2, [j]: k, ...l} = m;
+        \\for (const [n, o] of p) n;
+        \\function q({r, s = t}, [u], v = 3, ...w) {}
+        \\({x}) => x;
+    );
+    const statements = result.syntax.statements;
+    const items = statements[0].declare.variables[0].pattern.items;
+    try testing.expectEqual(4, items.len);
+    try testing.expectEqual(null, items[1]);
+    try testing.expectEqual(1, items[2].?.default.?.number);
+    try testing.expect(items[3].?.is_rest);
+    const fields = statements[0].declare.variables[1].pattern.fields;
+    try testing.expectEqualStrings("e", fields[0].part.pattern.name);
+    try testing.expectEqualStrings("g", fields[1].part.pattern.fields[0].key.name);
+    try testing.expectEqual(2, fields[2].part.default.?.number);
+    try testing.expectEqualStrings("j", fields[3].key.computed.name);
+    try testing.expect(fields[4].part.is_rest);
+    try testing.expectEqualStrings("o", statements[1].each.pattern.items[1].?.pattern.name);
+    const parameters = statements[2].function.parameters;
+    try testing.expectEqualStrings("t", parameters[0].pattern.fields[1].part.default.?.name);
+    try testing.expectEqualStrings("u", parameters[1].pattern.items[0].?.pattern.name);
+    try testing.expectEqual(3, parameters[2].default.?.number);
+    try testing.expect(parameters[3].is_rest);
+    try testing.expectEqualStrings("x", statements[3].expression.function.parameters[0].pattern.fields[0].key.name);
+    // Every name that a pattern gives a value to is declared, and a name of a
+    // default is read.
+    for ([_][]const u8{ "a", "b", "c", "e", "g", "i", "k", "l", "n", "o", "q", "r", "s", "u", "v", "w", "x" }, result.syntax.declared) |name, declared| try testing.expectEqualStrings(name, declared);
+    for ([_][]const u8{ "d", "j", "m", "p", "n", "t", "x" }, result.syntax.names) |name, read| try testing.expectEqualStrings(name, read);
+}
+
+test "an object holds names alone, functions, computed fields and those of another" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const result = try parse(arena.allocator(), "f({a, b() { return 1 }, [c + 'd']: 2, ...e, 3: g})");
+    const fields = result.syntax.statements[0].expression.call.arguments[0].object;
+    try testing.expectEqualStrings("a", fields[0].named.value.name);
+    try testing.expectEqual(1, fields[1].named.value.function.body.len);
+    try testing.expectEqual(.add, fields[2].named.key.computed.binary.operator);
+    try testing.expectEqualStrings("e", fields[3].spread.name);
+    try testing.expectEqualStrings("3", fields[4].named.key.name);
+}
+
 test "a form that is not known leaves the script unread and names its line" {
     try expectUnread("a();\n  class B {}\nc();", "class B {}");
     try expectUnread("try { a() } catch (e) {}", "try { a() } catch (e) {}");
@@ -789,8 +975,12 @@ test "a form that is not known leaves the script unread and names its line" {
     try expectUnread("a?.b", "a?.b");
     try expectUnread("a, b", "a, b");
     try expectUnread("a b", "a b");
-    try expectUnread("let {a} = b", "let {a} = b");
-    try expectUnread("for (let [a, b] of c) d", "for (let [a, b] of c) d");
+    try expectUnread("let {a}", "let {a}");
+    try expectUnread("let {'a'} = b", "let {'a'} = b");
+    try expectUnread("[a, b] = c", "[a, b] = c");
+    try expectUnread("for ([a, b] of c) d", "for ([a, b] of c) d");
+    try expectUnread("(...a, b) => c", "(...a, b) => c");
+    try expectUnread("a = {get b() { return 1 }}", "a = {get b() { return 1 }}");
     try expectUnread("x = 'a\nb'", "x = 'a");
     try expectUnread("typeof a", "typeof a");
     try expectUnread("this.a = 1", "this.a = 1");

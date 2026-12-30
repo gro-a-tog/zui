@@ -158,6 +158,49 @@ test "a list spreads its items, and a loop writes a variable of outside" {
     try expectStages("<body><i>1</i><i>2</i><script>[...document.querySelectorAll('i')].forEach((e, i) => e.append(i))</script>", &.{"<i>10</i><i>21</i>"});
 }
 
+test "a pattern takes a value apart, and what it misses has a default" {
+    try expectText("const [a, , b = 'x', ...c] = [1, 2, undefined, 4, 5]; p.append(a, b, c.length, c[1])", "1x25");
+    try expectText("let { a, b: { c }, d = a + 1, ['e' + a]: e, ...rest } = { a: 1, b: { c: 2 }, e1: 3, f: 4 }; p.append(a, c, d, e, Object.keys(rest).join())", "1223f");
+    try expectText("var [a, b] = 'hi', { length } = 'four'; p.append(b, a, length)", "ih4");
+    try expectText("for (const [name, { at }] of [['x', { at: 1 }], ['y', { at: 2 }]]) p.append(name, at)", "x1y2");
+    try expectText("[[1, 2], [3, 4]].forEach(([a, b], i) => p.append(a * b + i))", "213");
+    try expectText("const f = ({ a, b = 'none' } = {}, c = b, ...d) => p.append(a == null, b, c, d.length, ';'); f(); f({ a: 1 }, null, 3, 4)", "truenonenone0;falsenonenull2;");
+    try expectText("var a = 1; var { a, b } = { b: 2 }; p.append(a == null, b); for (var [a] of [[7]]) {} p.append(a)", "true27");
+}
+
+test "an object takes names alone, computed ones, functions and the fields of another" {
+    try expectText("const a = 1, b = 'k'; const o = { a, [b + a]: 2, 3: 'n', f(x) { return x * 2 }, ...{ a: 5, z: 6 } }; p.append(o.a, o['k1'], o[3], o.f(4), o['z'])", "52n86");
+    try expectText("const o = { a: 0, b: 0 }; o.a = 1; o['b'] = 2; o[7] = 3; p.append(o.a + o.b + o['7'])", "6");
+    try expectText("const l = [1, 2]; l[0] = 5; l[2] = 6; p.append(l.join('-'))", "5-2-6");
+    try expectText("const o = { b: 1, a: 2 }; p.append(Object.keys(o).join(), Object.values(o).join(), Object.entries(o).map(([k, v]) => k + v).join(''))", "b,a1,2b1a2");
+    try expectText("const o = Object.assign({ a: 1 }, { b: 2 }, null, { a: 3 }); p.append(o.a, o.b, Object.fromEntries([['x', 4]]).x, Object.entries(['q'])[0].join('='))", "3240=q");
+}
+
+test "a list, a text and a number have the functions that JavaScript gives them" {
+    try expectText("p.append([1].concat(2, [3, [4]]).length, [3, 1, 2].sort().join(), [3, 1, 2].sort((a, b) => b - a).join(''), [1, 10, 9].sort().join())", "41,2,33211,10,9");
+    try expectText("p.append([1, 2, 3, 4].slice(1, -1).join(), [1, 2, 3].slice(-2).join(), [1, 2, 3].slice(2, 1).length, [1, 2].reverse().join())", "2,32,302,1");
+    try expectText("p.append([1, 2, 3].map(n => n * 2).join(), [1, 2, 3].filter(n => n % 2).join(), [1, 2, 3].find(n => n > 1), [1, 2].findIndex(n => n > 5))", "2,4,61,32-1");
+    try expectText("p.append([1, 2].some(n => n > 1), [1, 2].every(n => n > 1), [1, 2, 3].reduce((a, b) => a + b), [1, 2].reduce((a, b) => a + b, 'x'))", "truefalse6x12");
+    try expectText("p.append([1, [2, [3]]].flat().length, [1, 2].flatMap(n => [n, n]).join(), [null, 1, undefined].join('.'), [1, 2].includes(2), [1, 2].indexOf('2'))", "31,1,2,2.1.true-1");
+    try expectText("const l = [1, 2, 3]; p.append(l.pop(), l.shift(), l.unshift(8, 9), l.join(), [1, 2].fill(0).join(), [].pop() == null)", "3138,9,20,0true");
+    try expectText("const l = [1, 2]; l.forEach(n => l.push(n)); p.append(l.length); for (const [i, n] of ['a'].entries()) p.append(i, n)", "40a");
+    try expectText("p.append([1, [2, 'a'], null], `${['b', 3]}`)", "1,2,a,b,3");
+    try expectText("p.append(Array.isArray([]), Array.isArray('a'), Array.from('ab').join(), Array.from({ length: 3 }, (_, i) => i * i).join(), Array.of(1, 2).length)", "truefalsea,b0,1,42");
+    try expectText("for (const i in ['a', 'b']) p.append(i + 1); for (const c of 'xy') p.append(c, '.')", "0111x.y.");
+    try expectText("p.append('a, b,'.split(', ').length, 'abc'.split('').join('-'), 'a b'.split(' ')[1], 'x'.split('y').length)", "2a-b-cb1");
+    try expectText("p.append('abcd'.slice(1, -1), 'abcd'.slice(3, 1), 'abcd'.substring(3, 1), 'abcd'.substring(-1, 1), 'abc'.charAt(1), 'abc'.charAt(9), 'abc'[2])", "bcbcabc");
+    try expectText("p.append(' a '.trim(), 'a'.padStart(3, '01'), 'a'.padEnd(2) + '.', 'ab'.repeat(2), 'aba'.replace('a', 'x'), 'aba'.replaceAll('a', 'x'))", "a01aa .ababxbaxbx");
+    try expectText("p.append('Ab'.toUpperCase(), 'Ab'.toLowerCase(), 'abc'.includes('bc'), 'abc'.startsWith('b'), 'abc'.endsWith('c'), 'abc'.indexOf('c'), 'a'.concat(1, 'b'))", "ABabtruefalsetrue2a1b");
+    try expectText("p.append((1.005).toFixed(2), ' ', (2.5).toFixed(), ' ', (-1.5).toFixed(), ' ', (0.1).toFixed(3), ' ', (12).toString())", "1.00 3 -2 0.100 12");
+}
+
+test "a number is read from a text, and Math gives what it gives" {
+    try expectText("p.append(parseFloat('12.5px'), ' ', parseFloat('.5'), ' ', parseFloat('1.e3'), ' ', parseFloat('7.'), ' ', parseFloat('-1e-1x'), ' ', parseFloat('1e'), ' ', parseInt(' 42.9'))", "12.5 0.5 1000 7 -0.1 1 42");
+    try expectText("p.append(Number.isNaN(parseFloat('px')), Number.isInteger(2), Number.isInteger(2.5), Number.isFinite(Infinity), Number('3') + 1, String(4) + 1)", "truetruefalsefalse441");
+    try expectText("p.append(Math.max(1, 3, 2), Math.min(4, 2), Math.abs(-1), Math.floor(-1.5), Math.ceil(1.2), Math.round(2.5), Math.round(-2.5), Math.trunc(-1.7))", "321-223-2-1");
+    try expectText("p.append(Math.sqrt(16), Math.pow(2, 5), Math.sign(-3), Math.hypot(3, 4), Math.round(Math.sin(Math.PI / 6) * 10), Math.round(Math.atan2(1, 1) * 100))", "432-15579");
+}
+
 test "a text changes in place" {
     const page = "<body><p id=p>abcd</p><script>const t = p.firstChild; ";
     try expectStages(page ++ "t.appendData('e'); t.insertData(1, '-'); t.deleteData(3, 1); t.replaceData(3, 9, 'xy')</script>", &.{"<p id=\"p\">a-bxy</p>"});
@@ -269,4 +312,27 @@ test "a script with one thing that is not known is unread whole" {
     try expectUnread("<body><script>document.body.innerHTML = '</div>a'</script>", "innerHTML that closes what is around it");
     try expectUnread("<body><script>document.body.innerHTML = '<img onerror=x>'</script>", "innerHTML with onerror");
     try expectUnread("<body><script>const s = document.createElement('script'); document.body.append(s)</script>", "adds a script");
+}
+
+test "a value or a function that is not known leaves the script unread" {
+    try expectUnread("<body><script>[1].at(0)</script>", ".at");
+    try expectUnread("<body><script>const [a] = 5</script>", "each of number");
+    try expectUnread("<body><script>const { a } = null</script>", "the fields of null");
+    try expectUnread("<body><script>Array(5)</script>", "a call of arrays");
+    try expectUnread("<body><script>const a = []; a.push(a); document.body.append(`${a}`)</script>", "lists that nest too deep");
+    try expectUnread("<body><script>Object.keys(document.body)</script>", "the names in node");
+    try expectUnread("<body><script>Object.keys({ 1: 2 })</script>", "the order of 1");
+    try expectUnread("<body><script>[2, 1].sort((a, b) => a > b)</script>", "an order of boolean");
+    try expectUnread("<body><script>[1, 2].indexOf(2, 1)</script>", "index_of from a place");
+    try expectUnread("<body><script>const a = []; a[3] = 1</script>", "an assignment to a place of array");
+    try expectUnread("<body><script>'\\u00e9a'.indexOf('a')</script>", "a place in a text");
+    try expectUnread("<body><script>'\\u00a0a'.trim()</script>", "a place in a text");
+    try expectUnread("<body><script>'a'.replace('a', '$1')</script>", "replace with a pattern");
+    try expectUnread("<body><script>'a'.replace(/a/, 'b')</script>", "'a'.replace(/a/, 'b')");
+    try expectUnread("<body><script>Number('inf')</script>", "the number inf");
+    try expectUnread("<body><script>parseInt('ff', 16)</script>", "parseInt of a base");
+    try expectUnread("<body><script>(1e21).toFixed(2)</script>", "toFixed of 1000000000000000000000");
+    try expectUnread("<body><script>Math.max(1, document.body)</script>", "a number of node");
+    try expectUnread("<body><script>Array.isArray(document.body.offsetTop)</script>", "isArray of a layout");
+    try expectUnread("<body><script>if (Number.isNaN(document.body.offsetTop)) document.body.remove()</script>", "a condition on a layout");
 }

@@ -112,12 +112,8 @@ const Member = enum {
     all,
     @"catch",
     finally,
-    for_each,
-    from,
-    item,
     load,
     onload,
-    push,
     resolve,
     scroll,
     scroll_by,
@@ -125,13 +121,18 @@ const Member = enum {
     then,
 };
 
-const by_name = std.StaticStringMap(Member).initComptime(names: {
-    const tags = std.enums.values(Member);
-    var pairs: [tags.len]struct { []const u8, Member } = undefined;
-    @setEvalBranchQuota(20_000);
-    for (tags, &pairs) |tag, *pair| pair.* = .{ camelCase(@tagName(tag)), tag };
-    break :names pairs;
-});
+const by_name = mapOf(Member);
+
+/// The tags of `E`, each by its name as JavaScript writes it.
+pub fn mapOf(comptime E: type) std.StaticStringMap(E) {
+    return .initComptime(names: {
+        const tags = std.enums.values(E);
+        var pairs: [tags.len]struct { []const u8, E } = undefined;
+        @setEvalBranchQuota(20_000);
+        for (tags, &pairs) |tag, *pair| pair.* = .{ camelCase(@tagName(tag)), tag };
+        break :names pairs;
+    });
+}
 
 /// `words`, which underscores part, as JavaScript writes them.
 fn camelCase(comptime words: []const u8) []const u8 {
@@ -139,7 +140,8 @@ fn camelCase(comptime words: []const u8) []const u8 {
         var out: []const u8 = "";
         var it = std.mem.splitScalar(u8, words, '_');
         while (it.next()) |word| {
-            out = out ++ if (std.mem.eql(u8, word, "html")) "HTML" else if (out.len == 0) word else .{std.ascii.toUpper(word[0])} ++ word[1..];
+            const spelled = std.StaticStringMap([]const u8).initComptime(.{ .{ "html", "HTML" }, .{ "nan", "NaN" } }).get(word);
+            out = out ++ if (spelled) |own| own else if (out.len == 0) word else .{std.ascii.toUpper(word[0])} ++ word[1..];
         }
         return out;
     }
@@ -317,10 +319,6 @@ pub fn get(script: *Script, object: Value, name: []const u8) Error!Value {
             return .unknown;
         },
         .nodes => |nodes| if (maybe_member == .length) return .{ .number = @floatFromInt((try nodes.list(script)).len) },
-        .string => |string| if (maybe_member == .length) {
-            for (string) |c| if (!std.ascii.isAscii(c)) return script.fail("the length of a text", .{});
-            return .{ .number = @floatFromInt(string.len) };
-        },
         .node => |node| {
             const is_element = dom.kindOf(node) == .element;
             if (is_element) if (reflections.get(name)) |reflection| if (hasReflection(dom, node, reflection)) return reflected(script, node, reflection);
