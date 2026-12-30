@@ -88,6 +88,11 @@ pub const Run = struct {
         return progress(run.timing, time.fraction(elapsed, run.duration));
     }
 
+    /// Whether the two have the same output at every time.
+    fn isAlike(a: *const Run, b: *align(8) const Run) bool {
+        return a.start.nanoseconds == b.start.nanoseconds and a.duration.nanoseconds == b.duration.nanoseconds and std.meta.eql(a.timing, b.timing);
+    }
+
     /// Whether it has ended by `now`, after which its transition shows its
     /// end value and needs no frame.
     pub fn isDone(run: *const Run, now: Timestamp) bool {
@@ -110,6 +115,22 @@ pub const Run = struct {
             .timing = over(timing, duration),
             .shortening = factor,
         };
+    }
+};
+
+/// The outputs of many runs. Runs alike that follow each other at one time, as
+/// those of the properties that one change moves, take theirs from the first.
+pub const Outputs = struct {
+    /// The run asked for last, whose output at `now` is `output`.
+    last: ?Run = null,
+    now: Timestamp = .zero,
+    output: f32 = 0,
+
+    /// `run.output(now)`.
+    pub fn at(outputs: *align(8) Outputs, run: *const Run, now: Timestamp) f32 {
+        if (outputs.last) |*last| if (outputs.now.nanoseconds == now.nanoseconds and run.isAlike(last)) return outputs.output;
+        outputs.* = .{ .last = run.*, .now = now, .output = run.output(now) };
+        return outputs.output;
     }
 };
 
@@ -437,6 +458,29 @@ test "a change elsewhere starts again from where the value shows" {
     try testing.expectEqual(Duration.fromSeconds(1), aside.run.duration);
     try testing.expectApproxEqAbs(@as(f32, 37.5), aside.at(ms(750))[0], 1e-3);
     try testing.expectEqual(null, out.change(one(25), ms(250), linear_second, .zero));
+}
+
+test Outputs {
+    const eased: Timing = .{ .eased = .{ .duration = .fromMilliseconds(100) } };
+    const first = Run.init(.zero, eased, .zero).?;
+    const runs = [_]Run{
+        first,
+        first,
+        Run.init(.zero, eased, .fromMilliseconds(10)).?,
+        Run.init(.zero, .{ .eased = .{ .duration = .fromMilliseconds(200) } }, .zero).?,
+        Run.init(.zero, .{ .eased = .{ .duration = .fromMilliseconds(100), .easing = .linear } }, .zero).?,
+        Run.init(.zero, .{ .eased = .{ .duration = .fromMilliseconds(100), .easing = .ease_in } }, .zero).?,
+        first,
+    };
+    const now = Timestamp.zero.addDuration(.fromMilliseconds(30));
+    var outputs: Outputs = .{};
+    for (&runs, 0..) |*run, i| {
+        // The second takes the output of the first, whatever that is.
+        if (i == 1) outputs.output += 1;
+        try testing.expectEqual(run.output(now) + @as(f32, if (i == 1) 1 else 0), outputs.at(run, now));
+    }
+    const later = now.addDuration(.fromMilliseconds(30));
+    try testing.expectEqual(first.output(later), outputs.at(&first, later));
 }
 
 test "a spring eases as one that starts at rest" {
