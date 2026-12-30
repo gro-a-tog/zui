@@ -168,6 +168,22 @@ test "two auto margins of a box too large for its insets are never negative alon
     }
 }
 
+test "an inline item of a flex or a grid container stacks the blocks in it (css-display-3 §2.7)" {
+    const blocks = comptime [_]Element{ box("one", &.{}), box("two", &.{}) };
+    const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"text"}) }, .is_paragraph = true, .text = "a" };
+    const own = comptime box("root", &.{ box("item", &blocks), text });
+    const held = comptime box("root", &.{ box("none", &.{box("item", &.{box("within", &blocks)})}), text });
+    inline for (.{ own, held }) |root| for ([_][]const u8{ "flex", "inline-flex", "grid" }) |display| {
+        errdefer std.log.err("in {s}", .{display});
+        const sheet = try testing.allocator.print(".root {{ display: {s} }} .none {{ display: contents }} .item, .within {{ display: inline; flex-direction: row }} .one, .two, .text {{ display: block; width: 20px; height: 10px }}", .{display});
+        defer testing.allocator.free(sheet);
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectEqual(20, examples.rect(&window, .named("item")).h);
+        try testing.expectEqual(geometry.Rect{ .x = 0, .y = 10, .w = 20, .h = 10 }, examples.rect(&window, .named("two")));
+    };
+}
+
 test "a percent height of a float and of an atomic inline is of the paragraph's height, where that is definite (CSS 2.2 §10.5)" {
     const Page = struct {
         pub const Props = struct {};
@@ -216,6 +232,22 @@ test "a percent height of a float and of an atomic inline is of the paragraph's 
     }
 }
 
+test "a basis that is a length gives an item of a column a definite height, whatever the height of the column (css-flexbox-1 §9.8)" {
+    const root = comptime box("root", &.{box("item", &.{box("share", &.{})})});
+    const sheet = ".root { display: flex; flex-direction: column; width: 100px } .item, .share { display: block } .share { height: 50% } ";
+    inline for (.{
+        .{ ".item { flex: 0 0 90px }", 45 },
+        .{ ".item { flex: 1 1 90px }", 45 },
+        .{ ".item { flex: 1 1 90px; height: 30px }", 45 },
+        .{ ".item { flex: 1 1 content }", 0 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, sheet ++ case[0]);
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("share")).h);
+    }
+}
+
 test "a percent height of a float and of an atomic inline is of a height that only layout gives the box around it (CSS 2.2 §10.5, css-flexbox-1 §9.8)" {
     const Page = struct {
         pub const Props = struct {};
@@ -260,6 +292,9 @@ test "a percent height of a float and of an atomic inline is of a height that on
     for ([_]struct { []const u8, ?f32, f32 }{
         .{ ".outer { display: flex; height: 200px }", 200, 200 },
         .{ ".outer { display: flex; flex-direction: column; height: 200px } .item { flex: 1 }", 100, 100 },
+        // A basis that is a length, in a column with no height of its own.
+        .{ ".outer { display: flex; flex-direction: column } .item { flex: 0 0 90px }", 90, 90 },
+        .{ ".outer { display: flex; flex-direction: column } .item { flex: 1 1 90px }", 90, 90 },
         // A line that takes its height from its items, whose percents count
         // as `auto` until it has one.
         .{ ".outer { display: flex }", 60, 60 },
