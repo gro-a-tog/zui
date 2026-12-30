@@ -2750,7 +2750,7 @@ fn atomicAscent(
 }
 
 /// `inline_layout.atomicBaseline` of atomic inline `n` in the paragraph
-/// `declared`, or null for one whose lines run across that paragraph's.
+/// `declared`.
 pub fn lineBaseline(
     system: anytype,
     gpa: Allocator,
@@ -2761,8 +2761,6 @@ pub fn lineBaseline(
     n: u32,
     scale: f32,
 ) @TypeOf(system.*).Error!?inline_layout.Stand {
-    const own: css_flows.Lines = .of(tape, n);
-    if (own.mode.isOrthogonal(writingOf(tape, tape.texts.items[declared.anchor]).mode)) return null;
     return inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, declared.node, n, scale);
 }
 

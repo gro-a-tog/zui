@@ -5619,7 +5619,7 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     // §containment-paint).
     const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
     if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
-    if (rare_layouts[found].display == .inline_table and !rare_layouts[found].contain.layout) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, .first, scale);
+    if (rare_layouts[found].display == .inline_table and !hasNoBaseline(tape, paragraph, n)) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, .first, scale);
     return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, if (takes_last) .auto else .first, scale);
 }
 
@@ -5820,9 +5820,10 @@ fn heldInside(rect: geometry.Rect, scale: f32, baseline: f32) f32 {
 
 /// Whether element `n`, in the paragraph at element `paragraph`, has no baseline
 /// for its line: one with layout containment, one that makes no box, or one
-/// whose lines run across those of the paragraph (css-align-3 §9.1).
+/// in another writing mode than the paragraph. css-align-3 §9.1 says so of one
+/// whose lines run across, and browsers take every other mode for one too.
 fn hasNoBaseline(tape: *const Tape, paragraph: u32, n: u32) bool {
-    if (flows.hasRegions(tape.layout_scratch.?) and tape.modeOf(n).isOrthogonal(tape.modeOf(paragraph))) return true;
+    if (flows.hasRegions(tape.layout_scratch.?) and tape.modeOf(n) != tape.modeOf(paragraph)) return true;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
     return rare_layouts[found].contain.layout or rare_layouts[found].display == .none;
