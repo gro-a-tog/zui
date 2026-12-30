@@ -1,8 +1,5 @@
 # Tests that tests/wpt/passes.txt once recorded and that zui no longer passes, each under what it waits for. The owner parked them on 2026-12-10, when the `font` shorthand landed: until then zui ignored `font`, so each of these drew its test and its reference alike. `zig build wpt -Dwpt-gains` records one again once it passes and takes its line out of here.
 
-# Waits for `text-fit: grow consistent` (css-text-5 §1.1).
-css/css-text/text-fit/writing-mode.html
-
 # Contradicts CSS 2.2 §4.3.2: the test spaces letters by 6em at a font size of 20px, which is 120px, and its reference moves them by 96px. Passing it would mean an em of 16px. None of the six browser builds on wpt.fyi passes it.
 css/CSS2/text/letter-spacing-080.xht
 
@@ -24,10 +21,6 @@ css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 # Waits for the reference, which has no mask, to break its inline box around the block as the layout breaks the box of the test, so that both count the block as a line for `orphans` and `widows`. The test draws its box where Chrome does. (FPP)
 css/css-masking/mask-image/mask-image-ib-split.html
 
-# Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
-css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
-css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
-
 # Contradicts css-pseudo-4 §2.3.1: the text of a float is in the float's block container and not on the first formatted line of the block around it, so `::first-line` of that block does not color it, and the test expects it colored. Only Firefox passes. (FFP)
 css/CSS2/selectors/first-line-floats-002.xht
 
@@ -47,12 +40,6 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/row-lin
 # Contradict css-lists-3 §4.4: they want the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
 css/css-lists/li-value-reversed-007a.html
 css/css-lists/li-value-reversed-007b.html
-
-# Wait for the 13 pixels that browsers give `medium` under a lone `font-family: monospace`, which the loader of the tests does not set. Their reference draws its rows at `font-size: 2em`, and from 16 pixels the last row is wider than the window and wraps, where the tests have `white-space: nowrap`.
-css/CSS2/tables/table-anonymous-objects-081.xht
-css/CSS2/tables/table-anonymous-objects-082.xht
-css/CSS2/tables/table-anonymous-objects-083.xht
-css/CSS2/tables/table-anonymous-objects-084.xht
 
 # Contradicts css-color-4 `#resolving-other-colors`: `border: inherit` is to take the parent's `currentcolor` as the color it stood for there, as CSS 2.1 said, where `currentcolor` inherits as a keyword. No browser passes. (FFF)
 css/CSS2/cascade/inherit-computed-001.html

@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const css_color = @import("../color.zig");
+const logical = @import("../logical.zig");
 const Sheet = @import("../Sheet.zig");
 const system_colors = @import("../system_colors.zig");
 const tokenizer = @import("../tokenizer.zig");
@@ -72,7 +73,7 @@ place: Place = .{},
 filled: u64 = 0,
 /// How many times custom properties were put into a value.
 substituted: u64 = 0,
-/// The lists of families and of features that substituted values name,
+/// The lists of families and of features that the values computed last name,
 /// which no declaration of the sheet writes out.
 named: ?fonts.Found = null,
 /// Whether `named` may hold a list that the text stack was not told.
@@ -137,6 +138,9 @@ pub const Substitution = struct {
 pub const Substituted = struct {
     needs: Rules.Needs,
     digest: u64,
+    /// Whether they hold a color in a syntax that mixes in Oklab, or null until
+    /// a motion asks.
+    is_modern: ?bool = null,
 
     fn of(tokens: []const Token, source: []const u8, property: Style.Property) Substituted {
         return .{ .needs = Rules.needsOf(tokens, source, property), .digest = Customs.hashTokens(source, tokens) };
@@ -255,8 +259,8 @@ pub fn forgetSubstitutions(resolver: *Resolver) void {
     resolver.substitutions.clearRetainingCapacity();
 }
 
-/// Forgets the values computed at another scale, to which the width of a line
-/// snaps. The classes kept for them stay, as `trim` leaves them.
+/// Forgets the values, once those computed at another scale snap the width of a
+/// line to other pixels, or the text stack forgot the lists some name. The classes kept for them stay, as `trim` leaves them.
 pub fn forgetValues(resolver: *Resolver) void {
     resolver.memo.clearRetainingCapacity();
 }
@@ -348,7 +352,9 @@ noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, ra
     // A CSS-wide keyword alone acts as if it had been written
     // (css-variables-1 §substitute-a-var).
     const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
-    var outcome: Outcome = if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
+    // What `normal` is in a gap is of the element itself, whatever it inherits.
+    const is_em = contextual.property == .column_em or contextual.property == .lanes_em;
+    var outcome: Outcome = if (is_em) .{ .value = .{ .length = @floatCast(context.font.size) } } else if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
     if (line_snap.isWidth(contextual.property) and outcome == .value) outcome.value = line_snap.snappedValue(outcome.value, rules.scale orelse 1);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
@@ -376,10 +382,7 @@ pub fn substitute(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, cust
         const run = try attributes.substitute(gpa, resolver.scratch.?.allocator(), customs, sheet, resolver.declared, tokens) orelse return null;
         read_tokens = customs.tokensOf(run);
     }
-    return switch (try customs.substitute(gpa, sheet.source, map, read_tokens)) {
-        .tokens => |found| found,
-        .invalid, .context => null,
-    };
+    return customs.substitute(gpa, sheet.source, map, read_tokens);
 }
 
 /// Writes the declaration of `contextual` to `out` with what `resolve` would
@@ -409,7 +412,7 @@ noinline fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, custo
         var buffer: [Holes.max_holes]Holes.Hole = undefined;
         // The branch of an `if()` follows the live values, so its value
         // is read whole each time.
-        const found = if (holdsIf(&rules.sheet, rules.contextual[index])) null else Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
+        const found = if (rules.contextual[index].is_far or holdsIf(&rules.sheet, rules.contextual[index])) null else Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
         template.* = if (found) |holes| .{ .found = .{ .holes = try gpa.dupe(Holes.Hole, holes) } } else .none;
     }
     const found = switch (template.*) {
@@ -526,15 +529,19 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         error.OutOfMemory => error.OutOfMemory,
         error.ParseCss => invalid,
     };
-    const compiled = try classes.compileUsing(arena, arena, &parsed, .initial);
-    if (has_substituted) switch (contextual.property) {
-        .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
-            if (resolver.named == null) resolver.named = .init(gpa);
-            try fonts.find(&parsed, &.{}, &resolver.named.?);
-            resolver.has_new_names = true;
-        },
-        else => {},
+    const flow: logical.Flow = if (contextual.is_far) .far else .initial;
+    const compiled = try classes.compileUsing(arena, arena, &parsed, flow);
+    const names_fonts = switch (contextual.property) {
+        .font_family, .font_variant_alternates, .font_palette => has_substituted,
+        .font_feature_settings, .font_variation_settings => true,
+        else => false,
     };
+    if (names_fonts) {
+        if (resolver.named == null) resolver.named = .init(gpa);
+        if (!resolver.has_new_names and resolver.named.?.nameCount() >= max_named) resolver.named.?.reset();
+        try fonts.find(&parsed, &.{}, &resolver.named.?);
+        resolver.has_new_names = true;
+    }
     const value = valueOf(&compiled, contextual.property) orelse {
         if (compiled.unmapped.len == 0) return if (contextual.is_shorthand) .{ .value = .initial } else .skip;
         const is_unmapped_value = for (compiled.unmapped) |unmapped| {
@@ -553,10 +560,13 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         error.ParseCss => invalid,
     };
     errdefer kept_sheet.deinit(gpa);
-    const kept_compiled = try classes.compile(gpa, &kept_sheet);
+    const kept_compiled = try classes.compileFlowing(gpa, &kept_sheet, flow);
     resolver.kept.appendAssumeCapacity(.{ .sheet = kept_sheet, .compiled = kept_compiled });
     return .{ .value = valueOf(&kept_compiled, contextual.property).? };
 }
+
+/// How many names `named` keeps once the text stack was told them.
+const max_named = 64;
 
 /// `writeValue` for no element in particular, which tells whether a property
 /// takes `tokens`, where they need no custom property.
@@ -569,7 +579,8 @@ pub fn writeSample(writer: *std.Io.Writer, source: []const u8, tokens: []const T
 pub fn writeSampleOf(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token) std.Io.Writer.Error!bool {
     const font: css_values.Font = .fallback(16, 15, 20);
     const context: Context = .{ .font = font, .root = font, .viewport = .init(.{ .width = 1000, .height = 1000 }), .color = .transparent, .customs = .empty };
-    return writeValue(writer, source, property, tokens, context, &.{}, .regular);
+    // A property that takes no number under two takes a count held there.
+    return writeValue(writer, source, property, tokens, context, &.{ .siblings = .{ .index = 2, .count = 2 } }, .regular);
 }
 
 /// Writes a sheet of one class that declares `tokens`, which point into
@@ -580,8 +591,7 @@ pub fn writeSampleOf(writer: *std.Io.Writer, source: []const u8, property: Style
 fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     try writer.writeAll(".d { ");
-    if (contextual.property == .column_em or contextual.property == .lanes_em) try writer.print("font-size: {d}px; ", .{context.font.size});
-    if (contextual.property == .vertical_align) if (context.font.line_height) |line_height| {
+    if (contextual.property == .vertical_align or contextual.property == .baseline_shift) if (context.font.line_height) |line_height| {
         try writer.print("font-size: {d}px; line-height: {d}px; ", .{ context.font.size, line_height });
     };
     // A `drop-shadow()` of no color takes the element's.
@@ -616,7 +626,7 @@ fn aspectOf(tokens: []const Token, source: []const u8, font: css_values.Font) f6
 /// picks is written in its place, with what it needs in turn put in place.
 /// An empty comment keeps apart two tokens that no source holds side by
 /// side (css-syntax-3 §9).
-fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
+pub fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
     const is_font_percent = property == .font_size or property == .line_height;
     var i: usize = 0;
@@ -706,13 +716,14 @@ fn writeColor(writer: *std.Io.Writer, c: Color) std.Io.Writer.Error!void {
 
 /// Where the two arguments of the `light-dark()` whose name is at `open`
 /// lie in `tokens`, and the index of the `)` that closes it, or null when
-/// it has no comma at its top, which leaves it for the color parser to
-/// refuse.
+/// it has no comma at its top or an argument that is a string, which leaves
+/// it for the parser of the value to refuse.
 fn lightDarkArguments(tokens: []const Token, open: usize) ?struct { light: Sheet.Range, dark: Sheet.Range, end: usize } {
     var depth: usize = 0;
     var comma: ?usize = null;
     var i = open + 1;
     while (i < tokens.len) : (i += 1) switch (tokens[i].tag) {
+        .string => if (depth == 0) return null,
         .function, .l_paren, .l_bracket, .l_brace => depth += 1,
         .r_paren, .r_bracket, .r_brace => {
             if (depth == 0) {

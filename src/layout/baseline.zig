@@ -8,6 +8,8 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const css_grid = @import("grid.zig");
 const css_position = @import("position.zig");
+const css_table = @import("table.zig");
+const inline_layout = @import("inline.zig");
 
 /// The items that give the grids of a tape their baselines. Layout notes them
 /// while it has the rows of each grid, since where a laid-out item stands does
@@ -85,7 +87,8 @@ pub fn isScroller(tape: *const Tape, n: u32) bool {
     return tape.nodes.items(.layout)[n].scroll != .none or css_position.rareLayoutOf(tape, n).context == .scroll_container;
 }
 
-fn gridOf(tape: *const Tape, n: u32) ?*const Tape.Grid {
+/// The grid that element `n` is the container of, or null.
+pub fn gridOf(tape: *const Tape, n: u32) ?*const Tape.Grid {
     const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return null;
     const record = &tape.grids.items[found];
     return if (record.template != null) record else null;
@@ -99,9 +102,8 @@ fn notedItem(tape: *const Tape, record: *const Tape.Grid, is_first: bool) ?EdgeI
     if (record.edges >= edges.len) return null;
     const item = if (is_first) edges[record.edges].first else edges[record.edges].last;
     var place = item.place;
-    var children: Children = .init(tape, record.node);
     // Layout numbers them as they are declared.
-    children.is_ordered = false;
+    var children: Children = .declared(tape, record.node);
     while (children.next()) |c| : (place -= 1) {
         if (place == 0) return .{ .node = c, .takes_first = item.takes_first };
     }
@@ -169,34 +171,80 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
     return .{ .node = edge orelse return null, .takes_first = is_first };
 }
 
-/// The cells of the first row of a laid-out table, which is the highest and
-/// not always the first declared, in declaration order. `rects` and `base` are
-/// as in `edgeItem`.
-pub const FirstRow = struct {
+/// The cells of the first row of a laid-out table, or those that start in its
+/// last where `is_first` is false, in declaration order. The first is the highest
+/// and not always the first declared. `rects` and `base` are as in `edgeItem`.
+/// The cells aligned by their baselines give the row its own, and where none
+/// has one the lowest content edge of a cell does (CSS 2.2 §17.5.3).
+pub const EdgeRow = struct {
     tape: *const Tape,
     rects: []const geometry.Rect,
+    /// What the paragraph around the table keeps of its parts, or empty for a tape
+    /// whose padding layout has written.
+    parts: []const inline_layout.PartSize,
     base: u32,
     end: u32,
     index: u32,
     top: f32,
+    /// The cell that ends first of those `nextAligned` has passed, which spans no
+    /// row below.
+    shortest: ?u32 = null,
+    /// The least that the padding and the border of one of those take below its
+    /// content.
+    inset: f32 = std.math.inf(f32),
 
-    pub fn init(tape: *const Tape, rects: []const geometry.Rect, base: u32, table: u32) FirstRow {
+    pub fn init(tape: *const Tape, rects: []const geometry.Rect, parts: []const inline_layout.PartSize, base: u32, table: u32, is_first: bool) EdgeRow {
         const end = @min(tape.nodes.items(.end)[table], base + @as(u32, @intCast(rects.len)));
-        var cells: FirstRow = .{ .tape = tape, .rects = rects, .base = base, .end = end, .index = table + 1, .top = std.math.inf(f32) };
+        var cells: EdgeRow = .{ .tape = tape, .rects = rects, .parts = parts, .base = base, .end = end, .index = table + 1, .top = if (is_first) std.math.inf(f32) else -std.math.inf(f32) };
         var top = cells.top;
-        while (cells.nextCell()) |cell| top = @min(top, rects[cell - base].y);
+        while (cells.nextCell()) |cell| {
+            const y = rects[cell - base].y;
+            top = if (is_first) @min(top, y) else @max(top, y);
+        }
         cells.index = table + 1;
         cells.top = top;
         return cells;
     }
 
-    /// Returns the next cell, or null after the last.
-    pub fn next(cells: *FirstRow) ?u32 {
-        while (cells.nextCell()) |cell| if (cells.rects[cell - cells.base].y == cells.top) return cell;
+    /// Returns the next cell that is aligned by its baseline, or null after the
+    /// last.
+    pub fn nextAligned(cells: *EdgeRow) ?u32 {
+        while (cells.nextCell()) |cell| {
+            const rect = cells.rectOf(cell);
+            if (rect.y != cells.top) continue;
+            cells.inset = @min(cells.inset, if (cells.parts.len != 0) cells.parts[cell - cells.base].h else cells.tape.nodes.items(.layout)[cell].padding.bottom);
+            if (cells.shortest == null or rect.h < cells.rectOf(cells.shortest.?).h) cells.shortest = cell;
+            if (css_table.alignOf(&css_position.rareLayoutOf(cells.tape, cell)) == .baseline) return cell;
+        }
         return null;
     }
 
-    fn nextCell(cells: *FirstRow) ?u32 {
+    /// The bottom of what `cell` holds in flow, which is its baseline where it
+    /// has no line, or null where it holds nothing.
+    pub fn contentBottom(cells: *const EdgeRow, cell: u32) ?f32 {
+        var bottom: ?f32 = null;
+        var children: Children = .declared(cells.tape, cell);
+        while (children.next()) |c| {
+            if (c - cells.base >= cells.rects.len) break;
+            if (css_position.rareLayoutOf(cells.tape, c).float != .none) continue;
+            const rect = cells.rectOf(c);
+            bottom = @max(bottom orelse rect.y, rect.y + rect.h);
+        }
+        return bottom;
+    }
+
+    /// The baseline of the row where no cell gives it one, once `nextAligned`
+    /// returned null, or null for a table without a cell.
+    pub fn contentEdge(cells: *const EdgeRow) ?f32 {
+        const rect = cells.rectOf(cells.shortest orelse return null);
+        return rect.y + @max(rect.h - cells.inset, 0);
+    }
+
+    fn rectOf(cells: *const EdgeRow, n: u32) geometry.Rect {
+        return cells.rects[n - cells.base];
+    }
+
+    fn nextCell(cells: *EdgeRow) ?u32 {
         while (cells.index < cells.end) {
             const c = cells.index;
             if (css_position.rareLayoutOf(cells.tape, c).display == .table_cell) {
@@ -219,7 +267,7 @@ fn isBack(previous: geometry.Rect, rect: geometry.Rect, is_row: bool, is_backwar
 
 /// The children of an element that are in flow, in order-modified document
 /// order (css-flexbox-1 §5.4), modelled on `std.mem.TokenIterator`.
-const Children = struct {
+pub const Children = struct {
     tape: *const Tape,
     first: u32,
     end: u32,
@@ -240,8 +288,14 @@ const Children = struct {
         };
     }
 
+    /// The children of `container` in declaration order, as a block container
+    /// lays them out.
+    pub fn declared(tape: *const Tape, container: u32) Children {
+        return .{ .tape = tape, .first = container + 1, .end = tape.nodes.items(.end)[container], .is_ordered = false };
+    }
+
     /// Returns the next child, or null after the last.
-    fn next(children: *Children) ?u32 {
+    pub fn next(children: *Children) ?u32 {
         const ends = children.tape.nodes.items(.end);
         var c = if (children.is_ordered) children.first else if (children.current) |current| ends[current] else children.first;
         var best: ?u32 = null;

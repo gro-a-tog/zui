@@ -148,6 +148,43 @@ test "a limit that is a size of content holds an absolute box that its insets st
     }
 }
 
+test "two auto margins of a box too large for its insets are never negative along the lines of its containing block, whichever way its own run (CSS 2.2 §10.3.7, css-writing-modes-4 §7.1)" {
+    const root = comptime box("root", &.{ box("around", &.{box("down", &.{})}), box("turned", &.{box("level", &.{})}), box("mirrored", &.{box("far", &.{})}) });
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.root > * { display: block; position: relative; width: 40px; height: 40px }
+        \\.root > * > * { position: absolute; inset: 10px; width: 30px; height: 30px; margin: auto }
+        \\.down { writing-mode: vertical-lr }
+        \\.turned { writing-mode: vertical-rl }
+        \\.level { writing-mode: horizontal-tb }
+        \\.mirrored { direction: rtl }
+        \\.far { writing-mode: vertical-rl }
+    );
+    defer window.deinit();
+    inline for (.{ "down", "level", "far" }, .{ "around", "turned", "mirrored" }, .{ .{ 10, 5 }, .{ 5, 10 }, .{ 0, 5 } }) |name, container, corner| {
+        const rect = examples.rect(&window, .named(name));
+        const around = examples.rect(&window, .named(container));
+        try testing.expectEqual(corner, .{ rect.x - around.x, rect.y - around.y });
+    }
+}
+
+test "an inline item of a flex or a grid container stacks the blocks in it (css-display-3 §2.7)" {
+    const blocks = comptime [_]Element{ box("one", &.{}), box("two", &.{}) };
+    const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"text"}) }, .is_paragraph = true, .text = "a" };
+    const own = comptime box("root", &.{ box("item", &blocks), text });
+    const held = comptime box("root", &.{ box("none", &.{box("item", &.{box("within", &blocks)})}), text });
+    const bare = comptime box("root", &.{box("item", &blocks)});
+    inline for (.{ own, held, bare }) |root| for ([_][]const u8{ "flex", "inline-flex", "grid" }) |display| {
+        errdefer std.log.err("in {s}", .{display});
+        const sheet = try testing.allocator.print(".root {{ display: {s} }} .none {{ display: contents }} .item, .within {{ display: inline; flex-direction: row }} .one, .two, .text {{ display: block; width: 20px; height: 10px }}", .{display});
+        defer testing.allocator.free(sheet);
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectEqual(20, examples.rect(&window, .named("item")).h);
+        try testing.expectEqual(geometry.Rect{ .x = 0, .y = 10, .w = 20, .h = 10 }, examples.rect(&window, .named("two")));
+    };
+}
+
 test "a percent height of a float and of an atomic inline is of the paragraph's height, where that is definite (CSS 2.2 §10.5)" {
     const Page = struct {
         pub const Props = struct {};
@@ -196,6 +233,40 @@ test "a percent height of a float and of an atomic inline is of the paragraph's 
     }
 }
 
+test "columns that an element inherits have a gap of its own font size, which zoom multiplies once (css-align-3 §8.1, css-viewport-1 §zoom-property)" {
+    const root = comptime box("root", &.{box("item", &.{ box("one", &.{}), box("two", &.{}) })});
+    const sheet = ".root { display: block; font-size: 16px; column-width: 100px; width: 100px } .item, .one, .two { display: block } .one, .two { height: 10px } .item { font-size: 8px; width: 208px; ";
+    inline for (.{
+        .{ "column-width: inherit }", 108 },
+        .{ "--width: inherit; column-width: var(--width, inherit) }", 108 },
+        .{ "column-count: 2; column-width: initial }", 108 },
+        .{ "column-width: inherit; zoom: 2 }", 216 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, sheet ++ case[0]);
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("two")).x);
+    }
+}
+
+test "a basis that is a length gives an item of a column a definite height, whatever the height of the column (css-flexbox-1 §9.8)" {
+    const root = comptime box("root", &.{box("item", &.{box("share", &.{})})});
+    const sheet = ".root { display: flex; flex-direction: column; width: 100px } .item, .share { display: block } .share { height: 50% } ";
+    inline for (.{
+        .{ ".item { flex: 0 0 90px }", 45 },
+        .{ ".item { flex: 1 1 90px }", 45 },
+        .{ ".item { flex: 1 1 90px; height: 30px }", 45 },
+        .{ ".item { display: flex; flex-direction: row; flex: 1 1 90px }", 45 },
+        .{ ".item { display: flex; flex-direction: column; flex: 0 1 90px }", 45 },
+        .{ ".item { flex: 1 1 content }", 0 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, sheet ++ case[0]);
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("share")).h);
+    }
+}
+
 test "a percent height of a float and of an atomic inline is of a height that only layout gives the box around it (CSS 2.2 §10.5, css-flexbox-1 §9.8)" {
     const Page = struct {
         pub const Props = struct {};
@@ -240,6 +311,9 @@ test "a percent height of a float and of an atomic inline is of a height that on
     for ([_]struct { []const u8, ?f32, f32 }{
         .{ ".outer { display: flex; height: 200px }", 200, 200 },
         .{ ".outer { display: flex; flex-direction: column; height: 200px } .item { flex: 1 }", 100, 100 },
+        // A basis that is a length, in a column with no height of its own.
+        .{ ".outer { display: flex; flex-direction: column } .item { flex: 0 0 90px }", 90, 90 },
+        .{ ".outer { display: flex; flex-direction: column } .item { flex: 1 1 90px }", 90, 90 },
         // A line that takes its height from its items, whose percents count
         // as `auto` until it has one.
         .{ ".outer { display: flex }", 60, 60 },
@@ -609,4 +683,91 @@ test "a box as wide as its content is as wide as an inline block without the sha
     try window.frame();
     try testing.expectEqual(200, examples.rect(&window, .named("outer")).w);
     try testing.expectEqual(100, examples.rect(&window, .named("part")).w);
+}
+
+test "a table in a grid is no smaller than its cells, and its column makes room for them unless its minimum says otherwise (css-tables-3 §computing-the-table-width)" {
+    const table = comptime box("table", &.{box("row", &.{box("cell", &.{box("held", &.{})})})});
+    const root = comptime box("root", &.{ table, box("after", &.{}) });
+    const plain =
+        \\.root { display: grid; width: 60px; grid-template: 10px / 30px 20px }
+        \\.table { display: table; border-spacing: 0 }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell }
+        \\.held { width: 50px; height: 20px }
+        \\
+    ;
+    const Case = struct { sheet: []const u8, x: f32 = 0, after: f32 = 30 };
+    for ([_]Case{
+        .{ .sheet = "" },
+        .{ .sheet = ".table { width: 20px; height: 5px }" },
+        .{ .sheet = ".table { justify-self: center }", .x = -10 },
+        .{ .sheet = ".table { justify-self: end; max-width: 20px; max-height: 5px }", .x = -20 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr }", .after = 50 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr } .table { max-width: 20px }", .after = 50 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr } .table { min-width: 0 }" },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case.sheet });
+        defer testing.allocator.free(sheet);
+        errdefer std.log.err("{s}", .{case.sheet});
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectEqual(geometry.Rect{ .x = case.x, .y = 0, .w = 50, .h = 20 }, examples.rect(&window, .named("table")));
+        try testing.expectEqual(case.after, examples.rect(&window, .named("after")).x);
+    }
+}
+
+test "a line that runs out of its cell takes its view to the layers of CSS 2.2 Appendix E, which put it over the next cell" {
+    const words: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"cell"}) }, .is_paragraph = true, .text = "aaaaaaaa" };
+    const root = comptime box("root", &.{box("table", &.{box("row", &.{ words, words })})});
+    const plain =
+        \\.root { display: block; font-size: 10px; line-height: 14px }
+        \\.table { display: table; width: 40px }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell }
+        \\
+    ;
+    for ([_]struct { []const u8, bool }{
+        // The columns are as wide as the words in them.
+        .{ "", false },
+        .{ ".table { table-layout: fixed }", true },
+        .{ ".table { table-layout: fixed; width: 200px }", false },
+        .{ ".table { table-layout: fixed } .cell { overflow: hidden }", false },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectEqual(case[1], isLayered(&window));
+    }
+}
+
+test "a line that ends in an ellipsis is as wide at the least as all of it, since text-overflow changes no layout (css-overflow-4 §4.1)" {
+    const line: Element = comptime .{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .text = "aaaa bbbb cccc" };
+    const root = comptime box("root", &.{ box("item", &.{line}), box("after", &.{}) });
+    const plain =
+        \\.root { display: flex; width: 80px; font-size: 10px; line-height: 14px }
+        \\.item { display: block }
+        \\.line { display: block; white-space: nowrap; overflow: hidden }
+        \\.after { width: 10px; height: 10px; flex: none }
+        \\
+    ;
+    const ellipsis = ".line { text-overflow: ellipsis }";
+    for ([_][]const u8{ "", ".item { width: min-content; flex: none }", ".line { width: min-content }" }) |case| {
+        var widths: [2]f32 = undefined;
+        for (&widths, [_][]const u8{ "", ellipsis }) |*width, last| {
+            const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case, last });
+            defer testing.allocator.free(sheet);
+            var window = try examples.open(&root, sheet);
+            defer window.deinit();
+            width.* = examples.rect(&window, .named("line")).w;
+        }
+        errdefer std.log.err("{s}", .{case});
+        try testing.expectEqual(70, widths[0]);
+        try testing.expectEqual(widths[0], widths[1]);
+    }
+    // A line that shrinks by itself still ends in one.
+    var window = try examples.open(&root, plain ++ ellipsis ++ ".item { min-width: 0; flex: 1 }");
+    defer window.deinit();
+    try testing.expectEqual(70, examples.rect(&window, .named("line")).w);
 }

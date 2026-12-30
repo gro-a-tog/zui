@@ -924,12 +924,15 @@ test "the software renderer draws a frame's text from the uploads of that frame"
 /// the atlas: at 2,000 pixels a glyph is 1,000 by 1,500, and a page holds
 /// two.
 const Giants = struct {
-    pub const Props = struct { second: *const []const u8, first_runs: *u32 };
+    /// `around` is the box around the second line.
+    pub const Props = struct { second: *const []const u8, first_runs: *u32, around: *const style.Box = &.{} };
 
     pub fn render(_: *Giants, ui: *Ui, props: Props) !void {
         const row = ui.open(.{ .direction = .row });
         defer ui.close(row);
         _ = ui.mount(Line, .{ .text = "abcdef", .runs = props.first_runs }, .{ .id = .named("first") });
+        const around = ui.open(props.around.*);
+        defer ui.close(around);
         _ = ui.mount(Line, .{ .text = props.second.* }, .{ .id = .named("second") });
     }
 
@@ -1035,6 +1038,37 @@ test "an atlas that fills and starts over repaints every segment that holds glyp
     try testing.expectEqual(2, window.text.atlas.generation);
     try testing.expectEqual(was, segments[second_segment].records.items[0]);
     try Giants.expectShades(&window, "abcdefzy");
+}
+
+test "a glyph where the atlas held another shows in an effect group, in a plane there, and before glass" {
+    const effects: []const style.Filter = &.{.{ .brightness = 1 }};
+    const arounds = [_]style.Box{
+        .{ .filter = effects },
+        .{ .filter = effects, .transform = .translation(.{ .x = 0, .y = 0, .z = 1 }) },
+        .{ .backdrop_filter = effects },
+    };
+    for (&arounds) |*around| {
+        var second: []const u8 = "gh";
+        var first_runs: u32 = 0;
+        var window: Giants.Shaded = try .init(testing.allocator, testing.io, Giants, .{ .second = &second, .first_runs = &first_runs, .around = around }, Giants.options);
+        defer window.deinit();
+        try window.frame();
+        const line = window.core.views.items(.segment)[2];
+        var was: Record = undefined;
+        // "x" finds no room and starts the atlas over in its first place. "y"
+        // takes the last place, so "z" does what "x" did.
+        for ([_][]const u8{ "x", "y", "x", "z" }) |shown| {
+            second = shown;
+            window.invalidate();
+            try window.frame();
+            var buffer: [7]u8 = undefined;
+            try Giants.expectShades(&window, try std.mem.print(&buffer, "abcdef{s}", .{shown}));
+            const record = window.core.scene.segments.items[line].records.items[0];
+            if (shown[0] == 'z') try testing.expectEqual(was, record);
+            was = record;
+        }
+        try testing.expectEqual(2, window.text.atlas.generation);
+    }
 }
 
 test "a window whose text does not fit the atlas fails the frame, and draws whole once it fits" {

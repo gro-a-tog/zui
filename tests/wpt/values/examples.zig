@@ -82,6 +82,54 @@ test "a value that zui keeps outside the style of an element" {
     });
 }
 
+test "two texts of one value that zui keeps outside the style" {
+    try expectEach("<style>#target { font-size: 20px; color: blue }</style>" ++ target, &.{
+        .{ "test_computed_value('animation-range-start', 'entry 2em', 'entry 40px')", &.{.pass} },
+        .{ "test_computed_value('animation-range-start', 'entry 2em', 'entry 41px')", &.{.wrong} },
+        .{ "test_computed_value('animation-range-start', 'entry 2em', 'exit 40px')", &.{.wrong} },
+        .{ "test_computed_value('animation-range-end', 'calc(70% + 10% * sign(1em - 1px))', '80%')", &.{.pass} },
+        .{ "test_computed_value('animation-range-end', 'calc(70% + 10% * sign(1em - 1px))', '80px')", &.{.wrong} },
+        .{ "test_computed_value('animation-duration', 'auto', '0s'); test_computed_value('animation-duration', '1s')", &.{ .pass, .pass } },
+        .{ "test_computed_value('animation-duration', 'auto', '1s')", &.{.wrong} },
+        .{ "test_computed_value('caret-color', 'auto', 'rgb(0, 0, 255)')", &.{.pass} },
+        .{ "test_computed_value('caret-color', 'auto', 'rgb(255, 0, 0)')", &.{.wrong} },
+        .{ "test_valid_value('content', '-webkit-image-set(url(a.png) 1x)', 'image-set(url(a.png) 1x)')", &.{.pass} },
+        .{ "test_valid_value('content', '-webkit-image-set(url(a.png) 1x)', 'image-set(url(a.png) 2x)')", &.{.wrong} },
+        .{ "test_valid_value('list-style-type', 'symbols(symbolic \"a\")', 'symbols(\"a\")')", &.{.pass} },
+        .{ "test_valid_value('list-style-type', 'symbols(cyclic \"a\")', 'symbols(\"a\")')", &.{.wrong} },
+        .{ "test_valid_value('list-style-type', 'symbols(\"a\")', 'symbols(\"b\")')", &.{.wrong} },
+    });
+}
+
+test "a share of the box that will-change makes the containing block" {
+    const body = "<style>#around { will-change: transform; width: 200px } #between { width: 0 } #target { position: absolute; writing-mode: vertical-lr }</style><div id=around><div id=between>" ++ target ++ "</div></div>";
+    try expectEach(body, &.{
+        .{ "test_computed_value('margin-bottom', '10%', '20px')", &.{.pass} },
+        .{ "test_computed_value('margin-bottom', '10%', '0px')", &.{.wrong} },
+        .{ "test_computed_value('min-inline-size', 'auto', '0px'); test_computed_value('min-inline-size', '5px')", &.{ .pass, .pass } },
+        .{ "test_computed_value('min-inline-size', 'auto', '5px')", &.{.wrong} },
+        .{ "test_computed_value('text-emphasis-style', 'open', 'open sesame')", &.{.pass} },
+        .{ "test_computed_value('text-emphasis-style', 'open', 'open circle')", &.{.wrong} },
+    });
+}
+
+test "a value from around the element" {
+    const body = "<div id=container style='text-indent: 2rem'>" ++ target ++ "</div>";
+    try expectEach(body, &.{
+        .{ "test_computed_value('text-indent', 'inherit', '32px'); test_computed_value('text-indent', '5px')", &.{ .pass, .pass } },
+        .{ "test_computed_value('text-indent', 'inherit', '31px'); test_computed_value('text-indent', '5px')", &.{ .wrong, .pass } },
+        .{ "assert_not_inherited('overflow-x', 'visible', 'scroll')", &.{ .pass, .pass } },
+        .{ "assert_inherited('overflow-x', 'visible', 'scroll')", &.{ .pass, .wrong } },
+    });
+}
+
+test "no image in a light-dark() is an image that does not show" {
+    try expectEach(target, &.{
+        .{ "test_computed_value('background-image', 'light-dark(none, none)', 'image(rgba(0, 0, 0, 0))'); test_computed_value('background-image', 'image(red)')", &.{ .pass, .pass } },
+        .{ "test_computed_value('background-image', 'light-dark(none, none)', 'image(rgba(0, 0, 0, 0.5))')", &.{.wrong} },
+    });
+}
+
 test "a calculation is used as the expected one is" {
     try expectEach(target, &.{
         .{ "test_math_used('calc(1px + 2px)', '3px')", &.{.pass} },
@@ -171,6 +219,33 @@ test "what lies between two values" {
         .{ "test_interpolation({ property: 'border-top-left-radius', from: '20px', to: '10px 30px' }, [{ at: 0.6, expect: '14px 25px' }])", &.{ .wrong, .wrong, .wrong, .unread } },
         .{ "test_interpolation({ property: 'border-top-left-radius', from: '10px', to: '100%' }, [{ at: 0.6, expect: 'calc(4px + 60%)' }])", &.{ .pass, .pass, .pass, .unread } },
     });
+}
+
+test "what lies between two values of a property that shows only with others" {
+    const body = "<template id=target-template><div class=target></div></template>";
+    // The property, its two ends, what lies halfway and what does not, each as
+    // near as a page asks.
+    const cases = [_]struct { []const u8, []const u8, []const u8, []const u8, []const u8 }{
+        .{ "background-position", "0px 0px", "10px 20px", "5px 10px", "5px 11px" },
+        .{ "offset-distance", "100px", "200px", "150px", "151px" },
+        .{ "offset-distance", "-200px", "100px", "-50px", "0px" },
+        .{ "offset-rotate", "10deg", "30deg", "20deg", "21deg" },
+        .{ "offset-rotate", "auto 10deg", "auto 30deg", "auto 20deg", "20deg" },
+        .{ "shape-margin", "10px", "20px", "15px", "16px" },
+        .{ "shape-image-threshold", "0.2", "0.4", "0.3", "0.32" },
+        .{ "text-shadow", "red 1px 2px 3px", "red 3px 4px 5px", "red 2px 3px 4px", "red 2px 3px 5px" },
+        .{ "text-shadow", "rgb(0, 0, 0) 1px 1px", "rgb(100, 0, 0) 1px 1px", "rgb(50, 0, 0) 1px 1px", "rgb(60, 0, 0) 1px 1px" },
+        .{ "top", "10px", "20px", "15px", "16px" },
+        .{ "right", "10px", "20px", "15px", "16px" },
+        .{ "bottom", "10%", "20%", "15%", "17%" },
+        .{ "left", "10px", "-20px", "-5px", "0px" },
+    };
+    for (cases) |case| for ([_]Verdict{ .pass, .wrong }, [_][]const u8{ case[3], case[4] }) |verdict, expected| {
+        var buffer: [256]u8 = undefined;
+        const script = try std.mem.print(&buffer, "test_interpolation({{ property: '{s}', from: '{s}', to: '{s}' }}, [{{ at: 0.5, expect: '{s}' }}])", .{ case[0], case[1], case[2], expected });
+        errdefer std.debug.print("in {s}\n", .{script});
+        try expectOf(body, script, &.{ verdict, verdict, verdict, .unread });
+    };
 }
 
 test "a value that means what saying nothing does passes only beside one that means something" {

@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const examples = @import("examples.zig");
+const TestWindow = @import("../../testing.zig").Window;
 const Element = examples.Element;
 
 /// An element with the class `name`, holding `children`.
@@ -227,4 +228,341 @@ test "a column is as wide as the items that share an edge across it take beside 
     defer window.deinit();
     try testing.expectEqual(112, examples.rect(&window, .named("first")).w);
     try testing.expectEqual(112, examples.rect(&window, .named("last")).w);
+}
+
+test "a turned paragraph gives a column its last baseline from its lines, however high they are (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{
+        .{ .box = .{ .id = .named("low"), .classes = examples.classes(&.{"low"}) }, .is_paragraph = true, .text = "a" },
+        .{ .box = .{ .id = .named("high"), .classes = examples.classes(&.{"high"}) }, .is_paragraph = true, .text = "a" },
+    });
+    // Both baselines lie in the middle of the one line.
+    inline for (.{ .{ "baseline", 20, 0 }, .{ "last baseline", 160, 140 } }) |case| {
+        errdefer std.log.err("align-items: {s}", .{case[0]});
+        var window = try examples.open(&root,
+            \\.root { display: flex; flex-direction: column; width: 200px }
+            \\.low, .high { display: block; writing-mode: vertical-lr; line-height: 20px }
+            \\.high { line-height: 60px }
+            \\
+        ++ ".root { align-items: " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[1], examples.rect(&window, .named("low")).x);
+        try testing.expectEqual(case[2], examples.rect(&window, .named("high")).x);
+    }
+}
+
+test "a box with no baseline stands by its middle where its container has the central one, also when the axis runs along its lines (css-align-3 §9.1, §9.3)" {
+    const root = comptime box("root", &.{ named("large", "large", &.{}), named("small", "small", &.{}) });
+    inline for (.{ .{ "mixed", 10 }, .{ "sideways", 20 } }) |case| {
+        errdefer std.log.err("text-orientation: {s}", .{case[0]});
+        var window = try examples.open(&root,
+            \\.root { display: flex; flex-direction: column; align-items: baseline; writing-mode: vertical-rl; height: 100px }
+            \\.large { width: 40px; height: 40px }
+            \\.small { width: 20px; height: 20px }
+            \\
+        ++ ".root { text-orientation: " ++ case[0] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(0, examples.rect(&window, .named("large")).y);
+        try testing.expectEqual(case[1], examples.rect(&window, .named("small")).y);
+    }
+}
+
+test "a grid in a line of flipped lines stands by the edge that is under them (css-align-3 §9.1, css-writing-modes-4 §6.3)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("block", "block", &.{}),
+        named("grid", "grid", &.{box("item", &.{})}),
+    } }});
+    inline for (.{ "vertical-lr", "vertical-rl" }) |mode| {
+        errdefer std.log.err("writing-mode: {s}", .{mode});
+        var window = try examples.open(&root,
+            \\.root { display: block }
+            \\.line { display: block; text-orientation: sideways; line-height: 0; width: 75px }
+            \\.block { display: inline-block; width: 20px; height: 10px }
+            \\.grid { display: inline-grid }
+            \\.item { width: 75px; height: 50px }
+            \\
+        ++ ".line { writing-mode: " ++ mode ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(0, examples.rect(&window, .named("block")).x);
+        try testing.expectEqual(0, examples.rect(&window, .named("grid")).x);
+    }
+}
+
+test "a turned box in a line lays out with a baseline to share, which only a grid asks it for (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        .{ .box = .{ .id = .named("first"), .classes = examples.classes(&.{"turned"}), .display = .@"inline" }, .text = "a" },
+        .{ .box = .{ .id = .named("second"), .classes = examples.classes(&.{"turned"}), .display = .@"inline" }, .text = "a" },
+    } }});
+    var window = try examples.open(&root,
+        \\.root, .line { display: block }
+        \\.turned { display: inline-block; justify-self: baseline; writing-mode: vertical-lr; line-height: 20px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(0, examples.rect(&window, .named("first")).x);
+    try testing.expectEqual(20, examples.rect(&window, .named("second")).x);
+}
+
+test "items of a grid line up by the baselines that the sizes they take in their rows give them (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{named("grid", "grid", &.{ named("item", "item", &.{}), named("mark", "mark", &.{}) })});
+    inline for (.{
+        .{ "grid-template-rows: 200px", "height: 50%", 0, 60 },
+        .{ "grid-template-rows: 50%; height: 400px", "height: 50%", 0, 60 },
+        .{ "grid-template-rows: 1fr; height: 200px", "height: 50%", 0, 60 },
+        .{ "grid-template-rows: 200px", "height: 100px; max-height: 10%", 20, 0 },
+        .{ "grid-template-rows: auto", "height: 20px; max-height: 25%", 30, 0 },
+        .{ "grid-template-rows: auto; align-items: last baseline", "height: 20px; max-height: 25%", 30, 0 },
+        // A share of a row that its content sizes shares no baseline.
+        .{ "grid-template-rows: auto", "height: 200%", 0, 0 },
+        .{ "grid-template-rows: 1fr", "height: 200%", 0, 0 },
+        .{ "grid-template-rows: minmax(0, 1fr)", "height: 200%", 0, 0 },
+    }) |case| {
+        errdefer std.log.err("{s}; {s}", .{ case[0], case[1] });
+        var window = try examples.open(&root,
+            \\.root { display: block }
+            \\.grid { display: grid; grid-template-columns: 20px 20px; align-items: baseline }
+            \\.mark { height: 40px }
+            \\
+        ++ ".grid { " ++ case[0] ++ " } .item { " ++ case[1] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[2], examples.rect(&window, .named("item")).y);
+        try testing.expectEqual(case[3], examples.rect(&window, .named("mark")).y);
+    }
+}
+
+test "an item over a row of a length and one of its content makes room for the baseline that a share of the first gives (css-grid-2 §11.5)" {
+    const root = comptime box("root", &.{named("grid", "grid", &.{ named("item", "item", &.{}), named("over", "over", &.{named("mark", "mark", &.{})}) })});
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.grid { display: grid; grid-template: 100px auto / 20px 20px; align-items: baseline }
+        \\.item { height: 90% }
+        \\.over { display: flex; align-items: flex-start; grid-row: span 2; height: 120px }
+        \\.mark { height: 10px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(80, examples.rect(&window, .named("over")).y);
+    try testing.expectEqual(200, examples.rect(&window, .named("grid")).h);
+}
+
+test "a turned item gives its row the bottom edge that it has once the row wraps its lines (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{named("grid", "grid", &.{
+        .{ .box = .{ .id = .named("turned"), .classes = examples.classes(&.{"turned"}) }, .is_paragraph = true, .text = "a a a a a a a a a a a a a a a a" },
+        named("mark", "mark", &.{}),
+    })});
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.grid { display: grid; grid-template: 50px / 100px 20px; align-items: baseline }
+        \\.turned { display: block; writing-mode: vertical-rl }
+        \\.mark { height: 10px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(50, examples.rect(&window, .named("turned")).h);
+    try testing.expectEqual(0, examples.rect(&window, .named("turned")).y);
+    try testing.expectEqual(40, examples.rect(&window, .named("mark")).y);
+}
+
+test "turned items line up across the columns by the widths they take in them, unless a share of the column gives it its width (css-grid-2 §10.7)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("grid", "grid", &.{ named("item", "item", &.{}), named("mark", "mark", &.{}) }),
+    } }});
+    inline for (.{
+        .{ "width: 100px", "width: 50%", 50, 50 },
+        .{ "width: auto", "width: 200%", 0, 0 },
+    }) |case| {
+        errdefer std.log.err("{s}; {s}", .{ case[0], case[1] });
+        var window = try examples.open(&root,
+            \\.root, .line { display: block }
+            \\.grid { display: inline-grid; grid-template: 20px 20px / 1fr; justify-items: baseline }
+            \\.item, .mark { writing-mode: vertical-rl; text-orientation: sideways }
+            \\.mark { width: 20px }
+            \\
+        ++ ".grid { " ++ case[0] ++ " } .item { " ++ case[1] ++ " }");
+        defer window.deinit();
+        try testing.expectEqual(case[2], examples.rect(&window, .named("item")).x);
+        try testing.expectEqual(case[3], examples.rect(&window, .named("mark")).x);
+    }
+}
+
+test "a box in a line of another writing mode has no baseline for it, whatever it holds, and stands on the edge under the line (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("mark", "mark", &.{}),
+        named("subject", "subject", &.{.{ .box = .{ .classes = examples.classes(&.{"held"}) }, .text = "a" }}),
+    } }});
+    const modes = [_][]const u8{ "horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr" };
+    // What makes the subject and what it holds, and which of them takes the mode.
+    for ([_][2][]const u8{
+        .{ ".subject { display: inline-block } .held { display: block }", ".subject" },
+        .{ ".subject { display: inline-block } .held { display: block }", ".held" },
+        .{ ".subject { display: inline-flex } .held { display: block }", ".subject" },
+        .{ ".subject { display: inline-flex } .held { display: block }", ".held" },
+        .{ ".subject { display: inline-table } .held { display: table-cell; padding: 0 }", ".subject" },
+    }) |case| for (modes) |around| for (modes) |mode| {
+        errdefer std.log.err("{s} in {s} within {s}: {s}", .{ case[1], mode, around, case[0] });
+        const sheet = try testing.allocator.print(
+            \\.root, .line {{ display: block }}
+            \\.line {{ text-orientation: sideways; line-height: 20px; writing-mode: {s} }}
+            \\.mark {{ display: inline-block; width: 10px; height: 10px }}
+            \\{s} {s} {{ writing-mode: {s} }}
+        , .{ around, case[0], case[1], mode });
+        defer testing.allocator.free(sheet);
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        const mark = examples.rect(&window, .named("mark"));
+        const subject = examples.rect(&window, .named("subject"));
+        const below = if (std.mem.eql(u8, around, "horizontal-tb"))
+            subject.y + subject.h - (mark.y + mark.h)
+        else if (std.mem.eql(u8, around, "sideways-lr"))
+            subject.x + subject.w - (mark.x + mark.w)
+        else
+            mark.x - subject.x;
+        // The mark stands on the baseline of the line, which the descent goes past.
+        try testing.expectEqual(!std.mem.eql(u8, around, mode), below == 0);
+    };
+}
+
+/// How far below the top of an inline block that holds `children` under `sheet`
+/// the baseline of its line is, and how high the inline block is.
+fn expectOnLine(comptime children: []const Element, sheet: []const u8, expected: [2]f32) !void {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("mark", "mark", &.{}),
+        named("subject", "subject", children),
+    } }});
+    const all = try std.mem.concat(testing.allocator, u8, &.{
+        \\.root, .line, .held { display: block }
+        \\.mark, .subject { display: inline-block }
+        \\.mark { width: 10px; height: 100px }
+        \\.ten { display: block; width: 10px; height: 10px }
+        \\
+        ,
+        sheet,
+    });
+    defer testing.allocator.free(all);
+    errdefer std.log.err("{s}", .{sheet});
+    var window = try examples.open(&root, all);
+    defer window.deinit();
+    const mark = examples.rect(&window, .named("mark"));
+    const subject = examples.rect(&window, .named("subject"));
+    try testing.expectEqual(expected, .{ mark.y + mark.h - subject.y, subject.h });
+}
+
+test "an inline block has no baseline from a table in it (css-align-3 §9.1)" {
+    const cell: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"cell"}) }, .is_paragraph = true, .text = "a" };
+    const table = comptime box("table", &.{box("row", &.{cell})});
+    const sheet = ".table { display: table; border-spacing: 0 } .row { display: table-row } .cell { display: table-cell; padding: 10px; font-size: 10px; line-height: 10px } ";
+    try expectOnLine(&.{table}, sheet, .{ 30, 30 });
+    try expectOnLine(&.{table}, sheet ++ ".subject { baseline-source: first }", .{ 30, 30 });
+    try expectOnLine(&.{ table, box("ten", &.{}) }, sheet, .{ 40, 40 });
+    try expectOnLine(&.{box("held", &.{table})}, sheet ++ ".held { padding: 5px 0 }", .{ 40, 40 });
+}
+
+test "an inline block has the first baseline of a flex or a grid container in it, as browsers have it" {
+    const held = comptime box("held", &.{ box("ten", &.{}), box("ten", &.{}) });
+    try expectOnLine(&.{held}, ".held { display: flex; flex-direction: column }", .{ 10, 20 });
+    try expectOnLine(&.{held}, ".held { display: grid }", .{ 10, 20 });
+    try expectOnLine(&.{held}, ".held { display: grid } .subject { baseline-source: last }", .{ 20, 20 });
+}
+
+test "a table on a line has the baseline of the cells in its first row that align by theirs, and else its lowest content edge (CSS 2.2 §17.5.3)" {
+    const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{ "cell", "text" }) }, .is_paragraph = true, .text = "a" };
+    const low: Element = comptime .{ .box = .{ .classes = examples.classes(&.{ "cell", "low" }) }, .children = &.{box("ten", &.{})} };
+    const row = comptime box("row", &.{ text, low });
+    const rows = comptime [_]Element{ row, row };
+    const sheet =
+        \\.row { display: table-row }
+        \\.cell { display: table-cell; vertical-align: middle; padding: 10px 0 5px; font-size: 10px; line-height: 10px }
+        \\.low { height: 50px; padding-bottom: 2px; box-sizing: border-box }
+        \\
+    ;
+    const on_line = sheet ++ ".subject { display: inline-table; border-spacing: 0 }";
+    try expectOnLine(&rows, on_line, .{ 48, 100 });
+    try expectOnLine(&rows, on_line ++ ".subject { baseline-source: last }", .{ 98, 100 });
+    try expectOnLine(&rows, on_line ++ ".text { vertical-align: baseline }", .{ 17, 100 });
+    // A cell without a line has the bottom of what it holds.
+    try expectOnLine(&rows, on_line ++ ".low { vertical-align: baseline }", .{ 20, 100 });
+    // Half of a collapsed border is the cell's.
+    const collapsed = on_line ++ ".subject { border-collapse: collapse } .cell { border: 4px solid }";
+    try expectOnLine(&rows, collapsed, .{ 48, 104 });
+    try expectOnLine(&rows, collapsed ++ ".line { position: absolute }", .{ 48, 104 });
+    // A table inside a flex or a grid container of the line is no other.
+    const held = comptime box("held", &rows);
+    const inside = sheet ++ ".held { display: table; border-spacing: 0 }";
+    try expectOnLine(&.{held}, inside ++ ".subject { display: inline-flex }", .{ 48, 100 });
+    try expectOnLine(&.{held}, inside ++ ".subject { display: inline-grid; baseline-source: last }", .{ 98, 100 });
+}
+
+test "a text right inside an inline block has its last line on the baseline around it, whatever the line height" {
+    inline for (.{ "a", "a\nb" }, .{ 0, 1 }) |words, above| {
+        const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+            named("mark", "mark", &.{}),
+            .{ .box = .{ .id = .named("subject"), .classes = examples.classes(&.{"subject"}) }, .text = words },
+        } }});
+        for ([_]struct { []const u8, f32, f32 }{
+            .{ "", 16, 12 },
+            .{ "line-height: 0", 0, 4 },
+            .{ "line-height: 19px", 19, 13.5 },
+            .{ "line-height: 20.4px", 20.4, 14.2 },
+            .{ "line-height: 20.4px; height: 60px", 20.4, 14.2 },
+        }) |case| {
+            const sheet = try testing.allocator.print(
+                \\.root, .line {{ display: block }}
+                \\.mark, .subject {{ display: inline-block }}
+                \\.mark {{ width: 10px; height: 100px }}
+                \\.subject {{ font-size: 16px; {s} }}
+            , .{case[0]});
+            defer testing.allocator.free(sheet);
+            errdefer std.log.err("{s} {s}", .{ words, case[0] });
+            var window = try examples.open(&root, sheet);
+            defer window.deinit();
+            const mark = examples.rect(&window, .named("mark"));
+            const subject = examples.rect(&window, .named("subject"));
+            try testing.expectApproxEqAbs(above * case[1] + case[2], mark.y + mark.h - subject.y, 0.5);
+        }
+    }
+}
+
+test "a line of columns whose line height is 0 is as high as the box on it" {
+    const box_on_line: Element = comptime .{ .box = .{ .id = .named("block"), .classes = examples.classes(&.{"block"}) }, .text = "" };
+    const root = comptime box("root", &.{.{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{box_on_line} }});
+    // A line without an end would fill the columns for ever.
+    const buffer = try testing.allocator.alloc(u8, 1 << 26);
+    defer testing.allocator.free(buffer);
+    var bounded: std.heap.FixedBufferAllocator = .init(buffer);
+    var window: TestWindow = try .init(bounded.allocator(), testing.io, examples.Page, .{ .root = &root }, .{ .sheet =
+        \\.root { display: block; columns: 2; font-size: 20px; line-height: 0 }
+        \\.line { display: block }
+        \\.block { display: inline-block; width: 20px; height: 20px }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(20, examples.rect(&window, .named("block")).h);
+    try testing.expectEqual(20, examples.rect(&window, .named("line")).h);
+}
+
+test "a table without a cell has the baseline of the text in it" {
+    const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"text"}) }, .is_paragraph = true, .text = "a" };
+    const sheet = ".text { font-size: 16px; line-height: 16px; padding-bottom: 5px } ";
+    try expectOnLine(&.{text}, sheet ++ ".subject { display: inline-table }", .{ 12, 21 });
+    try expectOnLine(&.{ text, text }, sheet ++ ".subject { display: inline-table; baseline-source: last }", .{ 33, 42 });
+    const held = comptime box("held", &.{text});
+    try expectOnLine(&.{held}, sheet ++ ".subject { display: inline-flex } .held { display: table }", .{ 12, 21 });
+    try expectOnLine(&.{held}, sheet ++ ".subject { display: inline-flex; baseline-source: last } .held { display: table }", .{ 12, 21 });
+    // A caption is no row, and gives the table box under it no baseline.
+    try expectOnLine(&.{text}, sheet ++ ".subject { display: inline-table } .text { display: table-caption }", .{ 0, 0 });
+}
+
+test "a table without a cell in a flex container that asks for its last baseline ends the search for one (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("mark", "mark", &.{}),
+        named("subject", "subject", &.{box("table", &.{})}),
+    } }});
+    var window = try examples.open(&root,
+        \\.root, .line { display: block }
+        \\.mark { display: inline-block; width: 10px; height: 100px }
+        \\.subject { display: inline-flex; baseline-source: last }
+        \\.table { display: table; width: 10px; height: 20px }
+        \\
+    );
+    defer window.deinit();
+    const mark = examples.rect(&window, .named("mark"));
+    const subject = examples.rect(&window, .named("subject"));
+    try testing.expectEqual(20, subject.h);
+    try testing.expectEqual(mark.y + mark.h, subject.y + subject.h);
 }

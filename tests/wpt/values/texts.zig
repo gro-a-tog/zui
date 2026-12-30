@@ -101,12 +101,19 @@ const aliases = [_]Alias{
     // css-box-4 §float and css-page-floats-3 §float-property.
     .{ .properties = &.{ "float", "clear" }, .word = "inline-start", .meant = "left" },
     .{ .properties = &.{ "float", "clear" }, .word = "inline-end", .meant = "right" },
+    // css-values-5 §position.
+    .{ .properties = &.{"background-position-"}, .word = "x-start", .meant = "left" },
+    .{ .properties = &.{"background-position-"}, .word = "x-end", .meant = "right" },
+    .{ .properties = &.{"background-position-"}, .word = "y-start", .meant = "top" },
+    .{ .properties = &.{"background-position-"}, .word = "y-end", .meant = "bottom" },
     // css-masking-1 §typedef-geometry-box: of an element with a box of CSS.
     .{ .properties = &.{ "clip-path", "mask", "offset-path" }, .word = "stroke-box", .meant = "border-box" },
     .{ .properties = &.{ "clip-path", "mask", "offset-path" }, .word = "view-box", .meant = "border-box" },
     .{ .properties = &.{ "clip-path", "mask", "offset-path" }, .word = "fill-box", .meant = "content-box" },
     // css-images-3 §image-rendering, which only a lack of time tells apart.
     .{ .properties = &.{"image-rendering"}, .word = "high-quality", .meant = "smooth" },
+    // css-align-3 §justify-items-property: with none to inherit.
+    .{ .properties = &.{ "justify-items", "place-items" }, .word = "legacy", .meant = "normal" },
     // css-ui-4 §outline-style lets `auto` be any style.
     .{ .properties = &.{"outline"}, .word = "auto", .meant = "solid" },
 };
@@ -358,10 +365,15 @@ test meaningOf {
         .{ "color", "red", "blue", true },
         .{ "float", "inline-start", "left", true },
         .{ "float", "inline-start", "right", false },
+        .{ "background-position-x", "x-end", "right", true },
+        .{ "background-position-y", "y-end", "top", false },
         .{ "text-align", "inline-start", "left", false },
         .{ "align-self", "unsafe center", "Center", true },
         .{ "align-self", "safe center", "center", false },
         .{ "place-self", "center center", "center", true },
+        .{ "justify-items", "legacy", "normal", true },
+        .{ "justify-items", "legacy center", "center", false },
+        .{ "justify-self", "legacy", "normal", false },
         .{ "display", "inline grid-lanes", "inline-grid-lanes", true },
         .{ "hanging-punctuation", "last first", "first last", true },
         .{ "position-area", "inline-start", "span-all start", true },

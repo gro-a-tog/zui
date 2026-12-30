@@ -10,6 +10,7 @@ const Core = @import("../../Window.zig");
 const anchor = @import("../../layout/anchor.zig");
 const inherit = @import("../../inherit.zig");
 const scene = @import("../../scene.zig");
+const scroll = @import("../../scroll.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tree = @import("../tree.zig");
@@ -103,8 +104,9 @@ pub noinline fn noteAlone(source: *const Source, tape: *Tape, computed: *const S
     return (try tape.ensureAnchors(source.core.gpa)).put(entry, options);
 }
 
-/// Follows a scroll or a layout, with no body: moves each element whose anchor
-/// that moved, and has a view lay out again in which one no longer fits or shows
+/// Follows a scroll, the end of one or a layout, with no body: moves each
+/// element whose anchor that moved, and has a view lay out again in which one no
+/// longer fits or shows, or went with its anchor in a scroll that has ended
 /// (css-anchor-position-1 §3.3 and §6.5), or whose anchor in another view stands
 /// elsewhere. Returns whether one has to.
 pub noinline fn follow(core: *Core) bool {
@@ -115,12 +117,20 @@ pub noinline fn follow(core: *Core) bool {
         const declared = tape.anchors() orelse continue;
         const row: u32 = @intCast(i);
         // A row whose view was destroyed waits on the free list.
-        if (dirty.layout or core.by_key.get(key) != row) continue;
+        if (core.by_key.get(key) != row) continue;
+        // A program's scroll that the layout just made marked it.
+        if (dirty.layout) {
+            has_marked = true;
+            continue;
+        }
         const has_moved = view_anchors.find(core, row);
         // What the last paint moves goes by the layout before it, and a view
         // that paints again takes its place there.
         if (declared.followers.items.len != 0 and !dirty.paint) scene.moveFollowers(&core.scene, segment, tape);
-        if (!has_moved and !anchor.isOutdated(declared, tape, scale)) continue;
+        const settled = anchor.settle(declared, core, tape);
+        // With no memory for the timer, the next layout or scroll settles it.
+        if (settled == .waits) scroll.awaitEnd(core) catch {};
+        if (!has_moved and settled != .settles and !anchor.isOutdated(declared, tape, scale)) continue;
         inherit.markLayout(core, row);
         has_marked = true;
     }

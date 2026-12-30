@@ -120,7 +120,8 @@ const restyles = [_][]const u8{
     "text-overflow: ellipsis",
     "overflow-wrap: anywhere",
     "font-weight: bold",
-    "font-family: monospace",
+    // Twice, since browsers and the runner size text in `monospace` alone anew.
+    "font-family: monospace, monospace",
     "letter-spacing: 3px",
     "word-spacing: 9px",
     "text-indent: 20px",
@@ -275,13 +276,23 @@ pub fn hoversOf(arena: Allocator, document: *const Document, seed: u64, limit: u
         const node: Document.Index = @intCast(i);
         if (document.kind(node) != .element or isUnseen(document.name(node))) continue;
         const hover: Hover = .{ .node = node, .relation = r.enumValue(Hover.Relation), .restyle = r.uintLessThan(u8, restyles.len), .state = r.enumValue(Hover.State), .is_moving = r.boolean() };
-        // The root of a page paints the background of its body, which a program
-        // has no word for, so only the declaration of a page moves it.
-        if (hover.relation == .around and document.parent(node) == body and std.mem.startsWith(u8, restyles[hover.restyle], "background")) continue;
+        if (hover.relation == .around and document.parent(node) == body and isOfRoot(restyles[hover.restyle])) continue;
         try hovers.append(arena, hover);
     }
     r.shuffle(Hover, hovers.items);
     return hovers.items[0..@min(limit, hovers.items.len)];
+}
+
+/// Whether the root of a page takes `css` from its body: a background
+/// (css-backgrounds-3 §body-background), the principal writing mode
+/// (css-writing-modes-4 §8) or the overflow of the viewport (css-overflow-3
+/// §overflow-propagation). A program has no word for that, so only the
+/// declaration of a page moves it.
+fn isOfRoot(css: []const u8) bool {
+    for ([_][]const u8{ "background", "writing-mode:", "direction:", "overflow:" }) |name| {
+        if (std.mem.startsWith(u8, css, name)) return true;
+    }
+    return false;
 }
 
 /// `document` with the rules of `hovers`, which the caller frees with `gpa`,
@@ -492,18 +503,18 @@ test "a rule holds where the pointer would be, and each names its element" {
     try testing.expectEqualStrings("pointer over b#x:active (around, font-size: 150%)", out.written());
 }
 
-test "no rule for the pointer gives a body a background, which its page's root paints" {
+test "no rule for the pointer gives a body what its page's root takes from it" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
     const page = try html.parse(arena, "<!DOCTYPE html><body><p><b>t</b></p></body>");
-    var backgrounds: std.EnumSet(Hover.Relation) = .empty;
+    var relations: std.EnumSet(Hover.Relation) = .empty;
     var has_inner_around = false;
     for (0..2000) |seed| for (try hoversOf(arena, &page, seed, 2)) |hover| {
-        if (!std.mem.startsWith(u8, restyles[hover.restyle], "background")) continue;
-        if (hover.node == page.find("p").?) backgrounds.insert(hover.relation);
+        if (!isOfRoot(restyles[hover.restyle])) continue;
+        if (hover.node == page.find("p").?) relations.insert(hover.relation);
         if (hover.node == page.find("b").? and hover.relation == .around) has_inner_around = true;
     };
-    try testing.expect(backgrounds.eql(.initMany(&.{ .itself, .inside, .child, .after })));
+    try testing.expect(relations.eql(.initMany(&.{ .itself, .inside, .child, .after })));
     try testing.expect(has_inner_around);
 }

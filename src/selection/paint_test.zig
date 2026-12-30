@@ -39,8 +39,8 @@ const Page = struct {
 const Line = struct {
     /// With `is_declared` the part from "e" to "i" has the class that gives it
     /// the look of a selection. With `is_nested` the picture is in another box
-    /// of the line.
-    pub const Props = struct { is_declared: bool, is_nested: bool = false };
+    /// of the line. With `has_root` a view with the line has a box around it.
+    pub const Props = struct { is_declared: bool, is_nested: bool = false, has_root: bool = false };
 
     /// A gray picture of 10 by 10 as a QOI file: one color, and 99 times the
     /// color before.
@@ -49,6 +49,9 @@ const Line = struct {
     const box: style.Box = .{ .display = .inline_block, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } };
 
     pub fn render(_: *Line, ui: *Ui, props: Props) !void {
+        if (!props.has_root) return write(ui, props);
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
         write(ui, props);
     }
 
@@ -98,6 +101,7 @@ const Place = struct {
     from: Point = .{ .x = 61, .y = 20 },
     to: Point = .{ .x = 149, .y = 20 },
     is_mounted: bool = false,
+    has_root: bool = false,
 };
 
 const places = [_]Place{
@@ -108,6 +112,8 @@ const places = [_]Place{
     .{ .css = ".around { position: relative; z-index: 1 }" },
     // The view hands it to the stacking context around its slot.
     .{ .css = ".p { position: relative; z-index: 1 }", .is_mounted = true },
+    // It hands on the line, and each part of a word apart from it.
+    .{ .css = ".p, .struck { position: relative }", .is_mounted = true, .has_root = true },
     .{ .css = ".around { filter: opacity(0.5) }" },
     .{ .css = ".around { transform: translate(8px, 6px) }", .from = .{ .x = 69, .y = 26 }, .to = .{ .x = 157, .y = 26 } },
     .{ .css = rotated, .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 } },
@@ -197,13 +203,13 @@ test "a selected part shows as if its element had the look, wherever the line st
         defer testing.allocator.free(selected_sheet);
         const declared_sheet = try concat(&.{ base, place.css, ".selected { ", look, " } .struck.selected { text-decoration-color: ", line_color, " }" });
         defer testing.allocator.free(declared_sheet);
-        var selected = try open(selected_sheet, size, .{ .line = .{ .is_declared = false }, .is_mounted = place.is_mounted });
+        var selected = try open(selected_sheet, size, .{ .line = .{ .is_declared = false, .has_root = place.has_root }, .is_mounted = place.is_mounted });
         defer selected.deinit();
         try testing.expectEqual(null, selected.core.scene.inserted.highlight);
         try select(&selected, place);
         // On the last letter that a press there selects from.
         try testing.expectEqual(.text, selected.cursor());
-        var declared = try open(declared_sheet, size, .{ .line = .{ .is_declared = true }, .is_mounted = place.is_mounted });
+        var declared = try open(declared_sheet, size, .{ .line = .{ .is_declared = true, .has_root = place.has_root }, .is_mounted = place.is_mounted });
         defer declared.deinit();
         const gap: usize = @trunc((if (is_down) place.to.y else place.to.x) - 29);
         try expectSame(&selected, &declared, gap, is_down);

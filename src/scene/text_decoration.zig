@@ -14,10 +14,12 @@ const decoration_inset = @import("decoration_inset.zig");
 const scene = @import("../scene.zig");
 const Record = scene.Record;
 const style = @import("../style.zig");
+const deep = @import("../style/deep.zig");
 const decoration = style.text_decoration;
 const TextDecoration = style.TextDecoration;
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
+const Atlas = @import("../text/Atlas.zig");
 const text_element = @import("../text/element.zig");
 const typographic = @import("../text/typographic.zig");
 const vertical = @import("../text/vertical.zig");
@@ -101,10 +103,20 @@ pub fn paintAround(
 fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part, mask: ?Color) ?Look {
     const entry = Declared.get(tape, decor) orelse return null;
     const declared = entry.declared;
+    if (declared.line.mistake != .none) return lookOfMistake(declared.line.mistake, part, mask);
     if (!part.isIn(declared.line)) return null;
     const color = mask orelse declared.color orelse restColor(tape, decor, n);
     if (color.a == 0) return null;
     return .{ .declared = declared, .inherited = inheritedOf(tape, tape.decors.items[decor].node, decor + 1), .color = color, .follows = declared.color == null and mask == null };
+}
+
+/// What the lines that mark `mistake` draw of `part`, or null for none of it, in
+/// the color of `mask` for a mask. They take nothing that the element inherits
+/// (css-text-decor-4 §2.7).
+noinline fn lookOfMistake(mistake: decoration.Lines.Mistake, part: Part, mask: ?Color) ?Look {
+    const declared: TextDecoration = .marking(mistake);
+    if (!part.isIn(declared.line)) return null;
+    return .{ .declared = declared, .inherited = .{}, .color = mask orelse declared.color.?, .follows = false };
 }
 
 /// The color of the lines in `currentcolor` that the element of decor `decor`
@@ -225,6 +237,8 @@ pub const Declared = struct {
     /// index into the tape's decors, which tells this render's decorations
     /// from an earlier one's.
     last_decor: u32 = Tape.Decor.none,
+    /// Whether an entry holds what a motion made (`internMoving`).
+    has_made: bool = false,
 
     /// One declared decoration, and the color of its element's text, which
     /// a decoration whose color is null takes: CSS's `currentcolor`.
@@ -233,6 +247,8 @@ pub const Declared = struct {
         color: Color,
         /// The element whose motion writes it, which shares it with none.
         owner: u32 = Tape.Decor.none,
+        /// Holds what the decoration points at where a motion made it.
+        arena: std.heap.ArenaAllocator.State = .init,
 
         fn eql(a: Entry, b: Entry) bool {
             return std.meta.eql(a.declared, b.declared) and std.meta.eql(a.color, b.color);
@@ -244,12 +260,21 @@ pub const Declared = struct {
     pub const capacity = std.math.maxInt(u16) - 1;
 
     pub fn deinit(declared: *Declared, gpa: Allocator) void {
+        declared.freeMade(gpa);
         declared.entries.deinit(gpa);
         declared.drawn.deinit(gpa);
         declared.* = undefined;
     }
 
-    pub fn clearRetainingCapacity(declared: *Declared) void {
+    /// Frees what motions made, before the entries go.
+    fn freeMade(declared: *Declared, gpa: Allocator) void {
+        if (!declared.has_made) return;
+        for (declared.entries.items) |*entry| entry.arena.promote(gpa).deinit();
+        declared.has_made = false;
+    }
+
+    fn clearRetainingCapacity(declared: *Declared, gpa: Allocator) void {
+        declared.freeMade(gpa);
         declared.entries.clearRetainingCapacity();
         declared.drawn.clearRetainingCapacity();
         declared.last_decor = Tape.Decor.none;
@@ -269,12 +294,12 @@ pub const Declared = struct {
     /// `decors`, the tape's, tells: this render's last decoration is the
     /// one its decor names, and before this render's first decoration no
     /// decor names one.
-    pub fn forgetStale(declared: *Declared, decors: []const Tape.Decor) void {
+    pub fn forgetStale(declared: *Declared, gpa: Allocator, decors: []const Tape.Decor) void {
         const count = declared.entries.items.len;
         if (count == 0) return;
         const last = declared.last_decor;
         if (last < decors.len and decors[last].effect.text_decoration == count) return;
-        declared.clearRetainingCapacity();
+        declared.clearRetainingCapacity(gpa);
     }
 
     /// Keeps `entry` for the decor at `decor` in the tape's decors, over
@@ -306,6 +331,33 @@ pub const Declared = struct {
         return @intCast(declared.entries.items.len);
     }
 
+    /// `intern` for an element whose motion makes another entry in each frame,
+    /// whose tape then keeps two for it: the one it shows and the one that
+    /// comes next. `entry` may point at what ends with the frame.
+    pub fn internMoving(gpa: Allocator, tape: *Tape, node: u32, entry: Entry) Allocator.Error!u16 {
+        const declared = try of(gpa, &tape.decorations);
+        const shown: u16 = if (tape.decorOf(node)) |decor| tape.decors.items[decor].effect.text_decoration else 0;
+        if (shown != 0) {
+            const held = &declared.entries.items[shown - 1];
+            if (deep.eql(held.declared, entry.declared) and std.meta.eql(held.color, entry.color)) return shown;
+        }
+        const next = for (declared.entries.items, 1..) |*kept, index| {
+            if (kept.owner == node and index != shown) break index;
+        } else next: {
+            if (declared.entries.items.len >= capacity) return shown;
+            try declared.entries.append(gpa, .{ .declared = .{}, .color = entry.color, .owner = node });
+            break :next declared.entries.items.len;
+        };
+        const kept = &declared.entries.items[next - 1];
+        declared.has_made = true;
+        var arena = kept.arena.promote(gpa);
+        defer kept.arena = arena.state;
+        _ = arena.reset(.retain_capacity);
+        kept.color = entry.color;
+        kept.declared = try deep.dupe(arena.allocator(), entry.declared);
+        return @intCast(next);
+    }
+
     /// Gives the decor at `decor` of `decors`, the tape's, a decoration that no
     /// other element shares or comes to share, for a motion to write. A tape
     /// that keeps `capacity` leaves it shared.
@@ -326,7 +378,9 @@ pub const Declared = struct {
         // An earlier motion of the element may have left one.
         for (declared.entries.items, 1..) |*kept, index| {
             if (kept.owner != node) continue;
+            const arena = kept.arena;
             kept.* = made;
+            kept.arena = arena;
             named.* = @intCast(index);
             return;
         }
@@ -637,7 +691,7 @@ const Painter = struct {
         if (!(px > 0)) return;
         const face = try text_element.faceOf(system, painter.gpa, tape, run);
         var span: Span = .{ .scale = painter.scale, .x = 0, .width = 0, .baseline = 0, .size = px, .ascent = 0, .descent = 0 };
-        const drop = painter.measureSpan(&span, system, tape, face, run);
+        var drop = painter.measureSpan(&span, system, tape, face, run);
         const mode = text_element.writingOf(tape, run).mode;
         // A text inside a float or an atomic inline is on the lines of
         // the paragraph inside that box, which is a block container of
@@ -653,9 +707,18 @@ const Painter = struct {
             const units = kept.shaped.units.items;
             const element = n - paragraph;
             var u = inline_layout.unitOf(units, element) orelse return;
-            // A first line and a first letter cut a text into units (css-pseudo-4 §2).
+            // A first line and a first letter cut a text into units (css-pseudo-4
+            // §2), and so does `text-fit`, which scales each with its line.
+            var factor: f32 = 1;
             while (u < units.len and units[u].element == element) : (u += 1) {
-                if (!units[u].is_atomic) try painter.paintUnit(system, tape, kept, units[u], paragraph, decorator, run, span, drop);
+                if (units[u].is_atomic) continue;
+                const own = typographic.factorOf(tape, paragraph, units[u]);
+                if (own != factor) {
+                    factor = own;
+                    span.size = px * factor;
+                    drop = painter.measureSpan(&span, system, tape, face, run);
+                }
+                try painter.paintUnit(system, tape, kept, units[u], paragraph, decorator, run, span, drop, factor);
             }
             return;
         }
@@ -730,7 +793,7 @@ const Painter = struct {
                 painter.line_count = 1;
                 const drop = painter.measureSpan(&span, system, tape, face, shown);
                 const first = painter.segment.records.items.len;
-                if (!unit.is_atomic) try painter.paintUnit(system, tape, kept, unit, declared.node, declared.node, run, span, drop);
+                if (!unit.is_atomic) try painter.paintUnit(system, tape, kept, unit, declared.node, declared.node, run, span, drop, 1);
                 try painter.noteFirst(drawn, .{ .by = .{ .first_line = declared.node }, .text = n, .first = @intCast(first), .end = undefined, .color = painter.look.color });
             };
             const letter = firsts.letter orelse continue;
@@ -743,7 +806,7 @@ const Painter = struct {
             if (unit.is_atomic)
                 try painter.paintFloating(system, tape, kept, declared.node, run, span, drop)
             else
-                try painter.paintUnit(system, tape, kept, unit, declared.node, n, run, span, drop);
+                try painter.paintUnit(system, tape, kept, unit, declared.node, n, run, span, drop, 1);
             try painter.noteFirst(drawn, .{ .by = .{ .first_letter = declared.node }, .text = n, .first = @intCast(first), .end = undefined, .color = painter.look.color });
         }
     }
@@ -764,6 +827,10 @@ const Painter = struct {
     /// says that `color` is a mask's.
     fn startFirst(painter: *Painter, tape: *const Tape, paragraph: u32, declared: ?TextDecoration, color: Color, is_masked: bool) bool {
         const own = declared orelse return false;
+        if (own.line.mistake != .none) {
+            painter.look = lookOfMistake(own.line.mistake, painter.part, if (is_masked) color else null) orelse return false;
+            return painter.look.color.a != 0;
+        }
         if (!painter.part.isIn(own.line)) return false;
         const around = inheritedOf(tape, paragraph, tape.decors.items.len);
         painter.look = .{
@@ -819,8 +886,9 @@ const Painter = struct {
 
     /// Appends the lines that element `decorator` draws across `unit`, which is
     /// of text `run` in the paragraph at `paragraph`, whose lines are `kept`.
-    /// `own_span` and `own_drop` are what `measureSpan` found for `run`.
-    fn paintUnit(painter: *Painter, system: anytype, tape: *Tape, kept: *const inline_layout.Kept, unit: inline_layout.Unit, paragraph: u32, decorator: u32, run: Tape.Text, own_span: Span, own_drop: f32) @TypeOf(system.*).Error!void {
+    /// `own_span` and `own_drop` are what `measureSpan` found for `run` at
+    /// `factor`, that of the line in an element's lines.
+    fn paintUnit(painter: *Painter, system: anytype, tape: *Tape, kept: *const inline_layout.Kept, unit: inline_layout.Unit, paragraph: u32, decorator: u32, run: Tape.Text, own_span: Span, own_drop: f32, factor: f32) @TypeOf(system.*).Error!void {
         const nodes = tape.nodes.slice();
         const units = kept.shaped.units.items;
         var span = own_span;
@@ -836,7 +904,7 @@ const Painter = struct {
                 shift = below;
                 // The span of a first line has its font already.
                 const of = if (painter.first != null) run else if (outer == 0) tape.texts.items[nodes.items(.payload)[paragraph + 1]] else text_element.boxRun(tape, decorator) orelse run;
-                const size = of.size * painter.scale;
+                const size = of.size * factor * painter.scale;
                 if (size > 0 and painter.first == null) {
                     const outer_face = try text_element.faceOf(system, painter.gpa, tape, of);
                     span.size = size;
@@ -1144,11 +1212,25 @@ fn Ink(comptime System: type) type {
 
         /// Where the ink of glyph `key`, which stands as `turn`, starts and ends
         /// between rows `first` and `end` of its line, in device pixels from the
-        /// start of its bitmap along the line, or null where it has none. A row's
+        /// start of its bitmap along the line, or null where it has none. The
+        /// atlas keeps what `inkBetween` read of the bitmap once.
+        fn columns(ink: *Self, key: text.GlyphKey, turn: Turn, first: f32, end: f32) System.Error!?[2]f32 {
+            const crossings = &ink.system.atlas.crossings;
+            if (crossings.count() == Atlas.max_crossings) crossings.clearRetainingCapacity();
+            // No bitmap has as many rows.
+            const rows: [2]i16 = .{ std.math.lossyCast(i16, first), std.math.lossyCast(i16, end) };
+            const entry = try crossings.getOrPut(ink.gpa, .of(key, rows[0], rows[1]));
+            if (entry.found_existing) return entry.value_ptr.*;
+            errdefer crossings.removeByPtr(entry.key_ptr);
+            entry.value_ptr.* = try ink.inkBetween(key, turn, rows[0], rows[1]);
+            return entry.value_ptr.*;
+        }
+
+        /// `columns` from the bitmap of the glyph, which the stack makes. A row's
         /// edge lies as far inside its end pixel as that pixel is
         /// clear, and the band's ends lie halfway between the middles of the rows
         /// on either side, as WebKit intersects an outline that slants across them.
-        fn columns(ink: *Self, key: text.GlyphKey, turn: Turn, first: f32, end: f32) System.Error!?[2]f32 {
+        noinline fn inkBetween(ink: *Self, key: text.GlyphKey, turn: Turn, top: i32, bottom: i32) System.Error!?[2]f32 {
             const bitmap = &ink.system.atlas.bitmap;
             bitmap.clearRetainingCapacity();
             const image: text.GlyphImage = try ink.system.stack.rasterize(ink.gpa, key, bitmap);
@@ -1157,8 +1239,6 @@ fn Ink(comptime System: type) type {
                 .rgba8 => 4,
             };
             const rows: Rows = .of(bitmap.items, image.width, image.height, texel, turn);
-            const top: i32 = @intFromFloat(first);
-            const bottom: i32 = @intFromFloat(end);
             var low = std.math.inf(f32);
             var high = -std.math.inf(f32);
             var row = top;
@@ -1522,6 +1602,28 @@ test "an underline raised into the glyphs skips their ink" {
     defer testing.allocator.free(crossed);
     try testing.expectEqual(1, crossed.len);
     try testing.expectEqual(Rect{ .x = 10, .y = 20, .w = 24, .h = 1 }, crossed[0].rect);
+}
+
+test "an underline that is drawn again reads no bitmap again, until the atlas starts over" {
+    const raised: TextDecoration = .{ .line = .{ .underline = true }, .underline_offset = .{ .length = -2 } };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Decorated, .{ .decoration = raised, .bytes = "a b aa" }, .{});
+    defer window.deinit();
+    try window.frame();
+    const stack = &window.text.stack;
+    const drawn = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(drawn);
+    for ([_]bool{ false, true }) |is_cleared| {
+        const calls = stack.rasterize_calls;
+        if (is_cleared) window.text.atlas.clear();
+        window.core.allowKeep(0);
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(is_cleared, stack.rasterize_calls != calls);
+        const again = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(again);
+        try testing.expectEqual(drawn.len, again.len);
+        for (drawn, again) |a, b| if (a.kind == .quad) try testing.expectEqual(a.rect, b.rect);
+    }
 }
 
 test "an overline skips the ink of the glyphs that rise into it, as WebKit skips it, and a line through skips none" {
@@ -1975,4 +2077,25 @@ test "a restyle that gives an element the decoration a motion writes for another
     try testing.expectEqual(Color.rgb(0x008080), try lineColor(driver, a_line));
     try testing.expectEqual(Color.rgb(0x00ff00), try lineColor(driver, b_line));
     try testing.expectEqual(1, renders);
+}
+
+test "the mark of a mistake is a wave that nothing else of the element changes (css-text-decor-4 §2.1, §2.7)" {
+    for ([_][2][]const u8{
+        .{ "text-decoration: spelling-error 3px dotted blue; text-decoration-inset: 4px", "text-decoration: underline wavy #ff0000" },
+        .{ "text-decoration-line: grammar-error; text-decoration-color: blue", "text-decoration: underline wavy #008000" },
+    }) |pair| {
+        errdefer std.debug.print("{s}\n", .{pair[0]});
+        var records: [2][]Record = undefined;
+        for (pair, &records, 0..) |declarations, *kept, at| {
+            const sheet = try testing.allocator.print(".page {{ {s} }} .box {{ {s} }}", .{ if (at == 0) "text-underline-offset: 9px" else "", declarations });
+            defer testing.allocator.free(sheet);
+            var window: TestWindow = try .init(testing.allocator, testing.io, Decorated, .{ .decoration = null, .page_classes = &.{.named("page")}, .classes = &.{.named("box")} }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+            defer window.deinit();
+            try window.frame();
+            kept.* = try window.renderer.records(testing.allocator);
+        }
+        defer for (records) |kept| testing.allocator.free(kept);
+        try testing.expect(records[0].len > 3);
+        try testing.expectEqualSlices(Record, records[1], records[0]);
+    }
 }

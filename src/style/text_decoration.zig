@@ -17,13 +17,18 @@ pub const Lines = bitpack struct(u8) {
     underline: bool = false,
     overline: bool = false,
     line_through: bool = false,
-    _: u5 = 0,
+    mistake: Mistake = .none,
+    _: u3 = 0,
 
     pub const none: Lines = .{};
 
+    /// The line that marks a mistake, which takes the place of the three
+    /// (css-text-decor-4 §2.1).
+    pub const Mistake = enum(u2) { none, spelling, grammar };
+
     /// Whether it draws no line.
     pub fn isNone(lines: Lines) bool {
-        return !lines.underline and !lines.overline and !lines.line_through;
+        return !lines.underline and !lines.overline and !lines.line_through and lines.mistake == .none;
     }
 
     /// The lines of both, as an element inside a decorating box adds its
@@ -33,6 +38,7 @@ pub const Lines = bitpack struct(u8) {
             .underline = lines.underline or more.underline,
             .overline = lines.overline or more.overline,
             .line_through = lines.line_through or more.line_through,
+            .mistake = if (more.mistake == .none) lines.mistake else more.mistake,
         };
     }
 };
@@ -67,6 +73,16 @@ pub const Thickness = union(enum) {
     sum: Distance,
     /// What a math function of the two gives.
     calculation: *const Calculation,
+
+    /// The thickness that `distance` gives.
+    pub fn ofDistance(distance: paint.AnyDistance) Thickness {
+        return made(Thickness, distance);
+    }
+
+    /// Its length, or null for a keyword.
+    pub fn asDistance(thickness: Thickness) ?paint.AnyDistance {
+        return lengthOf(thickness);
+    }
 };
 
 /// How far an underline moves down from where it would go: CSS's
@@ -83,7 +99,34 @@ pub const Offset = union(enum) {
     sum: Distance,
     /// What a math function of the two gives.
     calculation: *const Calculation,
+
+    /// The offset that `distance` gives.
+    pub fn ofDistance(distance: paint.AnyDistance) Offset {
+        return made(Offset, distance);
+    }
+
+    /// Its length, or null for a keyword.
+    pub fn asDistance(offset: Offset) ?paint.AnyDistance {
+        return lengthOf(offset);
+    }
 };
+
+fn made(comptime T: type, any: paint.AnyDistance) T {
+    if (any.calculation) |calculation| return .{ .calculation = calculation };
+    const distance = any.distance;
+    if (distance.percent == 0) return .{ .length = distance.px };
+    return if (distance.px == 0) .{ .percent = distance.percent } else .{ .sum = distance };
+}
+
+fn lengthOf(value: anytype) ?paint.AnyDistance {
+    return switch (value) {
+        .length => |length| .pixels(length),
+        .percent => |share| .share(share),
+        .sum => |distance| .{ .distance = distance },
+        .calculation => |calculation| .{ .calculation = calculation },
+        else => null,
+    };
+}
 
 /// Where an underline goes: CSS's `text-underline-position`
 /// (css-text-decor-4 §2.7).
@@ -159,6 +202,13 @@ pub const TextDecoration = struct {
     pub const overline: TextDecoration = .{ .line = .{ .overline = true } };
     /// A solid line through the text, as deleted text draws.
     pub const line_through: TextDecoration = .{ .line = .{ .line_through = true } };
+
+    /// What the lines draw that mark `mistake`: a red wave for one of spelling
+    /// and a green one for one of grammar, whatever else the element declares
+    /// (css-text-decor-4 §2.1).
+    pub fn marking(mistake: Lines.Mistake) TextDecoration {
+        return .{ .line = .{ .underline = true, .mistake = mistake }, .style = .wavy, .color = if (mistake == .spelling) .rgb(0xff0000) else .rgb(0x008000) };
+    }
 };
 
 test Lines {

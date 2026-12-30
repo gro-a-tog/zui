@@ -24,7 +24,8 @@ const meaning = @import("meaning.zig");
 const plain = @import("plain.zig");
 const texts = @import("texts.zig");
 const used = @import("used.zig");
-const Contour = zui.style.paint.Contour;
+const paint = zui.style.paint;
+const Contour = paint.Contour;
 const Tolerance = meaning.Tolerance;
 
 /// Where a page is read from.
@@ -93,7 +94,7 @@ const moved_properties: std.EnumSet(Style.Property) = found: {
     var set: std.EnumSet(Style.Property) = .empty;
     for (std.enums.values(Style.Property)) |property| {
         const name = @tagName(property);
-        const is_named = @hasField(zui.style.Animatable, name) or @hasField(css.Motions.Stepped, name);
+        const is_named = @hasField(zui.style.Animatable, name) or css.Motions.Stepped.all.contains(property);
         if (is_named or css.Motions.isMoved(property)) set.insert(property);
     }
     break :found set;
@@ -239,18 +240,21 @@ pub fn Stage(comptime Backend: type) type {
 
         /// The copy of the page's `#target-template` whose `.target` declares
         /// `first`, and then `then` where it is given, as
-        /// `createTargetContainer` of `interpolation-testcommon.js` has it.
-        pub fn movingOf(stage: *Self, first: []const u8, then: ?[]const u8) CopyError!u32 {
+        /// `createTargetContainer` of `interpolation-testcommon.js` has it. A page
+        /// without a template has an element named `name`. `needs_text` gives an
+        /// element with nothing inside it a text, since a color shows only there.
+        pub fn movingOf(stage: *Self, name: []const u8, needs_text: bool, first: []const u8, then: ?[]const u8) CopyError!u32 {
             const arena = stage.arena;
-            const key = try arena.print("\x02{s}\x00{s}", .{ first, then orelse "\x01" });
+            const key = try arena.print("\x02{s}\x00{}\x00{s}\x00{s}", .{ name, needs_text, first, then orelse "\x01" });
             const entry = try stage.by_key.getOrPut(arena, key);
             if (entry.found_existing) return @intCast(entry.index);
             errdefer _ = stage.by_key.pop();
             const dom = &stage.dom;
             const around = try stage.boxIn(&stage.moving);
-            const container = try dom.createElement("div");
+            const found = withAttribute(dom, "id", "target-template");
+            const container = try dom.createElement(if (found == null) name else "div");
             try dom.setAttribute(container, "class", "container");
-            if (withAttribute(dom, "id", "target-template")) |template| {
+            if (found) |template| {
                 var child = dom.firstChild(template);
                 while (child) |node| : (child = dom.next(node)) dom.insert(try dom.clone(node, true), container, null) catch return error.NoCopy;
             }
@@ -263,6 +267,7 @@ pub fn Stage(comptime Backend: type) type {
                 target = node;
                 break;
             };
+            if (needs_text and dom.firstChild(target) == null) dom.insert(try dom.createText("T"), target, null) catch return error.NoCopy;
             // The page's own `actual` and `expected` only tell the two apart to
             // a person.
             try addClass(dom, arena, target, "target actual");
@@ -319,6 +324,12 @@ pub fn Stage(comptime Backend: type) type {
         pub fn show(stage: *Self) !void {
             const arena = stage.arena;
             const source = stage.source;
+            if (stage.rules_added.items.len != 0) if (stage.dom.root) |root| {
+                // A sheet of the page, whose urls are relative to it.
+                const sheet = try stage.dom.createElement("style");
+                stage.dom.insert(try stage.dom.createText(stage.rules_added.items), sheet, null) catch return error.NoCopy;
+                stage.dom.insert(sheet, root, null) catch return error.NoCopy;
+            };
             const has_moves = for (stage.copies.items) |*copy| {
                 if (copy.then != null) break true;
             } else false;
@@ -340,7 +351,7 @@ pub fn Stage(comptime Backend: type) type {
             errdefer window.deinit();
             window.core.scene.images.dir = source.root;
             const agent = if (page.has_namespaces) namespaces.html_ua_sheet else run.ua_sheet;
-            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.rules_added.items }), null);
+            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet }), null);
             try stage.settle();
             if (has_moves) {
                 stage.plan = try .init(arena, page);
@@ -405,7 +416,19 @@ pub fn Stage(comptime Backend: type) type {
                 const element: css.tree.Element = .{ .view = 0, .node = node };
                 copy.computed = try compute(arena, styles, core, element);
                 copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
+                if (tape.decorOf(node)) |decor| {
+                    try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
+                    if (tape.decors.items[decor].effect.images) |images| try copy.shown.setBorderImages(arena, images);
+                }
+                if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
+                const spacing = core.groups.spacingOf(copy.handed.spacing);
+                try copy.shown.set(arena, .font_size_adjust, .{ .font_size_adjust = spacing.variant.size_adjust });
+                try copy.shown.set(arena, .letter_spacing, .{ .word_spacing = spacing.letterSpacing() });
+                try copy.shown.set(arena, .word_spacing, .{ .word_spacing = spacing.word_spacing });
+                try copy.shown.set(arena, .text_indent, .{ .text_indent = spacing.text_indent });
+                try copy.shown.set(arena, .tab_size, .{ .tab_size = spacing.tab_size });
+                try showLines(arena, &copy.shown, tape, node);
                 // What `currentcolor` is.
                 copy.computed.color = copy.computed.color orelse copy.handed.color;
                 copy.visibility = zui.visibility.visibilityUnder(tape, node, .visible);
@@ -421,7 +444,8 @@ pub fn Stage(comptime Backend: type) type {
                 var parent = nodes.items(.parent)[node];
                 while (is_placed and parent != nodes.items(.parent)[parent]) : (parent = nodes.items(.parent)[parent]) {
                     const above = try compute(arena, styles, core, .{ .view = 0, .node = parent });
-                    if (above.get(.position).position != .static or above.get(.will_change).will_change.contains_absolute) break;
+                    const will = above.get(.will_change).will_change;
+                    if (above.get(.position).position != .static or will.contains_absolute or will.contains_fixed or will.transforms) break;
                 }
                 const around = nodes.items(.rect)[parent];
                 const padding: zui.geometry.Edges = if (is_placed) .{} else nodes.items(.layout)[parent].padding;
@@ -431,6 +455,55 @@ pub fn Stage(comptime Backend: type) type {
                     .font_size = copy.handed.size,
                 };
             }
+        }
+
+        /// Has `shown` say how thick the lines of the element at `node` are and
+        /// how far its underline moves, by what it declares or by what the
+        /// nearest element around it does.
+        fn showLines(arena: Allocator, shown: *Style, tape: *const zui.Tape, node: u32) Allocator.Error!void {
+            const parents = tape.nodes.items(.parent);
+            const declared = tape.decorations orelse return;
+            var at = node;
+            var offset: ?zui.style.text_decoration.Offset = null;
+            while (true) : (at = parents[at]) {
+                if (tape.decorOf(at)) |decor| {
+                    const index = tape.decors.items[decor].effect.text_decoration;
+                    if (index != 0) {
+                        const own = declared.entries.items[index - 1].declared;
+                        if (at == node) try shown.set(arena, .text_decoration_thickness, .{ .decoration_thickness = own.thickness });
+                        offset = own.underline_offset;
+                    }
+                }
+                if (offset != null or parents[at] == at) break;
+            }
+            try shown.set(arena, .text_underline_offset, .{ .underline_offset = offset orelse .auto });
+        }
+
+        /// Has `shown` say where the background layers and the picture that
+        /// `decor` holds stand, which a style read from it keeps in the layers.
+        fn showPlaces(arena: Allocator, shown: *Style, decor: *const zui.Tape.Decor) Allocator.Error!void {
+            const layers = decor.effect.backgrounds;
+            const positions = try arena.alloc(paint.AnyPosition, layers.len);
+            const across = try arena.alloc(paint.AnyDistance, layers.len);
+            const down = try arena.alloc(paint.AnyDistance, layers.len);
+            const sizes = try arena.alloc(paint.LayerSize, layers.len);
+            for (layers, positions, across, down, sizes) |*layer, *position, *x, *y, *size| {
+                position.* = layer.place();
+                x.* = position.x;
+                y.* = position.y;
+                size.* = layer.size;
+            }
+            try shown.set(arena, .background_position, .{ .positions = positions });
+            try shown.set(arena, .background_position_x, .{ .layer_offsets = across });
+            try shown.set(arena, .background_position_y, .{ .layer_offsets = down });
+            try shown.set(arena, .background_size, .{ .layer_sizes = sizes });
+            const picture = decor.image orelse return;
+            const at: paint.Position = .{
+                .x = .{ .px = picture.position.x.fixed, .percent = picture.position.x.percent },
+                .y = .{ .px = picture.position.y.fixed, .percent = picture.position.y.percent },
+            };
+            const given = if (decor.effect.images) |images| images.object_position else null;
+            try shown.set(arena, .object_position, .{ .place = if (given) |place| place.* else .of(at) });
         }
 
         /// The two radii of each corner of element `node`, in the order of
@@ -583,7 +656,7 @@ pub fn Stage(comptime Backend: type) type {
                 .cascade => return try stage.isSameStyle(&a.computed, &b.computed, property, tolerance) and std.mem.eql(u8, try stage.apartOf(a, property), try stage.apartOf(b, property)),
                 .shown => return stage.isSameStyle(&a.shown, &b.shown, property, tolerance),
                 .used => {
-                    if (!std.mem.eql(u8, try stage.apartOf(a, property), try stage.apartOf(b, property))) return false;
+                    if (!std.mem.eql(u8, try stage.apartAs(a, property, .resolved), try stage.apartAs(b, property, .resolved))) return false;
                     for (std.enums.values(Style.Property)) |part| {
                         if (try stage.isSameProperty(&a.computed, &b.computed, part, tolerance)) continue;
                         if (!stage.isSameLength(a, b, part, a.computed.get(part), b.computed.get(part))) return false;
@@ -603,6 +676,8 @@ pub fn Stage(comptime Backend: type) type {
                     for (Style.propertiesOf(property)) |part| {
                         const x = try stage.inheritedOf(a, part);
                         const y = try stage.inheritedOf(b, part);
+                        // The tape says of a box no more than that it scrolls.
+                        if (isScroller(x.get(part)) and isScroller(y.get(part))) continue;
                         if (!try stage.isSameProperty(&x, &y, part, tolerance)) return false;
                     }
                     return true;
@@ -645,6 +720,10 @@ pub fn Stage(comptime Backend: type) type {
             return own;
         }
 
+        fn isScroller(value: Style.Value) bool {
+            return value == .overflow and (value.overflow == .scroll or value.overflow == .auto);
+        }
+
         /// Whether two values of `property` come to the same pixels. A length
         /// below zero where none may be is 0, as the layout has to have it.
         fn isSameLength(stage: *const Self, a: *const Copy, b: *const Copy, property: Style.Property, of_a: Style.Value, of_b: Style.Value) bool {
@@ -661,7 +740,7 @@ pub fn Stage(comptime Backend: type) type {
         /// Whether zui moves the property `name`, by a value between two or by a
         /// flip from one to the other.
         pub fn moves(name: []const u8) bool {
-            if (isTransform(name)) return !std.mem.startsWith(u8, name, "offset") or std.mem.eql(u8, name, "offset-distance") or std.mem.eql(u8, name, "offset-rotate");
+            if (isTransform(name)) return true;
             for (Style.propertiesOf(name)) |part| if (moved_properties.contains(part)) return true;
             return false;
         }
@@ -698,8 +777,12 @@ pub fn Stage(comptime Backend: type) type {
         /// What zui keeps of `copy`'s declaration of `property` outside the
         /// style of an element, in words.
         pub fn apartOf(stage: *Self, copy: *const Copy, property: []const u8) Allocator.Error![]const u8 {
+            return stage.apartAs(copy, property, .computed);
+        }
+
+        fn apartAs(stage: *Self, copy: *const Copy, property: []const u8, form: elsewhere.Form) Allocator.Error![]const u8 {
             const at = stage.declarationIn(copy, property) orelse return "";
-            return elsewhere.describe(stage.arena, &stage.window.core, copy.tape.?, at);
+            return elsewhere.describe(stage.arena, &stage.window.core, copy.tape.?, at, form);
         }
 
         /// The same of the longhand `longhand` alone, which `copy` declares

@@ -182,6 +182,11 @@ pub const Plan = struct {
     /// cascade said when it first styled it, or null where it keeps it
     /// whatever it holds.
     line_heights: []?f32,
+    /// What the font size and the font of each element are, as the cascade said
+    /// when it first styled it, where the page has text in `monospace`.
+    font_bases: []FontBase,
+    /// The font size of each element that browsers size by the font, or null.
+    font_sizes: []?f32,
     /// Which elements that start a line the walk has declared as children of
     /// their block, where a selector that names the block sees them, to learn
     /// from the cascade whether they float.
@@ -205,6 +210,8 @@ pub const Plan = struct {
     /// Whether a sheet of the page names `:has()`, which matches elements
     /// that make no box as well.
     asks_has: bool,
+    /// Whether the page's source may give an element the font `monospace`.
+    has_monospace: bool,
     /// The revision of the view of its own that each node starts, or 0 where it
     /// starts none, as `cuts.zig` cuts the page, and empty for a whole page.
     revisions: []const u64 = &.{},
@@ -221,6 +228,100 @@ pub const Plan = struct {
         /// Its own, which the cascade alone does not say.
         unknown,
         px: f32,
+    };
+
+    /// What the font size of an element rests on.
+    const FontBase = struct {
+        /// Whether its `font-family` is `monospace` and nothing else.
+        is_monospace: bool = false,
+        /// Whether its size is a keyword or a share of one.
+        is_from_keyword: bool = true,
+        /// Whether its size is that of its parent or a share of it.
+        is_share: bool = false,
+
+        /// What browsers give `medium` in `monospace` alone, as a share of what
+        /// they give it in any other font.
+        const monospace_scale = 13.0 / 16.0;
+
+        const keywords = [_][]const u8{ "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "initial" };
+
+        /// Whether `page` names the font, or holds an element that the user agent
+        /// sheet gives it.
+        fn mayApply(page: *const Page) bool {
+            if (std.ascii.findIgnoreCase(page.sheet, "monospace") != null) return true;
+            const document = &page.document;
+            for (0..document.len()) |i| {
+                const node: Document.Index = @intCast(i);
+                if (document.kind(node) != .element) continue;
+                for ([_][]const u8{ "pre", "code", "kbd", "samp", "tt", "listing", "plaintext", "xmp" }) |name| if (document.isHtml(node, name)) return true;
+            }
+            return false;
+        }
+
+        /// That of tape node `node`, whose parent has `above`, by the declarations
+        /// that `core`'s cascade took for it.
+        fn of(arena: Allocator, core: anytype, node: u32, above: FontBase) Allocator.Error!FontBase {
+            const sheet = &core.styles.?.rules.sheet;
+            var base = above;
+            base.is_share = true;
+            const element: zui.css.tree.Element = .{ .view = 0, .node = node };
+            if (try zui.inspect.origins.explainProperty(arena, core, element, .font_family, .{})) |found| {
+                base.is_monospace = isMonospace(sheet, found) orelse above.is_monospace;
+            }
+            const found = try zui.inspect.origins.explainProperty(arena, core, element, .font_size, .{}) orelse return base;
+            const value = valueOf(sheet, found) orelse return .{ .is_monospace = base.is_monospace, .is_from_keyword = false };
+            for (value) |token| {
+                const word = token.loc.slice(sheet.source);
+                switch (token.tag) {
+                    .ident => for (keywords) |keyword| {
+                        if (std.ascii.eqlIgnoreCase(word, keyword)) return .{ .is_monospace = base.is_monospace };
+                    },
+                    .percentage => return base,
+                    .dimension => {
+                        const is_share = std.ascii.endsWithIgnoreCase(word, "em") and !std.ascii.endsWithIgnoreCase(word, "rem");
+                        return if (is_share) base else .{ .is_monospace = base.is_monospace, .is_from_keyword = false };
+                    },
+                    .function => return .{ .is_monospace = base.is_monospace, .is_from_keyword = false },
+                    else => {},
+                }
+            }
+            return base;
+        }
+
+        /// Whether browsers give a size to an element whose parent has `above` that
+        /// the cascade of zui does not.
+        fn isSized(base: FontBase, above: FontBase) bool {
+            return base.is_from_keyword and (base.is_monospace or above.is_monospace);
+        }
+
+        /// The size that browsers give tape node `node`, whose parent had its own
+        /// in `core`'s last frame where `is_scaled`.
+        fn sizeOf(base: FontBase, arena: Allocator, core: anytype, node: u32, is_scaled: bool) Allocator.Error!f32 {
+            const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = node });
+            const natural = if (is_scaled) computed.font_size.? / monospace_scale else computed.font_size.?;
+            return if (base.is_monospace) natural * monospace_scale else natural;
+        }
+
+        /// Whether the font that `by` gives is `monospace` alone, or null where it
+        /// is the parent's.
+        fn isMonospace(sheet: *const zui.css.Sheet, by: zui.inspect.origins.Explained) ?bool {
+            const value = valueOf(sheet, by) orelse return false;
+            for (value) |token| if (token.tag == .comma) return false;
+            const last = value[value.len - 1].loc.slice(sheet.source);
+            for ([_][]const u8{ "inherit", "unset" }) |name| if (std.ascii.eqlIgnoreCase(last, name)) return null;
+            return std.ascii.eqlIgnoreCase(last, "monospace");
+        }
+
+        /// The value of the declaration of `sheet` that set the property, or null
+        /// where none did.
+        fn valueOf(sheet: *const zui.css.Sheet, by: zui.inspect.origins.Explained) ?[]const zui.css.tokenizer.Token {
+            const applied = switch (by.origin) {
+                .sheet => |applied| applied,
+                else => return null,
+            };
+            const range = sheet.declarations[applied.declaration].value;
+            return if (range.len() == 0) null else sheet.tokens[range.start..range.end];
+        }
     };
 
     const Ruby = enum {
@@ -286,6 +387,10 @@ pub const Plan = struct {
         @memset(bases, .unknown);
         const line_heights = try arena.alloc(?f32, n);
         @memset(line_heights, null);
+        const font_bases = try arena.alloc(FontBase, n);
+        @memset(font_bases, .{});
+        const font_sizes = try arena.alloc(?f32, n);
+        @memset(font_sizes, null);
         const trials = try arena.alloc(Trial, n);
         @memset(trials, .untried);
         for (boxes, displays, 0..) |*box, *display, i| {
@@ -308,7 +413,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .pictures = try page.pictures.clone(arena), .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .joins_text = joins_text, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .moves_line = moves_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .pictures = try page.pictures.clone(arena), .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .joins_text = joins_text, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .moves_line = moves_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .font_bases = font_bases, .font_sizes = font_sizes, .has_monospace = FontBase.mayApply(page), .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -422,6 +527,7 @@ pub const Plan = struct {
             if (parts.starts_with_block != plan.starts_with_block[i]) is_changed = true;
             plan.starts_with_block[i] = parts.starts_with_block;
         }
+        if (plan.has_monospace and try plan.takeFontSizes(arena, core)) is_changed = true;
         // An inline box that holds a block was declared as a box, and is
         // declared again now that the cascade has said it is one, as none or,
         // where it is positioned, in a paragraph that its blocks break.
@@ -523,7 +629,7 @@ pub const Plan = struct {
             plan.boxes[0] = plan.boxes[0].with(.{ .min_height = .{ .fixed = core.scene.viewport.h } });
             return true;
         }
-        plan.placed_root = .{ .size = computed.font_size.?, .is_reversed = plan.is_reversed orelse (computed.text_direction == .right_to_left) };
+        plan.placed_root = .{ .size = plan.font_sizes[0] orelse computed.font_size.?, .is_reversed = plan.is_reversed orelse (computed.text_direction == .right_to_left) };
         plan.boxes[0].width = .auto;
         // The root makes a stacking context (CSS 2.2 §9.9.1) and a block
         // formatting context (css-display-3 §root).
@@ -565,6 +671,41 @@ pub const Plan = struct {
         plan.boxes[0].width = .auto;
         plan.boxes[0].height = .fill;
         return true;
+    }
+
+    /// Notes the font size of each element that `core`'s last frame was the
+    /// first to style, and of its generated content, where it comes from a
+    /// keyword and the font is `monospace` alone, or another inside one:
+    /// browsers give such a size a base of 13 pixels and not of 16. Returns
+    /// whether the page must be declared again.
+    fn takeFontSizes(plan: *Plan, arena: Allocator, core: anytype) Allocator.Error!bool {
+        const document = &plan.page.document;
+        const nodes = core.views.items(.tape)[0].nodes.slice();
+        var is_changed = false;
+        for (plan.tape_nodes, plan.is_known, plan.font_bases, plan.font_sizes, 0..) |tape_node, is_known, *base, *size, i| {
+            if (tape_node == no_node or is_known or document.kind(@intCast(i)) != .element) continue;
+            const parent = document.parent(@intCast(i));
+            const above: FontBase = if (parent) |up| plan.font_bases[up] else .{};
+            base.* = try .of(arena, core, tape_node, above);
+            // A parent that an earlier frame styled had its own size in this one.
+            const is_scaled = base.is_share and above.is_monospace and plan.is_known[parent.?] and plan.font_sizes[parent.?] != null;
+            if (base.isSized(above)) {
+                size.* = try base.sizeOf(arena, core, tape_node, is_scaled);
+                is_changed = true;
+            }
+            for (Tape.generatedBoxes(nodes, tape_node), 0..) |made, kind| {
+                const node = made orelse continue;
+                const own: FontBase = try .of(arena, core, node, base.*);
+                if (!own.isSized(base.*)) continue;
+                const pixels = try own.sizeOf(arena, core, node, is_scaled and own.is_share);
+                plan.boxes[i] = try withAttribute(plan.arena, plan.boxes[i], .{
+                    .name = .fromName(generated_size_attributes[kind]),
+                    .value = try plan.arena.print("{d}", .{pixels}),
+                });
+                is_changed = true;
+            }
+        }
+        return is_changed;
     }
 
     /// Gives element `node`, whose style is `computed`, the pixels of its
@@ -1016,6 +1157,10 @@ const body_direction_attribute = "zui-wpt-body-dir";
 /// without which the user agent sheet centers it (HTML §15.3.8).
 const aligned_attribute = "zui-wpt-aligned";
 
+/// The attributes that the user agent sheet reads the font size of an element's
+/// generated content from, in pixels, in the order of `Tape.Generated`.
+const generated_size_attributes = [_][]const u8{ "zui-wpt-before-size", "zui-wpt-after-size", "zui-wpt-marker-size" };
+
 /// `box` with `attribute` after its own.
 fn withAttribute(arena: Allocator, box: style.Box, attribute: style.Attribute) Allocator.Error!style.Box {
     return box.with(.{ .attributes = try std.mem.concat(arena, style.Attribute, &.{ box.attributes, &.{attribute} }) });
@@ -1217,6 +1362,18 @@ const PlacedRoot = struct {
     is_reversed: bool,
 };
 
+/// Has the layout note the area of each item of a grid in the tape of `ui`,
+/// which the used margins of the item are shares of.
+fn noteAreas(ui: *zui.Ui) !void {
+    const gpa = ui.core.gpa;
+    if (ui.tape.layout_scratch == null) {
+        const scratch = try gpa.create(zui.Tape.LayoutScratch);
+        scratch.* = .{ .gpa = gpa };
+        ui.tape.layout_scratch = scratch;
+    }
+    ui.tape.layout_scratch.?.grid_areas.has_every_item = true;
+}
+
 /// The root view of a test's window: the page's root element and all
 /// inside it.
 pub const Root = struct {
@@ -1224,6 +1381,7 @@ pub const Root = struct {
 
     pub fn render(_: *Root, ui: *zui.Ui, props: Props) !void {
         @memset(props.plan.tape_nodes, Plan.no_node);
+        if (props.plan.page.selectors.len != 0) try noteAreas(ui);
         var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document };
         const placed = props.plan.placed_root orelse return walk.block(0);
         const around = ui.open(if (placed.is_reversed) reversed_containing_block else initial_containing_block);
@@ -1240,6 +1398,7 @@ const Cut = struct {
     pub const Props = struct { plan: *Plan, node: Document.Index, revision: u64 };
 
     pub fn render(_: *Cut, ui: *zui.Ui, props: Props) !void {
+        if (props.plan.page.selectors.len != 0) try noteAreas(ui);
         var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document, .top = props.node };
         walk.block(props.node);
     }
@@ -1332,6 +1491,7 @@ const Walk = struct {
             .background = .transparent,
         });
         const opened = walk.ui.open(if (part) |which| walk.partOf(node, box, which) else box);
+        walk.styleFont(node);
         walk.plan.tape_nodes[node] = @backingInt(opened);
         return opened;
     }
@@ -1343,13 +1503,20 @@ const Walk = struct {
         return opened;
     }
 
-    /// Gives element `node`, which was just opened, its line height in a page
-    /// in quirks mode: none where it holds no text of its own (Quirks Mode
+    /// Gives element `node`, which was just opened, its font size, and its line
+    /// height in a page in quirks mode: none where it holds no text of its own (Quirks Mode
     /// Standard, the line height calculation quirk).
     fn styleLine(walk: *Walk, node: Document.Index) void {
+        walk.styleFont(node);
         const own = walk.plan.line_heights[node] orelse return;
         const counts = if (isLineBreak(walk.document, node)) walk.startsLine(node) else walk.plan.has_inline_part[node] or walk.holdsText(node);
         walk.ui.styleText(.{ .line_height = if (counts) own else no_line_height });
+    }
+
+    /// Gives element `node`, which was just opened, the size that browsers give
+    /// its font where the cascade gave another.
+    fn styleFont(walk: *Walk, node: Document.Index) void {
+        if (walk.plan.font_sizes[node]) |size| walk.ui.styleText(.{ .size = size });
     }
 
     /// Whether `node` holds a text of its own that a line shows.
@@ -1654,6 +1821,7 @@ const Walk = struct {
     fn openPart(walk: *Walk, node: Document.Index, part: Part) Tape.Node {
         const box = walk.partOf(node, walk.plan.boxes[node], part);
         const opened = walk.ui.open(if (walk.plan.is_cloned[node]) walk.marked(box, cloned_attribute, "") else box);
+        walk.styleFont(node);
         // An empty text carries the font of a part that holds none of its own.
         walk.ui.write("", .{});
         return opened;
@@ -1763,7 +1931,7 @@ const Walk = struct {
     fn itemRun(walk: *Walk, start: Document.Index, stop: Document.Index, has_text: bool) void {
         var child = start;
         if (has_text) {
-            const opened = walk.ui.openParagraph(anonymous, .{ .is_anonymous = true });
+            const opened = walk.ui.openParagraph(anonymous.with(.{ .justify_self = .auto }), .{ .is_anonymous = true });
             defer walk.ui.closeParagraph(opened);
             while (child < stop) : (child = walk.document.end(child)) walk.inlineItem(child);
             return;

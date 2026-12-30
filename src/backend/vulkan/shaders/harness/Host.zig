@@ -107,8 +107,8 @@ pub const Frame = struct {
 /// shaders.
 pub const Plane = struct {
     /// Takes a point of the records, in logical pixels with z = 0, to device
-    /// pixels once divided by its w. The frame's offset moves the records
-    /// before it.
+    /// pixels once divided by its w. The frame's offset moves the letters
+    /// among the records before it, and no other record.
     matrix: space.Mat4,
     /// The half-planes a point of the records must be inside, in the
     /// records' logical pixels.

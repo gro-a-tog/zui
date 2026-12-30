@@ -17,6 +17,7 @@ const Generated = @import("Generated.zig");
 const Index = @import("../match/Index.zig");
 const Input = @import("../match/Input.zig");
 const Look = @import("Look.zig");
+const Measured = @import("Measured.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
 const Motions = @import("../Motions.zig");
@@ -124,6 +125,12 @@ hands_table: bool = false,
 /// Whether a rule sets `image-rendering` or `image-orientation`, which an
 /// element that shows a picture inherits.
 hands_look: bool = false,
+/// Whether a rule sets `justify-items` with `legacy`, or may once its value is
+/// known, which the elements inside inherit.
+hands_legacy: bool = false,
+/// Whether an element that sets what `hands_look` and `hands_legacy` name
+/// restyles those inside it.
+hands_inside: bool = false,
 /// The `media()` and `supports()` tests of the `if()` functions of the
 /// contextual values and the custom properties (css-values-5 §if), sorted
 /// by where each is written, with whether each holds, which a
@@ -144,6 +151,9 @@ has_environment: bool = false,
 keyframe_needs: Needs = .empty,
 /// What the declarations inside `@starting-style` need of an element.
 starting_needs: Needs = .empty,
+/// What the values of `content`, the counters and the times of motions measure
+/// of an element, a `var()` in them with all it may bring.
+measured: Needs = .empty,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view, and whether there is
@@ -242,6 +252,8 @@ may_state_unlooked: bool = false,
 /// where a box may draw in the color of an element around it, which no look
 /// of that element reaches.
 states_ink: bool = false,
+/// Whether a declaration sets how an element stands or shows in 3D space.
+has_transforms: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -270,8 +282,17 @@ position_try_reach: u64 = 0,
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
+/// Whether a motion gave an element a list, which ends with the restyle, so
+/// that what restyles compose is copied.
+has_moved_lists: bool = false,
+/// The element whose decoration a motion gave a length last, by its place in
+/// its tape, which keeps what each frame gives it apart from the decorations
+/// that elements share.
+moving_lines: u32 = Tape.Decor.none,
 /// The grid templates that restyles composed.
 templates: Interned(grid.Template) = .{},
+/// The names of the lines of grids that a motion gave an item.
+line_names: std.hash_map.String(void) = .empty,
 /// The shapes of floats that restyles composed.
 float_shapes: Interned(style.FloatShape) = .{},
 /// The lines in the gaps of containers that restyles composed.
@@ -611,6 +632,9 @@ pub const Contextual = struct {
     /// Whether the declaration's property is a shorthand, which gives the
     /// property its initial value where its value names none of it.
     is_shorthand: bool = false,
+    /// Whether it is read as in a flow in which each axis of the screen
+    /// starts at its far side (`Application.Follows.axis`).
+    is_far: bool = false,
 };
 
 /// What a contextual value needs to be computed.
@@ -620,6 +644,9 @@ pub const Need = enum {
     scheme,
     /// The metrics of the element's font, or for `font-size`, its parent's.
     font,
+    /// Those of its parent's font, for a length in another property that
+    /// affects the font (css-values-4 §font-affecting-property), beside `font`.
+    font_around,
     /// The metrics of the root's font.
     root,
     /// What a font's size and line height do not tell of it: its x-height,
@@ -652,11 +679,20 @@ pub const Needs = std.EnumSet(Need);
 /// What tells apart two elements of the same rules and the same parent.
 const needs_of_one: Needs = .initMany(&.{ .attributes, .siblings });
 
+/// Whether `property`, which is not `font-size`, affects the font of its element
+/// by a number.
+fn affectsFont(property: Style.Property) bool {
+    return switch (property) {
+        .font_weight, .font_style, .font_stretch, .font_size_adjust, .font_feature_settings, .font_variation_settings => true,
+        else => false,
+    };
+}
+
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
-/// resolves, a system color, `light-dark()`, `var()`, `if()` and `attr()`,
-/// and the window that a `media()` test of `if()` reads. A shadow, an
-/// outline or a line in a gap that names no color takes the element's.
+/// resolves, a system color, `light-dark()`, `var()`, `if()`, `env()` and
+/// `attr()`, and the window that a `media()` test of `if()` reads. A shadow,
+/// an outline or a line in a gap that names no color takes the element's.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     // `column-gap: normal` and `fit-tolerance: normal` are the font size of
     // the container.
@@ -673,12 +709,13 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     .em, .ex, .cap, .ch, .ic, .lh => .font,
                     else => .viewport,
                 });
+                if (needs.contains(.font) and affectsFont(property)) needs.insert(.font_around);
                 switch (unit) {
                     .ex, .cap, .ch, .ic, .rex, .rcap, .rch, .ric => needs.insert(.glyph_metrics),
                     else => {},
                 }
             },
-            .percentage => if (property == .font_size or property == .line_height or property == .vertical_align) needs.insert(.font),
+            .percentage => if (property == .font_size or property == .line_height or property == .vertical_align or property == .baseline_shift) needs.insert(.font),
             .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
                 needs.insert(.color);
             } else if (property == .font_size and (tokenizer.eqlKeyword(raw, "smaller") or tokenizer.eqlKeyword(raw, "larger"))) {
@@ -706,8 +743,9 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
     return needs;
 }
 
-/// Whether each `var()` and `attr()` of `tokens` has a first argument, and a
-/// second one that reads, without which the value is invalid when it is parsed.
+/// Whether each `var()`, `attr()` and `env()` of `tokens` has a first
+/// argument, and a second one that reads, without which the value is invalid
+/// when it is parsed.
 /// What they name shows only once they are substituted (css-values-5
 /// §arbitrary-substitution).
 pub fn areSubstitutionsWhole(tokens: []const Token, source: []const u8) bool {
@@ -716,12 +754,11 @@ pub fn areSubstitutionsWhole(tokens: []const Token, source: []const u8) bool {
         // Fast path. Most name a property and nothing else.
         if (tokens.len - next >= 2 and tokens[next].tag == .ident and tokens[next + 1].tag == .r_paren) continue;
         const raw = token.loc.slice(source);
-        if (!css_values.isVar(raw) and functionOf(raw) != .attribute) continue;
+        if (!css_values.takesFallback(raw)) continue;
         const arguments = argumentsOf(tokens[next..]);
         const comma = css_values.atTop(arguments, .comma) orelse arguments.len;
-        if (css_values.freeForm(arguments[0..comma]) == null) return false;
-        const fallback = css_values.trimmed(arguments[@min(comma + 1, arguments.len)..]);
-        if (fallback.len != 0 and css_values.freeForm(fallback) == null) return false;
+        const first = css_values.freeForm(arguments[0..comma]) orelse return false;
+        if (first.len == 0 or css_values.freeForm(arguments[@min(comma + 1, arguments.len)..]) == null) return false;
     }
     return true;
 }
@@ -837,7 +874,7 @@ const Function = enum { substitution, attribute, scheme, window, siblings, shado
 
 const functions = std.StaticStringMapWithEql(Function, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{ "var", .substitution },       .{ "if", .substitution },        .{ "attr", .attribute },     .{ "light-dark", .scheme }, .{ "media", .window },
-    .{ "sibling-index", .siblings }, .{ "sibling-count", .siblings }, .{ "drop-shadow", .shadow },
+    .{ "sibling-index", .siblings }, .{ "sibling-count", .siblings }, .{ "drop-shadow", .shadow }, .{ "env", .substitution },
 });
 
 /// Which count of the element's siblings the function token `raw` opens
@@ -870,7 +907,7 @@ pub const Application = struct {
     /// How it follows the element's flow (`css.logical`).
     flow: Follows = .none,
 
-    pub const Follows = enum(u2) {
+    pub const Follows = enum(u3) {
         /// It names a property whatever the flow.
         none,
         /// It names the side or the corner that a flow-relative property
@@ -886,6 +923,10 @@ pub const Application = struct {
         /// is `rtl`. Both are sides of a line in every writing mode
         /// (css-writing-modes-4 §7.5).
         value,
+        /// It is a contextual value that names where an axis of the screen
+        /// starts or ends, read as in the initial flow, and the contextual
+        /// value after it is the same read as `Contextual.is_far`.
+        axis,
     };
 
     /// The property and the value it applies to an element whose flow is
@@ -895,6 +936,7 @@ pub const Application = struct {
             .none => .{ application.property, application.value },
             .direction, .mode => .{ Style.flowed(application.property, own), application.value },
             .value => .{ application.property, if (outer.is_rtl) application.value + 1 else application.value },
+            .axis => .{ application.property, application.value + @intFromBool(if (application.property == .background_position_x) own.startsFar(.x) else own.startsFar(.y)) },
         };
     }
 };
@@ -1019,6 +1061,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_color_scheme = builder.has_color_scheme;
     rules.keyframe_needs = builder.keyframe_needs;
     rules.starting_needs = builder.starting_needs;
+    rules.measured = builder.measured;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
     rules.environment_rules = try rules.viewport_rules.clone(gpa);
@@ -1062,8 +1105,14 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.has_filters = rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter);
+    rules.has_transforms = rules.sets.intersectWith(comptime .initMany(&.{
+        .transform,       .translate,   .rotate,             .scale,               .transform_origin,
+        .transform_style, .perspective, .perspective_origin, .backface_visibility,
+    })).count() != 0;
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.hands_look = rules.sets.contains(.image_rendering) or rules.sets.contains(.image_orientation);
+    rules.hands_legacy = setsLegacyItems(rules);
+    rules.hands_inside = rules.hands_look or rules.hands_legacy;
     rules.has_legacy_box = hasLegacyBox(rules);
     rules.has_anchors = builder.is_anchoring;
     rules.follows_scroll = rules.has_anchors or rules.gates.has_scroll_state;
@@ -1106,7 +1155,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
 /// `has_rare_cascade` name.
 fn noteRareCascade(rules: *Rules) void {
     rules.settles = rules.has_zoom or rules.snaps_lines or rules.has_flow_relative or rules.has_legacy_box or rules.has_anchors;
-    rules.has_rare_cascade = rules.settles or rules.hands_table or rules.hands_look or rules.index.scopes.len != 0 or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
+    rules.has_rare_cascade = rules.settles or rules.hands_table or rules.hands_inside or rules.index.scopes.len != 0 or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
 }
 
 /// Takes `scale` as the one that the widths of lines snap to. Returns whether
@@ -1294,6 +1343,8 @@ pub const Feature = enum {
     floats,
     /// A rule styles a first line or a first letter.
     firsts,
+    /// A rule sets `text-fit`, by which a paragraph scales its lines.
+    text_fit,
     /// A rule or a keyframe sets `text-shadow`, which the texts take from
     /// their elements.
     text_shadows,
@@ -1301,6 +1352,9 @@ pub const Feature = enum {
     /// may move, one of `animation.handed_down`. `Styles` adds it, as it adds
     /// `font_sizes`.
     moved_inherited,
+    /// A `content`, a counter or a time of a motion holds a length that its
+    /// element decides, as `Rules.measured` says.
+    measures,
     /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
     /// their elements' color.
     text_fill,
@@ -1342,8 +1396,8 @@ pub const Feature = enum {
     /// A transition or keyframes may move the shape of a float, as the feature
     /// before says of a font size.
     float_shape_motions,
-    /// A transition or keyframes may move the lines in the gaps of a container.
-    gap_rule_motions,
+    /// A transition or keyframes may move another of `Motions.Stepped`.
+    value_motions,
     /// A rule gives its elements' timelines names, which the window keeps for
     /// an animation to follow.
     timelines,
@@ -1369,6 +1423,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (value == .display and value.display.box().isTablePart()) break true;
         } else false,
         .firsts => !rules.index.typographic.isEmpty(),
+        .text_fit => rules.sets.contains(.text_fit),
         // Keyframes give shadows to an element that no rule gives any.
         .text_shadows => rules.sets.contains(.text_shadow) or for (rules.sheet.declarations) |d| {
             if (d.property == comptime properties.lookup("text-shadow").?) break true;
@@ -1393,7 +1448,8 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .float_shape_motions, .gap_rule_motions, .moved_inherited, .waiting_motions => false,
+        .font_sizes, .float_shape_motions, .value_motions, .moved_inherited, .waiting_motions => false,
+        .measures => rules.measured.intersectWith(Measured.sizes).count() != 0,
         .timelines => for (rules.sheet.declarations) |declaration| {
             if (timelines.isNaming(declaration.property)) break true;
         } else false,
@@ -1630,6 +1686,9 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
         // `from-font`, which a `var()` may hold, takes any metric.
         if (contextual.property == .font_size_adjust) units.setUnion(.full);
     }
+    if (rules.measured.contains(.glyph_metrics)) for (sheet.declarations) |d| {
+        if (Measured.isReading(d.property)) noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
+    };
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
     for (sheet.rules, 0..) |rule, r| {
         if (rule.kind != .keyframe and !rules.starting_rules.isSet(r)) continue;
@@ -1641,6 +1700,21 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
 /// Whether a rule sets a part of `line-clamp`.
 fn setsClamp(rules: *const Rules) bool {
     return rules.sets.contains(.line_clamp) or rules.sets.contains(.block_ellipsis) or rules.sets.contains(.continues);
+}
+
+/// Whether a `justify-items` of `rules` holds `legacy`, or waits for the
+/// element.
+fn setsLegacyItems(rules: *const Rules) bool {
+    if (!rules.sets.contains(.justify_items)) return false;
+    for (rules.applications) |application| {
+        if (application.property != .justify_items) continue;
+        if (application.value & contextual_value != 0) return true;
+        switch (rules.values[application.value]) {
+            .justify_items => |items| if (items.is_legacy) return true,
+            else => {},
+        }
+    }
+    return false;
 }
 
 /// Whether a value of `rules` is a `display` of `-webkit-box`, a `continue` or a
@@ -1922,7 +1996,7 @@ fn noteFlow(rules: *Rules) bool {
             rules.noteModes(application.property);
             has_any = true;
         },
-        .value => has_any = true,
+        .value, .axis => has_any = true,
     };
     return has_any;
 }
@@ -1985,6 +2059,9 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 /// Frees what the rules built from the sheet, and leaves the sheet.
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.templates.deinit(gpa);
+    var names = rules.line_names.keyIterator();
+    while (names.next()) |name| gpa.free(name.*);
+    rules.line_names.deinit(gpa);
     rules.float_shapes.deinit(gpa);
     rules.gap_rules.deinit(gpa);
     rules.offsets.deinit(gpa);
@@ -2063,6 +2140,24 @@ pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocato
     made.mask = group.mask;
     rules.images.appendAssumeCapacity(.{ .group = made, .arena = arena.state });
     return made;
+}
+
+/// `line`, whose name may end with the restyle, with one that lives as long as
+/// the rules.
+pub fn keepLine(rules: *Rules, gpa: Allocator, line: grid.Line) Allocator.Error!grid.Line {
+    var kept = line;
+    const name: *[]const u8 = switch (kept) {
+        .auto => return line,
+        .ident => |*ident| ident,
+        inline .nth, .span => |*numbered| if (numbered.name) |*name| name else return line,
+    };
+    const entry = try rules.line_names.getOrPut(gpa, name.*);
+    if (!entry.found_existing) entry.key_ptr.* = gpa.dupe(u8, name.*) catch |err| {
+        _ = rules.line_names.remove(name.*);
+        return err;
+    };
+    name.* = entry.key_ptr.*;
+    return kept;
 }
 
 /// `value`, which `named` gives `property`, with each corner of a radius
@@ -2431,6 +2526,9 @@ const Builder = struct {
     /// Whether one counts the element's siblings.
     has_sibling_customs: bool = false,
     has_container_units: bool = false,
+    /// What `Rules.measured` is, and what finds it.
+    measured: Needs = .empty,
+    measuring: Measured.Finder = .{},
     /// Whether a declaration names a trim of `white-space-trim`. Where none
     /// does, the `none` that `white-space` resets it to applies nothing.
     is_trimming: bool = false,
@@ -2475,6 +2573,7 @@ const Builder = struct {
         b.layer_parents.deinit(b.gpa);
         b.namings.deinit(b.gpa);
         b.gates.deinit();
+        b.measuring.deinit(b.gpa);
     }
 
     fn deinitOutput(b: *Builder) void {
@@ -2918,6 +3017,10 @@ const Builder = struct {
                     if (needs.contains(.viewport)) b.viewport_rules.set(r);
                     if (needs.contains(.scheme)) b.scheme_rules.set(r);
                 }
+                const measured = try b.measuredBy(@intCast(r));
+                if (measured.contains(.viewport)) b.viewport_rules.set(r);
+                if (measured.contains(.container)) b.scaled_rules.set(r);
+                b.measured.setUnion(measured);
                 if (b.keyframe_needs.count() != 0 and b.runsKeyframes(@intCast(r))) {
                     if (b.keyframe_needs.contains(.viewport)) b.viewport_rules.set(r);
                     if (b.keyframe_needs.contains(.scheme)) b.scheme_rules.set(r);
@@ -3165,7 +3268,12 @@ const Builder = struct {
                 },
                 .keyword => |keyword| {
                     const name = properties.mapping(declaration.property).?.property;
-                    for (Style.propertiesOf(name)) |property| try b.add(property, declaration.important, order, keyword);
+                    for (Style.propertiesOf(name)) |property| switch (property) {
+                        // No declaration but this makes the columns or the lanes
+                        // that the element inherits.
+                        .column_em, .lanes_em => if (keyword == .inherit) try b.addContextual(property, declaration.important, order, @intCast(d), .initOne(.font), true),
+                        else => try b.add(property, declaration.important, order, keyword),
+                    };
                 },
                 .class => |class| {
                     // A class lists a longhand it cannot compose, which
@@ -3267,18 +3375,20 @@ const Builder = struct {
                     for (Style.propertiesOf(shorthand)) |property| try b.add(property, declaration.important, order, value);
                 }
             };
-            try b.markFlow(declaration, first);
+            try b.markFlow(@intCast(d), first);
         }
     }
 
     /// Marks how the applications from `first` on, all of declaration `d`,
     /// follow the element's flow (`Application.flow`): those of a
-    /// flow-relative property, and the one of a `float` or a `clear` whose
-    /// value names an inline side, after whose value goes the side it names
-    /// under `rtl`.
-    fn markFlow(b: *Builder, d: Sheet.Declaration, first: usize) Allocator.Error!void {
+    /// flow-relative property, the one of a `float` or a `clear` whose value
+    /// names an inline side, after whose value goes the side it names under
+    /// `rtl`, and the one of a side of a background's place whose value names
+    /// an end of its axis.
+    fn markFlow(b: *Builder, declaration: u32, first: usize) Allocator.Error!void {
         const added = b.applications.items[first..];
         if (added.len == 0) return;
+        const d = b.sheet.declarations[declaration];
         const name = d.property.text() orelse return;
         if (logical.followsOf(name)) |follows| {
             for (added) |*application| application.flow = switch (follows) {
@@ -3287,6 +3397,7 @@ const Builder = struct {
             };
             return;
         }
+        if (added[0].property == .background_position_x or added[0].property == .background_position_y) return b.markAxis(declaration, first);
         if (!logical.isFloatSide(name)) return;
         const value = b.sheet.tokens[d.value.start..d.value.end];
         if (value.len != 1 or value[0].tag != .ident or !logical.isInlineSide(value[0].loc.slice(b.sheet.source))) return;
@@ -3298,6 +3409,36 @@ const Builder = struct {
             else => return,
         });
         application.flow = .value;
+    }
+
+    /// Makes the application at `first`, all that `declaration` has, one that
+    /// follows its axis (`Application.Follows.axis`), where the value names an
+    /// end of one or a custom property that it reads may.
+    noinline fn markAxis(b: *Builder, declaration: u32, first: usize) Allocator.Error!void {
+        const sheet = b.sheet;
+        const value = sheet.declarations[declaration].value;
+        const tokens = sheet.tokens[value.start..value.end];
+        if (!namesAxisEnd(tokens, sheet.source)) {
+            if (!css_values.hasVar(tokens, sheet.source)) return;
+            for (sheet.declarations) |custom| {
+                if (custom.property == .custom and namesAxisEnd(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) break;
+            } else return;
+        }
+        const application = b.applications.items[first];
+        b.applications.items.len = first;
+        try b.addContextual(application.property, application.is_important, application.order, declaration, needsOf(tokens, sheet.source, application.property), false);
+        var far = b.contextual.items[b.contextual.items.len - 1];
+        far.is_far = true;
+        try b.contextual.append(b.gpa, far);
+        b.applications.items[first].flow = .axis;
+    }
+
+    fn namesAxisEnd(tokens: []const Token, source: []const u8) bool {
+        for (tokens) |token| {
+            if (token.tag != .ident) continue;
+            for ([_][]const u8{ "x-start", "x-end", "y-start", "y-end" }) |word| if (tokenizer.eqlKeyword(token.loc.slice(source), word)) return true;
+        }
+        return false;
     }
 
     /// Appends the application of `property` that `choice` plans, with a
@@ -3420,6 +3561,18 @@ const Builder = struct {
         return needs;
     }
 
+    /// What the values of rule `r` that the cascade does not compute measure of
+    /// its elements.
+    fn measuredBy(b: *Builder, r: u32) Allocator.Error!Needs {
+        const sheet = b.sheet;
+        var needs = try b.measuring.find(b.gpa, sheet, sheet.rules[r].declarations);
+        var inside = sheet.children(r);
+        while (inside.next()) |child| {
+            if (sheet.rules[child].kind == .nested_declarations) needs.setUnion(try b.measuring.find(b.gpa, sheet, sheet.rules[child].declarations));
+        }
+        return needs;
+    }
+
     /// Whether rule `r` declares which keyframes an element runs, itself or
     /// in the declarations nested after a rule inside it.
     fn runsKeyframes(b: *const Builder, r: u32) bool {
@@ -3452,8 +3605,7 @@ const Builder = struct {
             const stepping = Motions.Stepped.setBy(name);
             const value = sheet.tokens[declaration.value.start..declaration.value.end];
             var each = stepping.iterator();
-            while (each.next()) |stepped| {
-                const property = stepped.asProperty();
+            while (each.next()) |property| {
                 var needs = b.widened(needsOf(value, sheet.source, property));
                 // `Resolver` reads a CSS-wide keyword where a `var()` may make
                 // one.
@@ -3845,6 +3997,7 @@ pub fn valueOf(property: Style.Property, named: *const classes.Compiled.Named) ?
         .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
+        inline .alignment_baseline, .baseline_shift, .baseline_source => |tag| .ofAlign(tag, named.class.line.vertical_align orelse return null),
         .text_direction => .{ .text_direction = named.class.line.direction orelse return null },
         // A class that sets one sets it to a side, and null is inherit.
         .border_collapse => if (box.border_collapse orelse return null) |model| .{ .border_collapse = model } else .inherit,

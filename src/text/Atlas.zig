@@ -17,6 +17,9 @@ icons: std.hash_map.Auto(icon.Key, Glyph) = .empty,
 sheets: std.EnumArray(scene.AtlasFormat, Sheet) = .initFill(.{}),
 /// Holds one glyph's bitmap between the stack and the upload.
 bitmap: std.ArrayList(u8) = .empty,
+/// Where the ink of a glyph starts and ends in rows of its bitmap that a line
+/// crosses, or null where they have none, which only its bitmap says.
+crossings: std.hash_map.Auto(Crossing, ?[2]f32) = .empty,
 /// Changes whenever `clear` runs. A `Glyph` handed out under an earlier
 /// generation, and any record made from one, no longer says where the glyph
 /// is.
@@ -31,6 +34,9 @@ recent: []Recent = &.{},
 wide: Glyph = undefined,
 /// How many cells of pictures `addImage` uploaded.
 images_uploaded: u64 = 0,
+/// The `ImageCell.serial` of the next picture, and whether one has it already.
+serial: u6 = 0,
+is_serial_taken: bool = false,
 
 pub const empty: Atlas = .{};
 
@@ -73,6 +79,26 @@ fn recentSet(atlas: *Atlas, tag: u64) *[2]Recent {
     const index: usize = @intCast((tag *% 0x9e3779b97f4a7c15) >> (64 - recent_bits));
     return atlas.recent[2 * index ..][0..2];
 }
+
+/// The rows of a glyph's bitmap from `first` up to `end`, whose numbers may lie
+/// outside it. `font` says how the glyph is turned too.
+pub const Crossing = bitpack struct(u128) {
+    glyph: u32,
+    size: u32,
+    font: u16,
+    first: i16,
+    end: i16,
+    subpixel_x: u2,
+    _: u14 = 0,
+
+    pub fn of(key: text.GlyphKey, first: i16, end: i16) Crossing {
+        return .{ .glyph = key.glyph, .size = key.size, .font = @backingInt(key.font), .first = first, .end = end, .subpixel_x = key.subpixel_x };
+    }
+};
+
+/// The most of `crossings`, which start over past it. A page of underlined text
+/// has a few for each letter that descends.
+pub const max_crossings = 4096;
 
 /// The clear texels on each side of a glyph's bitmap.
 pub const border = 1;
@@ -354,6 +380,7 @@ pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
         }
     }
     atlas.bitmap.deinit(gpa);
+    atlas.crossings.deinit(gpa);
     atlas.* = undefined;
 }
 
@@ -362,9 +389,26 @@ pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
 pub fn clear(atlas: *Atlas) void {
     atlas.glyphs.clearRetainingCapacity();
     @memset(atlas.recent, .{});
+    atlas.crossings.clearRetainingCapacity();
     atlas.icons.clearRetainingCapacity();
     for (&atlas.sheets.values) |*sheet| sheet.clear();
     atlas.generation +%= 1;
+}
+
+/// Forgets the glyphs of each face that is not in `faces`. They keep their room
+/// until `clear`, so that a record made from one still draws it.
+pub fn retainFaces(atlas: *Atlas, faces: *const text.FaceSet) void {
+    // Another face may take the number of one that goes.
+    atlas.crossings.clearRetainingCapacity();
+    const len = atlas.glyphs.count();
+    var keys = atlas.glyphs.keyIterator();
+    while (keys.next()) |key| {
+        if (!faces.isSet(@backingInt(key.font.face()))) atlas.glyphs.removeByPtr(key);
+    }
+    if (atlas.glyphs.count() == len) return;
+    // std's map leaves a tombstone for each removal, which lookups walk over.
+    atlas.glyphs.rehash();
+    @memset(atlas.recent, .{});
 }
 
 /// Finds where a glyph sits, rasterizing one the atlas has not seen with
@@ -535,6 +579,9 @@ pub const ImageCell = struct {
     page: u16,
     /// The texels, without the border.
     rect: scene.AtlasRect,
+    /// Tells a picture from those that had its room before it. It may wrap,
+    /// since a frame's records are compared with those of the last frame alone.
+    serial: u6 = 0,
 };
 
 /// A rectangle of a picture's texels: `height` rows of `width` texels, four
@@ -558,14 +605,21 @@ pub const Texels = struct {
 /// their owner removes them. Asserts that neither side is zero or past
 /// `max_glyph_size`.
 pub fn addImage(atlas: *Atlas, gpa: Allocator, texels: Texels, target: *scene.Scene) Allocator.Error!?ImageCell {
-    const cell = try atlas.addCell(gpa, .rgba8, texels.width, texels.height, texels.stride, texels.bytes, target) orelse return null;
+    var cell = try atlas.addCell(gpa, .rgba8, texels.width, texels.height, texels.stride, texels.bytes, target) orelse return null;
     atlas.images_uploaded += 1;
+    cell.serial = atlas.serial;
+    atlas.is_serial_taken = true;
     return cell;
 }
 
 /// Gives back the room of a cell that `addImage` returned under the current
 /// `generation`. A cell from before the last `clear` has no room to give.
 pub fn removeImage(atlas: *Atlas, cell: ImageCell) void {
+    // The pictures that go together take one serial, however many cells they had.
+    if (atlas.is_serial_taken) {
+        atlas.serial +%= 1;
+        atlas.is_serial_taken = false;
+    }
     atlas.removeCell(.rgba8, cell);
 }
 

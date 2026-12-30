@@ -2,7 +2,8 @@
 //! which are no elements of the tape: the rules that match a paragraph or
 //! block container are cascaded into a `Style` of their own, the first line's
 //! inheriting from its block and the first letter's from the first line, and
-//! go into the paragraph's `layout.inline.Firsts`.
+//! go into the paragraph's `layout.inline.Firsts`. A paragraph that `text-fit`
+//! scales has one too, since its lines show its runs in other sizes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -66,9 +67,9 @@ pub const Styled = struct {
     }
 };
 
-/// Whether the sheet styles a first line or a first letter.
+/// Whether the sheet styles a first line or a first letter, or scales lines.
 pub fn isStyling(styles: *const Styles) bool {
-    return styles.rules.features.contains(.firsts);
+    return styles.rules.features.intersectWith(comptime .initMany(&.{ .firsts, .text_fit })).count() != 0;
 }
 
 /// Starts the restyle of view `tape`: keeps what its paragraphs held, and
@@ -121,9 +122,10 @@ fn changeOf(a: inline_layout.Firsts, b: inline_layout.Firsts) inherit.Change {
 /// a block container that view `tape` restyles, once the element has its
 /// own style: `groups[node]` is the group it hands down and `customs` its
 /// custom properties. Writes what a paragraph's first line and first
-/// letter take into the tape's list, and notes a block's for the
-/// paragraphs inside it. Returns the user action states its rules read,
-/// which the element follows.
+/// letter take into the tape's list, also where they take nothing and
+/// `text-fit` scales its lines, and notes a block's for the paragraphs inside
+/// it. Returns the user action states its rules read, which the element
+/// follows.
 pub fn styleElement(
     styles: *Styles,
     core: *const Core,
@@ -163,10 +165,12 @@ pub fn styleElement(
         letter = mine;
         letter.?.look = outer.with(mine.look);
     }
-    if (line == null and letter == null) return own.follows;
+    const is_plain = line == null and letter == null;
+    if (is_plain and core.groups.spacingOf(around.spacing).fit.kind == .none) return own.follows;
     const list = &paragraphs.?.firsts;
     try list.append(paragraphs.?.gpa, .{ .node = node, .line = line, .letter = letter });
-    paragraphs.?.paints_anchors = true;
+    if (!is_plain) paragraphs.?.paints_anchors = true;
+    if (list.items[list.items.len - 1].isAligning()) paragraphs.?.has_baselines = true;
     return own.follows;
 }
 
@@ -399,6 +403,7 @@ fn lookOf(core: *const Core, element: tree.Element, computed: *const Style, vari
         .word_spacing = text_group.word_spacing,
         .text_transform = transform,
         .ruby_position = text_group.ruby_position,
+        .dominant_baseline = text_group.dominant_baseline,
     };
 }
 

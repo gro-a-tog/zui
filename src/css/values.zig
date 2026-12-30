@@ -228,9 +228,14 @@ pub const Numeric = struct {
     }
 
     /// `value` in `unit`, where a length past `longest` is as long as that
-    /// (§numeric-ranges).
+    /// (§numeric-ranges) and NaN stays NaN for the functions around it.
     fn held(value: f64, unit: Unit) Numeric {
-        return .init(if (unit == .px) std.math.clamp(value, -longest, longest) else value, unit);
+        if (unit != .px) return .init(value, unit);
+        if (@abs(value) > longest) {
+            @branchHint(.unlikely);
+            return .init(std.math.copysign(@as(f64, longest), value), unit);
+        }
+        return .init(value, unit);
     }
 
     /// The same quantity in its canonical unit, with what `context` knows,
@@ -1165,6 +1170,8 @@ fn finishMath(p: *Parser, root: Index, accepts: Accepts, table: *Table) ?Value {
         if (inRange(value, accepts) and !std.math.isNan(value.value) and !std.math.isInf(value.value)) {
             return .{ .numeric = .init(if (value.value == 0) 0 else value.value, value.unit) };
         }
+        // A size is not below zero, and so no negative share of it is over zero.
+        if (value.unit == .percent and accepts.min == 0 and value.value < 0) return .{ .numeric = .init(0, .percent) };
         // Of any basis NaN is zero and an infinity is the largest length,
         // which a percentage this large is of any that a layout has
         // (§calc-ieee).
@@ -1383,11 +1390,14 @@ const Parser = struct {
         if (p.depth == max_depth) return null;
         // Nothing stands before a comma but its size or its side.
         if (r.peek()) |next| if (next.tag == .comma) return null;
+        const start = r.index;
         p.depth += 1;
         defer p.depth -= 1;
         const index = functions.read(r, r.functionName(token)) orelse return null;
         const node = p.pool.add(.{ .tag = .anchor, .value = .init(@floatFromInt(index), .number) }) orelse return null;
-        if (r.isComma()) {
+        // The comma goes with what stands before it (css-values-4 §2.1).
+        const is_alone = r.index == start and (if (r.peek()) |next| next.tag != .r_paren else false);
+        if (is_alone or r.isComma()) {
             const fallback = p.value() orelse return null;
             const child = p.pool.at(fallback);
             // A bare zero is a length (§lengths).
@@ -1567,6 +1577,7 @@ fn isComparable(value: Numeric, info: *const Info) bool {
 /// Whether the math function at `root` can run on its children: values in
 /// canonical units, or values all in one unit for a function that scales
 /// with its arguments, as `min(2em, 3em)` is `2em` whatever an em is.
+/// `sign(2em)` waits, since it is 0 where an em is.
 fn computable(pool: *Pool, root: Index, info: *const Info) bool {
     const node = pool.at(root);
     const first = pool.at(node.first);
@@ -1586,7 +1597,7 @@ fn computable(pool: *Pool, root: Index, info: *const Info) bool {
     }
     if (canonical) return true;
     return one_unit and switch (node.tag) {
-        .min, .max, .clamp, .hypot, .abs, .round, .mod, .rem, .sign, .atan2, .progress, .progress_unclamped => true,
+        .min, .max, .clamp, .hypot, .abs, .round, .mod, .rem, .atan2, .progress, .progress_unclamped => true,
         else => false,
     };
 }
@@ -1967,11 +1978,13 @@ pub const Custom = struct {
 
 /// Puts the computed value of a custom property in the place of each
 /// `var()` (css-variables-1 §using-variables), by "substitute arbitrary
-/// substitution functions" of css-values-5 §substitution, and the value of
-/// the branch that holds in the place of each `if()` (§if). A custom
-/// property whose value takes part in a cycle is guaranteed-invalid, found
-/// by guarding the substitution contexts as that section says, and so is a
-/// value longer than `buffer` holds, as §long-substitution allows.
+/// substitution functions" of css-values-5 §substitution, the value of the
+/// branch that holds in the place of each `if()` (§if), and that of the
+/// environment variable in the place of each `env()` (css-env-1
+/// §env-function). A custom property whose value takes part in a cycle is
+/// guaranteed-invalid, found by guarding the substitution contexts as
+/// css-values-5 says, and so is a value longer than `buffer` holds, as
+/// §long-substitution allows.
 ///
 /// Each custom property's computed value is kept once found, so a chain of
 /// references costs its length and not its count of paths. A failed
@@ -1993,8 +2006,9 @@ pub const Substitution = struct {
     /// source, such as a custom property an app declared, which the
     /// window's customs read when they keep each value.
     declared_tests: []const Test = &.{},
-    /// Whose registrations give the values of a `style()` test their syntax.
-    /// With none, the tokens are compared.
+    /// Whose registrations give the values of a `style()` test their syntax,
+    /// and whose text holds what an `env()` gives. With none, the tokens are
+    /// compared, and an `env()` waits.
     customs: ?*const Customs = null,
     len: u32 = 0,
     stack: [max_stack]u16 = undefined,
@@ -2012,13 +2026,14 @@ pub const Substitution = struct {
     };
 
     pub const Result = union(enum) {
-        /// The value with every `var()` and `if()` replaced, in `buffer`.
+        /// The value with every `var()`, `if()` and `env()` replaced, in
+        /// `buffer`.
         tokens: []const Token,
         /// The guaranteed-invalid value, which makes a property invalid at
         /// computed-value time.
         invalid,
         /// The value depends on a custom property that `properties` does
-        /// not know.
+        /// not know, or on an environment variable whose value no text holds.
         context,
     };
 
@@ -2027,8 +2042,8 @@ pub const Substitution = struct {
     /// `var()` in one value at most.
     const max_references = 64;
 
-    /// Substitutes every `var()` and `if()` in `tokens`, a property's
-    /// value.
+    /// Substitutes every `var()`, `if()` and `env()` in `tokens`, a
+    /// property's value.
     pub fn substitute(s: *Substitution, tokens: []const Token) Result {
         const range = s.expand(tokens) catch |err| return switch (err) {
             error.Invalid => .invalid,
@@ -2050,7 +2065,7 @@ pub const Substitution = struct {
     const Range = struct { start: u32, len: u32 };
     const Error = error{ Invalid, Context };
 
-    /// The tokens with each `var()` and `if()` that no other holds
+    /// The tokens with each `var()`, `if()` and `env()` that no other holds
     /// replaced, written to the end of `buffer` in one run after everything
     /// they need, so that the run has no holes.
     fn expand(s: *Substitution, tokens: []const Token) Error!Range {
@@ -2067,8 +2082,7 @@ pub const Substitution = struct {
             const arguments = tokens[i + 1 .. end];
             const replaced = switch (function) {
                 .@"var" => s.replaceVar(arguments),
-                .@"if" => s.replaceIf(arguments),
-                .attr => error.Context,
+                .@"if", .attr, .env => s.replaceOther(function, arguments),
             };
             const range = replaced catch |err| {
                 // The guaranteed-invalid value wins over a value unknown here.
@@ -2093,6 +2107,17 @@ pub const Substitution = struct {
         return .{ .start = start, .len = s.len - start };
     }
 
+    /// Replaces a function that is no `var()`, given its arguments. Out of
+    /// line, since few values hold one.
+    noinline fn replaceOther(s: *Substitution, function: SubstitutionFunction, arguments: []const Token) Error!Range {
+        return switch (function) {
+            .@"var" => unreachable,
+            .@"if" => s.replaceIf(arguments),
+            .env => s.replaceEnv(arguments),
+            .attr => error.Context,
+        };
+    }
+
     /// "Replace a var() function", given its arguments: the name, and the
     /// fallback after the first comma. Whether each is a `freeForm` was asked
     /// when the value was parsed, so only one in braces is read for it here.
@@ -2114,14 +2139,37 @@ pub const Substitution = struct {
             else => {},
         };
         const first = arguments[0 .. comma orelse arguments.len];
-        const name_range = try s.expand(if (is_braced) freeForm(first) orelse return error.Invalid else first);
-        // Anything but a name, `--` among it, refers to the
-        // guaranteed-invalid value, which the fallback stands in for.
-        const value: Error!Range = if (customName(s.buffer[name_range.start..][0..name_range.len], s.source)) |name| s.property(name) else error.Invalid;
-        return value catch |err| switch (err) {
-            error.Invalid => if (comma) |c| s.expand(fallbackOf(arguments[c + 1 ..])) else err,
-            error.Context => err,
+        const failure: Error = failed: {
+            // Fast path. Most names are one token, which holds no function.
+            const named = if (first.len == 1) first else named: {
+                const range = s.expand(if (is_braced) freeForm(first) orelse return error.Invalid else first) catch |err| break :failed err;
+                break :named s.buffer[range.start..][0..range.len];
+            };
+            // Anything but a name, `--` among it, refers to the
+            // guaranteed-invalid value, which the fallback stands in for.
+            const name = customName(named, s.source) orelse break :failed error.Invalid;
+            if (s.property(name)) |range| return range else |err| break :failed err;
         };
+        if (failure == error.Context) return failure;
+        return s.expand(fallbackOf(arguments[(comma orelse return failure) + 1 ..]));
+    }
+
+    /// "Substitute an env()" (css-env-1 §env-function), given its arguments:
+    /// the value of the environment variable that the first one names, or
+    /// the fallback after the first comma. Every variable zui knows is a
+    /// scalar, so an index after the name is of none.
+    fn replaceEnv(s: *Substitution, arguments: []const Token) Error!Range {
+        const comma = atTop(arguments, .comma);
+        const first = freeForm(arguments[0 .. comma orelse arguments.len]) orelse return error.Invalid;
+        const is_known = if (s.expand(first)) |range| isSafeAreaInset(s.buffer[range.start..][0..range.len], s.source) else |err| switch (err) {
+            error.Invalid => false,
+            error.Context => return err,
+        };
+        if (!is_known) return if (comma) |c| s.expand(fallbackOf(arguments[c + 1 ..])) else error.Invalid;
+        const value = (s.customs orelse return error.Context).zeroLength() orelse return error.Context;
+        const start = s.len;
+        try s.append(&.{value});
+        return .{ .start = start, .len = 1 };
     }
 
     fn fallbackOf(argument: []const Token) []const Token {
@@ -2285,21 +2333,41 @@ pub const Test = struct {
 /// The arbitrary substitution functions of css-values-5 §substitution
 /// that a value may hold. `Substitution` replaces all but `attr()`, which
 /// the cascade has replaced where it knows the element.
-const SubstitutionFunction = enum { @"var", @"if", attr };
+const SubstitutionFunction = enum { @"var", @"if", attr, env };
 
-/// Whether a function token `raw`, its name and `(`, opens a `var()`.
-pub fn isVar(raw: []const u8) bool {
-    return substitutionOf(raw) == .@"var";
+/// Whether a function token `raw`, its name and `(`, opens a `var()`, an
+/// `attr()` or an `env()`, whose arguments are a `<declaration-value>` and
+/// another to fall back on.
+pub fn takesFallback(raw: []const u8) bool {
+    return switch (substitutionOf(raw) orelse return false) {
+        .@"var", .attr, .env => true,
+        .@"if" => false,
+    };
 }
 
 /// The substitution function a function token `raw`, its name and `(`,
 /// opens, or null for any other function.
 fn substitutionOf(raw: []const u8) ?SubstitutionFunction {
+    // Fast paths. Most of them are a `var()`, and most other functions start
+    // with a letter that no substitution function does.
+    if (raw.len == 4 and int32(raw[0..4]) == int32("var(")) return .@"var";
+    return switch (raw[0]) {
+        'A', 'a', 'E', 'e', 'I', 'i', 'V', 'v', '\\' => lookupSubstitution(raw),
+        else => null,
+    };
+}
+
+inline fn int32(array: *const [4]u8) u32 {
+    return @bitCast(array.*);
+}
+
+noinline fn lookupSubstitution(raw: []const u8) ?SubstitutionFunction {
     const name = raw[0 .. raw.len - 1];
     if (std.mem.findScalar(u8, name, '\\') == null) return substitution_functions.get(name);
     if (tokenizer.eqlKeyword(name, "var")) return .@"var";
     if (tokenizer.eqlKeyword(name, "if")) return .@"if";
     if (tokenizer.eqlKeyword(name, "attr")) return .attr;
+    if (tokenizer.eqlKeyword(name, "env")) return .env;
     return null;
 }
 
@@ -2435,16 +2503,13 @@ pub fn trimmed(tokens: []const Token) []const Token {
     return tokens[start..end];
 }
 
-/// What an argument that takes any value holds: the contents of the `{}`
-/// block that is all of it, or all of it. Null where it holds nothing, or a
+/// What an argument that takes any value holds, which may be nothing: the
+/// contents of the `{}` block that is all of it, or all of it. Null for a
 /// block beside something else (css-values-5 §component-function-commas).
 pub fn freeForm(argument: []const Token) ?[]const Token {
     const all = trimmed(argument);
-    if (all.len == 0) return null;
-    if (all[0].tag == .l_brace) {
-        if (closing(all, 0) != all.len - 1) return null;
-        const inside = trimmed(all[1 .. all.len - 1]);
-        return if (inside.len == 0) null else inside;
+    if (all.len != 0 and all[0].tag == .l_brace) {
+        return if (closing(all, 0) == all.len - 1) trimmed(all[1 .. all.len - 1]) else null;
     }
     var i: usize = 0;
     while (i < all.len) : (i += 1) switch (all[i].tag) {
@@ -2466,6 +2531,18 @@ fn customName(tokens: []const Token, source: []const u8) ?[]const u8 {
     if (it.next() != '-' or it.next() != '-') return null;
     if (it.next() == null) return null;
     return raw;
+}
+
+/// Whether a substituted first argument of `env()` names one of the
+/// `safe-area-inset-*` variables and no index (css-env-1 §safe-area-insets).
+/// A window has no cutout, so each is 0px.
+fn isSafeAreaInset(tokens: []const Token, source: []const u8) bool {
+    const t = trimmed(tokens);
+    if (t.len != 1 or t[0].tag != .ident) return false;
+    for ([_][]const u8{ "safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left" }) |name| {
+        if (eqlCustomName(t[0].loc.slice(source), name)) return true;
+    }
+    return false;
 }
 
 /// Whether two custom property names as written are identical once their
@@ -2490,9 +2567,9 @@ fn isPlainName(name: []const u8) bool {
     return true;
 }
 
-/// Whether a value's tokens hold a `var()`, an `if()` or an `attr()`, an
-/// arbitrary substitution function, which makes its grammar valid at parse
-/// time whatever it is (css-values-5 §resolve-property).
+/// Whether a value's tokens hold a `var()`, an `if()`, an `attr()` or an
+/// `env()`, an arbitrary substitution function, which makes its grammar valid
+/// at parse time whatever it is (css-values-5 §resolve-property).
 pub fn hasVar(tokens: []const Token, source: []const u8) bool {
     for (tokens) |token| {
         if (token.tag == .function and substitutionOf(token.loc.slice(source)) != null) return true;
@@ -2713,6 +2790,15 @@ test "signed zeros and infinities stay inside a calculation (§calc-ieee)" {
     try expectNumeric(0, .percent, "calc(infinity * -1%)", Accepts.length_percentage.nonNegative());
 }
 
+test "NaN takes a function over beside a percentage too (§calc-ieee)" {
+    for ([_][:0]const u8{ "min(50%, NaN * 1px)", "max(NaN * 1px, 50%)", "clamp(10px, 50%, NaN * 1px)", "calc(min(50%, NaN * 1px) + 10px)" }) |source| {
+        var nodes: [8]Node = undefined;
+        var table: Table = .{ .nodes = &nodes };
+        const calculation = testParse(source, .length_percentage, &table).?.calc;
+        try std.testing.expectEqual(0, inLayout(calculation.nodes(&nodes), 200, 0));
+    }
+}
+
 test "min(), max() and clamp() follow §comp-func" {
     try expectNumeric(2, .px, "min(2px, 3px, 1in)", .length);
     try expectNumeric(96, .px, "max(2px, 3px, 1in)", .length);
@@ -2834,6 +2920,14 @@ test "abs() and sign() follow §sign-funcs" {
     try expectNumeric(-1, .number, "sign(-5px)", .number);
     try expectNumeric(1, .number, "sign(2s)", .number);
     try expectNumeric(0, .number, "sign(0)", .number);
+}
+
+test "the sign of a length waits for what it is" {
+    for ([_]struct { f32, f64 }{ .{ 16, 1 }, .{ 0, 0 } }) |case| {
+        const context: Context = .{ .font = .fallback(case[0], case[0], case[0]) };
+        try expectResolved(case[1], .number, "sign(2em)", .number, context);
+        try expectResolved(-case[1], .number, "sign(-2em)", .number, context);
+    }
 }
 
 test "a calculation that needs context keeps its tree, simplified" {
@@ -2960,6 +3054,9 @@ test "var() substitutes as css-variables-1 §using-variables says" {
     try expectSubstituted("", "color: var(--a,);");
     try expectSubstituted("red, blue", "color: var(--foo, red, blue);");
     try expectSubstituted("calc(10px * 2)", "--w: 10px; width: calc(var(--w) * 2);");
+    // The function's name has no case and may hold escapes.
+    try expectSubstituted("10px 10px 10px", "--w: 10px; margin: VAR(--w) Var(--w) v\\61r(--w);");
+    try expectSubstituted("1px", "--w: 10px; width: \\76 ar(--none, 1px);");
     // An empty custom property is a value, not the guaranteed-invalid one.
     try expectSubstituted("a  b", "--empty:; content: a var(--empty) b;");
     // Names are compared exactly, and the later of two wins.
@@ -2968,6 +3065,7 @@ test "var() substitutes as css-variables-1 §using-variables says" {
     try expectSubstitution(.invalid, "width: var(--missing);");
     try expectSubstitution(.invalid, "width: var(foo);");
     try expectSubstitution(.invalid, "width: var(--);");
+    try expectSubstituted("30px", "width: var(var(--missing), 30px);");
     // css-values-5 §substitution: tokens join as tokens, not as text.
     var t: TestProperties = .{};
     const source = "--gap: 20; margin-top: var(--gap)px;";
@@ -3037,6 +3135,30 @@ test "media() and supports() in if() hold where the window's tests say" {
     try std.testing.expect(hasVar(t.value, source));
     try std.testing.expectEqual(WindowTest.media, windowTestOf("MEDIA("));
     try std.testing.expectEqual(null, windowTestOf("style("));
+}
+
+test "env() falls back where it names no variable of zui's (css-env-1 §env-function)" {
+    try expectSubstituted("50px", "width: env(unknown, 50px);");
+    try expectSubstituted("50px", "width: ENV( unknown 0 1 , 50px );");
+    try expectSubstituted("a, b", "content: env(unknown, a, b);");
+    try expectSubstituted("a, b", "content: env(unknown, {a, b});");
+    try expectSubstituted("", "content: env(unknown,);");
+    try expectSubstituted("", "content: env(unknown, {});");
+    // A scalar takes no index, and a name keeps its case.
+    try expectSubstituted("50px", "width: env(safe-area-inset-top 0, 50px);");
+    try expectSubstituted("50px", "width: env(SAFE-AREA-INSET-TOP, 50px);");
+    // Both arguments are substituted first.
+    try expectSubstituted("1px", "--a: 1px; width: env(unknown, var(--a));");
+    try expectSubstituted("2px", "width: env(unknown, env(other, 2px));");
+    try expectSubstituted("3px", "width: env(env(unknown), 3px);");
+    try expectSubstituted("4px", "--a: env(unknown, 4px); width: var(--a);");
+    try expectSubstituted("5px", "--a: env(unknown); width: var(--a, 5px);");
+    for ([_][:0]const u8{ "width: env(unknown);", "width: env(10px);", "width: env(safe-area-inset-top 0);", "width: env(env(unknown));", "width: env(unknown, env(other));" }) |source| {
+        try expectSubstitution(.invalid, source);
+    }
+    // No text holds what a variable gives, so the value waits.
+    try expectSubstitution(.context, "width: calc(1px + env(safe-area-inset-top, 50px));");
+    try expectSubstitution(.context, "--name: safe-area-inset-left; --a: env(var(--name)); width: var(--a, 1px);");
 }
 
 test "a name may come from var() itself" {

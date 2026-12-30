@@ -6,12 +6,14 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
+const scene = @import("../../scene.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Harness = @import("../../testing/Harness.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
+const layout_position = @import("../../layout/position.zig");
 const logical = @import("../logical.zig");
 const Style = @import("Style.zig");
 const Element = examples.Element;
@@ -284,6 +286,375 @@ test "a direction shrinks an item of a row as it shrinks without one, however th
                 if (i == 0) expected[k] = widths;
                 try testing.expectEqual(expected[k], widths);
             }
+        }
+    }
+}
+
+test "an edge halfway between two device pixels goes to the right one of them whichever side the lines follow each other from (css-writing-modes-4 §7)" {
+    const part: Element = .{ .box = .{ .classes = classes(&.{"part"}) } };
+    const item: Element = .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) }, .children = &.{ part, part } };
+    const around: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{item} };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{around} };
+    inline for (.{
+        .{ "width: 101px; writing-mode: vertical-rl", .{ 41, 101 }, .{ 81, 101 }, .{ 60, 81 } },
+        .{ "width: 100.5px; writing-mode: vertical-rl", .{ 40, 101 }, .{ 80, 101 }, .{ 60, 80 } },
+        .{ "width: 101px; writing-mode: vertical-lr", .{ 0, 61 }, .{ 40, 61 }, .{ 20, 40 } },
+        .{ "width: 101px", .{ 0, 61 }, .{ 40, 61 }, .{ 20, 40 } },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try open(&root,
+            \\.root, .around, .item, .part { display: block }
+            \\.around { height: 60px }
+            \\.item { width: 60.5px; writing-mode: vertical-rl }
+            \\.part { width: 20.5px }
+            \\
+        ++ ".around { " ++ case[0] ++ " }");
+        defer window.deinit();
+        const first = examples.find(&window, .named("item"));
+        const rects = window.core.tapeOf(0).nodes.items(.rect)[first..][0..3];
+        inline for (rects, 1..) |rect, i| {
+            try testing.expectEqual(case[i][0], rect.x);
+            try testing.expectEqual(case[i][1], rect.x + rect.w);
+        }
+    }
+}
+
+test "the text of a box in lines from the right starts as far past its device pixel as the box does (css-writing-modes-4 §7)" {
+    const part: Element = .{ .box = .{ .classes = classes(&.{"part"}) } };
+    const text: Element = .{ .box = .{ .classes = classes(&.{"text"}) }, .is_paragraph = true, .text = "a" };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{ part, text } };
+    var window = try open(&root,
+        \\.root, .text { display: block }
+        \\.root { height: 60px; writing-mode: vertical-rl }
+        \\.part { width: 20.25px }
+    );
+    defer window.deinit();
+    const paragraphs = window.core.tapeOf(0).paragraphScratch().?;
+    // Less the lean that sends an edge halfway between two pixels to the right.
+    try testing.expectApproxEqAbs(0.25, paragraphs.kept.items[0].corner.offset().y, 1.0 / 64.0);
+}
+
+test "a box that its insets put halfway between two device pixels stands with its text where one in flow does (css-writing-modes-4 §7)" {
+    const box: Element = .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) } };
+    const paragraph: Element = .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) }, .is_paragraph = true, .text = "a" };
+    inline for (.{ box, paragraph }) |child| {
+        const around: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{child} };
+        const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{around} };
+        // A page of one mode, and a box of another than its page's.
+        inline for (.{ ".root", ".around" }) |turned| inline for (.{ .{ "vertical-rl", 61, 91 }, .{ "vertical-lr", 11, 41 } }) |case| {
+            errdefer std.log.err("{s} {s}", .{ turned, case[0] });
+            const sheet = ".root, .around, .box { display: block } .around { position: relative; width: 101px; height: 60px } .box { width: 30px; height: 20px } " ++
+                turned ++ " { writing-mode: " ++ case[0] ++ " } ";
+            var placed = try open(&root, sheet ++ ".box { position: absolute; inset-block-start: 10.5px; inset-inline-start: 0 }");
+            defer placed.deinit();
+            // The padding keeps the margin inside its box.
+            var flowing = try open(&root, sheet ++ ".around { box-sizing: border-box; padding-block-start: 0.5px } .box { margin-block-start: 10px }");
+            defer flowing.deinit();
+            const corner = placed.core.tapeOf(0).nodes.items(.rect)[1].x;
+            const rect = placed.core.tapeOf(0).nodes.items(.rect)[examples.find(&placed, .named("box"))];
+            try testing.expectEqual(case[1], rect.x - corner);
+            try testing.expectEqual(case[2], rect.x + rect.w - corner);
+            const expected = try flowing.renderer.records(testing.allocator);
+            defer testing.allocator.free(expected);
+            const found = try placed.renderer.records(testing.allocator);
+            defer testing.allocator.free(found);
+            try testing.expectEqualDeep(expected, found);
+        };
+    }
+}
+
+/// Where the box `box` starts and ends along each axis of the screen, from the
+/// corner of the 100 by 60 box of `mode` around it, with `css`.
+fn endsOf(root: *const Element, css: []const u8, box: Tape.Id, mode: []const u8) ![2][2]f32 {
+    const sheet = try testing.allocator.printSentinel(
+        ".root, .around, .box, .after {{ display: block }} .around {{ position: relative; width: 100px; height: 60px; writing-mode: {s} }} .box {{ block-size: 20px; inline-size: 20px }} {s}",
+        .{ mode, css },
+        0,
+    );
+    defer testing.allocator.free(sheet);
+    var window = try open(root, sheet);
+    defer window.deinit();
+    const around = examples.rect(&window, .named("around"));
+    const rect = examples.rect(&window, box);
+    return .{ .{ rect.x - around.x, rect.x + rect.w - around.x }, .{ rect.y - around.y, rect.y + rect.h - around.y } };
+}
+
+/// Expects the box `box` to start and end where `starts` says of each mode along the
+/// screen's x, as `endsOf` finds it.
+fn expectAcross(root: *const Element, css: []const u8, box: Tape.Id, starts: []const struct { []const u8, f32, f32 }) !void {
+    for (starts) |case| {
+        const mode, const from, const to = case;
+        errdefer std.debug.print("{s} in {s}\n", .{ css, mode });
+        try testing.expectEqual([2]f32{ from, to }, (try endsOf(root, css, box, mode))[0]);
+    }
+}
+
+/// A page with the box that `expectAcross` measures from, around `children`.
+fn framed(comptime children: []const Element) Element {
+    return comptime .{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{
+        .{ .box = .{ .id = .named("around"), .classes = classes(&.{"around"}) }, .children = children },
+    } };
+}
+
+const plain_box: Element = .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}) } };
+
+test "an inset that moves a box half a pixel puts it where a margin would (css-position-3 §3.1)" {
+    const root = framed(&.{plain_box});
+    try expectAcross(&root, ".box { position: relative; inset-block-start: 0.5px }", .named("box"), &.{ .{ "vertical-rl", 80, 100 }, .{ "sideways-rl", 80, 100 }, .{ "vertical-lr", 1, 21 } });
+    // On a page that is vertical itself, which moves the box in its own flow.
+    try expectAcross(&root, ".root { writing-mode: vertical-rl } .box { position: relative; inset-block-start: 0.5px }", .named("box"), &.{ .{ "vertical-rl", 80, 100 }, .{ "sideways-rl", 80, 100 } });
+    try expectAcross(&root, ".box { position: relative; inset-block-start: 10px; inset-inline-start: 0.5px }", .named("box"), &.{ .{ "vertical-rl", 70, 90 }, .{ "vertical-lr", 10, 30 } });
+    for ([_][]const u8{ "inset-block-start: -0.5px", "inset-block-end: 0.5px" }) |inset| {
+        const css = try testing.allocator.print(".around {{ padding-block-start: 10px }} .box {{ position: relative; {s} }}", .{inset});
+        defer testing.allocator.free(css);
+        try expectAcross(&root, css, .named("box"), &.{ .{ "vertical-rl", 71, 91 }, .{ "sideways-rl", 71, 91 }, .{ "vertical-lr", 10, 30 }, .{ "sideways-lr", 10, 30 } });
+    }
+}
+
+test "a sticky box that its inset moves half a pixel goes to the right one of two device pixels, or the lower (css-position-3 §3.4)" {
+    const root = framed(&.{plain_box});
+    const Case = struct { []const u8, []const u8, geometry.Point };
+    for ([_]Case{
+        .{ "horizontal-tb", "inset-block-start: 5.5px", .{ .x = 0, .y = 6 } },
+        .{ "horizontal-tb", "margin-block-start: 40px; inset-block-end: 5.5px", .{ .x = 0, .y = -5 } },
+        .{ "vertical-rl", "inset-block-start: 5.5px", .{ .x = -5, .y = 0 } },
+        .{ "vertical-rl", "margin-block-start: 80px; inset-block-end: 5.5px", .{ .x = 6, .y = 0 } },
+        .{ "vertical-lr", "inset-block-start: 5.5px", .{ .x = 6, .y = 0 } },
+        .{ "vertical-lr", "inset-inline-start: 5.5px", .{ .x = 0, .y = 6 } },
+        .{ "sideways-lr", "inset-inline-start: 5.5px", .{ .x = 0, .y = -5 } },
+    }) |case| {
+        const mode, const css, const expected = case;
+        errdefer std.debug.print("{s} in {s}\n", .{ css, mode });
+        const sheet = try testing.allocator.printSentinel(
+            ".root, .around, .box {{ display: block }} .around {{ overflow: hidden; width: 100px; height: 60px; writing-mode: {s} }} .box {{ position: sticky; block-size: 20px; inline-size: 20px; {s} }}",
+            .{ mode, css },
+            0,
+        );
+        defer testing.allocator.free(sheet);
+        var window = try open(&root, sheet);
+        defer window.deinit();
+        const tape = window.core.tapeOf(0);
+        try testing.expectEqual(expected, layout_position.stickyOffset(tape, examples.find(&window, .named("box")), 1));
+    }
+}
+
+test "a box out of flow in an area of a grid that starts on half a pixel meets the items beside it (css-grid-2 §9)" {
+    const root = framed(&.{plain_box});
+    const css = ".around { display: grid; grid-template-rows: 10.5px 20px } .box { grid-row: 2 / 3; block-size: auto; ";
+    inline for (.{ "", "position: absolute; inset-block: 0" }) |position| {
+        try expectAcross(&root, css ++ position ++ " }", .named("box"), &.{ .{ "vertical-rl", 70, 90 }, .{ "sideways-rl", 70, 90 }, .{ "vertical-lr", 11, 31 } });
+    }
+    // On a page that also has columns, whose passes keep the parts of a pixel.
+    const grid: Element = comptime .{ .box = .{ .classes = classes(&.{"grid"}) }, .children = &.{plain_box} };
+    const in_columns = framed(&.{.{ .box = .{ .classes = classes(&.{"columns"}) }, .children = &.{grid} }});
+    try expectAcross(
+        &in_columns,
+        ".columns { display: block; columns: 1 } .grid { display: grid; position: relative; grid-template-rows: 10.5px 20px } .box { grid-row: 2 / 3; block-size: auto; position: absolute; inset-block: 0 }",
+        .named("box"),
+        &.{ .{ "vertical-rl", 70, 90 }, .{ "sideways-rl", 70, 90 }, .{ "vertical-lr", 11, 31 } },
+    );
+}
+
+test "a box on a line that starts on half a pixel stands where a block does (css-writing-modes-4 §7)" {
+    const line: Element = comptime .{ .box = .{ .classes = classes(&.{"line"}) }, .is_paragraph = true, .children = &.{plain_box} };
+    const alone = framed(&.{line});
+    const in_columns = framed(&.{.{ .box = .{ .classes = classes(&.{"columns"}) }, .children = &.{line} }});
+    const after_columns = framed(&.{ .{ .box = .{ .classes = classes(&.{"columns"}) } }, line });
+    const css = ".columns { display: block; columns: 1; border-block-start: 5px solid } .line { display: block; margin-block-start: 5.5px; line-height: 0 } .box { display: inline-block; vertical-align: top }";
+    for ([_]struct { *const Element, f32 }{ .{ &alone, 5 }, .{ &in_columns, 10 }, .{ &after_columns, 10 } }) |case| {
+        const root, const start = case;
+        try expectAcross(root, css, .named("box"), &.{
+            .{ "vertical-rl", 80 - start, 100 - start }, .{ "sideways-rl", 80 - start, 100 - start },
+            .{ "vertical-lr", start + 1, start + 21 },   .{ "sideways-lr", start + 1, start + 21 },
+        });
+    }
+}
+
+test "the boxes in columns, and those of a page that has columns, round as any other (css-multicol-1 §3)" {
+    const root = framed(&.{
+        .{ .box = .{ .classes = classes(&.{"columns"}) }, .children = &.{ .{ .box = .{ .id = .named("first"), .classes = classes(&.{"first"}) } }, plain_box } },
+        .{ .box = .{ .id = .named("after"), .classes = classes(&.{"after"}) } },
+    });
+    const css = ".columns { display: block; columns: 2; column-gap: 0; column-fill: auto; block-size: 40px } .first { display: block } .first, .after { block-size: 10.5px }";
+    try expectAcross(&root, css, .named("first"), &.{ .{ "vertical-rl", 90, 100 }, .{ "sideways-rl", 90, 100 }, .{ "vertical-lr", 0, 11 } });
+    try expectAcross(&root, css, .named("box"), &.{ .{ "vertical-rl", 70, 90 }, .{ "sideways-rl", 70, 90 }, .{ "vertical-lr", 11, 31 } });
+    try expectAcross(&root, css, .named("after"), &.{ .{ "vertical-rl", 50, 60 }, .{ "sideways-rl", 50, 60 }, .{ "vertical-lr", 40, 51 } });
+    // One that both columns hold a part of.
+    try expectAcross(&root, ".columns { display: block; columns: 2; column-gap: 0; column-fill: auto; block-size: 20.5px } .first { display: block; block-size: 10px } .box { block-size: 30px }", .named("box"), &.{ .{ "vertical-rl", 80, 100 }, .{ "vertical-lr", 0, 21 } });
+}
+
+test "an edge halfway between two pixels along lines that run up the screen goes on the lower one (css-writing-modes-4 §3.1)" {
+    const alone = framed(&.{plain_box});
+    const pair = framed(&.{.{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{plain_box} }});
+    const line = framed(&.{.{ .box = .{ .classes = classes(&.{"line"}) }, .is_paragraph = true, .children = &.{plain_box} }});
+    const deep = framed(&.{.{ .box = .{ .classes = classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{plain_box} },
+    } }});
+    const Case = struct { *const Element, []const u8, [2]f32 };
+    for ([_]Case{
+        .{ &alone, ".box { margin-inline-start: 10.5px }", .{ 30, 50 } },
+        .{ &alone, ".box { inline-size: 20.5px }", .{ 40, 60 } },
+        .{ &alone, ".around { direction: rtl } .box { margin-inline-start: 10.5px }", .{ 11, 31 } },
+        .{ &alone, ".box { float: left; margin-inline-start: 10.5px }", .{ 30, 50 } },
+        .{ &alone, ".box { position: relative; inset-inline-start: 0.5px }", .{ 40, 60 } },
+        .{ &alone, ".box { position: absolute; inset-inline-start: 10.5px }", .{ 30, 50 } },
+        .{ &alone, ".box { position: absolute; inset-inline-end: 10.5px }", .{ 11, 31 } },
+        .{ &alone, ".around { display: grid; grid-template-columns: 10.5px 20px } .box { grid-column: 2 }", .{ 30, 50 } },
+        .{ &alone, ".around { display: grid; grid-template-columns: 10.5px 20px } .box { grid-column: 2; position: absolute }", .{ 30, 50 } },
+        .{ &pair, ".outer { display: block; columns: 2; column-gap: 0; column-fill: auto; block-size: 40px } .box { margin-inline-start: 10.5px }", .{ 30, 50 } },
+        .{ &line, ".line { display: block; line-height: 0 } .box { display: inline-block; margin-inline-start: 2.5px }", .{ 38, 58 } },
+        .{ &deep, ".line { display: block; line-height: 0 } .outer { display: inline-block; margin-inline-start: 2.5px }", .{ 38, 58 } },
+    }) |case| {
+        const root, const css, const expected = case;
+        errdefer std.debug.print("{s}\n", .{css});
+        try testing.expectEqual(expected, (try endsOf(root, css, .named("box"), "sideways-lr"))[1]);
+    }
+    // In a box whose lines run down.
+    const css = ".line { display: block; writing-mode: sideways-lr; line-height: 0 } .box { display: inline; margin-inline-start: 2.5px; padding-inline-start: 20px }";
+    try testing.expectEqual([2]f32{ 38, 58 }, (try endsOf(&line, css, .named("box"), "vertical-rl"))[1]);
+}
+
+test "a box and the text in it have the same pixels whichever way the box around them runs (css-writing-modes-4 §7)" {
+    const text: Element = comptime .{ .box = .{ .classes = classes(&.{"text"}) }, .is_paragraph = true, .text = "a a" };
+    const root = framed(&.{.{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{
+        plain_box,
+        .{ .box = .{ .classes = classes(&.{"inner"}) }, .children = &.{ .{ .box = .{ .classes = classes(&.{"part"}) } }, text } },
+    } }});
+    const sheet = ".root, .around, .inner, .part, .text { display: block } .outer { display: flow-root } .around { width: 100px; height: 60px } .box, .part { background: #f00; inline-size: 20px; block-size: 10px } ";
+    const modes = [_][]const u8{ "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr" };
+    for ([_][]const u8{
+        // Between two pixels on every side, and with edges halfway in it.
+        ".outer { width: 40.4px; height: 40.4px; margin: 0.4px 0.4px 19.2px 59.2px } .box { margin-inline-start: 10.2px; margin-block-start: 5.2px }",
+        ".outer { width: 40px; height: 40px; margin: 0 0 20px 60px } .box { inline-size: 20.5px; block-size: 10.5px } .text { line-height: 11px }",
+        ".outer { width: 40.4px; height: 40.4px; margin: 0.4px 0.4px 19.2px 59.2px; display: flex; align-items: center } .part { inline-size: 10.3px }",
+        ".outer { width: 40.4px; height: 40.4px; margin: 0.4px 0.4px 19.2px 59.2px; display: grid; grid: 10.7px 20.4px / 30.3px } .part { block-size: 6.3px }",
+        ".outer { width: 40.4px; height: 40.4px; margin: 0.4px 0.4px 19.2px 59.2px } .inner { writing-mode: vertical-rl; margin: 1.3px } .text { writing-mode: vertical-lr; margin: 1.4px }",
+    }) |css| {
+        for (modes) |own| {
+            var expected: ?[]const scene.Record = null;
+            defer if (expected) |records| testing.allocator.free(records);
+            for ([_][]const u8{own} ++ modes) |around| {
+                errdefer std.debug.print("{s} in {s}: {s}\n", .{ own, around, css });
+                const whole = try testing.allocator.print("{s} .around {{ writing-mode: {s} }} .outer {{ writing-mode: {s} }} {s}", .{ sheet, around, own, css });
+                defer testing.allocator.free(whole);
+                var window = try open(&root, whole);
+                defer window.deinit();
+                const found = try window.renderer.records(testing.allocator);
+                if (expected) |records| {
+                    defer testing.allocator.free(found);
+                    try testing.expectEqualDeep(records, found);
+                } else {
+                    expected = found;
+                    try testing.expect(found.len >= 4);
+                }
+            }
+        }
+    }
+}
+
+test "the lines of a paragraph that a column breaks stand on the lower pixel where their column starts between two along lines that run up (css-multicol-1 §3)" {
+    const lines: Element = comptime .{ .box = .{ .classes = classes(&.{"lines"}) }, .is_paragraph = true, .text = "a a a a" };
+    const root = framed(&.{.{ .box = .{ .classes = classes(&.{"columns"}) }, .children = &.{lines} }});
+    const sheet = ".root, .around, .columns, .lines { display: block } .around { writing-mode: sideways-lr; width: 100px; height: 60px } " ++
+        ".columns { columns: 2; column-fill: auto; inline-size: 41px; block-size: 40px } .lines { inline-size: 10px; line-height: 20px } ";
+    // The second column starts 22 pixels up in one and 22.5 in the other.
+    var whole = try open(&root, sheet ++ ".columns { column-gap: 3px }");
+    defer whole.deinit();
+    var between = try open(&root, sheet ++ ".columns { column-gap: 4px }");
+    defer between.deinit();
+    const expected = try whole.renderer.records(testing.allocator);
+    defer testing.allocator.free(expected);
+    const found = try between.renderer.records(testing.allocator);
+    defer testing.allocator.free(found);
+    try testing.expectEqual(4, expected.len);
+    try testing.expectEqualDeep(expected, found);
+}
+
+test "the rows and the columns of a table that breaks at half a pixel paint what they do at a whole one (css-break-3 §5.4)" {
+    const cell: Element = comptime .{ .box = .{ .classes = classes(&.{"cell"}) } };
+    const row: Element = comptime .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{cell} };
+    const column: Element = comptime .{ .box = .{ .classes = classes(&.{"column"}) } };
+    const table: Element = comptime .{ .box = .{ .classes = classes(&.{"table"}) }, .children = &.{ column, row } };
+    const root = framed(&.{.{ .box = .{ .classes = classes(&.{"columns"}) }, .children = &.{ plain_box, table } }});
+    // What the box before the table and the columns take, and what that comes to.
+    inline for (.{ .{ "vertical-rl", "10px", "20px" }, .{ "sideways-rl", "10px", "20px" }, .{ "vertical-lr", "11px", "21px" } }) |case| {
+        errdefer std.debug.print("in {s}\n", .{case[0]});
+        const sheet = ".root, .around, .columns, .box { display: block } .around { width: 100px; height: 60px; writing-mode: " ++ case[0] ++ " } .columns { columns: 2; column-fill: auto } " ++
+            ".table { display: table; border-spacing: 0 } .row { display: table-row; background: #f00 } .cell { display: table-cell; padding: 0; inline-size: 10px; block-size: 20px } " ++
+            ".column { display: table-column; background: linear-gradient(#0f0, #0f0) right / 4px 100% no-repeat #00f } ";
+        var whole = try open(&root, sheet ++ ".box { block-size: " ++ case[1] ++ " } .columns { block-size: " ++ case[2] ++ " }");
+        defer whole.deinit();
+        var between = try open(&root, sheet ++ ".box { block-size: 10.5px } .columns { block-size: 20.5px }");
+        defer between.deinit();
+        const expected = try whole.renderer.records(testing.allocator);
+        defer testing.allocator.free(expected);
+        const found = try between.renderer.records(testing.allocator);
+        defer testing.allocator.free(found);
+        try testing.expect(expected.len >= 5);
+        try testing.expectEqualDeep(expected, found);
+    }
+}
+
+test "each collapsing table of a page paints its borders, whichever modes the tables have (CSS 2.2 §17.6.2)" {
+    const cell: Element = .{ .box = .{ .classes = classes(&.{"cell"}) } };
+    const wide: Element = .{ .box = .{ .classes = classes(&.{ "cell", "wide" }) } };
+    const row: Element = .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{ cell, wide } };
+    const down: Element = .{ .box = .{ .classes = classes(&.{"table"}) }, .children = &.{ row, row } };
+    const turned: Element = .{ .box = .{ .classes = classes(&.{ "table", "turned" }) }, .children = &.{ row, row } };
+    const css =
+        \\.root { display: block }
+        \\.table { display: table; float: left; border-collapse: collapse }
+        \\.turned { writing-mode: vertical-lr }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell; padding: 0; width: 10px; height: 10px; border: 1px solid #f00 }
+        \\.wide { border-width: 3px }
+    ;
+    const count = struct {
+        fn of(tables: []const Element) !usize {
+            const root: Element = .{ .box = .{ .classes = classes(&.{"root"}) }, .children = tables };
+            var window = try open(&root, css);
+            defer window.deinit();
+            const records = try window.renderer.records(testing.allocator);
+            defer testing.allocator.free(records);
+            var red: usize = 0;
+            for (records) |record| red += @intFromBool(std.meta.eql(record.color, geometry.Color{ .r = 255, .g = 0, .b = 0, .a = 255 }));
+            return red;
+        }
+    }.of;
+    const each = .{ try count(&.{down}), try count(&.{turned}) };
+    try testing.expect(each[0] != 0 and each[1] != 0);
+    try testing.expectEqual(2 * each[0] + 3 * each[1], try count(&.{ turned, down, turned, down, turned }));
+}
+
+test "a cell that runs against its table stands where one does whose row and row group are declared (CSS 2.2 §17.2.1)" {
+    const cells: []const Element = comptime &.{
+        .{ .box = .{ .classes = classes(&.{"cell"}) }, .children = &.{plain_box} },
+        .{ .box = .{ .classes = classes(&.{"cell"}) }, .is_paragraph = true, .text = "a" },
+    };
+    const row: Element = comptime .{ .box = .{ .classes = classes(&.{"row"}) }, .children = cells };
+    const group: Element = comptime .{ .box = .{ .classes = classes(&.{"group"}) }, .children = &.{row} };
+    const pages = [_]Element{
+        framed(&.{.{ .box = .{ .classes = classes(&.{"table"}) }, .children = &.{group} }}),
+        framed(&.{.{ .box = .{ .classes = classes(&.{"table"}) }, .children = &.{row} }}),
+        framed(&.{.{ .box = .{ .classes = classes(&.{"table"}) }, .children = cells }}),
+        framed(cells),
+    };
+    const sheet = ".root, .around, .box { display: block } .table { display: table } .group { display: table-row-group } .row { display: table-row } .cell { display: table-cell; padding: 1.3px; border: 1px solid #f00 } .box { background: #f00; inline-size: 20px; block-size: 10px }";
+    for ([_][2][]const u8{ .{ "vertical-rl", "vertical-lr" }, .{ "vertical-lr", "vertical-rl" }, .{ "sideways-lr", "vertical-rl" } }) |modes| {
+        const css = try testing.allocator.print("{s} .around {{ writing-mode: {s} }} .cell {{ writing-mode: {s} }}", .{ sheet, modes[0], modes[1] });
+        defer testing.allocator.free(css);
+        var declared = try open(&pages[0], css);
+        defer declared.deinit();
+        const expected = try declared.renderer.records(testing.allocator);
+        defer testing.allocator.free(expected);
+        try testing.expect(expected.len >= 3);
+        for (pages[1..], 1..) |*page, left_out| {
+            errdefer std.debug.print("{s} in {s}, {d} parts left out\n", .{ modes[1], modes[0], left_out });
+            var window = try open(page, css);
+            defer window.deinit();
+            const found = try window.renderer.records(testing.allocator);
+            defer testing.allocator.free(found);
+            try testing.expectEqualDeep(expected, found);
         }
     }
 }

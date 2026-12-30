@@ -10,6 +10,7 @@ const css_fragments = @import("../layout/fragments.zig");
 const geometry = @import("../geometry.zig");
 const css_table = @import("../layout/table.zig");
 const inline_layout = @import("../layout/inline.zig");
+const layout = @import("../layout.zig");
 const looks = @import("../looks.zig");
 const logical = @import("../css/logical.zig");
 const position = @import("../layout/position.zig");
@@ -17,6 +18,7 @@ const scene = @import("../scene.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const text_shadow = @import("text_shadow.zig");
 const Rect = geometry.Rect;
 const Fragment = css_fragments.Fragment;
 const Piece = css_fragments.Piece;
@@ -163,18 +165,44 @@ fn paintPart(
     const cut = &tape.columnScratch().?.cut;
     const fragments = cut.fragmentsOf(n);
     const segment = into.segment;
-    const first = segment.records.items.len;
+    const mark = segment.records.items.len;
     const shown = if (k) |column| fragments[@min(column -| cut.places.items[n].first, fragments.len)..@min(column -| cut.places.items[n].first + 1, fragments.len)] else fragments;
     // A row of a table paints under its cells, each where it is broken.
     const is_under_cells = scene.tablePieces(tape, n) != null;
+    cut.column = k;
+    defer cut.column = null;
     const drawn = if (fragments.len != 0 and !is_under_cells)
         try paintBroken(has_runs, target, gpa, system, frame, tape, into, segments, n, alpha, shown)
     else
         try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha);
     if (cut.pieces.items.len != 0) switch (scene.lineHolderOf(tape, n)) {
-        .paragraph => |p| if (moveLines(tape, segment, p, n, first, target.scale, k)) |rect| return rect,
+        .paragraph => |p| {
+            const lines = LineMover.of(tape, p, target.scale) orelse return drawn;
+            const box = tape.paragraphScratch().?.fragmentsOf(tape, n) orelse return moveLines(tape, segment, lines, n, mark, k);
+            // The decor of an inline box is drawn in the columns of its lines.
+            return if (tape.decorOf(n) == null) moveQuads(tape, segment, lines, box, n, mark) else drawn;
+        },
         .outside, .none => {},
     };
+    return drawn;
+}
+
+/// Moves the quads that paint appended to `segment` past `mark` for the
+/// fragments of inline box `n` to where these stand, and returns the rectangle
+/// around them, or null for none.
+fn moveQuads(tape: *const Tape, segment: *Segment, lines: LineMover, box: inline_layout.Fragments, n: u32, mark: usize) ?Rect {
+    var quads = segment.records.items[mark..];
+    var drawn: ?Rect = null;
+    for (box.all) |fragment| {
+        if (fragment.box != box.box or quads.len == 0) continue;
+        const quad = &quads[0];
+        quads = quads[1..];
+        quad.rect = lines.rectOf(tape, n, fragment) orelse {
+            quad.rect = .{};
+            continue;
+        };
+        drawn = if (drawn) |inside| scene.hull(inside, quad.rect) else quad.rect;
+    }
     return drawn;
 }
 
@@ -532,9 +560,15 @@ fn repaintCopies(tape: *const Tape, segment: *Segment, n: u32, look: Tape.Paint,
     var is_changed: ?bool = null;
     for (tape.columnScratch().?.cut.copies.items) |copy| {
         if (copy.node != n or copy.to + copy.count > segment.records.items.len) continue;
-        if (is_changed == null) is_changed = scene.repaint(segment, copy.from, tape.nodes.items(.rect)[n], look, shadow, gradient, alpha);
+        if (is_changed == null) {
+            const first = copy.from + scene.laterShadows(segment.records.items[copy.from..][0..copy.count]);
+            is_changed = scene.repaint(segment, @intCast(first), tape.nodes.items(.rect)[n], look, shadow, gradient, alpha);
+        }
         for (0..copy.count) |i| segment.records.items[copy.to + i] = movedBy(segment.records.items[copy.from + i], copy.by);
     }
+    // The generation moves on once more, which has `Window.damageLooks` damage
+    // the segment whole.
+    if (is_changed orelse false) segment.generation +%= 1;
     return is_changed;
 }
 
@@ -778,59 +812,125 @@ fn cutTo(rect: Rect, band: Rect) Rect {
     return .{ .x = left, .y = top, .w = @max(right - left, 0), .h = @max(bottom - top, 0) };
 }
 
-/// Moves the records that run or inline box `n` of a paragraph drew, from
-/// record `first` of `segment` on, into the columns that their lines stand
-/// in, and returns the rectangle around them, or null for an element that
-/// no column holds a part of. Empties those outside column `k` where that is
-/// not null.
-pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, n: u32, first: usize, scale: f32, k: ?u32) ?Rect {
-    const columns = tape.columnScratch() orelse return null;
-    const paragraphs = tape.paragraphScratch().?;
-    const paragraph = paragraphs.declared.items[p].node;
-    const pieces = columns.cut.piecesOf(paragraph);
-    if (pieces.len == 0) return null;
-    const nodes = tape.nodes.slice();
-    const kept = &paragraphs.kept.items[p];
-    const mode = css_fragments.flowMode(columns, pieces[0].flow);
-    const box = mode.flowRect(nodes.items(.rect)[paragraph], .{});
+/// Moves the records that run `n` of the paragraph of `lines` drew in
+/// `segment` past `mark` into the columns that their lines stand in, and
+/// returns the rectangle around them, or null for an element that no column
+/// holds a part of. Empties those outside column `k` where that is not null.
+pub noinline fn moveLines(tape: *const Tape, segment: *Segment, lines: LineMover, n: u32, mark: usize, k: ?u32) ?Rect {
+    const mode = lines.mode;
+    const box = mode.flowRect(tape.nodes.items(.rect)[lines.paragraph], .{});
     // A `relative` inline box moves what is in it once its lines are cut.
-    const moved = position.shiftAround(tape, paragraph, n);
-    const top = box.y + kept.inset.y + mode.flowRect(.{ .x = moved.x, .y = moved.y }, .{}).y;
-    const lines = kept.lines.lines.items;
-    const corner = kept.corner.offset().y;
+    const moved = position.shiftAround(tape, lines.paragraph, n);
+    const top = box.y + lines.kept.inset.y + mode.flowRect(.{ .x = moved.x, .y = moved.y }, .{}).y;
+    const cast = shadowsOf(tape, n, mark);
+    var shadows = cast;
     var drawn: ?Rect = null;
-    for (segment.records.items[first..]) |*record| {
+    for (segment.records.items[mark..], mark..) |*record, i| {
         const rect = mode.flowRect(record.rect, .{});
-        const middle = (rect.y + rect.h / 2 - top) * scale;
-        const line = @min(std.sort.upperBound(inline_layout.Line, lines, middle, orderLine), lines.len - 1);
-        const piece = pieceOf(pieces, @intCast(line));
-        if (k) |column| if (piece.column != column) {
+        while (shadows.len != 0 and shadows[0].end <= i) shadows = shadows[1..];
+        // A shadow goes with the line that casts it.
+        const lift = if (shadows.len != 0 and shadows[0].first <= i) mode.flowRect(.{ .x = shadows[0].offset.x, .y = shadows[0].offset.y }, .{}).y else 0;
+        const line = lines.lineAt((rect.y + rect.h / 2 - lift - top) * lines.scale);
+        if (k) |column| if (lines.pieceOf(line).column != column) {
             record.rect = .{};
             continue;
         };
-        // Each line goes on the device pixel nearest to its own place.
-        const baseline = lines[line].top + lines[line].baseline + corner;
-        const by = mode.rectOf(.{
-            .x = @round(piece.by.x * scale) / scale,
-            .y = (@round(baseline + piece.by.y * scale) - @round(baseline)) / scale,
-        }, .{});
+        const by = lines.stepOf(line);
         record.rect.x += by.x;
         record.rect.y += by.y;
         drawn = if (drawn) |inside| scene.hull(inside, record.rect) else record.rect;
     }
+    for (cast) |*shadow| if (shadow.regroup(segment)) |shown| {
+        drawn = scene.hull(drawn orelse continue, shown);
+    };
     return drawn;
 }
 
-fn orderLine(y: f32, line: inline_layout.Line) std.math.Order {
-    return std.math.order(y, line.top + line.height);
+/// The shadows of text `n` that paint drew past record `mark`.
+fn shadowsOf(tape: *const Tape, n: u32, mark: usize) []const text_shadow.Declared.Drawn {
+    const declared = tape.text_shadows orelse return &.{};
+    const all = declared.drawn.items;
+    var first = all.len;
+    while (first != 0 and all[first - 1].text == n and all[first - 1].first >= mark) first -= 1;
+    return all[first..];
 }
 
-/// The piece that holds line `line`.
-fn pieceOf(pieces: []const Piece, line: u32) *const Piece {
-    for (pieces) |*piece| {
-        if (line < piece.end) return piece;
+/// The columns that hold the lines of a paragraph.
+pub const LineMover = struct {
+    paragraph: u32,
+    pieces: []const Piece,
+    kept: *const inline_layout.Kept,
+    /// The mode of the columns.
+    mode: style.WritingMode,
+    /// How far down the lines would start below the pixel that paint has them
+    /// start on, in device pixels, if no column took them further.
+    rest: f32,
+    scale: f32,
+
+    /// Those of paragraph `p` of the ones that `tape` declares, or null where
+    /// its lines stand where its corner puts them.
+    pub fn of(tape: *const Tape, p: u32, scale: f32) ?LineMover {
+        const columns = tape.columnScratch() orelse return null;
+        const paragraphs = tape.paragraphScratch().?;
+        const paragraph = paragraphs.declared.items[p].node;
+        const pieces = columns.cut.piecesOf(paragraph);
+        if (pieces.len == 0) return null;
+        const kept = &paragraphs.kept.items[p];
+        const mode = css_fragments.flowMode(columns, pieces[0].flow);
+        const padding = mode.flowEdges(tape.nodes.items(.layout)[paragraph].padding);
+        return .{
+            .paragraph = paragraph,
+            .pieces = pieces,
+            .kept = kept,
+            .mode = mode,
+            .rest = (padding.top - kept.inset.y) * scale - (0.5 - layout.halvesOf(mode)[1]),
+            .scale = scale,
+        };
     }
-    return &pieces[pieces.len - 1];
+
+    /// Where paint draws `fragment` of inline box `n`, each edge on the device
+    /// pixel nearest to its place, or null in a column that it leaves out.
+    pub fn rectOf(lines: LineMover, tape: *const Tape, n: u32, fragment: inline_layout.Fragment) ?Rect {
+        const piece = lines.pieceOf(lines.lineAt(lines.kept.middleOf(fragment)));
+        const columns = tape.columnScratch().?;
+        if (columns.cut.column) |column| if (piece.column != column) return null;
+        if (columns.cut.shown) |spot| if (!spot.holds(columns, piece.flow, piece.column)) return null;
+        const at: geometry.Point = .{ .x = lines.kept.corner.offset().x + piece.by.x * lines.scale, .y = lines.rest + piece.by.y * lines.scale };
+        const origin = position.lineOrigin(tape, lines.paragraph, lines.kept.inset, n);
+        return inline_layout.Fragments.rectIn(.of(tape, lines.paragraph), fragment, origin, at, lines.scale);
+    }
+
+    /// The line at `y` below the first one's top, in device pixels.
+    fn lineAt(lines: LineMover, y: f32) usize {
+        const all = lines.kept.lines.lines.items;
+        return @min(std.sort.upperBound(inline_layout.Line, all, y, orderLine), all.len - 1);
+    }
+
+    /// The piece that holds line `line`.
+    fn pieceOf(lines: LineMover, line: usize) *const Piece {
+        for (lines.pieces) |*piece| {
+            if (line < piece.end) return piece;
+        }
+        return &lines.pieces[lines.pieces.len - 1];
+    }
+
+    /// How far the glyphs of line `line` stand from where paint puts them, so
+    /// that they are on the device pixel nearest to their own place.
+    fn stepOf(lines: LineMover, line: usize) geometry.Point {
+        const scale = lines.scale;
+        const by = lines.pieceOf(line).by;
+        const own = lines.kept.lines.lines.items[line];
+        const baseline = own.top + own.baseline;
+        const step = lines.mode.rectOf(.{
+            .x = @floor(by.x * scale + layout.halvesOf(lines.mode)[0]) / scale,
+            .y = (@round(baseline + lines.rest + by.y * scale) - @round(baseline + lines.kept.corner.offset().y)) / scale,
+        }, .{});
+        return .{ .x = step.x, .y = step.y };
+    }
+};
+
+fn orderLine(y: f32, line: inline_layout.Line) std.math.Order {
+    return std.math.order(y, line.top + line.height);
 }
 
 const testing = std.testing;

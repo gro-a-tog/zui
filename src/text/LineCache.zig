@@ -94,6 +94,10 @@ pub const font_line_height = 0;
 /// them, and no text's key has it, since a text finds its own breaks.
 pub const paragraph_item = std.math.maxInt(u32);
 
+/// The line height of a `Key` for one run of a text as the stack shaped it,
+/// before a spacing moved its glyphs, which `System.shapeKept` keeps.
+pub const unspaced_run = std.math.maxInt(u32) - 1;
+
 /// One shaped text. Lengths are in device pixels.
 pub const Line = struct {
     key: Key,
@@ -765,7 +769,28 @@ pub fn count(cache: *const LineCache) usize {
 /// face. The cache keeps its room, and a reference to a line it held is to no
 /// line.
 pub fn clearRetainingCapacity(cache: *LineCache, gpa: Allocator) void {
-    while (cache.oldest != none) cache.evict(gpa, cache.oldest);
+    cache.shrinkRetainingCapacity(gpa, 0);
+}
+
+/// Evicts all but the `new_len` lines used last.
+pub fn shrinkRetainingCapacity(cache: *LineCache, gpa: Allocator, new_len: usize) void {
+    while (cache.count() > new_len) cache.evict(gpa, cache.oldest);
+}
+
+/// Evicts each line for which `keepsFn` returns false.
+pub fn retain(
+    cache: *LineCache,
+    gpa: Allocator,
+    context: anytype,
+    comptime keepsFn: fn (@TypeOf(context), line: *const Line) bool,
+) void {
+    var next = cache.oldest;
+    while (next != none) {
+        const slot = next;
+        const line = &cache.slots.items[slot];
+        next = line.newer;
+        if (!keepsFn(context, line)) cache.evict(gpa, slot);
+    }
 }
 
 /// Whether `ref` is to a line the cache still holds. It marks nothing as

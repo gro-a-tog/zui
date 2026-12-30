@@ -75,6 +75,10 @@ pub const Class = struct {
         radius_top_right,
         radius_bottom_right,
         radius_bottom_left,
+        // Those of `line.vertical_align`.
+        alignment_baseline,
+        baseline_shift,
+        baseline_source,
     };
     pub const Parts = std.EnumSet(Part);
 
@@ -126,6 +130,23 @@ pub const Class = struct {
                 @field(result.line, name) = null;
                 result.inherits.insert(inherited);
             };
+        }
+        const align_parts = over.parts.intersectWith(all_align_parts);
+        if (align_parts.count() != 0 and !align_parts.eql(all_align_parts)) {
+            const merged = mergeAlign(class.line.vertical_align orelse .baseline, over.line.vertical_align orelse .baseline, align_parts);
+            result.line.vertical_align = merged;
+            result.box.vertical_align = cellAlignOf(merged);
+        }
+        return result;
+    }
+
+    const all_align_parts: Parts = .initMany(&.{ .alignment_baseline, .baseline_shift, .baseline_source });
+
+    /// `under` with the longhands of `parts` that `over` sets.
+    fn mergeAlign(under: inline_layout.VerticalAlign, over: inline_layout.VerticalAlign, parts: Parts) inline_layout.VerticalAlign {
+        var result = under;
+        inline for (.{ .alignment_baseline, .baseline_shift, .baseline_source }, .{ .alignment, .shift, .source }) |part, held| {
+            if (parts.contains(part)) result = result.with(held, over);
         }
         return result;
     }
@@ -280,9 +301,9 @@ fn zeroParts(edges: geometry.Edges, parts: Class.Parts, tags: [4]Class.Part) geo
     return result;
 }
 
-/// The parts of the box's fields that a declaration of `property` sets,
-/// in a horizontal writing mode that reads left to right, where a logical
-/// side is a physical one (css-logical-1 §box).
+/// The parts of the box's fields that a declaration of `property` sets, in a
+/// horizontal writing mode that reads left to right, where a logical side is a
+/// physical one (css-logical-1 §box). `setAlign` notes those of `vertical-align`.
 fn partsOf(property: []const u8) Class.Parts {
     const eql = std.mem.eql;
     if (logicalPartsOf(property)) |parts| return parts;
@@ -501,6 +522,13 @@ pub const AutoFlow = struct {
     is_dense: bool = false,
 };
 
+/// The value of `justify-items`. An element inside that sets none takes one
+/// with `legacy` (css-align-3 §justify-items-property).
+pub const JustifyItems = struct {
+    alignment: grid.SelfAlignment = .normal,
+    is_legacy: bool = false,
+};
+
 /// The value of `grid-lanes-direction`.
 pub const LanesDirection = struct {
     direction: grid.Lanes.Direction = .normal,
@@ -575,7 +603,7 @@ pub const Longhands = struct {
     /// The font size that `fit-tolerance: normal` is, which a declaration
     /// that makes a container of `grid-lanes` reads for it.
     lanes_em: ?f32 = null,
-    justify_items: ?grid.SelfAlignment = null,
+    justify_items: ?JustifyItems = null,
     /// What `align-items`, `justify-content` and `align-content` give a
     /// grid container, beside what they give a flex container.
     grid_align_items: ?grid.SelfAlignment = null,
@@ -712,6 +740,10 @@ pub const Longhands = struct {
     text_autospace_size: ?f32 = null,
     /// css-text-3's `hanging-punctuation` (§8.2).
     hanging_punctuation: ?style.text_spacing.Hanging = null,
+    /// css-text-5's `text-fit` (§1.1).
+    text_fit: ?style.text_spacing.Fit = null,
+    /// css-inline-3's `dominant-baseline` (§4.1).
+    dominant_baseline: ?text.Baseline = null,
     ruby_position: ?style.text_spacing.Ruby.Position = null,
     ruby_align: ?style.text_spacing.Ruby.Align = null,
     ruby_overhang: ?style.text_spacing.Ruby.Overhang = null,
@@ -915,7 +947,7 @@ pub const Longhands = struct {
         .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
         .wrap_inside,           .box_orient,            .font_size_adjust,          .font_palette,            .ruby_overhang,
-        .writing_mode,          .text_orientation,      .text_combine_upright,
+        .writing_mode,          .text_orientation,      .text_combine_upright,      .text_fit,                .dominant_baseline,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -960,6 +992,10 @@ pub const Longhands = struct {
     /// The longhands of a picture's look, which no class composes.
     pub const of_picture = [_]Name{ .object_fit, .object_position, .object_view_box, .image_rendering, .image_orientation, .clip };
 
+    /// The longhands that a class composes in no field of its box, or only
+    /// beside another, which leaves them to the cascade.
+    pub const of_cascade = of_decoration ++ of_spacing ++ of_motion ++ of_records ++ of_scrolling ++ of_columns ++ of_anchors ++ of_background ++ of_mask ++ of_border_image ++ of_mask_border ++ of_picture;
+
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .grid_lanes_direction, .grid_lanes_pack, .fit_tolerance, .justify_items };
 
@@ -977,7 +1013,7 @@ pub const Longhands = struct {
             .is_dense = flow.is_dense,
             .column_gap = .ofGap(l.column_gap orelse .{}),
             .row_gap = .ofGap(l.row_gap orelse .{}),
-            .justify_items = l.justify_items orelse .normal,
+            .justify_items = if (l.justify_items) |items| items.alignment else .normal,
             .align_items = l.grid_align_items orelse .normal,
             .justify_content = l.grid_justify_content orelse .normal,
             .align_content = l.grid_align_content orelse .normal,
@@ -994,6 +1030,7 @@ pub const Longhands = struct {
             .is_fill_reversed = direction.is_fill_reversed,
             .is_track_reversed = direction.is_track_reversed,
             .is_dense = l.grid_lanes_pack == .dense,
+            .is_tolerance_normal = l.fit_tolerance == null or l.fit_tolerance.? == .normal,
             .tolerance = switch (l.fit_tolerance orelse FitTolerance.normal) {
                 .normal => .{ .fixed = l.lanes_em orelse 16 },
                 .infinite => .auto,
@@ -1062,7 +1099,30 @@ pub const GapRules = struct {
 /// left, and whether its middle fills, as `border-image-slice` gives them.
 pub const Slice = struct {
     sides: [4]style.Distance = @splat(.share(1)),
+    /// Which sides are a percentage, of which one of 0 tells nothing.
+    shares: std.bit_set.Integer(4) = .full,
     fill: bool = false,
+
+    /// What `mask-border-slice` is where nothing says.
+    pub const none: Slice = .{ .sides = @splat(.{}), .shares = .empty };
+
+    /// Whether a motion between `a` and `b` goes through slices of their kind,
+    /// and not from one to the other half way.
+    pub fn isMovable(a: *const Slice, b: *const Slice) bool {
+        return a.fill == b.fill and a.shares == b.shares;
+    }
+
+    /// The sum of `a` and `b`, which `isMovable` says are of one kind, each as
+    /// often as its weight says. No side is below zero (css-values-4
+    /// §combining-range).
+    pub fn sum(a: *const Slice, a_weight: f32, b: *const Slice, b_weight: f32) Slice {
+        var result = a.*;
+        for (&result.sides, a.sides, b.sides) |*side, x, y| side.* = .{
+            .px = @max(a_weight * x.px + b_weight * y.px, 0),
+            .percent = @max(a_weight * x.percent + b_weight * y.percent, 0),
+        };
+        return result;
+    }
 };
 
 /// The four widths of a border image or of its outset, top, right, bottom
@@ -1143,24 +1203,13 @@ pub fn layersOf(out: []style.Background, placed: []style.paint.ComposedImage, li
     return withoutBlankLayers(made);
 }
 
-/// Gives `layer`, the one of index `i` that `lists` make, its place, as `placeAt`
-/// does.
+/// Gives `layer`, the one of index `i` that `lists` make, its place, as
+/// `Background.placeAt` does.
 fn placeLayer(layer: *style.Background, placed: *style.paint.ComposedImage, lists: LayerLists, i: usize) void {
     var position: style.paint.AnyPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
     if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
     if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
-    placeAt(layer, placed, position);
-}
-
-/// Gives `layer` the place `position`, in `placed` where a math function gives
-/// it.
-pub fn placeAt(layer: *style.Background, placed: *style.paint.ComposedImage, position: style.paint.AnyPosition) void {
-    if (!position.isCalculated() or layer.image == .none) {
-        layer.position = position.distances();
-        return;
-    }
-    placed.* = .{ .placed = .{ .image = layer.image, .position = position } };
-    layer.image = .{ .composed = placed };
+    layer.placeAt(placed, position);
 }
 
 /// The lists of a background whose images are `images` from the class's
@@ -1203,11 +1252,12 @@ pub fn maskLists(images: []const style.paint.Image, l: Longhands) LayerLists {
 pub fn borderImageOf(source: style.paint.Image, slice: ?Slice, width: ?ImageWidths, outset: ?ImageWidths, repeat: ?ImageRepeats, mode: ?style.paint.MaskMode, is_mask: bool) style.BorderImage {
     // css-masking-1 §the-mask-border: a border of a mask is sliced at none
     // and as wide as its slices where nothing says.
-    const cut = slice orelse if (is_mask) Slice{ .sides = @splat(.{}) } else Slice{};
+    const cut = slice orelse if (is_mask) Slice.none else Slice{};
     const tiling = repeat orelse ImageRepeats{};
     return .{
         .source = source,
         .slice = cut.sides,
+        .slice_shares = cut.shares,
         .fill = cut.fill,
         .width = width orelse if (is_mask) @as(ImageWidths, @splat(.auto)) else @splat(.{ .times = 1 }),
         .outset = outset orelse @splat(.{ .times = 0 }),
@@ -1852,6 +1902,8 @@ const Entry = struct {
     sources: [longhand_count]u32 = @splat(0),
     /// Whether it set a longhand that only a grid container reads.
     has_grid_longhands: bool = false,
+    /// Whether it set a longhand of `Longhands.of_cascade`.
+    has_cascade_longhands: bool = false,
     /// `Compiled.Named.border_widths`.
     border_widths: ?geometry.Edges = null,
     /// The parts of its lengths that no field of the box has room for,
@@ -2106,6 +2158,7 @@ const Builder = struct {
             entry.longhands.gap_rules = b.keepOne(GapRules, rules) orelse return;
         };
         entry.has_grid_longhands = true;
+        entry.has_cascade_longhands = true;
         // The sides of the padding and of a border's widths that the
         // declaration names go to 0, and the rest stay.
         if (std.mem.startsWith(u8, mapping.property, "padding")) {
@@ -2130,6 +2183,8 @@ const Builder = struct {
         if (std.mem.startsWith(u8, mapping.property, "border-") and
             (std.mem.endsWith(u8, mapping.property, "-style") or std.mem.endsWith(u8, mapping.property, "-color") or
                 sideOf(mapping.property["border-".len..]) != null)) return;
+        // A longhand of `vertical-align` leaves what the others set.
+        if (alignPartsOf(mapping.property)) |align_parts| return setAlign(entry, .baseline, align_parts);
         for (mapping.fields) |name| switch (mapping.target) {
             .box => inline for (@typeInfo(style.Box).@"struct".field_names, @typeInfo(style.Box).@"struct".field_types) |field, Field| {
                 // These are composed from their longhands, and `grid`
@@ -2162,7 +2217,6 @@ const Builder = struct {
         // A line's properties that do not inherit start at their initial
         // values.
         if (mapping.target == .line) {
-            if (eql(u8, mapping.property, "vertical-align")) entry.class.line.vertical_align = .baseline;
             if (eql(u8, mapping.property, "unicode-bidi")) entry.class.line.unicode_bidi = .normal;
         }
     }
@@ -2430,10 +2484,7 @@ const Builder = struct {
                 .{ "bidi-override", .bidi_override }, .{ "isolate-override", .isolate_override }, .{ "plaintext", .plaintext },
             }) orelse return false;
         } else if (eql(u8, property, "vertical-align")) {
-            const vertical_align = values.verticalAlign() orelse return false;
-            entry.class.line.vertical_align = vertical_align;
-            // A table cell reads it as where its content sits.
-            box.vertical_align = cellAlignOf(vertical_align);
+            setAlign(entry, values.verticalAlign() orelse return false, Class.all_align_parts);
         } else if (eql(u8, property, "cursor")) {
             box.cursor = values.cursor() orelse return false;
         } else if (eql(u8, property, "color")) {
@@ -2499,9 +2550,23 @@ const Builder = struct {
         } else if (applyGapRules(b, entry, property, values)) |done| {
             return done;
         } else if (eql(u8, property, "font")) {
-            // Last, so that no other property compares its name with it.
+            // After the rest, so that they do not compare their names with it.
             return applyFontShorthand(entry, values);
-        } else unreachable;
+        } else return applyAlign(entry, property, values);
+        return true;
+    }
+
+    /// Reads `property`, a longhand of `vertical-align`, and returns false when
+    /// zui cannot read the value.
+    fn applyAlign(entry: *Entry, property: []const u8, values: *Values) bool {
+        const vertical_align: inline_layout.VerticalAlign = if (std.mem.eql(u8, property, "baseline-shift"))
+            values.baselineShift() orelse return false
+        else if (std.mem.eql(u8, property, "alignment-baseline"))
+            .{ .alignment = values.alignmentBaseline(.longhand) orelse return false }
+        else
+            .{ .source = values.keyword(inline_layout.VerticalAlign.Source, &.{ .{ "auto", .auto }, .{ "first", .first }, .{ "last", .last } }) orelse return false };
+        if (!values.isEnd()) return false;
+        setAlign(entry, vertical_align, alignPartsOf(property).?);
         return true;
     }
 
@@ -3089,7 +3154,7 @@ const Builder = struct {
         if (eql(u8, property, "shape-outside")) {
             setLonghand(entry, .shape_outside, values.shapeOutside() orelse return false, at);
         } else if (eql(u8, property, "shape-margin")) {
-            setLonghand(entry, .shape_margin, values.paddingSide() orelse return false, at);
+            setLonghand(entry, .shape_margin, values.paddingLength() orelse return false, at);
         } else if (eql(u8, property, "shape-image-threshold")) {
             setLonghand(entry, .shape_image_threshold, values.fraction() orelse return false, at);
         } else return null;
@@ -3236,6 +3301,10 @@ const Builder = struct {
             setLonghand(entry, .text_autospace_size, size, at);
         } else if (eql(u8, property, "hanging-punctuation")) {
             setLonghand(entry, .hanging_punctuation, values.hangingPunctuation() orelse return false, at);
+        } else if (eql(u8, property, "text-fit")) {
+            setLonghand(entry, .text_fit, values.textFit() orelse return false, at);
+        } else if (eql(u8, property, "dominant-baseline")) {
+            setLonghand(entry, .dominant_baseline, if (values.isKeyword("auto")) .auto else values.baselineMetric() orelse return false, at);
         } else if (eql(u8, property, "ruby-position")) {
             setLonghand(entry, .ruby_position, values.keyword(style.text_spacing.Ruby.Position, &.{ .{ "over", .over }, .{ "under", .under } }) orelse return false, at);
         } else if (eql(u8, property, "ruby-align")) {
@@ -3365,7 +3434,7 @@ const Builder = struct {
             }) orelse return false, at);
         } else if (eql(u8, property, "continue")) {
             setLonghand(entry, .continues, values.keyword(text_wrap.Continue, &.{
-                .{ "normal", .normal },    .{ "auto", .normal },           .{ "collapse", .collapse },
+                .{ "normal", .normal },    .{ "collapse", .collapse },
                 .{ "discard", .collapse }, .{ "-webkit-legacy", .legacy },
             }) orelse return false, at);
         } else if (eql(u8, property, "-webkit-box-orient")) {
@@ -3406,10 +3475,12 @@ const Builder = struct {
             defer values.context = values.context or r.waits;
             setLonghand(entry, .font_stretch, fonts.readStretch(&r) orelse return false, at);
         } else if (eql(u8, property, "font-feature-settings")) {
+            defer values.context = values.context or r.waits;
             setLonghand(entry, .font_feature_settings, fonts.readSettings(&r) orelse return false, at);
         } else if (eql(u8, property, "font-palette")) {
             setLonghand(entry, .font_palette, fonts.readPalette(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variation-settings")) {
+            defer values.context = values.context or r.waits;
             setLonghand(entry, .font_variation_settings, fonts.readVariations(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant")) {
             const variants = fonts.readVariants(&r) orelse return false;
@@ -3628,12 +3699,11 @@ const Builder = struct {
                 box.align_cross = items.flex;
                 setLonghand(entry, .grid_align_items, items.grid, at);
             },
-            .@"justify-items" => setLonghand(entry, .justify_items, justifyItems(values.alignment() orelse return false) orelse return false, at),
+            .@"justify-items" => setLonghand(entry, .justify_items, values.alignmentOfItems() orelse return false, at),
             .@"place-items" => {
                 const first = values.alignment() orelse return false;
-                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const justify: JustifyItems = if (values.isEnd()) .{ .alignment = justifyItems(first) orelse return false } else values.alignmentOfItems() orelse return false;
                 const items = itemsAlignment(first) orelse return false;
-                const justify = justifyItems(second) orelse return false;
                 box.align_cross = items.flex;
                 setLonghand(entry, .grid_align_items, items.grid, at);
                 setLonghand(entry, .justify_items, justify, at);
@@ -4192,9 +4262,15 @@ const Builder = struct {
         return std.mem.eql(u8, name, "place-items");
     }
 
-    /// `skipLonghand` for each of `names` that `entry` sets. A test of its own
-    /// for each name, which a run-time class goes through in two instructions.
+    /// `skipLonghand` for each of `names`, all of `Longhands.of_cascade`, that
+    /// `entry` sets. A test of its own for each name, which a run-time class
+    /// that sets one of them goes through in two instructions.
     inline fn skipLonghands(b: *Builder, entry: *const Entry, comptime names: []const Longhands.Name) void {
+        comptime for (names) |name| {
+            @setEvalBranchQuota(10 * names.len * Longhands.of_cascade.len);
+            std.safety.assert(std.mem.findScalar(Longhands.Name, &Longhands.of_cascade, name) != null);
+        };
+        if (!entry.has_cascade_longhands) return;
         inline for (names) |name| {
             if (@field(entry.longhands, @tagName(name)) != null) b.skipLonghand(entry, name);
         }
@@ -4415,14 +4491,33 @@ const Layout = enum {
 /// Where a table cell's content sits for a `vertical-align` that places an
 /// element on its line.
 pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAlign {
-    // A cell reads every value that puts no box on a line's edge or its
-    // middle as `baseline`, as CSS 2.2 §17.5.3 says.
-    return switch (vertical_align.kind) {
-        .middle => .middle,
+    return switch (vertical_align.shift) {
         .top => .top,
         .bottom => .bottom,
-        .baseline, .sub, .super, .text_top, .text_bottom, .length, .percent => .baseline,
+        // A cell reads each other value but `middle` as `baseline`, as CSS 2.2
+        // §17.5.3 says.
+        else => if (vertical_align.alignment == .middle) .middle else .baseline,
     };
+}
+
+/// The longhands of `vertical-align` that `property` sets, or null for a
+/// property that sets none.
+fn alignPartsOf(property: []const u8) ?Class.Parts {
+    const eql = std.mem.eql;
+    if (eql(u8, property, "vertical-align")) return Class.all_align_parts;
+    if (eql(u8, property, "alignment-baseline")) return .initOne(.alignment_baseline);
+    if (eql(u8, property, "baseline-shift")) return .initOne(.baseline_shift);
+    return if (eql(u8, property, "baseline-source")) .initOne(.baseline_source) else null;
+}
+
+/// Gives the class of `entry` the longhands of `parts` that `vertical_align`
+/// holds, notes that it sets them, and gives a table cell of it where its
+/// content sits by them.
+fn setAlign(entry: *Entry, vertical_align: inline_layout.VerticalAlign, parts: Class.Parts) void {
+    entry.class.parts.setUnion(parts);
+    const merged = Class.mergeAlign(entry.class.line.vertical_align orelse .baseline, vertical_align, parts);
+    entry.class.line.vertical_align = merged;
+    entry.class.box.vertical_align = cellAlignOf(merged);
 }
 
 /// The mapping of `property`, a physical property zui maps.
@@ -4863,6 +4958,8 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-autospace", &[_]Longhands.Name{.text_autospace} },
     .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
     .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
+    .{ "text-fit", &[_]Longhands.Name{.text_fit} },
+    .{ "dominant-baseline", &[_]Longhands.Name{.dominant_baseline} },
     .{ "ruby-position", &[_]Longhands.Name{.ruby_position} },
     .{ "ruby-align", &[_]Longhands.Name{.ruby_align} },
     .{ "ruby-overhang", &[_]Longhands.Name{.ruby_overhang} },
@@ -5028,6 +5125,7 @@ fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@F
     @field(entry.longhands, @tagName(name)) = value;
     entry.sources[@backingInt(name)] = declaration;
     if (comptime std.mem.findScalar(Longhands.Name, &Longhands.of_grid, name) != null) entry.has_grid_longhands = true;
+    if (comptime std.mem.findScalar(Longhands.Name, &Longhands.of_cascade, name) != null) entry.has_cascade_longhands = true;
 }
 
 /// Unsets the longhands that `declaration` set before the end of its value
@@ -5428,23 +5526,30 @@ fn decode(raw: []const u8, out: []u8) usize {
 /// is no such sum. A basis of `any`, a length or a percentage keeps no
 /// keyword, and `sum` is then the whole size.
 const CalcSize = struct {
+    /// How deep a `calc-size()` over a keyword may be nested and still move. One
+    /// that interpolates writes its basis out for each `size`, so CSS lets a
+    /// program stop at a depth (css-values-5 §interp-calc-size).
+    const max_depth = 16;
+
     keyword: ?style.Sizing = null,
     scale: f64 = 0,
     sum: css_values.LengthPercentage = .{ .length = 0, .fraction = 0 },
     calculation: ?*const style.Calculation = null,
+    /// How many `calc-size()` stand around the basis.
+    depth: usize = 1,
 
     /// The width or the height it gives, as `Values.boxSize` reads one. For
     /// sizing it resolves to its calculation (css-sizing-4 §7), so one that
     /// does not name `size` is that calculation. Null when `b` has no
     /// memory left for a calculation.
     fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
-        if (size.calculation) |found| return .calculatedOf(size.keyword.?, found);
+        if (size.calculation) |found| return size.over(b, found.of_content);
         if (size.keyword != null and size.scale != 0) {
-            if (size.isKeyword()) return .{ .length = size.keyword.? };
+            if (size.isKeyword() and size.depth <= max_depth) return if (size.isOverStretch()) .calculated(&.stretch) else .{ .length = size.keyword.? };
             const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
                 .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
             })) orelse return null;
-            return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, .{ .of_content = nodes }) orelse return null);
+            return size.over(b, nodes);
         }
         return size.known(style.Sizing);
     }
@@ -5474,6 +5579,25 @@ const CalcSize = struct {
     fn known(size: CalcSize, comptime Length: type) style.Mixed(Length) {
         if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
         return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
+    }
+
+    /// Whether its keyword is `stretch`, which a percentage stands for as it
+    /// does in `style.Mixed.calculated`.
+    fn isOverStretch(size: *const CalcSize) bool {
+        return size.keyword.? == .percent;
+    }
+
+    /// The size that the tree `nodes` gives over its keyword.
+    fn over(size: *const CalcSize, b: *Builder, nodes: []const css_values.Node) ?style.Mixed(style.Sizing) {
+        const is_nested = size.depth > max_depth;
+        const calculation: style.Calculation = if (size.isOverStretch() or is_nested) .{ .mix = .{
+            .px = 0,
+            .percent = 0,
+            .parts = b.keep(css_values.Weighted, &.{.{ .nodes = nodes, .weight = 1 }}) orelse return null,
+            .over = if (size.isOverStretch()) .stretch else .content,
+            .is_nested = is_nested,
+        } } else .{ .of_content = nodes };
+        return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, calculation) orelse return null);
     }
 };
 
@@ -5828,14 +5952,54 @@ const Values = struct {
         .{ "large", 18 },   .{ "x-large", 24 }, .{ "xx-large", 32 }, .{ "xxx-large", 48 },
     };
 
-    /// A `vertical-align` (CSS 2.2 §10.8.1): one of its keywords, a length
+    /// A `vertical-align` (css-inline-3 §4.2): the value of each of its
+    /// longhands at most once, in any order, and at least one.
+    fn verticalAlign(v: *Values) ?inline_layout.VerticalAlign {
+        const VerticalAlign = inline_layout.VerticalAlign;
+        var result: VerticalAlign = .baseline;
+        var read: std.EnumSet(VerticalAlign.Part) = .empty;
+        while (!v.isEnd()) {
+            const part: VerticalAlign.Part = if (v.maybeKeyword(VerticalAlign.Source, &.{ .{ "first", .first }, .{ "last", .last } })) |source| part: {
+                result.source = source;
+                break :part .source;
+            } else if (v.alignmentBaseline(.shorthand)) |metric| part: {
+                result.alignment = metric;
+                break :part .alignment;
+            } else part: {
+                result = result.with(.shift, v.baselineShift() orelse return null);
+                break :part .shift;
+            };
+            if (read.contains(part)) return null;
+            read.insert(part);
+        }
+        return if (read.count() == 0) null else result;
+    }
+
+    /// An `alignment-baseline` (css-inline-3 §4.2.2), or null, with nothing
+    /// read, where no keyword of it comes next. The longhand alone takes the
+    /// names that SVG gave two of them (§4.2.2.1).
+    fn alignmentBaseline(v: *Values, taken: enum { longhand, shorthand }) ?text.Baseline {
+        if (v.isKeyword("baseline")) return .auto;
+        if (taken == .longhand) if (v.maybeKeyword(text.Baseline, &.{ .{ "text-before-edge", .text_top }, .{ "text-after-edge", .text_bottom } })) |found| return found;
+        return v.baselineMetric();
+    }
+
+    /// A `<baseline-metric>` (css-inline-3 §4.1), or null with nothing read.
+    fn baselineMetric(v: *Values) ?text.Baseline {
+        return v.maybeKeyword(text.Baseline, &.{
+            .{ "text-bottom", .text_bottom },   .{ "alphabetic", .alphabetic }, .{ "ideographic", .ideographic }, .{ "middle", .middle }, .{ "central", .central },
+            .{ "mathematical", .mathematical }, .{ "hanging", .hanging },       .{ "text-top", .text_top },
+        });
+    }
+
+    /// A `baseline-shift` (css-inline-3 §4.2.3): one of its keywords, a length
     /// of either sign in pixels, a percentage of the element's line height,
     /// which layout resolves, or a math function of the two.
-    fn verticalAlign(v: *Values) ?inline_layout.VerticalAlign {
+    fn baselineShift(v: *Values) ?inline_layout.VerticalAlign {
         const token = v.peek() orelse return null;
         if (token.tag == .ident) return v.keyword(inline_layout.VerticalAlign, &.{
-            .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },           .{ "bottom", .bottom },
-            .{ "sub", .sub },           .{ "super", .super },   .{ "text-top", .text_top }, .{ "text-bottom", .text_bottom },
+            .{ "sub", .sub },       .{ "super", .super },   .{ "top", .top },
+            .{ "center", .center }, .{ "bottom", .bottom },
         });
         const is_function = (v.next() orelse return null).tag == .function;
         // `VerticalAlign` has room for one of the two, so the class or
@@ -6008,9 +6172,27 @@ const Values = struct {
 
     /// One side of the padding or a `shape-margin`, as `padding` reads it, or a
     /// calculation of which only layout knows the length.
-    fn paddingSide(v: *Values) ?style.paint.AnyDistance {
+    fn paddingLength(v: *Values) ?style.paint.AnyDistance {
         if (v.calculation()) |found| return .{ .distance = found.standIn(), .calculation = found };
         return .{ .distance = v.padding() orelse return null };
+    }
+
+    /// One side of the padding. A sum with a part below zero is a calculation,
+    /// which layout holds at zero (css-values-4 §calc-range), since it adds a
+    /// plain share to its length unseen.
+    inline fn paddingSide(v: *Values) ?style.paint.AnyDistance {
+        const read = v.paddingLength() orelse return null;
+        if (read.calculation != null or (read.distance.px >= 0 and read.distance.percent >= 0)) return read;
+        return v.heldPadding(read);
+    }
+
+    /// `sum`, which has a part below zero, as a calculation. Out of line, for
+    /// the room that its terms take.
+    noinline fn heldPadding(v: *Values, sum: style.paint.AnyDistance) ?style.paint.AnyDistance {
+        var buffer: [css_values.max_nodes]css_values.Node = undefined;
+        const nodes = style.Calculation.sumOf(&.{.{ .of = sum }}, &buffer) orelse return null;
+        const found = v.builder.keepOne(style.Calculation, .{ .nodes = v.builder.keep(css_values.Node, nodes) orelse return null }) orelse return null;
+        return .{ .distance = found.standIn(), .calculation = found };
     }
 
     /// 1 to 4 sides of the padding, spread over the four sides as
@@ -6047,10 +6229,18 @@ const Values = struct {
         return .{ .length = .{ .fixed = @floatCast(numeric.value) } };
     }
 
+    /// Whether the next token is `stretch`, by its own name or WebKit's older
+    /// one, which it reads.
+    fn isStretch(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .ident) return false;
+        return v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available");
+    }
+
     /// A size that is not negative, as `mixed` reads one, or a calculation
     /// that no sum of a length and a percentage is, or `stretch`.
     fn resolvedSize(v: *Values, comptime T: type) ?style.Mixed(T) {
-        if (v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available")) return .calculated(&.stretch);
+        if (v.isStretch()) return .calculated(&.stretch);
         if (v.calculation()) |found| return .calculated(found);
         if (v.anchored(.size)) |found| return .calculated(found orelse return null);
         return v.mixed(T, .non_negative);
@@ -6204,24 +6394,31 @@ const Values = struct {
     /// for `size`. Null when it does not read, and when its calculation is
     /// no line in a `size` that another calculation gives.
     fn calcSize(v: *Values) ?CalcSize {
-        const basis: CalcSize = basis: {
+        var depth: usize = 1;
+        while (v.opens("calc-size(")) : (depth += 1) v.index += 1;
+        var left = depth;
+        var size: CalcSize = basis: {
             if (v.isKeyword("any")) {
                 // The calculation cannot name `size`, which then reads as
                 // no value.
                 if (!v.isComma()) return null;
                 const sum = v.sizeSum(null) orelse return null;
-                return if (v.isClose()) .{ .sum = sum } else null;
+                if (!v.isClose()) return null;
+                left -= 1;
+                break :basis .{ .sum = sum };
             }
             if (v.sizeKeyword()) |found| break :basis .{ .keyword = found orelse return null, .scale = 1 };
-            if (v.opens("calc-size(")) {
-                v.index += 1;
-                break :basis v.calcSize() orelse return null;
-            }
+            // `calculatedOf` keeps the percentage that a `stretch` stands beside.
+            if (v.isStretch()) break :basis .{ .keyword = .{ .percent = 0 }, .scale = 1 };
             break :basis .{ .sum = v.sizeSum(null) orelse return null };
         };
-        if (!v.isComma()) return null;
-        const size = v.substituted(basis) orelse return null;
-        return if (v.isClose()) size else null;
+        while (left != 0) : (left -= 1) {
+            if (!v.isComma()) return null;
+            size = v.substituted(size) orelse return null;
+            if (!v.isClose()) return null;
+        }
+        size.depth = depth;
+        return size;
     }
 
     /// The calculation of a `calc-size()` that the next token starts, with
@@ -6605,10 +6802,13 @@ const Values = struct {
 
     /// The lines of `text-decoration-line`: `none`, or each of
     /// `underline`, `overline` and `line-through` at most once, in any
-    /// order, with `blink`, which zui does not draw (css-text-decor-4
-    /// §2.1). Null, with nothing read, when the next token is none of them.
+    /// order, with `blink`, which zui does not draw, or the mark of a mistake
+    /// (css-text-decor-4 §2.1). Null, with nothing read, when the next token
+    /// is none of them.
     fn decorationLines(v: *Values) ?style.text_decoration.Lines {
         if (v.isKeyword("none")) return .none;
+        if (v.isKeyword("spelling-error")) return .{ .mistake = .spelling };
+        if (v.isKeyword("grammar-error")) return .{ .mistake = .grammar };
         const Name = enum { underline, overline, line_through, blink };
         var drawn: style.text_decoration.Lines = .none;
         var seen: std.EnumSet(Name) = .empty;
@@ -6630,21 +6830,14 @@ const Values = struct {
     fn decorationThickness(v: *Values) ?style.text_decoration.Thickness {
         if (v.isKeyword("auto")) return .auto;
         if (v.isKeyword("from-font")) return .from_font;
-        if (v.calculation()) |found| return .{ .calculation = found };
-        return decorationLength(style.text_decoration.Thickness, v.lengthPercentage() orelse return null);
+        return .ofDistance(v.anyDistance() orelse return null);
     }
 
     /// A `text-underline-offset`: `auto`, or a length or a percentage of the
     /// font size (css-text-decor-4 §2.8).
     fn underlineOffset(v: *Values) ?style.text_decoration.Offset {
         if (v.isKeyword("auto")) return .auto;
-        if (v.calculation()) |found| return .{ .calculation = found };
-        return decorationLength(style.text_decoration.Offset, v.lengthPercentage() orelse return null);
-    }
-
-    fn decorationLength(comptime T: type, distance: style.Distance) T {
-        if (distance.percent == 0) return .{ .length = distance.px };
-        return if (distance.px == 0) .{ .percent = distance.percent } else .{ .sum = distance };
+        return .ofDistance(v.anyDistance() orelse return null);
     }
 
     /// A `text-underline-position`: `auto`, or `from-font` or `under` and
@@ -6813,6 +7006,9 @@ const Values = struct {
             out[len] = switch (kind) {
                 .blur => .{ .blur = if (empty) 0 else (v.length() orelse return null) },
                 .hue_rotate => .{ .hue_rotate = if (empty) 0 else (v.angle() orelse return null) },
+                // More than the whole of these four is the whole
+                // (filter-effects-1 §supported-filter-functions).
+                inline .grayscale, .invert, .opacity, .sepia => |tag| @unionInit(style.Filter, @tagName(tag), if (empty) 1 else @min(v.amount() orelse return null, 1)),
                 inline else => |tag| @unionInit(style.Filter, @tagName(tag), if (empty) 1 else (v.amount() orelse return null)),
             };
             if (!empty and !v.isClose()) return null;
@@ -6875,6 +7071,17 @@ const Values = struct {
             .first = read.contains(.first),
             .last = read.contains(.last),
             .end = if (read.contains(.force_end)) .force else if (read.contains(.allow_end)) .allow else .none,
+        };
+    }
+
+    /// `text-fit`: `none`, `grow` or `shrink`, then which lines scale and then
+    /// the percentage that limits them, each at most once (css-text-5 §1.1).
+    fn textFit(v: *Values) ?style.text_spacing.Fit {
+        const Fit = style.text_spacing.Fit;
+        return .{
+            .kind = v.maybeKeyword(Fit.Kind, &.{ .{ "none", .none }, .{ "grow", .grow }, .{ "shrink", .shrink } }) orelse return null,
+            .lines = v.maybeKeyword(Fit.Lines, &.{ .{ "consistent", .consistent }, .{ "per-line", .per_line }, .{ "per-line-all", .per_line_all } }) orelse .consistent,
+            .limit = if (v.isEnd()) Fit.unlimited else v.percentage() orelse return null,
         };
     }
 
@@ -7007,9 +7214,8 @@ const Values = struct {
     }
 
     /// A `max-lines`: a number of lines and `auto`, each at most once and in
-    /// either order (css-overflow-4 §5.2), or `none`, as it was first written.
+    /// either order (css-overflow-4 §5.2).
     fn maxLines(v: *Values) ?text_wrap.Clamp {
-        if (v.isKeyword("none")) return .none;
         const is_first = v.isKeyword("auto");
         if (is_first and v.isEnd()) return .{ .is_set = true, .is_auto = true };
         const count = v.integer() orelse return null;
@@ -7023,7 +7229,7 @@ const Values = struct {
     /// (css-overflow-4 §4.2).
     fn blockEllipsis(v: *Values) ?text_wrap.text_overflow.Side {
         const token = v.peek() orelse return null;
-        if (token.tag != .string) return v.maybeKeyword(text_wrap.text_overflow.Side, &.{ .{ "no-ellipsis", .clip }, .{ "ellipsis", .ellipsis }, .{ "none", .clip }, .{ "auto", .ellipsis } });
+        if (token.tag != .string) return v.maybeKeyword(text_wrap.text_overflow.Side, &.{ .{ "no-ellipsis", .clip }, .{ "ellipsis", .ellipsis } });
         var room: [256]u8 = undefined;
         return .of(v.stringOf(token, &room));
     }
@@ -7303,10 +7509,20 @@ const Values = struct {
         if (tokenizer.eqlKeyword(name, "filter(")) return v.filteredImage();
         if (tokenizer.eqlKeyword(name, "cross-fade(")) return v.crossFade();
         if (tokenizer.eqlKeyword(name, "light-dark(")) {
-            v.context = true;
+            v.context = v.isImagePair();
             return null;
         }
         return null;
+    }
+
+    /// Whether neither argument of the `light-dark()` just opened is a string,
+    /// which is no image, even where a string stands for a `url()`
+    /// (css-color-5 §light-dark).
+    fn isImagePair(v: *const Values) bool {
+        var rest = v.fontReader();
+        if ((rest.peek() orelse return false).tag == .string) return false;
+        rest.index += @intCast((css_values.atTop(rest.tokens[rest.index..rest.end], .comma) orelse return false) + 1);
+        return (rest.peek() orelse return false).tag != .string;
     }
 
     /// An image, or the string of a `url()`.
@@ -7389,6 +7605,14 @@ const Values = struct {
     fn isAtShare(v: *Values) bool {
         const token = v.peek() orelse return false;
         return token.tag == .percentage or (token.tag == .function and css_values.isMathFunction(&v.readerAt(v.index), token));
+    }
+
+    /// A percentage of either sign, as a share of 1.
+    fn percentage(v: *Values) ?f32 {
+        if (!v.isAtShare()) return null;
+        v.index += 1;
+        const share = v.numericOf(.{ .percentages = .raw }, null) orelse return null;
+        return @floatCast(share.value / 100);
     }
 
     /// The percentage that `isAtShare` found, from 0 to 100, as a share of 1.
@@ -7547,20 +7771,10 @@ const Values = struct {
         }
     }
 
-    /// Whether the next token is a color written in a syntax past the
-    /// legacy ones of sRGB, which css-color-4 §12.1 names: hex, a name,
-    /// `rgb()`, `hsl()` and `hwb()`, none of them relative to another color.
+    /// Whether the next token is a color for which `colors.isModern` holds.
     fn isModernColor(v: *Values) bool {
-        const token = v.peek() orelse return false;
-        if (token.tag != .function) return false;
-        v.index += 1;
-        const is_relative = v.isAtKeyword("from");
-        v.index -= 1;
-        if (is_relative) return true;
-        for ([_][]const u8{ "lab(", "lch(", "oklab(", "oklch(", "color(", "color-mix(" }) |name| {
-            if (tokenizer.eqlKeyword(v.textOf(token), name)) return true;
-        }
-        return false;
+        _ = v.peek() orelse return false;
+        return colors.isModern(v.all()[v.index..v.end], v.sheet.source);
     }
 
     /// The rest of a `<color-interpolation-method>` after `in`: a color
@@ -7835,22 +8049,24 @@ const Values = struct {
 
     /// A place across, as `background-position-x` gives one.
     fn positionAcross(v: *Values) ?style.paint.AnyDistance {
-        return v.positionAlong("left", "right");
+        return v.positionAlong("left", "right", .x);
     }
 
     /// A place down, as `background-position-y` gives one.
     fn positionDown(v: *Values) ?style.paint.AnyDistance {
-        return v.positionAlong("top", "bottom");
+        return v.positionAlong("top", "bottom", .y);
     }
 
-    /// A place along one axis whose near edge is `near` and far edge
-    /// `far`: `center`, a distance, or an edge with a distance from it
-    /// after it, as css-backgrounds-4 §background-position-longhands reads
-    /// one.
-    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8) ?style.paint.AnyDistance {
+    /// A place along `axis`, whose near edge is `near` and far edge `far`:
+    /// `center`, a distance, or an edge, which may be where the axis starts
+    /// or ends, with a distance from it after it, as css-backgrounds-4
+    /// §background-position-longhands reads one.
+    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8, comptime axis: logical.ScreenAxis) ?style.paint.AnyDistance {
         if (v.isKeyword("center")) return .share(0.5);
-        const is_near = v.isKeyword(near);
-        const is_far = !is_near and v.isKeyword(far);
+        const is_start = v.isKeyword(@tagName(axis) ++ "-start");
+        const is_end = !is_start and v.isKeyword(@tagName(axis) ++ "-end");
+        const is_far = if (is_start or is_end) is_start == v.builder.outcome.flow.startsFar(axis) else v.isKeyword(far);
+        const is_near = !is_far and (is_start or is_end or v.isKeyword(near));
         if (!v.isAtDistance()) return if (is_far) .share(1) else if (is_near) .{} else null;
         const offset = v.anyDistance() orelse return null;
         return if (is_far) v.fromFarEdge(style.paint.AnyDistance, offset) else offset;
@@ -7900,16 +8116,19 @@ const Values = struct {
         var result: Slice = .{};
         if (v.isKeyword("fill")) result.fill = true;
         var read: [4]style.Distance = undefined;
+        var shares: [4]bool = undefined;
         var len: usize = 0;
         while (len < 4) : (len += 1) {
             if (!v.isAtShareOrNumber()) break;
             v.index += 1;
             const numeric = v.numericOf(css_values.Accepts.number_percentage.nonNegative(), null) orelse return null;
-            read[len] = if (numeric.unit == .percent) .{ .percent = @floatCast(numeric.value / 100) } else .pixels(@floatCast(numeric.value));
+            shares[len] = numeric.unit == .percent;
+            read[len] = if (shares[len]) .{ .percent = @floatCast(numeric.value / 100) } else .pixels(@floatCast(numeric.value));
         }
         if (len == 0) return null;
         if (!result.fill and v.isKeyword("fill")) result.fill = true;
         result.sides = fourSides(style.Distance, read[0..len]);
+        for (fourSides(bool, shares[0..len]), 0..) |is_share, side| result.shares.setValue(side, is_share);
         return result;
     }
 
@@ -7989,7 +8208,7 @@ const Values = struct {
     /// its mode. What it leaves out takes its initial value, which for a
     /// border of a mask is a slice of none and widths of `auto`.
     fn borderImageShorthand(v: *Values, is_mask: bool) ?BorderImageParts {
-        var parts: BorderImageParts = if (is_mask) .{ .slice = .{ .sides = @splat(.{}) }, .width = @splat(.auto) } else .{ .slice = .{}, .width = @splat(.{ .times = 1 }) };
+        var parts: BorderImageParts = if (is_mask) .{ .slice = .none, .width = @splat(.auto) } else .{ .slice = .{}, .width = @splat(.{ .times = 1 }) };
         var has_source = false;
         var has_slice = false;
         var has_repeat = false;
@@ -8428,11 +8647,11 @@ const Values = struct {
             v.builder.is_out_of_memory = true;
             return null;
         };
-        const commands = read orelse return null;
-        return .{ .commands = v.builder.keep(style.Shape.Command, commands) orelse return null, .rule = rule orelse .nonzero };
+        const path = read orelse return null;
+        return .{ .commands = v.builder.keep(style.Shape.Command, path.commands) orelse return null, .rule = rule orelse .nonzero, .forms = path.forms };
     }
 
-    fn readPath(arena: Allocator, quoted: []const u8) Allocator.Error!?[]const style.Shape.Command {
+    fn readPath(arena: Allocator, quoted: []const u8) Allocator.Error!?style.Shape.Path {
         var data: std.ArrayList(u8) = .empty;
         try Index.decodeValue(arena, &data, quoted);
         return path_data.read(arena, data.items);
@@ -8446,6 +8665,7 @@ const Values = struct {
         const start = v.placeOfShape(Kind) orelse return null;
         var buffer: [most_parts]Kind.Command = undefined;
         var pen: path_data.PenOf(Kind) = .{ .commands = v.listOf(Kind.Command, &buffer) orelse return null };
+        pen.note(.move, .origin);
         pen.move(start);
         if (!v.isComma()) return null;
         while (true) {
@@ -8453,7 +8673,7 @@ const Values = struct {
             v.shapeCommand(Kind, &pen) orelse return null;
             if (!v.isComma()) break;
         }
-        return .{ .commands = v.finished(Kind.Command, pen.commands) orelse return null, .rule = rule };
+        return .{ .commands = v.finished(Kind.Command, pen.commands) orelse return null, .rule = rule, .forms = pen.forms(false) };
     }
 
     /// Reads one command of `shape()` and puts it down with `pen`.
@@ -8464,33 +8684,56 @@ const Values = struct {
             .{ "move", .move },   .{ "line", .line },     .{ "hline", .hline }, .{ "vline", .vline },
             .{ "curve", .curve }, .{ "smooth", .smooth }, .{ "arc", .arc },     .{ "close", .close },
         }) orelse return null;
-        if (name == .close) return pen.close();
+        if (name == .close) {
+            pen.note(.close, .origin);
+            return pen.close();
+        }
         const is_by = v.isKeyword("by");
         if (!is_by and !v.isKeyword("to")) return null;
+        const base: path_data.Origin = if (is_by) .start else .origin;
         const from = pen.at;
         if (name == .hline or name == .vline) {
             const distance = v.lineEnd(Length, name == .hline, is_by) orelse return null;
             var to = from;
             const along = if (name == .hline) &to.x else &to.y;
             along.* = if (is_by) v.sumIn(Length, .{ along.*, distance }, .{ 1, 1 }) orelse return null else distance;
+            pen.note(if (name == .hline) .hline else .vline, base);
             return pen.line(to);
         }
         const to = (if (is_by) v.movedBy(Kind, from, v.twoDistances(Kind) orelse return null) else v.placeOfShape(Kind)) orelse return null;
         switch (name) {
-            .move => pen.move(to),
-            .line => pen.line(to),
+            .move => {
+                pen.note(.move, base);
+                pen.move(to);
+            },
+            .line => {
+                pen.note(.line, base);
+                pen.line(to);
+            },
             .curve => {
                 if (!v.isKeyword("with")) return null;
-                const first = v.controlPoint(Kind, is_by, from, to) orelse return null;
-                if (!v.isDelim('/')) return pen.quad(first, to);
-                pen.cubic(first, v.controlPoint(Kind, is_by, from, to) orelse return null, to);
+                const first = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                if (!v.isDelim('/')) {
+                    pen.note(.quad, base);
+                    return pen.quad(first, to);
+                }
+                const second = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                pen.note(.cubic, base);
+                pen.cubic(first, second, to);
             },
             .smooth => {
-                if (!v.isKeyword("with")) return pen.quad(v.reflected(Kind, from, pen.lastControl(.quad)) orelse return null, to);
-                const second = v.controlPoint(Kind, is_by, from, to) orelse return null;
+                if (!v.isKeyword("with")) {
+                    pen.note(.smooth_quad, base);
+                    return pen.quad(v.reflected(Kind, from, pen.lastControl(.quad)) orelse return null, to);
+                }
+                const second = v.controlPoint(Kind, pen, is_by, to) orelse return null;
+                pen.note(.smooth_cubic, base);
                 pen.cubic(v.reflected(Kind, from, pen.lastControl(.cubic)) orelse return null, second, to);
             },
-            .arc => pen.arc(v.shapeArc(Kind, to) orelse return null),
+            .arc => {
+                pen.note(.arc, base);
+                pen.arc(v.shapeArc(Kind, to) orelse return null);
+            },
             .hline, .vline, .close => unreachable,
         }
     }
@@ -8524,20 +8767,23 @@ const Values = struct {
         });
     }
 
-    /// A control point of a curve between `start` and `end`: a place of the
-    /// box, or two distances from an end or from the corner of the box, which
-    /// a curve `is_by` counts from its start where they say no other.
-    fn controlPoint(v: *Values, comptime Kind: type, is_by: bool, start: Kind.Place, end: Kind.Place) ?Kind.Place {
+    /// A control point of a curve from `pen` to `end`: a place of the box, or two
+    /// distances from an end or from the corner of the box, which a curve
+    /// `is_by` counts from its start where they say no other.
+    fn controlPoint(v: *Values, comptime Kind: type, pen: *path_data.PenOf(Kind), is_by: bool, end: Kind.Place) ?Kind.Place {
         const is_pair = v.isAtDistance();
         const given = (if (is_by) v.twoDistances(Kind) else v.placeOfShape(Kind)) orelse return null;
-        if (!v.isKeyword("from")) return if (is_by) v.movedBy(Kind, start, given) else given;
-        if (!is_pair) return null;
-        const Origin = enum { start, end, origin };
-        return v.movedBy(Kind, switch (v.keyword(Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null) {
-            .start => start,
-            .end => end,
-            .origin => .top_left,
-        }, given);
+        var base: path_data.Origin = if (is_by) .start else .origin;
+        if (v.isKeyword("from")) {
+            if (!is_pair) return null;
+            base = v.keyword(path_data.Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null;
+        }
+        pen.noteOrigin(base);
+        return switch (base) {
+            .start => v.movedBy(Kind, pen.at, given),
+            .end => v.movedBy(Kind, end, given),
+            .origin => given,
+        };
     }
 
     /// What follows the end of an arc: `of` and its radii, and its sweep, its
@@ -9311,6 +9557,20 @@ const Values = struct {
         return switch (found) {
             .start, .end, .center, .anchor_center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
             .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
+        };
+    }
+
+    /// The value of `justify-items`: an alignment, or `legacy` before or after
+    /// a side or `center`, or alone (css-align-3 §justify-items-property).
+    fn alignmentOfItems(v: *Values) ?JustifyItems {
+        const is_legacy = v.isKeyword("legacy");
+        if (is_legacy and v.isEnd()) return .{ .is_legacy = true };
+        const found = v.alignment() orelse return null;
+        const items: JustifyItems = .{ .alignment = justifyItems(found) orelse return null, .is_legacy = is_legacy or v.isKeyword("legacy") };
+        if (!items.is_legacy) return items;
+        return switch (found.keyword) {
+            .left, .right, .center => if (found.overflow == .auto) items else null,
+            else => null,
         };
     }
 
@@ -11199,7 +11459,7 @@ test "order and the alignment of one item, of the lines and of the content" {
     try expectSome(style.AlignSelf, .flow_start, c.align_self);
     try expectSome(grid.SelfAlignment, .end, c.justify_self);
     try expectSome(style.AlignCross, .center_unsafe, c.align_cross);
-    try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
+    try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?.alignment);
     try expectSome(style.AlignContent, .flow_end_auto, c.align_content);
     try expectSome(style.AlignMain, .space_between, c.align_main);
     const e = app.class("e").box;
@@ -11373,6 +11633,47 @@ test "vertical-align takes every keyword, a length of either sign and a percenta
     try std.testing.expectEqual(style.VerticalAlign.baseline, app.class("c").box.vertical_align);
 }
 
+test "vertical-align takes the value of each of its longhands once, in any order (css-inline-3 §4.2)" {
+    @setEvalBranchQuota(400_000);
+    const VerticalAlign = inline_layout.VerticalAlign;
+    const app = comptime sheet(
+        \\.a { vertical-align: super middle first } .b { vertical-align: 1px last } .c { vertical-align: text-top first 10% }
+        \\.d { vertical-align: baseline 0 } .e { vertical-align: center } .f { vertical-align: hanging }
+        \\.g { alignment-baseline: text-before-edge; baseline-shift: -2px; baseline-source: last }
+    );
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .super, .source = .first }, app.class("a").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.length(1).with(.source, .{ .source = .last }), app.class("b").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.percent(10).with(.alignment, .text_top).with(.source, .{ .source = .first }), app.class("c").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.baseline, app.class("d").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.center, app.class("e").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .hanging }, app.class("f").line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.length(-2).with(.alignment, .text_top).with(.source, .{ .source = .last }), app.class("g").line.vertical_align.?);
+    const invalid = comptime sheet(
+        \\.a { vertical-align: first last } .b { vertical-align: super 10px } .c { vertical-align: baseline middle } .d { vertical-align: auto }
+        \\.e { vertical-align: text-before-edge } .f { alignment-baseline: top } .g { alignment-baseline: middle central } .h { baseline-shift: baseline }
+        \\.i { baseline-shift: 1px 2px } .j { baseline-source: first last } .k { dominant-baseline: baseline } .l { vertical-align: 3 }
+    );
+    try expectReasons(invalid, &@as([12]Unmapped.Reason, @splat(.value)));
+}
+
+test "a class goes over another's vertical-align by the longhands it sets, and a cell sits by the two" {
+    const VerticalAlign = inline_layout.VerticalAlign;
+    const app = comptime sheet(
+        \\.a { vertical-align: last middle 3px } .top { baseline-shift: top } .hanging { alignment-baseline: hanging } .first { baseline-source: first } .whole { vertical-align: sub }
+        \\.apart { alignment-baseline: middle; baseline-source: first } .unset { vertical-align: last middle top; baseline-shift: var(--none) }
+    );
+    const top = app.class("a").with(app.class("top"));
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .top, .source = .last }, top.line.vertical_align.?);
+    try std.testing.expectEqual(style.VerticalAlign.middle, app.class("a").box.vertical_align);
+    try std.testing.expectEqual(style.VerticalAlign.top, top.box.vertical_align);
+    try std.testing.expectEqual(style.VerticalAlign.middle, app.class("a").with(app.class("first")).box.vertical_align);
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .hanging, .source = .first }, app.class("hanging").with(app.class("first")).line.vertical_align.?);
+    try std.testing.expectEqual(VerticalAlign.sub, top.with(app.class("whole")).line.vertical_align.?);
+    // A cell reads what the class set before its last longhand too.
+    try std.testing.expectEqual(style.VerticalAlign.middle, app.class("apart").box.vertical_align);
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .source = .last }, app.class("unset").line.vertical_align.?);
+}
+
 test "minimums, maximums, aspect-ratio and box-sizing" {
     const app = comptime sheet(
         \\.a { min-width: 10px; max-width: 50%; min-height: auto; max-height: none; aspect-ratio: 16 / 9; box-sizing: content-box }
@@ -11525,7 +11826,7 @@ test "a container of grid-lanes takes its direction, packing and tolerance (css-
     // The size of a font that the class does not know is the cascade's.
     try expectReasons(app, &.{ .context, .context });
     const plain = app.class("plain").box.grid.?.?;
-    try std.testing.expectEqualDeep(grid.Lanes{ .tolerance = .{ .fixed = 20 } }, plain.lanes.?);
+    try std.testing.expectEqualDeep(grid.Lanes{ .tolerance = .{ .fixed = 20 }, .is_tolerance_normal = true }, plain.lanes.?);
     try std.testing.expectEqual(grid.Axis.horizontal, plain.stackingAxis(.{}).?);
     try std.testing.expectEqual(grid.Axis.vertical, plain.stackingAxis(.{ .columns = true }).?);
     const turned = plain.turned(.{}, false);
@@ -11813,6 +12114,17 @@ test "a math function that is no sum sizes a layer, in the shorthand too (css-va
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = -30, .percent = 1 } }, sum.height);
 }
 
+test "a class places a background by where the axes of its flow start (css-backgrounds-4 §background-position-longhands)" {
+    const app = comptime sheet(".a { background-image: linear-gradient(red, blue); background-position-x: x-start 4px; background-position-y: y-end }");
+    try std.testing.expectEqual(0, app.unmapped.len);
+    const ltr = app.class("a").box.backgrounds.?[0].position;
+    try std.testing.expectEqual(style.paint.Position{ .x = .pixels(4), .y = .share(1) }, ltr);
+    const rtl = app.classIn("a", .right_to_left).box.backgrounds.?[0].position;
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = -4, .percent = 1 }, .y = .share(1) }, rtl);
+    const far = app.classFlowing("a", .far).box.backgrounds.?[0].position;
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = -4, .percent = 1 }, .y = .{} }, far);
+}
+
 test "a math function that is no sum places a layer, by how much its area is larger or smaller (css-backgrounds-3 §background-position)" {
     const compiled = comptime sheet(
         \\.both { background-image: linear-gradient(red, blue), linear-gradient(red, blue); background-position: min(0%, 100%) 4px, max(10%, 20px) bottom }
@@ -12025,8 +12337,9 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     const far = comptime sheet(".far { filter: url(filters.svg#neck) }");
     try std.testing.expectEqual(0, far.unmapped.len);
     try std.testing.expectEqualStrings("", far.class("far").box.filter.?[0].url);
-    const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .below { filter: grayscale(-1) }");
+    const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .over { filter: grayscale(150%) invert(2) opacity(300%) sepia(calc(2)) contrast(2) } .below { filter: grayscale(-1) }");
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .invert = 0.3 }, .{ .contrast = 3 }, .{ .sepia = 0.25 }, .{ .saturate = 0 } }, amounts.class("whole").box.filter.?);
+    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .grayscale = 1 }, .{ .invert = 1 }, .{ .opacity = 1 }, .{ .sepia = 1 }, .{ .contrast = 2 } }, amounts.class("over").box.filter.?);
     try expectReasons(amounts, &.{.value});
 }
 

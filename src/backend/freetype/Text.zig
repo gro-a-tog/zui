@@ -54,12 +54,28 @@ families: std.hash_map.Auto(text.Family, []const Entry),
 matches: std.hash_map.Auto(text.Font, FontId),
 /// The face each request whose variant chooses a face of its own got.
 variant_matches: std.hash_map.Auto(VariantKey, FontId),
-preferences: std.ArrayList(Preference),
+/// The orders of the installed fonts, each null once no face takes its
+/// fallbacks from it, which a new one then takes the place of.
+preferences: std.ArrayList(?Preference),
+/// The orders that Fontconfig sorted, which preferences share.
+sorted: std.ArrayList(*Sorted) = .empty,
 /// The preference that each preference sorted again for a language is, as
 /// a fallback for a text in that language takes its fonts.
 language_preferences: std.hash_map.Auto(LanguagePreference, u32) = .empty,
 /// Indexed by `FontId`.
 faces: std.ArrayList(Face),
+/// How many of `faces` are closed, whose ids new faces take.
+closed_count: usize = 0,
+/// What the closed faces held. Each face that opens closes two of these, since
+/// FreeType takes about as long to close one as to open three.
+closing: std.ArrayList(Handles) = .empty,
+/// How many faces may be open. A test lowers it.
+face_limit: usize = FontId.max_count,
+/// How many faces are open before `isCrowded` asks for `closeFaces`.
+crowd: usize = least_crowd,
+/// Whether a request was given a face that does not serve it, which is logged
+/// once.
+has_stood_in: bool = false,
 /// The face of the bundled typeface for each weight, slant and file,
 /// once a request loaded it.
 bundled: std.hash_map.Auto(BundledKey, FontId),
@@ -67,9 +83,9 @@ bundled: std.hash_map.Auto(BundledKey, FontId),
 files: std.ArrayList(File),
 /// The faces that a sheet's `@font-face` rules offer.
 rules: std.ArrayList(Rule),
-/// What Fontconfig listed for a `local()` source, which the paths of the
-/// faces loaded from it point into.
-named: std.ArrayList(fontconfig.FontSet),
+/// What Fontconfig listed for each name of a `local()` source, which the paths
+/// of the faces loaded from it point into.
+named: std.array_hash_map.String(fontconfig.FontSet),
 /// The families `familyNames` listed last, whose names it handed out.
 listed: ?fontconfig.FontSet = null,
 /// The faces of one family that `select` chooses among, and where each
@@ -100,13 +116,18 @@ stretches: std.ArrayList(Stretch) = .empty,
 /// that `text.FeatureList.of` gives it, with the stack's own copy of each
 /// name.
 feature_lists: std.hash_map.Auto(text.FeatureList, []const text.FeatureList.Entry) = .empty,
+/// Those of `feature_lists` and `palette_mixes` that no sheet names, but a value
+/// that was computed, which `retainNames` may forget.
+computed: text.Names = .empty,
+/// How many `computed` holds before `hasManyNames` asks for `retainNames`.
+computed_crowd: usize = least_crowd,
 /// The palettes that a sheet defines, in order, whose memory `palettes_arena`
 /// holds, and each `palette-mix()`, whose parts the stack owns.
 palettes: []const text.PaletteValues = &.{},
 palettes_arena: std.heap.ArenaAllocator.State = .init,
 palette_mixes: std.ArrayList(text.PaletteMix) = .empty,
 /// The colors of each palette but a font's first that a face was opened with,
-/// by one less than `Settings.palette`.
+/// by one less than `Settings.palette`. Empty where no face has it any more.
 palette_colors: std.ArrayList([]const [4]u8) = .empty,
 /// What each name of a sheet's `@font-feature-values` gives, with the
 /// stack's own copies.
@@ -117,6 +138,9 @@ icons: Icons = .{},
 paths: Paths = .{},
 /// Whether FreeType darkens stems, as `Options.stem_darkening` asked.
 is_darkened: bool,
+/// Whether a face that was opened puts its alphabetic baseline off the zero of
+/// its glyphs, so that a box in it may stand off its parent's.
+raises_alphabetic: bool = false,
 
 pub const Options = struct {
     /// The names that `text.Family.named` may ask for. `Inter` needs no
@@ -264,18 +288,35 @@ const BundledKey = struct {
     size_adjust: text.SizeAdjust,
 };
 
-/// Every installed font, in the order Fontconfig prefers for one request.
-const Preference = struct {
+/// Every installed font, in the order Fontconfig prefers for the requests that
+/// agree in all it sorts by.
+const Sorted = struct {
     set: fontconfig.FontSet,
-    /// What became of each font in `set`.
+    family: [:0]const u8,
+    weight: fontconfig.Weight,
+    slant: fontconfig.Slant,
+    width: i32,
+    /// None for the process's locale.
+    language: text.Language,
+    /// Whether the call of `closeFaces` under way found a preference that has
+    /// it.
+    is_named: bool = false,
+
+    fn destroy(sorted: *Sorted, gpa: Allocator) void {
+        sorted.set.deinit();
+        gpa.free(sorted.family);
+        gpa.destroy(sorted);
+    }
+};
+
+/// What became of each installed font for one request.
+const Preference = struct {
+    sorted: *Sorted,
+    /// By the place of each font in the order.
     slots: []Slot,
-    /// The request the fonts were sorted for, which a face loaded from
-    /// them is set up for: the family, the font, what it asks past the
-    /// font, and the language, which is none for the process's locale.
-    name: [:0]const u8,
+    /// The request, which a face loaded for it is set up for.
     font: text.Font,
     choice: Choice,
-    language: text.Language,
 
     const Slot = union(enum) {
         untried,
@@ -286,8 +327,6 @@ const Preference = struct {
 
     fn deinit(preference: *Preference, gpa: Allocator) void {
         gpa.free(preference.slots);
-        gpa.free(preference.name);
-        preference.set.deinit();
         preference.* = undefined;
     }
 };
@@ -299,6 +338,19 @@ const Made = struct {
     bold: bool = false,
     /// A slant, as how far it leans right for each unit up, or 0 for none.
     slant: f32 = 0,
+};
+
+/// What the libraries hold of a font that is open.
+const Handles = struct {
+    blob: harfbuzz.Blob,
+    font: harfbuzz.Font,
+    raster: freetype.Face,
+
+    fn close(handles: *Handles) void {
+        handles.raster.close();
+        handles.font.deinit();
+        handles.blob.close();
+    }
 };
 
 const Face = struct {
@@ -320,13 +372,16 @@ const Face = struct {
     /// What the face was opened as, which tells two faces of one file apart.
     settings: Settings = .{},
     /// The share of the size asked for that the face's glyphs and metrics
-    /// are at, as `size-adjust` or `font-size-adjust` makes it. A face of
-    /// any other share has handles of its own.
+    /// are at, as `size-adjust` or `font-size-adjust` makes it.
     adjust: f32 = 1,
     /// The face whose handles this one shares and whose id its glyphs
     /// carry, for the face of a family list, which is its first family's
     /// face with the faces of the later ones. Null for a face of its own.
     owner: ?FontId = null,
+    /// The face whose handles this one shares while its glyphs carry its own id:
+    /// one opened alike but for its `font-size-adjust`, which so costs no handles
+    /// at each step of a value that moves. Null for any other face.
+    lender: ?FontId = null,
     /// The faces of the later families of a list, which a run tries in
     /// order for a character this face lacks, before `preference`.
     fallbacks: []const FontId = &.{},
@@ -341,7 +396,8 @@ const Face = struct {
     features: text.FeatureList = .none,
     /// The share of the size asked for that the face draws its glyphs at,
     /// in percent: under 100 for a face that `scaledFace` made, whose
-    /// glyphs are small capitals or superscripts the stack makes up.
+    /// glyphs are small capitals or superscripts the stack makes up. 0 for one
+    /// that is closed, which draws nothing.
     percent: u8 = 100,
     /// The family the face serves, whose `@font-feature-values` give the names of
     /// `font-variant-alternates` their values. A rule, a file, a preference or the
@@ -376,18 +432,25 @@ const Face = struct {
         }
     };
 
+    /// Frees what the face owns but its handles, which `handles` gives.
     fn deinit(face: *Face, gpa: Allocator) void {
         gpa.free(face.fallbacks);
         if (face.ranged) |list| {
             gpa.free(list.members);
             gpa.destroy(list);
         }
-        if (face.owner == null) {
-            face.raster.close();
-            face.font.deinit();
-            face.blob.close();
-        }
         face.* = undefined;
+    }
+
+    /// The handles that are the face's to close, or null for one that shares those
+    /// of another or that is closed.
+    fn handles(face: *const Face) ?Handles {
+        if (face.owner != null or face.lender != null or face.isClosed()) return null;
+        return .{ .blob = face.blob, .font = face.font, .raster = face.raster };
+    }
+
+    fn isClosed(face: *const Face) bool {
+        return face.percent == 0;
     }
 
     /// The size the face is drawn at where a run asks for `size`, both in
@@ -690,12 +753,23 @@ pub fn deinit(stack: *Text) void {
     const gpa = stack.gpa;
     // Faces go first. FreeType reads the bytes a face's blob holds, and a
     // face's path belongs to the configuration or to a listing of it.
-    for (stack.faces.items) |*face| face.deinit(gpa);
+    for (stack.faces.items) |*face| {
+        var handles = face.handles();
+        if (handles) |*held| held.close();
+        face.deinit(gpa);
+    }
     stack.faces.deinit(gpa);
-    for (stack.preferences.items) |*preference| preference.deinit(gpa);
+    for (stack.closing.items) |*handles| handles.close();
+    stack.closing.deinit(gpa);
+    for (stack.preferences.items) |*slot| if (slot.*) |*preference| preference.deinit(gpa);
     stack.preferences.deinit(gpa);
     stack.language_preferences.deinit(gpa);
-    for (stack.named.items) |*set| set.deinit();
+    for (stack.sorted.items) |sorted| sorted.destroy(gpa);
+    stack.sorted.deinit(gpa);
+    for (stack.named.keys(), stack.named.values()) |name, *set| {
+        gpa.free(name);
+        set.deinit();
+    }
     stack.named.deinit(gpa);
     if (stack.listed) |*set| set.deinit();
     for (stack.files.items) |*file| file.deinit(gpa);
@@ -719,6 +793,7 @@ pub fn deinit(stack: *Text) void {
     var lists = stack.feature_lists.valueIterator();
     while (lists.next()) |entries| freeFeatureEntries(gpa, entries.*);
     stack.feature_lists.deinit(gpa);
+    stack.computed.deinit(gpa);
     for (stack.feature_values.items) |values| freeFeatureValues(gpa, values);
     stack.feature_values.deinit(gpa);
     stack.palettes_arena.promote(gpa).deinit();
@@ -958,6 +1033,18 @@ fn servesOfRule(rule: text.FaceRule) select.Face {
 /// list is shaped with them, and returns whether it learned something. The
 /// stack keeps a copy. Telling it a list it knows changes nothing.
 pub fn addFeatures(stack: *Text, list: text.FeatureList, entries: []const text.FeatureList.Entry) Allocator.Error!bool {
+    _ = stack.computed.features.swapRemove(list);
+    return stack.keepFeatures(list, entries);
+}
+
+/// Tells the stack the entries of a list as `addFeatures` does, which it keeps
+/// until a `retainNames` whose `used` lacks it.
+pub fn nameFeatures(stack: *Text, list: text.FeatureList, entries: []const text.FeatureList.Entry) Allocator.Error!void {
+    try stack.computed.features.ensureUnusedCapacity(stack.gpa, 1);
+    if (try stack.keepFeatures(list, entries)) stack.computed.features.putAssumeCapacityNoClobber(list, {});
+}
+
+fn keepFeatures(stack: *Text, list: text.FeatureList, entries: []const text.FeatureList.Entry) Allocator.Error!bool {
     if (list == .none or stack.feature_lists.contains(list)) return false;
     const gpa = stack.gpa;
     try stack.feature_lists.ensureUnusedCapacity(gpa, 1);
@@ -1055,19 +1142,71 @@ pub fn setPalettes(stack: *Text, palettes: []const text.PaletteValues) Allocator
 /// Gives the stack a copy of a `palette-mix()`, and returns whether it learned
 /// something, after which it finds its faces anew.
 pub fn addPaletteMix(stack: *Text, mix: text.PaletteMix) Allocator.Error!bool {
+    _ = stack.computed.palettes.swapRemove(mix.palette());
+    if (!try stack.keepPaletteMix(mix)) return false;
+    stack.forgetPalettes();
+    return true;
+}
+
+/// Gives the stack a copy of a `palette-mix()` that no text has had, which it
+/// keeps until a `retainNames` whose `used` lacks it.
+pub fn namePaletteMix(stack: *Text, mix: text.PaletteMix) Allocator.Error!void {
+    try stack.computed.palettes.ensureUnusedCapacity(stack.gpa, 1);
+    if (try stack.keepPaletteMix(mix)) stack.computed.palettes.putAssumeCapacityNoClobber(mix.palette(), {});
+}
+
+fn keepPaletteMix(stack: *Text, mix: text.PaletteMix) Allocator.Error!bool {
     const palette = mix.palette();
     for (stack.palette_mixes.items) |held| if (held.palette() == palette) return false;
     try stack.palette_mixes.ensureUnusedCapacity(stack.gpa, 1);
     stack.palette_mixes.appendAssumeCapacity(.{ .method = mix.method, .parts = try stack.gpa.dupe(text.PaletteMix.Part, mix.parts) });
-    stack.forgetPalettes();
     return true;
+}
+
+/// Whether so many lists and mixes were told by `nameFeatures` and
+/// `namePaletteMix` that a caller which knows those in use should call
+/// `retainNames`: twice as many as it kept last, and 128 at least.
+pub fn hasManyNames(stack: *const Text) bool {
+    return stack.computed.count() >= stack.computed_crowd;
+}
+
+/// Forgets each list and each mix that no sheet names and that is not in `used`,
+/// to which it adds the palettes that the mixes it keeps are made of.
+pub fn retainNames(stack: *Text, gpa: Allocator, used: *text.Names) Allocator.Error!void {
+    // A mix was told after those it is made of.
+    var at = stack.palette_mixes.items.len;
+    while (at != 0) {
+        at -= 1;
+        const mix = stack.palette_mixes.items[at];
+        const palette = mix.palette();
+        if (stack.computed.palettes.contains(palette) and !used.palettes.contains(palette)) {
+            stack.gpa.free(mix.parts);
+            _ = stack.palette_mixes.orderedRemove(at);
+            _ = stack.computed.palettes.swapRemove(palette);
+            continue;
+        }
+        for (mix.parts) |part| try used.palettes.put(gpa, part.palette, {});
+    }
+    const features = &stack.computed.features;
+    const len = features.count();
+    at = len;
+    while (at != 0) {
+        at -= 1;
+        const list = features.keys()[at];
+        if (used.features.contains(list)) continue;
+        freeFeatureEntries(stack.gpa, stack.feature_lists.fetchRemove(list).?.value);
+        features.swapRemoveAt(at);
+    }
+    // std's map leaves a tombstone for each removal, which lookups walk over.
+    if (features.count() != len) stack.feature_lists.rehash();
+    stack.computed_crowd = @max(least_crowd, 2 * stack.computed.count());
 }
 
 /// Forgets the faces found for requests, with those of the installed fonts
 /// that a palette of a sheet opened. The faces stay open.
 fn forgetPalettes(stack: *Text) void {
     stack.forgetMatches();
-    for (stack.preferences.items) |*preference| switch (preference.choice.palette) {
+    for (stack.preferences.items) |slot| if (slot) |preference| switch (preference.choice.palette) {
         .normal, .light, .dark => {},
         _ => @memset(preference.slots, .untried),
     };
@@ -1088,11 +1227,17 @@ fn paletteOf(stack: *Text, font: harfbuzz.Font, family: []const u8, palette: tex
     errdefer gpa.free(colors);
     try stack.writePalette(arena.allocator(), font, family, palette, colors);
     const is_first = std.mem.eql(u8, std.mem.sliceAsBytes(first), std.mem.sliceAsBytes(colors));
+    var vacant: ?usize = null;
     const held: ?usize = if (is_first) 0 else for (stack.palette_colors.items, 1..) |known, place| {
         if (std.mem.eql(u8, std.mem.sliceAsBytes(known), std.mem.sliceAsBytes(colors))) break place;
+        if (known.len == 0) vacant = place;
     } else null;
     if (held) |place| {
         gpa.free(colors);
+        return @intCast(place);
+    }
+    if (vacant) |place| {
+        stack.palette_colors.items[place - 1] = colors;
         return @intCast(place);
     }
     try stack.palette_colors.append(gpa, colors);
@@ -1242,13 +1387,12 @@ fn hanFace(stack: *Text, plain: FontId, han: FontId) Allocator.Error!FontId {
         if (!std.mem.eql(FontId, face.fallbacks, served.fallbacks) or face.features != served.features) continue;
         if (std.ascii.eqlIgnoreCase(face.family, served.family)) return @fromBackingInt(@intCast(id));
     }
-    const id = FontId.fromIndex(stack.faces.items.len) orelse return plain;
-    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    const id = try stack.newId() orelse return plain;
     var face = served;
     face.owner = owner;
     face.fallbacks = try stack.gpa.dupe(FontId, served.fallbacks);
     face.han = han;
-    stack.faces.appendAssumeCapacity(face);
+    stack.putFace(id, face);
     return id;
 }
 
@@ -1370,7 +1514,7 @@ fn memberFace(stack: *Text, member: *Member, font: text.Font, choice: Choice) Al
         return id;
     }
     log.debug("no source of a @font-face rule of {s} loads", .{rule.family});
-    member.slot = .unusable;
+    if (!stack.isFull()) member.slot = .unusable;
     return null;
 }
 
@@ -1392,8 +1536,7 @@ fn rangedFace(stack: *Text, first: FontId, primary: u32, font: text.Font, choice
         } else true;
         if (same) return @fromBackingInt(@intCast(id));
     }
-    const id = FontId.fromIndex(stack.faces.items.len) orelse return first;
-    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    const id = try stack.newId() orelse return first;
     const list = try stack.gpa.create(Ranged);
     errdefer stack.gpa.destroy(list);
     list.* = .{ .font = font, .choice = choice, .members = try stack.gpa.dupe(Member, members), .primary = primary };
@@ -1401,7 +1544,7 @@ fn rangedFace(stack: *Text, first: FontId, primary: u32, font: text.Font, choice
     face.owner = owner;
     face.ranged = list;
     face.preference = preference;
-    stack.faces.appendAssumeCapacity(face);
+    stack.putFace(id, face);
     return id;
 }
 
@@ -1456,12 +1599,12 @@ const Strictness = enum { substitute, exact };
 /// family by name that is not installed is not here, and gives null.
 fn matchInstalled(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: text.Font, choice: Choice, strictness: Strictness) MatchError!?FontId {
     const preference = try stack.sort(config, name, font, choice);
-    const set = stack.preferences.items[preference].set;
+    const set = stack.preferences.items[preference].?.sorted.set;
     const family: ?[]const u8 = switch (strictness) {
         .substitute => null,
         .exact => try acceptedFamily(config, set, name) orelse {
             // Nothing refers to a preference that gave no face, so it can go.
-            stack.dropLast(preference);
+            stack.dropUnused(preference);
             return null;
         },
     };
@@ -1493,7 +1636,7 @@ fn matchInstalled(stack: *Text, config: fontconfig.Config, name: [:0]const u8, f
         }
     }
     if (strictness == .exact) {
-        stack.dropLast(preference);
+        stack.dropUnused(preference);
         return null;
     }
     return try stack.bundledFace(font, choice, preference);
@@ -1516,15 +1659,12 @@ fn acceptedFamily(config: fontconfig.Config, set: fontconfig.FontSet, name: [:0]
     return null;
 }
 
-/// Forgets the preference `preference` when it is the last and no face
-/// was loaded for it.
-fn dropLast(stack: *Text, preference: u32) void {
-    if (preference + 1 != stack.preferences.items.len) return;
-    for (stack.preferences.items[preference].slots) |slot| {
-        if (slot == .loaded) return;
-    }
-    var dropped = stack.preferences.pop().?;
-    dropped.deinit(stack.gpa);
+/// Forgets the preference `preference` when no face was loaded for it.
+fn dropUnused(stack: *Text, preference: u32) void {
+    const slot = &stack.preferences.items[preference];
+    for (slot.*.?.slots) |font| if (font == .loaded) return;
+    slot.*.?.deinit(stack.gpa);
+    slot.* = null;
 }
 
 /// Sorts every installed font for `font` in the family `name`, and for the
@@ -1540,23 +1680,41 @@ fn sort(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: text.
 /// of Han, a face of a collection that draws other forms gives its place to
 /// the face of the same collection that draws them (`preferForms`).
 fn sortFor(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: text.Font, choice: Choice, language: text.Language) Allocator.Error!u32 {
-    try stack.preferences.ensureUnusedCapacity(stack.gpa, 1);
+    const sorted = try stack.sortedFor(config, name, font, choice, language);
+    const index = for (stack.preferences.items, 0..) |held, index| {
+        if (held == null) break index;
+    } else added: {
+        try stack.preferences.append(stack.gpa, null);
+        break :added stack.preferences.items.len - 1;
+    };
+    const slots = try stack.gpa.alloc(Preference.Slot, sorted.set.len());
+    @memset(slots, .untried);
+    stack.preferences.items[index] = .{ .sorted = sorted, .slots = slots, .font = font, .choice = choice };
+    return @intCast(index);
+}
+
+/// The order of the installed fonts for a request, which Fontconfig sorts for
+/// the first that asks for the same family, weight, slant, width and language.
+fn sortedFor(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: text.Font, choice: Choice, language: text.Language) Allocator.Error!*Sorted {
+    const gpa = stack.gpa;
+    const weight: fontconfig.Weight = .ofCss(font.weight.number());
+    const slant: fontconfig.Slant = if (!font.italic) .roman else if (choice.oblique != 0) .oblique else .italic;
+    const width: i32 = @round(choice.stretch.percent());
+    for (stack.sorted.items) |held| {
+        if (held.weight != weight or held.slant != slant or held.width != width or !std.meta.eql(held.language, language)) continue;
+        if (std.mem.eql(u8, held.family, name)) return held;
+    }
+    try stack.sorted.ensureUnusedCapacity(gpa, 1);
     var buffer: [fontconfig_language_len + 1]u8 = undefined;
-    var set = try config.sort(.{
-        .family = name,
-        .weight = .ofCss(font.weight.number()),
-        .slant = if (!font.italic) .roman else if (choice.oblique != 0) .oblique else .italic,
-        .width = @intFromFloat(@round(choice.stretch.percent())),
-        .language = fontconfigLanguage(language, &buffer),
-    });
+    var set = try config.sort(.{ .family = name, .weight = weight, .slant = slant, .width = width, .language = fontconfigLanguage(language, &buffer) });
     errdefer set.deinit();
     if (language.han()) |forms| preferForms(set, forms);
-    const kept = try stack.gpa.dupeSentinel(u8, name, 0);
-    errdefer stack.gpa.free(kept);
-    const slots = try stack.gpa.alloc(Preference.Slot, set.len());
-    @memset(slots, .untried);
-    stack.preferences.appendAssumeCapacity(.{ .set = set, .slots = slots, .name = kept, .font = font, .choice = choice, .language = language });
-    return @intCast(stack.preferences.items.len - 1);
+    const family = try gpa.dupeSentinel(u8, name, 0);
+    errdefer gpa.free(family);
+    const made = try gpa.create(Sorted);
+    made.* = .{ .set = set, .family = family, .weight = weight, .slant = slant, .width = width, .language = language };
+    stack.sorted.appendAssumeCapacity(made);
+    return made;
 }
 
 /// The longest language `fontconfigLanguage` writes: a code of three
@@ -1645,20 +1803,21 @@ fn isSameStyle(a: fontconfig.Pattern, b: fontconfig.Pattern) bool {
 /// that language or the installed fonts are off. A fallback for a text in
 /// `language` takes its fonts in this order.
 fn preferenceFor(stack: *Text, preference: u32, language: text.Language) Allocator.Error!u32 {
-    const kept = &stack.preferences.items[preference];
-    if (std.meta.eql(kept.language, language)) return preference;
+    const kept = stack.preferences.items[preference].?;
+    if (std.meta.eql(kept.sorted.language, language)) return preference;
     const config = stack.config orelse return preference;
     const key: LanguagePreference = .{ .preference = preference, .language = language };
     if (stack.language_preferences.get(key)) |found| return found;
     try stack.language_preferences.ensureUnusedCapacity(stack.gpa, 1);
-    const sorted = try stack.sortFor(config, kept.name, kept.font, kept.choice, language);
+    const sorted = try stack.sortFor(config, kept.sorted.family, kept.font, kept.choice, language);
     stack.language_preferences.putAssumeCapacityNoClobber(key, sorted);
     return sorted;
 }
 
 /// Returns the face of Inter at the weight and slant of `font`, loading it on
 /// first use with `preference` to fall back on. An oblique takes the italic
-/// file (css-fonts-4 §5.2).
+/// file (css-fonts-4 §5.2). When Inter does not open, or as many faces are open
+/// as may be, a face that is open stands in for it.
 fn bundledFace(stack: *Text, font: text.Font, choice: Choice, preference: ?u32) MatchError!FontId {
     const key: BundledKey = .{ .italic = font.italic, .weight = font.weight, .variations = choice.variations, .size_adjust = choice.size_adjust };
     if (stack.bundled.get(key)) |id| return id;
@@ -1670,11 +1829,185 @@ fn bundledFace(stack: *Text, font: text.Font, choice: Choice, preference: ?u32) 
         .size_adjust = choice.size_adjust,
     }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.Unusable => error.FontNotFound,
+        error.Unusable => stack.standIn(font.italic) orelse error.FontNotFound,
     };
     stack.bundled.putAssumeCapacityNoClobber(key, id);
     stack.nameFace(id, "Inter");
     return id;
+}
+
+/// The open face that draws a text whose own does not open: one of Inter of the
+/// slant `italic`, or else any, or null when none is open.
+fn standIn(stack: *Text, italic: bool) ?FontId {
+    var found: ?FontId = null;
+    for (stack.faces.items, 0..) |face, id| {
+        if (face.isClosed() or face.owner != null) continue;
+        const is_alike = face.source.eql(.{ .bundled = italic });
+        if (found == null or is_alike) found = @fromBackingInt(@intCast(id));
+        if (is_alike) break;
+    }
+    if (found != null and !stack.has_stood_in) {
+        stack.has_stood_in = true;
+        log.warn("a font does not open, with {d} faces open, and another draws its texts", .{stack.openCount()});
+    }
+    return found;
+}
+
+fn openCount(stack: *const Text) usize {
+    return stack.faces.items.len - stack.closed_count;
+}
+
+/// Whether as many faces are open as may be.
+fn isFull(stack: *const Text) bool {
+    return stack.openCount() >= stack.face_limit;
+}
+
+/// The id that a new face takes, which `putFace` then puts there, or null when
+/// as many are open as may be.
+fn newId(stack: *Text) Allocator.Error!?FontId {
+    if (stack.isFull()) return null;
+    if (stack.closed_count != 0) for (stack.faces.items, 0..) |*face, index| {
+        if (face.isClosed()) return @fromBackingInt(@intCast(index));
+    };
+    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    return FontId.fromIndex(stack.faces.items.len);
+}
+
+/// Closes at most two of the faces that wait in `closing`.
+fn closeWaiting(stack: *Text) void {
+    for (0..2) |_| {
+        var handles = stack.closing.pop() orelse return;
+        handles.close();
+    }
+}
+
+/// Puts `face` at `id`, which `newId` gave last.
+fn putFace(stack: *Text, id: FontId, face: Face) void {
+    const index = @backingInt(id);
+    if (index == stack.faces.items.len) return stack.faces.appendAssumeCapacity(face);
+    stack.faces.items[index] = face;
+    stack.closed_count -= 1;
+}
+
+/// The least faces that are open before the stack asks for `closeFaces`, and the
+/// least names it was told before it asks for `retainNames`.
+const least_crowd = 128;
+
+/// How many requests the stack keeps the faces of before it asks for
+/// `closeFaces`, since a font that has no axis that moves draws each step in one
+/// face.
+const max_matches = 4096;
+
+/// Whether so many faces are open that a caller which knows those in use should
+/// call `closeFaces`: twice as many as it left open last, and 128 at least. A
+/// font whose axes or whose `font-size-adjust` move leaves a face behind at each
+/// step.
+pub fn isCrowded(stack: *const Text) bool {
+    return stack.openCount() >= stack.crowd or stack.variant_matches.count() >= max_matches or stack.bundled.count() >= max_matches;
+}
+
+/// The face that `matchFont` or `matchVariant` found for a request, or null for
+/// one that neither was asked, or whose face `closeFaces` closed.
+pub fn matched(stack: *const Text, font: text.Font, variant: *const text.Variant) ?FontId {
+    return if (variant.choosesFace()) stack.variant_matches.get(.of(font, variant)) else stack.matches.get(font);
+}
+
+/// Closes each face that no face in `used` needs, and adds those that one needs
+/// to `used`. A new face takes the id of a closed one, so the caller keeps no id
+/// and no glyph of a face that is not in `used` after the call.
+pub fn closeFaces(stack: *Text, used: *text.FaceSet) Allocator.Error!void {
+    const gpa = stack.gpa;
+    const faces = stack.faces.items;
+    var is_kept: std.bit_set.Dynamic = try .initEmpty(gpa, stack.preferences.items.len);
+    defer is_kept.deinit(gpa);
+    try stack.closing.ensureUnusedCapacity(gpa, stack.openCount());
+    for (0..faces.len) |index| if (used.isSet(index)) stack.useNeeded(used, @fromBackingInt(@intCast(index)));
+    for (faces, 0..) |*face, index| {
+        if (used.isSet(index)) {
+            if (face.preference) |preference| is_kept.set(preference);
+        } else if (!face.isClosed()) {
+            if (face.handles()) |handles| stack.closing.appendAssumeCapacity(handles);
+            face.deinit(gpa);
+            face.* = .{ .source = .{ .bundled = false }, .blob = undefined, .font = undefined, .raster = undefined, .preference = null, .percent = 0 };
+            stack.closed_count += 1;
+        }
+    }
+    dropClosed(&stack.matches, used);
+    dropClosed(&stack.variant_matches, used);
+    dropClosed(&stack.bundled, used);
+    if (stack.variant_matches.count() >= max_matches / 2) stack.variant_matches.clearRetainingCapacity();
+    if (stack.bundled.count() >= max_matches / 2) stack.bundled.clearRetainingCapacity();
+    for (stack.palette_colors.items, 1..) |*colors, place| {
+        const is_used = for (faces) |*face| {
+            if (face.settings.palette == place) break true;
+        } else false;
+        if (is_used) continue;
+        gpa.free(colors.*);
+        colors.* = &.{};
+    }
+
+    // A preference that a language sorted anew stays with the one it came from.
+    var orders = stack.language_preferences.iterator();
+    while (orders.next()) |order| {
+        if (is_kept.isSet(order.key_ptr.preference)) is_kept.set(order.value_ptr.*);
+    }
+    orders = stack.language_preferences.iterator();
+    while (orders.next()) |order| {
+        if (!is_kept.isSet(order.key_ptr.preference) or !is_kept.isSet(order.value_ptr.*)) stack.language_preferences.removeByPtr(order.key_ptr);
+    }
+    for (stack.sorted.items) |sorted| sorted.is_named = false;
+    for (stack.preferences.items, 0..) |*held, index| if (held.*) |*preference| {
+        if (is_kept.isSet(index)) {
+            preference.sorted.is_named = true;
+            for (preference.slots) |*slot| switch (slot.*) {
+                .loaded => |id| if (!used.isSet(@backingInt(id))) {
+                    slot.* = .untried;
+                },
+                .untried, .unusable => {},
+            };
+        } else {
+            preference.deinit(gpa);
+            held.* = null;
+        }
+    };
+    var at = stack.sorted.items.len;
+    while (at != 0) {
+        at -= 1;
+        if (!stack.sorted.items[at].is_named) stack.sorted.swapRemove(at).destroy(gpa);
+    }
+    stack.crowd = @min(stack.face_limit, @max(least_crowd, 2 * stack.openCount()));
+}
+
+/// Adds to `used` the faces that face `id`, which is in it, needs.
+fn useNeeded(stack: *const Text, used: *text.FaceSet, id: FontId) void {
+    const face = &stack.faces.items[@backingInt(id)];
+    for ([_]?FontId{ face.owner, face.lender, face.han }) |needed| {
+        if (needed) |other| stack.use(used, other);
+    }
+    for (face.fallbacks) |other| stack.use(used, other);
+    const list = face.ranged orelse return;
+    for (list.members) |member| switch (member.slot) {
+        .loaded => |other| stack.use(used, other),
+        .untried, .unusable => {},
+    };
+}
+
+fn use(stack: *const Text, used: *text.FaceSet, id: FontId) void {
+    if (used.isSet(@backingInt(id))) return;
+    used.set(@backingInt(id));
+    stack.useNeeded(used, id);
+}
+
+/// Removes from `map`, whose values are faces, each entry of one that is not in
+/// `used`.
+fn dropClosed(map: anytype, used: *const text.FaceSet) void {
+    const len = map.count();
+    var entries = map.iterator();
+    while (entries.next()) |entry| {
+        if (!used.isSet(@backingInt(entry.value_ptr.*))) map.removeByPtr(entry.key_ptr);
+    }
+    // std's map leaves a tombstone for each removal, which lookups walk over.
+    if (map.count() != len) map.rehash();
 }
 
 /// Gives the face `id` the family `family`, unless it has one. A face that
@@ -1727,14 +2060,32 @@ const Axes = struct {
 
 /// Opens face `index` of the font in `bytes`, whose source is `source`,
 /// with `settings`, unless a face of the same source and settings is open,
-/// whose id it returns. `instance` is a named instance of a variable font,
-/// counted from zero.
+/// whose id it returns. One that differs from an open face only in what
+/// `font-size-adjust` asks shares its handles. `instance` is a named instance of
+/// a variable font, counted from zero.
 fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instance: ?u32, preference: ?u32, settings: Settings) (Allocator.Error || error{Unusable})!FontId {
-    for (stack.faces.items, 0..) |face, id| {
-        if (face.owner == null and face.source.eql(source) and std.meta.eql(face.settings, settings)) return @fromBackingInt(@intCast(id));
+    var lender: ?FontId = null;
+    for (stack.faces.items, 0..) |face, place| {
+        if (face.isClosed() or face.owner != null or !face.source.eql(source)) continue;
+        if (std.meta.eql(face.settings, settings)) return @fromBackingInt(@intCast(place));
+        var alike = face.settings;
+        alike.size_adjust = settings.size_adjust;
+        if (lender == null and std.meta.eql(alike, settings)) lender = face.lender orelse @fromBackingInt(@intCast(place));
     }
-    const id = FontId.fromIndex(stack.faces.items.len) orelse return error.Unusable;
-    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    stack.closeWaiting();
+    const id = try stack.newId() orelse return error.Unusable;
+    if (lender) |lending| {
+        var face = stack.faces.items[@backingInt(lending)];
+        face.lender = lending;
+        face.preference = preference;
+        face.settings = settings;
+        face.fallbacks = &.{};
+        face.family = "";
+        face.adjust = 1;
+        if (!settings.size_adjust.isNone() or settings.measured != null) stack.setAdjust(&face);
+        stack.putFace(id, face);
+        return id;
+    }
 
     var blob: harfbuzz.Blob = switch (source) {
         .file => |file| harfbuzz.Blob.openFile(file.path) catch {
@@ -1778,7 +2129,7 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
         error.PaletteNotFound => {},
     };
 
-    stack.faces.appendAssumeCapacity(.{
+    var face: Face = .{
         .source = source,
         .blob = blob,
         .font = font,
@@ -1786,8 +2137,10 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
         .preference = preference,
         .settings = settings,
         .has_han = font.glyph(first_han) != null,
-    });
-    if (!settings.size_adjust.isNone() or settings.measured != null) stack.setAdjust(&stack.faces.items[@backingInt(id)]);
+    };
+    if ((font.baseline(.roman) orelse 0) != 0) stack.raises_alphabetic = true;
+    if (!settings.size_adjust.isNone() or settings.measured != null) stack.setAdjust(&face);
+    stack.putFace(id, face);
     return id;
 }
 
@@ -1936,23 +2289,24 @@ fn within(axis: harfbuzz.Font.Axis, served: [2]f32) [2]f32 {
 /// Returns the face of one font of a preference, loading it on first use,
 /// or null when the stack cannot read that font.
 fn candidate(stack: *Text, preference: u32, index: usize) Allocator.Error!?FontId {
-    const entry = &stack.preferences.items[preference];
+    const entry = stack.preferences.items[preference].?;
     const slot = &entry.slots[index];
     switch (slot.*) {
         .untried => {},
         .unusable => return null,
         .loaded => |id| return id,
     }
-    const pattern = entry.set.pattern(index);
+    const pattern = entry.sorted.set.pattern(index);
     const id = stack.load(pattern, preference, entry.font, entry.choice) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Unusable => {
-            slot.* = .unusable;
+            // The font may open once another face closed.
+            if (!stack.isFull()) slot.* = .unusable;
             return null;
         },
     };
     stack.nameFace(id, pattern.family(0) orelse "");
-    stack.preferences.items[preference].slots[index] = .{ .loaded = id };
+    slot.* = .{ .loaded = id };
     return id;
 }
 
@@ -2058,13 +2412,12 @@ fn servedFace(stack: *Text, opened: FontId, rule: Rule) Allocator.Error!FontId {
         if (face.owner != opened or face.percent != 100 or face.ranged != null or face.han != null or face.fallbacks.len != 0) continue;
         if (face.features == rule.features and std.ascii.eqlIgnoreCase(face.family, rule.family)) return @fromBackingInt(@intCast(id));
     }
-    const id = FontId.fromIndex(stack.faces.items.len) orelse return opened;
-    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    const id = try stack.newId() orelse return opened;
     var face = stack.faces.items[@backingInt(opened)];
     face.owner = opened;
     face.family = rule.family;
     face.features = rule.features;
-    stack.faces.appendAssumeCapacity(face);
+    stack.putFace(id, face);
     return id;
 }
 
@@ -2100,15 +2453,17 @@ fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choic
         },
         .local => |name| {
             const config = stack.config orelse return null;
-            const name_z = try stack.gpa.dupeSentinel(u8, name, 0);
-            defer stack.gpa.free(name_z);
-            var set = try config.findNamed(name_z);
-            if (set.len() == 0) {
-                set.deinit();
-                return null;
-            }
-            try stack.named.ensureUnusedCapacity(stack.gpa, 1);
-            stack.named.appendAssumeCapacity(set);
+            const set = stack.named.get(name) orelse listed: {
+                try stack.named.ensureUnusedCapacity(stack.gpa, 1);
+                const name_z = try stack.gpa.dupeSentinel(u8, name, 0);
+                defer stack.gpa.free(name_z);
+                const kept = try stack.gpa.dupe(u8, name);
+                errdefer stack.gpa.free(kept);
+                const set = try config.findNamed(name_z);
+                stack.named.putAssumeCapacityNoClobber(kept, set);
+                break :listed set;
+            };
+            if (set.len() == 0) return null;
             const pattern = set.pattern(0);
             const path = pattern.file() orelse return null;
             const index = pattern.index() & 0xffff;
@@ -2183,13 +2538,12 @@ fn listFace(stack: *Text, first: FontId, later: []const FontId, generic_face: ?F
         if (face.owner != owner or face.percent != 100 or face.ranged != null or face.han != null or face.preference != preference or !std.mem.eql(FontId, face.fallbacks, later)) continue;
         if (face.features == served.features and std.ascii.eqlIgnoreCase(face.family, served.family)) return @fromBackingInt(@intCast(id));
     }
-    const id = FontId.fromIndex(stack.faces.items.len) orelse return first;
-    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    const id = try stack.newId() orelse return first;
     var face = served;
     face.owner = owner;
     face.fallbacks = try stack.gpa.dupe(FontId, later);
     face.preference = preference;
-    stack.faces.appendAssumeCapacity(face);
+    stack.putFace(id, face);
     return id;
 }
 
@@ -2280,6 +2634,29 @@ pub fn capHeight(stack: *Text, font: FontId, px: f32) ?f32 {
 fn capHeightShare(face: *const Face) ?f32 {
     const units = sfnt.capHeight(face.blob.bytes(), faceIndex(face)) orelse return null;
     return (units[0] + face.font.metricVariation("cpht".*)) / units[1];
+}
+
+/// The baselines of `font` at `px` device pixels: those of its `BASE` table,
+/// and for one that has none, the mathematical and the hanging baseline as
+/// css-inline-3's appendix A.2 has them measured.
+pub fn baselines(stack: *Text, font: FontId, px: f32) text.Baselines {
+    const face = &stack.faces.items[@backingInt(font)];
+    face.font.setSize(face.drawnSize(text.GlyphKey.sizeFromPixels(px)));
+    return .{
+        .alphabetic = pixels(face.font.baseline(.roman) orelse 0),
+        .mathematical = pixels(face.font.workedBaseline(.math)),
+        .hanging = pixels(face.font.workedBaseline(.hanging)),
+        .ideographic = square: {
+            const under = face.font.baseline(.ideographic_under);
+            const over = face.font.baseline(.ideographic_over);
+            if (under == null and over == null) break :square null;
+            const em = px * face.adjust;
+            break :square .{
+                if (under) |height| pixels(height) else pixels(over.?) - em,
+                if (over) |height| pixels(height) else pixels(under.?) + em,
+            };
+        },
+    };
 }
 
 /// Where the underline and the strikeout of `font` go at `px` device
@@ -3204,13 +3581,12 @@ fn scaledFace(stack: *Text, font: FontId, percent: u8) Allocator.Error!FontId {
     for (stack.faces.items, 0..) |face, id| {
         if (face.owner == owner and face.percent == percent) return @fromBackingInt(@intCast(id));
     }
-    const id = FontId.fromIndex(stack.faces.items.len) orelse return owner;
-    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+    const id = try stack.newId() orelse return owner;
     var face = stack.faces.items[@backingInt(owner)];
     face.owner = owner;
     face.fallbacks = &.{};
     face.percent = percent;
-    stack.faces.appendAssumeCapacity(face);
+    stack.putFace(id, face);
     return id;
 }
 
@@ -3474,7 +3850,7 @@ fn installedFor(stack: *Text, font: FontId, cluster: []const u8, presentation: ?
     const owner = stack.ownerOf(font);
     const found = stack.faces.items[@backingInt(font)].preference orelse return null;
     const preference = if (language.isNone()) found else try stack.preferenceFor(found, language);
-    const set = stack.preferences.items[preference].set;
+    const set = stack.preferences.items[preference].?.sorted.set;
     for (0..set.len()) |index| {
         // Fontconfig's record of the file answers first, so that a font
         // loads only when it is likely to serve.
@@ -3710,7 +4086,9 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
     // FreeType renders nothing smaller than one pixel and would draw this
     // at that size.
     if (size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
-    const rendered_size = try face.setRasterSize(size, stack.is_darkened);
+    // The raster keeps the size it was last set for beside the handles.
+    const lender = if (face.lender) |id| &stack.faces.items[@backingInt(id)] else face;
+    const rendered_size = try lender.setRasterSize(size, stack.is_darkened);
     const bitmap = try face.raster.render(glyph, .{
         // The start of a glyph turned counterclockwise is its lowest point,
         // so a quarter further down is one back along its line.
@@ -3881,6 +4259,7 @@ const hello = "Hello";
 test {
     _ = Icons;
     _ = Paths;
+    _ = @import("faces_test.zig");
 }
 
 test "sans, serif and mono each match a face" {
@@ -4974,7 +5353,7 @@ test "a variation selector or font-variant-emoji picks a face in color or not" {
 fn skipUnlessBoth(stack: *Text, font: FontId, cluster: []const u8) !void {
     const preference = stack.faces.items[@backingInt(font)].preference.?;
     var has = [2]bool{ false, false };
-    for (0..stack.preferences.items[preference].set.len()) |index| {
+    for (0..stack.preferences.items[preference].?.sorted.set.len()) |index| {
         const id = try stack.candidate(preference, index) orelse continue;
         const face = stack.faces.items[@backingInt(id)];
         if (hasEvery(face.font, cluster)) has[@intFromBool(face.raster.hasColor())] = true;
@@ -5395,6 +5774,79 @@ fn withPalettes(gpa: Allocator, file: []const u8, glyphs: []const [2]u16, palett
     try w.splatByteAll(0, start - w.end);
     try w.writeAll(file);
     return made.toOwnedSlice();
+}
+
+/// The font of `file` with a table `BASE`, which puts the roman baseline 100 of
+/// 2048 units over the zero of the glyphs, the hanging one 1400, the mathematical
+/// one 800 and the edge of an ideograph 300 below it. The caller owns it.
+fn withBaselines(gpa: Allocator, file: []const u8) ![]u8 {
+    const base = "\x00\x01\x00\x00\x00\x08\x00\x00" ++
+        // The list of the tags, and that of the scripts after it.
+        "\x00\x04\x00\x16" ++ "\x00\x04hangideomathromn" ++ "\x00\x01DFLT\x00\x08" ++
+        // The script, with the first of its values after it, and those.
+        "\x00\x06\x00\x00\x00\x00" ++ "\x00\x03\x00\x04\x00\x0c\x00\x10\x00\x14\x00\x18" ++
+        "\x00\x01\x05\x78" ++ "\x00\x01\xfe\xd4" ++ "\x00\x01\x03\x20" ++ "\x00\x01\x00\x64";
+    var made: std.Io.Writer.Allocating = .init(gpa);
+    defer made.deinit();
+    const w = &made.writer;
+    const count = std.mem.readInt(u16, file[4..6], .big);
+    const tables = 12 + 16 * (@as(u32, count) + 1);
+    const start = std.mem.alignForward(u32, tables + @as(u32, base.len), 4);
+    try w.writeAll(file[0..4]);
+    try w.writeInt(u16, count + 1, .big);
+    try w.writeAll(file[6..12]);
+    try w.writeAll("BASE");
+    for ([_]u32{ 0, tables, @intCast(base.len) }) |field| try w.writeInt(u32, field, .big);
+    for (0..count) |at| {
+        const record = file[12 + 16 * at ..][0..16];
+        try w.writeAll(record[0..8]);
+        try w.writeInt(u32, std.mem.readInt(u32, record[8..12], .big) + start, .big);
+        try w.writeAll(record[12..16]);
+    }
+    try w.writeAll(base);
+    try w.splatByteAll(0, start - w.end);
+    try w.writeAll(file);
+    return made.toOwnedSlice();
+}
+
+test "the baselines of a face are those of its BASE table, and a letter of another face shares the dominant one (css-inline-3 §4.1, §A.2)" {
+    const gpa = testing.allocator;
+    const bytes = try withBaselines(gpa, roboto.bytes);
+    defer gpa.free(bytes);
+    var system: text.System(Text) = try .init(gpa, testing.io, .{ .stack = .{ .system_fonts = false, .files = &.{ roboto, .{ .name = "based.ttf", .bytes = bytes } } } });
+    defer system.deinit(gpa);
+    const stack = &system.stack;
+    _ = try stack.addFamily(.named("Roboto"), &.{.{ .name = "Roboto" }});
+    const plain = try stack.matchFont(.{ .family = .named("Roboto") });
+    const worked = stack.baselines(plain, 512);
+    try testing.expectEqual(0, worked.alphabetic);
+    try testing.expectEqual(null, worked.ideographic);
+    try testing.expect(worked.mathematical > 0 and worked.hanging > worked.mathematical and worked.hanging < 512);
+    try testing.expect(!stack.raises_alphabetic);
+
+    // The last rule draws "A", and the one before it "B".
+    _ = try stack.addFaceRule(.{ .family = "Based", .sources = &.{.{ .url = .{ .name = "Roboto-Subset.ttf" } }}, .ranges = &.{ascii} });
+    _ = try stack.addFaceRule(.{ .family = "Based", .sources = &.{.{ .url = .{ .name = "based.ttf" } }}, .ranges = &.{.{ .first = 'A', .last = 'A' }} });
+    _ = try stack.addFamily(.named("Based"), &.{.{ .name = "Based" }});
+    const font: text.Font = .{ .family = .named("Based") };
+    var found: [2]text.FontId = undefined;
+    for ([_]struct { text.Baseline, f32 }{
+        .{ .auto, 0 },
+        .{ .alphabetic, 25 },
+        .{ .hanging, 350 - worked.hanging },
+        .{ .mathematical, 200 - worked.mathematical },
+    }) |case| {
+        errdefer std.log.err("{t}", .{case[0]});
+        const ref = try system.spacedItem(gpa, "AB", font, 512, &.{}, 0, &.{}, .{ .dominant_baseline = case[0] });
+        const glyphs = system.lines.at(ref).glyphs;
+        try testing.expectEqual(2, glyphs.len);
+        for (glyphs, &found) |glyph, *face| face.* = glyph.font;
+        // How far under the zero of "B" that of "A" is.
+        try testing.expectApproxEqAbs(case[1], glyphs[0].y - glyphs[1].y, 1.0 / 32.0);
+    }
+    try testing.expect(stack.raises_alphabetic);
+    const based = stack.baselines(found[0], 512);
+    try testing.expectEqual(text.Baselines{ .alphabetic = 25, .mathematical = 200, .hanging = 350, .ideographic = .{ -75, 437 } }, based);
 }
 
 test "font-palette draws a color font in a palette of its own or of a sheet, and a glyph in the text's color as coverage" {

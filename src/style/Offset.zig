@@ -3,6 +3,7 @@
 //! `offset-distance` places the element along.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const paint = @import("paint.zig");
 const shapes = @import("shape.zig");
@@ -36,6 +37,33 @@ pub const Path = struct {
         /// browser has it, where motion-1 starts it at the box's.
         path: Shape.Path,
     };
+
+    /// Whether a motion between `a` and `b` goes through paths of their kind,
+    /// and not from one to the other half way (motion-1 §offset-path-property,
+    /// css-shapes-2 §interpolating-shape).
+    pub fn isMovable(a: *const Path, b: *const Path) bool {
+        if (a.box != b.box) return false;
+        if (a.line == .ray and b.line == .ray) return a.line.ray.isMovable(&b.line.ray);
+        return (shapeOf(a.line) orelse return false).isMovable(shapeOf(b.line) orelse return false);
+    }
+
+    /// `a` and `b`, which `isMovable` says move into each other, each times its
+    /// weight, together. What it adds lies in `arena`.
+    pub fn sum(arena: Allocator, a: *const Path, a_weight: f32, b: *const Path, b_weight: f32) Allocator.Error!Path {
+        if (a.line == .ray) return .{ .box = a.box, .line = .{ .ray = try .sum(arena, &a.line.ray, a_weight, &b.line.ray, b_weight) } };
+        const shape: Shape = try .sumIn(arena, &.{ .{ .shape = shapeOf(a.line).?, .weight = a_weight }, .{ .shape = shapeOf(b.line).?, .weight = b_weight } });
+        return .{ .box = a.box, .line = if (a.line == .path and b.line == .path) .{ .path = shape.path } else .{ .shape = shape } };
+    }
+
+    /// `line` as a shape, which `path()` is where it moves into one, or null for
+    /// one that is none.
+    fn shapeOf(line: Line) ?Shape {
+        return switch (line) {
+            .shape => |shape| shape,
+            .path => |path| .{ .path = path },
+            .ray, .edge => null,
+        };
+    }
 };
 
 /// `ray()`: a line from its start at `angle` degrees clockwise from up, as
@@ -50,6 +78,20 @@ pub const Ray = struct {
     /// How far a ray goes: to the nearest or the farthest side or corner of
     /// the box, or to where it leaves the box (motion-1 §ray-function).
     pub const Size = enum(u3) { closest_side, closest_corner, farthest_side, farthest_corner, sides };
+
+    fn isMovable(a: *const Ray, b: *const Ray) bool {
+        if (a.size != b.size or a.is_contained != b.is_contained) return false;
+        const from = a.at orelse return b.at == null;
+        const to = b.at orelse return false;
+        return from.isMovable() and to.isMovable();
+    }
+
+    fn sum(arena: Allocator, a: *const Ray, a_weight: f32, b: *const Ray, b_weight: f32) Allocator.Error!Ray {
+        var ray = b.*;
+        ray.angle = a_weight * a.angle + b_weight * b.angle;
+        if (b.at) |at| ray.at = try .sum(arena, a.at.?, a_weight, at, b_weight);
+        return ray;
+    }
 
     /// How long it is from `from`, a place in a box of `size`, for an element
     /// whose border box is `own` large.

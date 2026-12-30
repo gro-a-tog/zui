@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const css_baseline = @import("baseline.zig");
+const css_position = @import("position.zig");
 const block_item = @import("block_item.zig");
 const float = @import("float.zig");
 const flows = @import("flows.zig");
@@ -24,6 +25,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const text_element = @import("../text/element.zig");
+const text_fit = @import("text_fit.zig");
 const autospace = @import("../text/autospace.zig");
 const text_vertical = @import("../text/vertical.zig");
 const hanging = @import("../text/hanging.zig");
@@ -31,62 +33,116 @@ const wrap = @import("../text/wrap.zig");
 const text_wrap = @import("../text/wrapping.zig");
 const white_space = @import("../text/white_space.zig");
 
-/// How a box sits on the line, as CSS's `vertical-align` says (CSS 2.2
-/// §10.8.1, css-inline-3 §4.2): a keyword, or a length or a percentage of
-/// the box's line height that raises its baseline above its parent's. It
-/// is two bytes, so that what holds one, as the cascade's `Style` does,
-/// keeps its size.
-pub const VerticalAlign = bitpack struct(u16) {
-    kind: Kind = .baseline,
-    /// For `length`, the raise in eighths of a logical pixel, and for
-    /// `percent`, in whole percents of the box's line height. Below 0 it
+/// How a box sits on the line, as CSS's `vertical-align` says with its three
+/// longhands (CSS 2.2 §10.8.1, css-inline-3 §4.2). It is four bytes, so that
+/// what holds one, as the cascade's `Style` does, keeps its size.
+pub const VerticalAlign = bitpack struct(u32) {
+    /// The baseline of the box that stands on the same one of its parent.
+    alignment: text.Baseline = .auto,
+    shift: Shift = .length,
+    /// Which line of an atomic inline gives its baseline.
+    source: Source = .auto,
+    /// For a shift of `length`, the raise in 64ths of a logical pixel, and for
+    /// `percent`, in 64ths of a percent of the box's line height. Below 0 it
     /// lowers the box.
-    amount: i12 = 0,
+    amount: i23 = 0,
 
-    pub const Kind = enum(u4) {
-        baseline,
-        middle,
-        top,
-        bottom,
-        sub,
-        super,
-        text_top,
-        text_bottom,
+    /// What moves the box once its baseline stands: CSS's `baseline-shift`.
+    pub const Shift = enum(u3) {
         length,
         percent,
+        sub,
+        super,
+        // The edges of the line box, and its middle.
+        top,
+        center,
+        bottom,
     };
 
+    /// CSS's `baseline-source`. `auto` is the last line of an inline block and
+    /// the first of anything else.
+    pub const Source = enum(u2) { auto, first, last };
+
     pub const baseline: VerticalAlign = .{};
-    pub const middle: VerticalAlign = .{ .kind = .middle };
-    pub const top: VerticalAlign = .{ .kind = .top };
-    pub const bottom: VerticalAlign = .{ .kind = .bottom };
-    pub const sub: VerticalAlign = .{ .kind = .sub };
-    pub const super: VerticalAlign = .{ .kind = .super };
-    pub const text_top: VerticalAlign = .{ .kind = .text_top };
-    pub const text_bottom: VerticalAlign = .{ .kind = .text_bottom };
+    pub const middle: VerticalAlign = .{ .alignment = .middle };
+    pub const top: VerticalAlign = .{ .shift = .top };
+    pub const center: VerticalAlign = .{ .shift = .center };
+    pub const bottom: VerticalAlign = .{ .shift = .bottom };
+    pub const sub: VerticalAlign = .{ .shift = .sub };
+    pub const super: VerticalAlign = .{ .shift = .super };
+    pub const text_top: VerticalAlign = .{ .alignment = .text_top };
+    pub const text_bottom: VerticalAlign = .{ .alignment = .text_bottom };
+
+    /// What each of its longhands sets.
+    pub const Part = enum { alignment, shift, source };
 
     /// The most a length raises or lowers a box, in logical pixels.
-    pub const max_length = @as(f32, std.math.maxInt(i12)) / length_steps;
-    const length_steps = 8;
+    pub const max_length = @as(f32, std.math.maxInt(i23)) / steps;
+    /// As fine as WebKit and Blink lay out.
+    const steps = 64;
 
-    /// A raise of `pixels` logical pixels, to the nearest eighth and no
+    /// A raise of `pixels` logical pixels, to the nearest 64th and no
     /// further than `max_length` either way.
     pub fn length(pixels: f32) VerticalAlign {
-        const steps = std.math.clamp(@round(pixels * length_steps), std.math.minInt(i12), std.math.maxInt(i12));
-        return .{ .kind = .length, .amount = @intFromFloat(steps) };
+        return .{ .amount = amountOf(pixels) };
     }
 
     /// A raise of `percents` percent of the box's line height, to the
-    /// nearest whole percent.
+    /// nearest 64th of one.
     pub fn percent(percents: f32) VerticalAlign {
-        const steps = std.math.clamp(@round(percents), std.math.minInt(i12), std.math.maxInt(i12));
-        return .{ .kind = .percent, .amount = @intFromFloat(steps) };
+        return .{ .shift = .percent, .amount = amountOf(percents) };
     }
 
-    /// Whether it puts the box against an edge of the line box, as `top`
-    /// and `bottom` do, rather than against its parent's baseline.
+    fn amountOf(value: f32) i23 {
+        return @intFromFloat(std.math.clamp(@round(value * steps), -max_length * steps, max_length * steps));
+    }
+
+    /// `vertical_align` with each length in it times `factor`.
+    pub fn scaled(vertical_align: VerticalAlign, factor: f32) VerticalAlign {
+        if (vertical_align.shift != .length) return vertical_align;
+        var result = vertical_align;
+        result.amount = amountOf(vertical_align.raise() * factor);
+        return result;
+    }
+
+    /// `vertical_align` with `part` of `over`.
+    pub fn with(vertical_align: VerticalAlign, part: Part, over: VerticalAlign) VerticalAlign {
+        var result = vertical_align;
+        switch (part) {
+            .alignment => result.alignment = over.alignment,
+            .shift => {
+                result.shift = over.shift;
+                result.amount = over.amount;
+            },
+            .source => result.source = over.source,
+        }
+        return result;
+    }
+
+    fn raise(vertical_align: VerticalAlign) f32 {
+        return @as(f32, @floatFromInt(vertical_align.amount)) / steps;
+    }
+
+    /// Whether it takes the box off its parent's baseline.
+    pub fn isMoving(vertical_align: VerticalAlign) bool {
+        var placed = vertical_align;
+        placed.source = .auto;
+        return placed != baseline;
+    }
+
+    /// Whether it puts the box against an edge or the middle of the line box,
+    /// rather than against its parent's baseline.
     pub fn isLineEdge(vertical_align: VerticalAlign) bool {
-        return vertical_align.kind == .top or vertical_align.kind == .bottom;
+        return @backingInt(vertical_align.shift) >= @backingInt(Shift.top);
+    }
+
+    /// Whether the baseline it aligns is one that only the font gives, which
+    /// `text/baselines.zig` turns into a length.
+    pub fn isOfFont(vertical_align: VerticalAlign) bool {
+        return switch (vertical_align.alignment) {
+            .auto, .middle, .text_top, .text_bottom => false,
+            .alphabetic, .ideographic, .central, .mathematical, .hanging => true,
+        };
     }
 
     /// How far below its parent's baseline it puts the baseline of a box
@@ -94,30 +150,38 @@ pub const VerticalAlign = bitpack struct(u16) {
     /// downward, in device pixels at `scale`. `line_height` is the box's
     /// line height, which a percentage is of. `sub` and `super` move it by
     /// a fifth and a third of its parent's font size and a pixel more, as
-    /// WebKit moves them. Asserts that it puts the box against its
-    /// parent's baseline.
+    /// WebKit moves them. `middle`, `text_top` and `text_bottom` take the
+    /// middle and the edges of those bounds, as CSS 2.2 has them. Asserts that
+    /// it puts the box against its parent's baseline.
     pub fn shiftIn(vertical_align: VerticalAlign, parent: Box, own: [2]f32, line_height: f32, scale: f32) f32 {
-        return switch (vertical_align.kind) {
-            .baseline => 0,
+        return vertical_align.dropIn(parent, line_height, scale) + switch (vertical_align.alignment) {
+            .auto, .alphabetic, .ideographic, .central, .mathematical, .hanging => 0,
             .middle => -(parent.x_height / 2 + (own[0] + own[1]) / 2),
-            .sub => parent.size / 5 + scale,
-            .super => -(parent.size / 3 + scale),
             .text_top => -parent.ascent - own[0],
             .text_bottom => parent.descent - own[1],
-            .length => -@as(f32, @floatFromInt(vertical_align.amount)) / length_steps * scale,
-            .percent => -@as(f32, @floatFromInt(vertical_align.amount)) / 100 * line_height,
-            .top, .bottom => unreachable,
         };
     }
 
-    /// `vertical_align` for a box of `line_height` whose baseline stands `drop`
-    /// device pixels further below that of `parent`, to an eighth of a logical
-    /// pixel. A keyword that places an edge of the box stays as it is.
-    pub fn lowered(vertical_align: VerticalAlign, drop: f32, parent: Box, line_height: f32, scale: f32) VerticalAlign {
-        return switch (vertical_align.kind) {
-            .baseline, .sub, .super, .length, .percent => .length(-(vertical_align.shiftIn(parent, .{ 0, 0 }, line_height, scale) + drop) / scale),
-            .middle, .top, .bottom, .text_top, .text_bottom => vertical_align,
+    /// How far its shift alone lowers a box.
+    fn dropIn(vertical_align: VerticalAlign, parent: Box, line_height: f32, scale: f32) f32 {
+        return switch (vertical_align.shift) {
+            .length => -vertical_align.raise() * scale,
+            .percent => -vertical_align.raise() / 100 * line_height,
+            .sub => parent.size / 5 + scale,
+            .super => -(parent.size / 3 + scale),
+            .top, .center, .bottom => unreachable,
         };
+    }
+
+    /// `vertical_align` for a box of `line_height` that stands `drop` device
+    /// pixels lower in `parent`, to a 64th of a logical pixel. Asserts that it
+    /// puts the box against its parent's baseline.
+    pub fn lowered(vertical_align: VerticalAlign, drop: f32, parent: Box, line_height: f32, scale: f32) VerticalAlign {
+        if (drop == 0) return vertical_align;
+        var result = vertical_align;
+        result.shift = .length;
+        result.amount = amountOf(-(vertical_align.dropIn(parent, line_height, scale) + drop) / scale);
+        return result;
     }
 };
 
@@ -131,7 +195,7 @@ pub fn shiftWithin(boxes: []const Box, inner: u32, outer: u32, scale: f32) ?f32 
     var b = inner;
     while (b != 0 and boxes[b].element != outer) : (b = boxes[b].parent) {
         const box = boxes[b];
-        if (box.vertical_align.kind == .baseline) continue;
+        if (box.vertical_align == VerticalAlign.baseline) continue;
         if (box.vertical_align.isLineEdge()) return null;
         shift += box.vertical_align.shiftIn(boxes[box.parent], box.bounds(), box.line_height, scale);
     }
@@ -199,6 +263,7 @@ pub const FirstLook = struct {
     word_spacing: ?style.paint.AnyDistance = null,
     text_transform: ?style.text_spacing.Transform = null,
     ruby_position: ?ruby.Ruby.Position = null,
+    dominant_baseline: ?text.Baseline = null,
 
     /// Whether it changes where a glyph goes, and not only its color.
     pub fn isSized(look: FirstLook) bool {
@@ -242,6 +307,7 @@ pub const FirstLook = struct {
         if (look.text_transform) |transform| made.text_transform = transform;
         if (look.variant) |variant| made.variant = variant;
         if (look.ruby_position) |position| made.ruby.position = position;
+        if (look.dominant_baseline) |baseline| made.dominant_baseline = baseline;
         return made;
     }
 };
@@ -393,6 +459,13 @@ pub const Firsts = struct {
         const letter = firsts.letter orelse return false;
         return if (letter.decoration) |own| !own.line.isNone() else false;
     }
+
+    /// Whether the line or the letter names a baseline that only the font gives.
+    pub fn isAligning(firsts: Firsts) bool {
+        if (firsts.line) |line| if (line.look.dominant_baseline != null) return true;
+        const letter = firsts.letter orelse return false;
+        return letter.vertical_align.isOfFont() or letter.look.dominant_baseline != null;
+    }
 };
 
 /// A run of text or an atomic inline, in the order the paragraph declares
@@ -458,7 +531,14 @@ pub const Unit = struct {
     /// and which `Kept.hangMarker` places. 0 for any other unit.
     hang: f32 = 0,
 
-    pub const Pseudo = enum(u8) { none, first_line, first_letter };
+    pub const Pseudo = enum(u8) {
+        none,
+        first_line,
+        first_letter,
+        /// None, in a unit that `text-fit` scales with its line, as it scales
+        /// those of the others.
+        fitted,
+    };
 
     /// The layout bounds of a run, as `Box.bounds` gives a box's.
     pub inline fn bounds(unit: Unit) [2]f32 {
@@ -681,6 +761,12 @@ pub const Content = struct {
         return false;
     }
 
+    /// The byte that glyph `glyph` starts at, or the end of the text past the
+    /// last glyph.
+    fn clusterAt(content: Content, glyph: u32) u32 {
+        return if (glyph < content.glyphs.len) content.glyphs[glyph].cluster else @intCast(content.text.len);
+    }
+
     /// Whether the line that starts at glyph `first` reads right to left.
     pub fn isRightToLeft(content: Content, first: u32) bool {
         return content.levelAt(first) & 1 == 1;
@@ -882,6 +968,9 @@ pub const Lines = struct {
     /// line that changes them, or none, which `text/typographic.zig` sets.
     /// The paragraph then takes the rare path.
     first_boxes: std.ArrayList(Box) = .empty,
+    /// How the lines scale to the paragraph's width, which `text/typographic.zig`
+    /// opens as it builds the content, or null where `text-fit` never scaled any.
+    fits: ?*text_fit.Fits = null,
     /// The margin box of each float the paragraph declares among its runs,
     /// in device pixels, in the order of their units, which layout sets
     /// before it asks for the paragraph's size, and where `layOut` placed
@@ -997,12 +1086,13 @@ pub const Lines = struct {
     /// takes the lines down the rare path at any width: a break after a
     /// solidus, a first line whose look changes the metrics of its boxes, a
     /// mark that hangs, a box that avoids a break inside, one whose edges every
-    /// line repeats, a block-level box, and an ogham space mark.
+    /// line repeats, a block-level box, an ogham space mark, and lines that
+    /// `text-fit` scales.
     pub fn noteRare(lines: *Lines, tailored: Tailored) void {
         lines.has_after_solidus = tailored.after_solidus;
         lines.is_content_rare = tailored.after_solidus or lines.first_boxes.items.len != 0 or lines.hangs.items.len != 0 or
             lines.start_hang != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0 or lines.has_ogham or
-            lines.blocks.items.len != 0;
+            lines.blocks.items.len != 0 or lines.fitsOf().state != .off;
     }
 
     pub fn deinit(lines: *Lines, gpa: Allocator) void {
@@ -1034,6 +1124,10 @@ pub const Lines = struct {
         lines.rubies.deinit(gpa);
         lines.blocks.deinit(gpa);
         lines.first_boxes.deinit(gpa);
+        if (lines.fits) |fits| {
+            fits.deinit(gpa);
+            gpa.destroy(fits);
+        }
         lines.float_sizes.deinit(gpa);
         lines.float_drops.deinit(gpa);
         lines.own.deinit(gpa);
@@ -1093,10 +1187,15 @@ pub const Lines = struct {
         lines.is_spread = false;
         if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) {
             try lines.layOutAround(gpa, content, limit, text_align);
+        } else if (lines.fitsOf().isActive() and lines.canFit(limit)) {
+            if (lines.fits.?.state == .finding) return lines.noteFits(gpa, content, limit);
+            try lines.layOutFitted(gpa, content, limit, text_align);
         } else {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
-        if ((limit <= 0 or std.math.isInf(limit)) and (lines.startOf(limit, true, false) < 0 or lines.startOf(limit, false, false) < 0)) {
+        // `text-overflow` changes no line's width for the least one (css-overflow-4 §4.1).
+        const is_least = limit <= 0 and lines.wrapping.overflow == .ellipsis;
+        if (is_least or ((limit <= 0 or std.math.isInf(limit)) and (lines.startOf(limit, true, false) < 0 or lines.startOf(limit, false, false) < 0))) {
             lines.size.w = @max(lines.size.w, lines.widestPiece(content, limit));
         }
         if (lines.rubies.items.len != 0) ruby.growLast(lines, content.boxes);
@@ -1172,7 +1271,9 @@ pub const Lines = struct {
             last = b;
             const in_look = lines.first_boxes.items[b];
             fragment.rect.y += if (lines.is_flipped) boxes[b].descent - in_look.descent else boxes[b].ascent - in_look.ascent;
+            fragment.rect.y += boxes[b].padding.top - in_look.padding.top;
             fragment.rect.h += in_look.ascent + in_look.descent - boxes[b].ascent - boxes[b].descent;
+            fragment.rect.h += in_look.padding.top + in_look.padding.bottom - boxes[b].padding.top - boxes[b].padding.bottom;
             if (fragment.index == 0) lines.box_rects.items[b] = fragment.rect;
         }
     }
@@ -1258,6 +1359,128 @@ pub const Lines = struct {
             widest = @max(widest, by + line.width);
         }
         lines.size = .{ .w = intrinsic orelse widest, .h = top };
+    }
+
+    /// How the lines scale, for a paragraph that scales none too.
+    pub fn fitsOf(lines: *const Lines) *const text_fit.Fits {
+        return lines.fits orelse &text_fit.Fits.none;
+    }
+
+    /// Whether `text-fit` scales the lines of the paragraph where it is `limit`
+    /// wide: not while its lines size it, nor beside a float, which may give a
+    /// line another room as the lines before it grow (css-text-5 §1.1).
+    fn canFit(lines: *const Lines, limit: f32) bool {
+        return limit > 0 and !std.math.isInf(limit) and lines.around.items.len == 0;
+    }
+
+    /// Goes on with the factors of `text-fit` from the lines just laid out
+    /// `limit` wide from content `contents`, and returns whether the paragraph
+    /// is to be laid out again.
+    pub fn stepFits(lines: *Lines, contents: u32, limit: f32) bool {
+        const fits = lines.fits orelse return false;
+        return fits.step(.{
+            .contents = contents,
+            .limit = limit,
+            .can_fit = lines.canFit(limit),
+            .max_lines = lines.max_lines,
+            .goes_on = lines.goes_on,
+            .is_unbalanced = lines.is_unbalanced,
+        });
+    }
+
+    /// Cuts the lines of a paragraph that `text-fit` scales as `layOutWrapped`
+    /// does, places none, and notes where each ends, its room and its width.
+    noinline fn noteFits(lines: *Lines, gpa: Allocator, content: Content, limit: f32) Allocator.Error!void {
+        const wrapping = lines.wrapping;
+        const fits = lines.fits.?;
+        lines.size = .{};
+        lines.hidden.clearRetainingCapacity();
+        const uses_emergency = usesEmergency(wrapping, limit);
+        const rooms: Rooms = .{ .limit = limit, .indent = lines.indent, .width = limit, .start_hang = lines.start_hang };
+        const hyphen: Hyphen = .of(lines, content);
+        try cutWrapped(gpa, content.breaks, rooms, uses_emergency, hyphen, .{}, &lines.lines);
+        if (wrapping.style == .pretty) prettyLines(content.breaks, rooms.of(false, false), hyphen, lines.lines.items);
+        fits.is_clamped = lines.clamp();
+        if (wrapping.style == .balance and !lines.is_unbalanced) try lines.balance(gpa, content, rooms, uses_emergency, hyphen, fits.is_clamped);
+        const count = lines.lines.items.len;
+        fits.lines.clearRetainingCapacity();
+        try fits.lines.ensureTotalCapacity(gpa, count);
+        var is_after_break = false;
+        for (lines.lines.items, 0..) |*line, index| {
+            const room = limit - lines.startOf(limit, index == 0, is_after_break);
+            is_after_break = !line.is_soft;
+            const end = content.clusterAt(line.end);
+            hyphen.mark(line, room);
+            const ends_clamp = index + 1 == count and (fits.is_clamped or lines.goes_on) and wrapping.clamp.has_ellipsis;
+            const shown: ?wrap.Break = if (ends_clamp) lines.blockEllipsisEnd(content, line.*, room) else null;
+            if (shown) |at| lines.endAt(content, line, at, .ellipsis);
+            const width = fittedWidth(content, line.*);
+            fits.lines.appendAssumeCapacity(.{
+                .end = end,
+                .shown_end = if (shown) |at| content.clusterAt(at.glyph) else text_fit.Fits.whole,
+                .is_soft = line.is_soft or (index == 0 and end == fits.first_end),
+                .holds_text = holdsText(content, line.*),
+                .room = room,
+                .own_width = width,
+                .width = width,
+            });
+        }
+    }
+
+    /// `layOutWrapped` for lines that `noteFits` cut and whose content was
+    /// built at their factors: it ends each where that did, whatever its width.
+    noinline fn layOutFitted(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        const fits = lines.fits.?;
+        lines.hidden.clearRetainingCapacity();
+        const hyphen: Hyphen = .of(lines, content);
+        try cutAtFits(gpa, content, hyphen, fits.lines.items, &lines.lines);
+        const last = lines.lines.items.len - 1;
+        var top: f32 = 0;
+        var widest: f32 = 0;
+        var on: OnLine = .start;
+        var is_after_break = false;
+        for (lines.lines.items, fits.lines.items, 0..) |*line, *fit, index| {
+            var own = content;
+            own.boxes = fits.boxesOf(index, content.boxes);
+            const is_block = lines.isBlockAt(content, line.first);
+            const by = if (is_block) 0 else lines.startOf(limit, index == 0, is_after_break);
+            const room = limit - by;
+            is_after_break = !line.is_soft;
+            const is_last = index == last;
+            const is_end = is_last and !fits.is_clamped;
+            hyphen.mark(line, room);
+            const end = line.end;
+            if (fit.shown_end != text_fit.Fits.whole) {
+                lines.endAt(content, line, lines.shownEnd(content, line.*, fit.shown_end), .ellipsis);
+                fit.width = fittedWidth(content, line.*);
+            } else {
+                fit.width = fittedWidth(content, line.*);
+                if (!line.is_soft) holdEndSpaces(content, line, end, room, hyphen.clones);
+                if (!is_block) try lines.endLine(gpa, content, line, room, is_last and (fits.is_clamped or lines.goes_on));
+            }
+            line.top = top;
+            on.advance(content.units, line.*);
+            lines.stack(own, line, lines.lines.items[0..index], is_end, on, true);
+            if (line.mark == .overflow) lines.stackHidden(own, line, lines.lines.items[0..index], end, is_end, on);
+            try lines.alignAndPlace(gpa, own, line, if (content.isRightToLeft(line.first)) 0 else by, room, text_align, is_last, is_end, on);
+            top += line.height;
+            widest = @max(widest, by + line.width);
+        }
+        lines.size = .{ .w = widest, .h = top };
+    }
+
+    /// Where the ellipsis of a clamp goes on `line`, which `noteFits` put before
+    /// the glyph of byte `offset`.
+    fn shownEnd(lines: *const Lines, content: Content, line: Line, offset: u32) wrap.Break {
+        if (offset >= content.clusterAt(line.end)) return lines.blockEllipsisEnd(content, line, std.math.inf(f32));
+        for (content.breaks[std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore)..]) |b| {
+            if (content.clusterAt(b.glyph) > offset) break;
+            if (content.clusterAt(b.glyph) == offset and b.kind != .emergency) return b;
+        }
+        var glyph = line.first;
+        while (glyph < line.end and content.glyphs[glyph].cluster < offset) glyph += 1;
+        const right = lastRight(content, line.first, glyph);
+        return .{ .glyph = glyph, .x = right, .content_end = right, .mandatory = true };
     }
 
     /// The width of the widest line that the cut made, before a clamp drops any
@@ -1638,6 +1861,8 @@ pub const Lines = struct {
     /// the ellipsis fits, else at its last soft wrap opportunity that leaves
     /// room, for the hyphen of the word it breaks too, not counting those only
     /// `overflow-wrap` gives, else at the clusters that leave room.
+    /// `-webkit-line-clamp` ends it at a cluster wherever it breaks, but no
+    /// sooner than after the first, as browsers do.
     fn blockEllipsisEnd(lines: *const Lines, content: Content, line: Line, limit: f32) wrap.Break {
         const room = limit - lines.ellipsis_width;
         const hyphen: Hyphen = .of(lines, content);
@@ -1646,16 +1871,18 @@ pub const Lines = struct {
         // A mark before the ellipsis is no longer at the line's end.
         const width = line.width - edges - if (has_hyphen) lines.hyphenWidth(line.end) else -lines.hungBy(content, line);
         if (width + edges + (if (has_hyphen) lines.hyphenWidth(line.end) else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
+        const is_legacy = lines.wrapping.clamp.is_legacy;
         const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
         var kept: ?wrap.Break = null;
-        for (content.breaks[from..]) |b| {
+        if (!is_legacy) for (content.breaks[from..]) |b| {
             if (b.glyph >= line.end or b.content_end - line.x > room + wrap.tolerance) break;
             if (b.mandatory or b.kind == .emergency or b.glyph == line.first) continue;
             if (b.content_end - line.x + hyphen.after(b) <= room + wrap.tolerance) kept = b;
-        }
+        };
         if (kept) |found| return found;
         // A word cut at a cluster shows no hyphen.
         var end = clusterEnd(content, line, room - Clone.after(lines.clones.items, line.first + 1), false);
+        if (is_legacy and end.glyph == line.first and line.end > line.first) end = firstClusterEnd(content, line);
         end.mandatory = true;
         return end;
     }
@@ -2047,7 +2274,7 @@ pub const Lines = struct {
                 extents[b] = own;
             } else {
                 shifts[b] = shifts[box.parent];
-                if (box.vertical_align.kind != .baseline) shifts[b] += box.vertical_align.shiftIn(parent, own, box.line_height, content.scale);
+                if (box.vertical_align != VerticalAlign.baseline) shifts[b] += box.vertical_align.shiftIn(parent, own, box.line_height, content.scale);
                 roots[b] = roots[box.parent];
             }
             grow(&extents[roots[b]], shifts[b] + own[0], shifts[b] + own[1]);
@@ -2070,7 +2297,7 @@ pub const Lines = struct {
                 extents[at] = own;
             } else {
                 shifts[at] = base;
-                if (unit.vertical_align.kind != .baseline) shifts[at] += unit.vertical_align.shiftIn(parent, own, parent.line_height, content.scale);
+                if (unit.vertical_align != VerticalAlign.baseline) shifts[at] += unit.vertical_align.shiftIn(parent, own, parent.line_height, content.scale);
                 roots[at] = roots[unit.box];
             }
             // A float is out of the flow, and leaves the line's height alone.
@@ -2084,7 +2311,8 @@ pub const Lines = struct {
 
         // The subtrees aligned with the top or the bottom grow the line box
         // when they are taller, as WebKit's `adjustMaxAscentAndDescent` grows
-        // it: one at the top below, and one at the bottom above.
+        // it: one at the top below, one at the bottom above, and one in the
+        // middle on both sides.
         var high = extents[0][0];
         var low = extents[0][1];
         var places = on.places(boxes.len);
@@ -2092,7 +2320,14 @@ pub const Lines = struct {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
             const height = extents[r][1] - extents[r][0];
             if (low - high >= height) continue;
-            if (alignOf(content, r).kind == .top) low = high + height else high = low - height;
+            switch (alignOf(content, r).shift) {
+                .top => low = high + height,
+                .center => {
+                    high -= (height - (low - high)) / 2;
+                    low = high + height;
+                },
+                else => high = low - height,
+            }
         }
         line.height = low - high;
         line.baseline = -high;
@@ -2101,7 +2336,11 @@ pub const Lines = struct {
         places = on.places(boxes.len);
         while (places.next()) |r| {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
-            const offset = if (alignOf(content, r).kind == .top) high - extents[r][0] else low - extents[r][1];
+            const offset = switch (alignOf(content, r).shift) {
+                .top => high - extents[r][0],
+                .center => (high + low - extents[r][0] - extents[r][1]) / 2,
+                else => low - extents[r][1],
+            };
             extents[r] = .{ offset, offset };
         }
         if (is_rare and lines.rubies.items.len != 0) ruby.makeRoom(lines, content, line, above.len);
@@ -2883,6 +3122,23 @@ fn advancesIn(glyphs: []const text.ShapedGlyph, from: u32, end: u32) f32 {
     return sum;
 }
 
+/// The width of what `line` holds without the white space at its end, which
+/// `text-fit` scales with no line (css-text-5 §1.1.1).
+fn fittedWidth(content: Content, line: Line) f32 {
+    const end = contentEnd(content, line);
+    if (end == line.end or !content.units[content.owners[line.end - 1]].keeps_spaces) return line.width;
+    return line.width - advancesIn(content.glyphs, end, line.end);
+}
+
+/// Whether a glyph of a text stands on `line` before the white space at its
+/// end.
+fn holdsText(content: Content, line: Line) bool {
+    for (content.owners[line.first..contentEnd(content, line)]) |owner| {
+        if (!content.units[owner].is_atomic) return true;
+    }
+    return false;
+}
+
 /// Where `line` ends when it keeps only the glyphs within `room` of its
 /// start, whole clusters with no white space at the end unless it
 /// `keeps_space`, as a break that ends a line there.
@@ -3307,6 +3563,24 @@ fn cutWrapped(gpa: Allocator, breaks: []const wrap.Break, rooms: Rooms, uses_eme
     }
 }
 
+/// Cuts a long line where the lines of `fits` end, at other breaks only where
+/// the content has none there. `out` takes a line for each.
+fn cutAtFits(gpa: Allocator, content: Content, hyphen: Hyphen, fits: []const text_fit.Fits.Line, out: *std.ArrayList(Line)) Allocator.Error!void {
+    out.clearRetainingCapacity();
+    try out.ensureTotalCapacity(gpa, fits.len);
+    var first: u32 = 0;
+    var x: f32 = 0;
+    var i: usize = 0;
+    for (fits) |fit| {
+        while (i + 1 < content.breaks.len and content.clusterAt(content.breaks[i].glyph) < fit.end) i += 1;
+        const b = content.breaks[i];
+        out.appendAssumeCapacity(started(first, b.glyph, x, @max(0, b.content_end - x), fit.is_soft));
+        first = b.glyph;
+        x = hyphen.startAfter(b);
+        i = @min(i + 1, content.breaks.len - 1);
+    }
+}
+
 /// `cut_lines` with a last line that a soft break started and that holds
 /// one word given the last word of the line before it too, where the two
 /// fit `limit`, as `text-wrap-style: pretty` asks.
@@ -3649,6 +3923,7 @@ pub const Shaped = struct {
     /// Out of line, as few paragraphs preserve a tab.
     pub noinline fn settleTabs(shaped: *Shaped, lines: *const Lines, limit: f32) void {
         for (shaped.tabs.items) |tab| shaped.advanceGlyph(tab.glyph, 0);
+        if (lines.fitsOf().is_scaled) return shaped.settleFitted(lines, limit);
         const wraps: Wraps = .of(lines, shaped.content(), limit);
         var cutter: Cutter = .{ .breaks = shaped.breaks.items };
         var next_tab: usize = 0;
@@ -3677,6 +3952,25 @@ pub const Shaped = struct {
             }
             next_tab += 1;
             cutter = before;
+        }
+    }
+
+    /// `settleTabs` for lines that end where `Fits` has them, whatever a tab on
+    /// them takes.
+    fn settleFitted(shaped: *Shaped, lines: *const Lines, limit: f32) void {
+        const fits = lines.fitsOf();
+        const hyphen: Hyphen = .of(lines, shaped.content());
+        for (shaped.tabs.items) |tab| {
+            const glyph = shaped.glyphs.items[tab.glyph];
+            const index = fits.lineAt(glyph.cluster);
+            var start: f32 = 0;
+            if (index != 0) for (shaped.breaks.items) |b| {
+                if (shaped.content().clusterAt(b.glyph) < fits.lines.items[index - 1].end) continue;
+                start = hyphen.startAfter(b);
+                break;
+            };
+            const indent = lines.startOf(limit, index == 0, index != 0 and !fits.lines.items[index - 1].is_soft);
+            shaped.advanceGlyph(tab.glyph, tab.advanceFrom(glyph.x - start + indent));
         }
     }
 
@@ -4266,7 +4560,8 @@ pub const Kept = struct {
     /// an element inside a float or a box that is an atomic inline, the
     /// rectangle layout gave it from the corner of that box's margin box,
     /// that of the box itself from its exact left margin, and for such a
-    /// box, the size of its margin box. Zero elsewhere.
+    /// box, the size of its margin box. The height of a table cell inside one is
+    /// what its padding and its border take below its content. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
     /// The floats that each block-level box among the runs was laid out around,
@@ -4288,6 +4583,8 @@ pub const Kept = struct {
     /// The least and the most width of each of `atomics`, for a paragraph that
     /// layout asks for its least width, which `is_least_asked` tells, or none.
     atomic_extremes: std.ArrayList(Extremes) = .empty,
+    /// The least width that holds each of `floats` there, or null.
+    floats_least: ?f32 = null,
     is_least_asked: bool = false,
     /// Whether layout asked the paragraph for its widest line while one of its
     /// parts was held to `part_limit`, which that width is not of.
@@ -4303,6 +4600,8 @@ pub const Kept = struct {
     part_height: f32 = std.math.inf(f32),
     /// Whether one of them has a height, or a limit of it, that is a percent.
     has_height_share: bool = false,
+    /// Whether one with such a height is no picture.
+    has_box_share: bool = false,
     /// How high the lines were with each of those percents as `auto`, where
     /// `part_height` is of a box whose height only layout made definite, or
     /// null.
@@ -4316,9 +4615,23 @@ pub const Kept = struct {
     pub const LinePaint = enum(u8) { none, done };
 
     /// Whether the paragraph was asked for its least width and does not know
-    /// that of its atomic inlines.
+    /// that of its atomic inlines and its floats.
     pub fn lacksExtremes(kept: *const Kept) bool {
-        return kept.is_least_asked and kept.atomic_extremes.items.len != kept.atomics.items.len;
+        if (!kept.is_least_asked) return false;
+        return kept.atomic_extremes.items.len != kept.atomics.items.len or (kept.floats.items.len != 0 and kept.floats_least == null);
+    }
+
+    /// Drops what `noteExtremes` keeps.
+    pub fn forgetExtremes(kept: *Kept) void {
+        kept.atomic_extremes.clearRetainingCapacity();
+        kept.floats_least = null;
+    }
+
+    /// Keeps the least and the most width of the next of `atomics`, or of one
+    /// of `floats`.
+    pub fn noteExtremes(kept: *Kept, gpa: std.mem.Allocator, is_float: bool, extremes: Extremes) std.mem.Allocator.Error!void {
+        if (!is_float) return kept.atomic_extremes.append(gpa, extremes);
+        kept.floats_least = @max(kept.floats_least orelse 0, extremes.get(.least));
     }
 
     /// Whether the width of a float or an atomic inline of the paragraph is what
@@ -4332,10 +4645,12 @@ pub const Kept = struct {
 
     /// The width of the lines, in logical pixels, with each atomic inline on
     /// them as wide as `extreme` has it, or null where the paragraph does not
-    /// have `atomic_extremes`.
+    /// have `atomic_extremes`. The least is no narrower than `floats_least`,
+    /// which it needs too.
     pub fn extremeWidth(kept: *const Kept, extreme: Extreme) ?f32 {
         const extremes = kept.atomic_extremes.items;
         if (extremes.len != kept.atomics.items.len) return null;
+        const floats = if (extreme == .least and kept.floats.items.len != 0) kept.floats_least orelse return null else 0;
         const scale = kept.shaped.scale;
         const units = kept.shaped.units.items;
         var widest: f32 = 0;
@@ -4352,7 +4667,7 @@ pub const Kept = struct {
             widest = @max(widest, line.width);
             widest_changed = @max(widest_changed, line.width + change * scale);
         }
-        return (kept.lines.size.w + widest_changed - widest) / scale;
+        return @max(floats, (kept.lines.size.w + widest_changed - widest) / scale);
     }
 
     /// The width to cut the lines at for a content box `width` wide, in
@@ -4465,6 +4780,17 @@ pub const Kept = struct {
         return next - 1;
     }
 
+    /// Whether box `b`, which `lineEndedBy` found at a line's end, stands
+    /// between the space the line wraps at and the word after it. In flow, its
+    /// content and that word would have gone to the next line as one, since
+    /// the space holds the soft wrap opportunity (css-text-3 §5.1).
+    fn goesOn(kept: *const Kept, b: u32) bool {
+        const content = kept.shaped.content();
+        const glyph = content.boxes[b].first;
+        if (content.units[content.owners[glyph]].has_lost_space) return false;
+        return white_space.isHanging(content.text, content.glyphs[glyph - 1].cluster);
+    }
+
     /// The pen at the end of line `index`, in device pixels from the corner of
     /// the content box: where its content ends, on the left for a paragraph
     /// that reads right to left where `is_reversed`.
@@ -4500,6 +4826,14 @@ pub const Kept = struct {
         if (box.end <= last.end) return false;
         const shaped = &kept.shaped;
         return hangStart(shaped.text.items, shaped.glyphs.items, shaped.units.items, shaped.owners.items, last.first, box.end) > last.end;
+    }
+
+    /// How far below the top of the first line the middle of the letters of
+    /// `fragment` lies, in device pixels, which is on its own line however far
+    /// its padding reaches.
+    pub fn middleOf(kept: *const Kept, fragment: Fragment) f32 {
+        const box = &kept.shaped.boxes.items[fragment.box];
+        return fragment.rect.y + box.padding.top + (box.ascent + box.descent) / 2;
     }
 
     pub fn deinit(kept: *Kept, gpa: Allocator) void {
@@ -4632,6 +4966,9 @@ pub const Scratch = struct {
     has_avoids: bool = false,
     /// Whether one repeats its edges on every line.
     has_clones: bool = false,
+    /// Whether one aligns a baseline that only the font gives, or says which
+    /// line of an atomic inline gives its own.
+    has_baselines: bool = false,
     /// Whether a paragraph ever had an annotation of `ruby.zig`, whose white
     /// space `cuts` holds too, so that `is_trimming` then holds.
     has_rubies: bool = false,
@@ -4895,6 +5232,10 @@ pub const Scratch = struct {
         }
         if (rect.w < 0) return null;
         if (!is_block) if (kept.lineEndedBy(standing.box)) |index| {
+            if (kept.goesOn(standing.box)) {
+                const line = lines.lines.items[index + 1];
+                return .{ .x = line.offset + if (is_reversed) line.width else 0, .y = line.top, .height = line.height };
+            }
             const line = lines.lines.items[index];
             return .{ .x = kept.penAtEnd(index, is_reversed), .y = line.top, .height = line.height };
         };
@@ -4972,6 +5313,7 @@ pub const Scratch = struct {
         if (record.white_space_trim != text.white_space_trim.Trim.none) scratch.is_trimming = true;
         if (record.wrap_inside == .avoid) scratch.has_avoids = true;
         if (record.decoration_break == .clone) scratch.has_clones = true;
+        if (record.vertical_align.isOfFont() or record.vertical_align.source != .auto) scratch.has_baselines = true;
     }
 
     /// Notes that a paragraph has a ruby, whose white space trims.
@@ -5034,11 +5376,12 @@ pub const Scratch = struct {
     /// What element `node` declared of its place on its line, its vertical
     /// alignment, its embedding, its trim, its `wrap-inside` and its
     /// `box-decoration-break`, as one number for a paragraph's inputs, 0 when it
-    /// declared none.
-    pub fn placeOf(scratch: *const Scratch, node: u32) u32 {
+    /// declared none. The vertical alignment is the lower half.
+    pub fn placeOf(scratch: *const Scratch, node: u32) u64 {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return 0;
         const record = scratch.alignments.items[found];
-        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 16) | (@as(u32, @backingInt(record.decoration_break)) << 23) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 24) | (@as(u32, @backingInt(record.wrap_inside)) << 31);
+        const rest = @backingInt(record.unicode_bidi) | (@as(u32, @backingInt(record.decoration_break)) << 7) | (@as(u32, @as(u8, @bitCast(record.white_space_trim))) << 8) | (@as(u32, @backingInt(record.wrap_inside)) << 15);
+        return @backingInt(record.vertical_align) | (@as(u64, rest) << 32);
     }
 
     /// The paragraph whose lines hold element `n` of `tape`, which is inside
@@ -5273,15 +5616,27 @@ fn isBlockContainer(tape: *const Tape, record: *const Tape.RareLayout) bool {
     };
 }
 
+/// Where the baseline of an atomic inline stands, and what gives it.
+pub const Stand = struct {
+    /// How far below the top of its margin box, in device pixels.
+    y: f32,
+    /// The text, the paragraph or the container of columns whose line gives it, or
+    /// what `is_box` says stands in for a line: an item, a cell or a scroller.
+    node: u32,
+    is_box: bool = false,
+};
+
 /// How far below the top of the margin box of atomic inline `n` of `tape`
 /// its baseline lies, in device pixels: that of its last line box in flow
 /// for an `inline_block` (CSS 2.2 §10.8.1), of its first for an
 /// `inline_flex` and an `inline_table` (css-flexbox-1 §8.5, CSS 2.2
-/// §17.5.1), and its bottom margin edge where it has none or scrolls.
-/// `system` is the text system, which gives a font's metrics.
-pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
+/// §17.5.1), and of the one that `baseline-source` names. Null for one that
+/// stands on its bottom margin edge, as it has none or scrolls. `system` is the
+/// text system, which gives a font's metrics.
+pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?Stand {
     const nodes = tape.nodes.slice();
     const layouts = nodes.items(.layout);
+    if (scratch.has_baselines) if (try sourcedBaseline(system, gpa, tape, scratch, kept, paragraph, n, scale)) |baseline| return baseline;
     if (layouts[n].scroll != .none) return null;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
@@ -5294,35 +5649,62 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     // §containment-paint).
     const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
     if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
-    if (rare_layouts[found].display == .inline_table and !rare_layouts[found].contain.layout) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, scale);
-    return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, takes_last, scale);
+    if (rare_layouts[found].display == .inline_table and !hasNoBaseline(tape, paragraph, n)) if (try tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, .first, scale)) |baseline| return baseline;
+    return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, if (takes_last) .auto else .first, takes_last and hasTables(tape), scale);
 }
 
-/// The baseline of table `n`, as `atomicBaseline` measures it: that of a line
-/// in its first row, or the bottom of the row where it holds none (CSS 2.2
-/// §17.5.1, css-align-3 §9.1).
-noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
-    const rects = kept.float_rects.items;
-    var cells: css_baseline.FirstRow = .init(tape, rects, paragraph + 1, n);
-    var edge: ?f32 = null;
-    while (cells.next()) |cell| {
-        if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, false, scale)) |line| return line;
-        const rect = rects[cell - paragraph - 1];
-        edge = @min(edge orelse std.math.inf(f32), (rect.y + rect.h) * scale);
+/// `atomicBaseline` for an atomic inline that declares a `baseline-source`, or
+/// null for any other. One that scrolls keeps the baseline of its line inside its
+/// border edges (css-align-3 §9.1). Out of line, as few declare one.
+noinline fn sourcedBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?Stand {
+    const source = scratch.alignmentOf(n).source;
+    if (source == .auto) return null;
+    const is_table = css_position.rareLayoutOf(tape, n).display == .inline_table and !hasNoBaseline(tape, paragraph, n);
+    var stand = (if (is_table) try tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, source, scale) else null) orelse
+        (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, isInlineBlock(tape, n) and hasTables(tape), scale)) orelse return null;
+    if (css_baseline.isScroller(tape, n)) stand.y = heldInside(kept.float_rects.items[n - paragraph - 1], scale, stand.y);
+    return stand;
+}
+
+/// Whether atomic inline `n` of `tape` takes its baseline from its last line, as
+/// its `baseline-source` says or as an inline block does (css-inline-3 §4.2.1).
+pub fn takesLastLine(tape: *const Tape, scratch: *const Scratch, n: u32) bool {
+    return switch (scratch.alignmentOf(n).source) {
+        .auto => isInlineBlock(tape, n),
+        .first => false,
+        .last => true,
+    };
+}
+
+/// The baseline of table `n`, as `atomicBaseline` measures it: that of its first
+/// row, or of its last where `source` is not `first` (CSS 2.2 §17.5.1,
+/// css-align-3 §9.1), or null where it has no cell.
+noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, source: VerticalAlign.Source, scale: f32) @TypeOf(system.*).Error!?Stand {
+    var cells: css_baseline.EdgeRow = .init(tape, kept.float_rects.items, kept.float_extents.items, paragraph + 1, n, source == .first);
+    while (cells.nextAligned()) |cell| {
+        if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, .first, false, scale)) |line| return line;
+        if (cells.contentBottom(cell)) |bottom| return .{ .y = bottom * scale, .node = cell, .is_box = true };
     }
-    // What stands in a table without a cell is in none of its rows.
-    return edge orelse baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, false, scale);
+    return .{ .y = (cells.contentEdge() orelse return null) * scale, .node = cells.shortest.?, .is_box = true };
 }
 
-/// The first baseline inside element `n` of an atomic inline, or the last
-/// where `takes_last` is true, as `atomicBaseline` measures it.
-fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, takes_last: bool, scale: f32) @TypeOf(system.*).Error!?f32 {
+fn hasTables(tape: *const Tape) bool {
+    return if (tape.layout_scratch) |scratch| scratch.has_tables else false;
+}
+
+/// The first baseline inside element `n` of an atomic inline, or the last where
+/// `source` is not `first`, as `atomicBaseline` measures it. For `auto`, what
+/// scrolls inside it stands on its bottom margin edge. An inline block
+/// `skips_tables`, which give it no baseline (css-align-3 §9.1).
+fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, source: VerticalAlign.Source, skips_tables: bool, scale: f32) @TypeOf(system.*).Error!?Stand {
+    const takes_last = source != .first;
     if (hasNoBaseline(tape, paragraph, n)) return null;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
     const layouts = nodes.items(.layout);
-    var baseline: ?f32 = null;
+    const has_tables = hasTables(tape);
+    var stand: ?Stand = null;
     var c = n;
     while (c < ends[n]) {
         if (c - paragraph - 1 >= kept.float_rects.items.len) break;
@@ -5339,22 +5721,46 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     c = ends[c];
                     continue;
                 }
-                // A block container in flow that scrolls or clips has its
-                // last baseline on its bottom margin edge, whatever lines
-                // it holds (css-align-3 section 9.1).
-                if (takes_last and c != n and (layouts[c].scroll != .none or tape.clipOf(c) != null)) {
-                    if (marginBelowBlock(tape, kept, paragraph, c)) |below| {
-                        baseline = (rect.y + rect.h + below) * scale;
+                if (has_tables and c != n) {
+                    // A table has its baseline from a row, never from a caption.
+                    const display = css_position.rareLayoutOf(tape, c).display;
+                    if (display == .table_caption or (skips_tables and display.isTableKind())) {
                         c = ends[c];
                         continue;
                     }
                 }
-                if (!takes_last and c != n and css_baseline.isScroller(tape, c)) {
-                    baseline = heldInside(rect, scale, try baselineWithin(system, gpa, tape, scratch, kept, paragraph, c, false, scale) orelse {
+                // A block container in flow that scrolls or clips has its
+                // last baseline on its bottom margin edge, whatever lines
+                // it holds (css-align-3 section 9.1).
+                if (source == .auto and c != n and (layouts[c].scroll != .none or tape.clipOf(c) != null)) {
+                    if (marginBelowBlock(tape, kept, paragraph, c)) |below| {
+                        stand = .{ .y = (rect.y + rect.h + below) * scale, .node = c, .is_box = true };
                         c = ends[c];
                         continue;
-                    });
-                    break;
+                    }
+                }
+                if (source != .auto and c != n and css_baseline.isScroller(tape, c)) {
+                    if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, c, source, skips_tables, scale)) |held| {
+                        stand = held;
+                        stand.?.y = heldInside(rect, scale, held.y);
+                        if (!takes_last) break;
+                    }
+                    c = ends[c];
+                    continue;
+                }
+                if (columnBaseline(tape, c, !takes_last)) |held| {
+                    stand = .{ .y = (rect.y + layouts[c].padding.top + held) * scale, .node = c };
+                    if (!takes_last) break;
+                    c = ends[c];
+                    continue;
+                }
+                if (has_tables and css_position.rareLayoutOf(tape, c).display == .table) {
+                    if (try tableBaseline(system, gpa, tape, scratch, kept, paragraph, c, source, scale)) |held| {
+                        stand = held;
+                        if (!takes_last) break;
+                        c = ends[c];
+                        continue;
+                    }
                 }
                 const q = scratch.paragraphOfNode(c) orelse {
                     if (!css_baseline.hasItems(tape, c)) {
@@ -5362,11 +5768,14 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                         continue;
                     }
                     // A flex or a grid container has the baseline of one
-                    // item (css-align-3 section 9.1).
-                    if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, !takes_last)) |item| {
+                    // item (css-align-3 section 9.1). Browsers take its first
+                    // one for an inline block, whose own is its last.
+                    if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, source != .last)) |item| {
                         const own = kept.float_rects.items[item.node - paragraph - 1];
-                        baseline = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, !item.takes_first, scale) orelse (standInBaseline(tape, scratch, paragraph, own) * scale);
-                        if (css_baseline.isScroller(tape, c)) baseline = heldInside(rect, scale, baseline.?);
+                        var held = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, if (item.takes_first) .first else if (source == .last) .last else .auto, false, scale) orelse
+                            Stand{ .y = standInBaseline(tape, scratch, paragraph, own) * scale, .node = item.node, .is_box = true };
+                        if (css_baseline.isScroller(tape, c)) held.y = heldInside(rect, scale, held.y);
+                        stand = held;
                         if (!takes_last) break;
                     }
                     c = ends[c];
@@ -5380,7 +5789,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     // which layout found for a box that stood `shift` from one.
                     const anchor = c - paragraph;
                     const top = if (anchor < kept.float_rects.items.len) kept.float_rects.items[anchor].y * scale + inside.corner.offset().y - inside.shift.offset().y else (rect.y + layouts[c].padding.top) * scale;
-                    baseline = top + line.top + line.baseline;
+                    stand = .{ .y = top + line.top + line.baseline, .node = c };
                     if (!takes_last) break;
                 }
                 c = ends[c];
@@ -5404,30 +5813,47 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
                 const descent = @round(metrics.descent);
-                const distance = style.line_height.of(run.line_height, run.size);
-                const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
+                const is_normal = style.line_height.of(run.line_height, run.size) <= 0;
+                const line_height = text_element.lineHeightOf(run, scale * system.text_scale, ascent + descent + @round(metrics.line_gap));
                 const writing = text_element.writingOf(tape, run);
                 const is_central = text_vertical.isCentral(writing);
                 const over = if (is_central) text_vertical.centered(metrics).ascent else ascent;
                 const leading = line_height - ascent - descent;
-                const above = (if (distance > 0) leading / 2 else text_vertical.halfGap(leading, is_central)) + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
-                baseline = if (takes_last and !hangs) (rect.y + rect.h) * scale - line_height + above else top * scale + above;
+                const above = (if (is_normal) text_vertical.halfGap(leading, is_central) else leading / 2) + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
+                // Its rectangle ends on a device pixel, and its last line where
+                // the ones before it leave it.
+                const height = if (is_normal) rect.h * scale else @round(rect.h * scale / @max(line_height, 1.0 / 64.0)) * line_height;
+                stand = .{ .y = top * scale + (if (takes_last and !hangs) height - line_height else 0) + above, .node = c };
                 if (!takes_last) break;
                 c += 1;
             },
             .icon, .slot => c += 1,
         }
     }
-    return baseline;
+    return stand;
+}
+
+/// Where the columns of element `n` put its first baseline, or its last, from the
+/// top of its content box, or null for one without columns. Layout runs again once
+/// it has cut them.
+fn columnBaseline(tape: *const Tape, n: u32, is_first: bool) ?f32 {
+    const columns = tape.layout_scratch.?.columns orelse return null;
+    if (!columns.is_running) return null;
+    const rare_layouts = tape.rare_layouts.items;
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return null;
+    return columns.baselineOf(&rare_layouts[found], is_first);
 }
 
 /// The baseline of an item at `rect` that has none, for the line of the
-/// paragraph at node `paragraph`: its bottom edge, or its middle where the
-/// baseline of the line is the central one (css-align-3 §9.1).
+/// paragraph at node `paragraph`: the edge under the line, which is the top
+/// one where lines are flipped, or its middle where the baseline of the line
+/// is the central one (css-align-3 §9.1).
 fn standInBaseline(tape: *const Tape, scratch: *const Scratch, paragraph: u32, rect: geometry.Rect) f32 {
     const q = scratch.paragraphOfNode(paragraph) orelse return rect.y + rect.h;
     const run = tape.texts.items[scratch.declared.items[q].anchor];
-    return if (text_vertical.isCentral(text_element.writingOf(tape, run))) rect.y + rect.h / 2 else rect.y + rect.h;
+    const writing = text_element.writingOf(tape, run);
+    if (text_vertical.isCentral(writing)) return rect.y + rect.h / 2;
+    return if (writing.mode.hasFlippedLines()) rect.y else rect.y + rect.h;
 }
 
 /// `baseline`, in device pixels, no farther up or down than the border edges
@@ -5438,9 +5864,10 @@ fn heldInside(rect: geometry.Rect, scale: f32, baseline: f32) f32 {
 
 /// Whether element `n`, in the paragraph at element `paragraph`, has no baseline
 /// for its line: one with layout containment, one that makes no box, or one
-/// whose lines run across those of the paragraph (css-align-3 §9.1).
+/// in another writing mode than the paragraph. css-align-3 §9.1 says so of one
+/// whose lines run across, and browsers take every other mode for one too.
 fn hasNoBaseline(tape: *const Tape, paragraph: u32, n: u32) bool {
-    if (flows.hasRegions(tape.layout_scratch.?) and tape.modeOf(n).isOrthogonal(tape.modeOf(paragraph))) return true;
+    if (flows.hasRegions(tape.layout_scratch.?) and tape.modeOf(n) != tape.modeOf(paragraph)) return true;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
     return rare_layouts[found].contain.layout or rare_layouts[found].display == .none;
@@ -6040,17 +6467,28 @@ test "an icon is an atomic inline whose box stands on the baseline, and a taller
     }
 }
 
-test "a lowered box keeps where vertical-align puts it, to an eighth of a pixel" {
+test "a lowered box stands as far under where vertical-align puts it, to a 64th of a pixel" {
     const parent: Box = .{ .element = 0, .parent = 0, .ascent = 11, .descent = 4, .line_height = 15, .x_height = 7, .size = 14, .first = 0, .end = 0, .start_x = 0, .end_x = 0 };
     for ([_]f32{ 1, 1.5, 2 }) |scale| {
-        for ([_]VerticalAlign{ .baseline, .sub, .super, .length(-3), .percent(20) }) |vertical_align| {
+        for ([_]VerticalAlign{ .baseline, .middle, .sub, .super, .length(-3), .percent(20) }) |vertical_align| {
             const lowered = vertical_align.lowered(3.5, parent, 30, scale);
-            const expected = vertical_align.shiftIn(parent, .{ 0, 0 }, 30, scale) + 3.5;
-            try std.testing.expectApproxEqAbs(expected, lowered.shiftIn(parent, .{ 0, 0 }, 30, scale), scale / 16);
+            const expected = vertical_align.shiftIn(parent, .{ -9, 2 }, 30, scale) + 3.5;
+            try std.testing.expectApproxEqAbs(expected, lowered.shiftIn(parent, .{ -9, 2 }, 30, scale), scale / 128);
         }
     }
-    try std.testing.expectEqual(VerticalAlign.top, VerticalAlign.top.lowered(3.5, parent, 30, 1));
-    try std.testing.expectEqual(VerticalAlign.text_top, VerticalAlign.text_top.lowered(3.5, parent, 30, 1));
+    try std.testing.expectEqual(VerticalAlign.percent(20), VerticalAlign.percent(20).lowered(0, parent, 30, 1));
+}
+
+test "a longhand of vertical-align leaves what the others set (css-inline-3 4.2)" {
+    var held: VerticalAlign = .percent(-20.5);
+    held = held.with(.alignment, .middle).with(.source, .{ .source = .last });
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .percent, .source = .last, .amount = -1312 }, held);
+    try std.testing.expectEqual(VerticalAlign{ .alignment = .middle, .shift = .top, .source = .last }, held.with(.shift, .top));
+    try std.testing.expect(held.with(.shift, .top).isLineEdge() and !held.isLineEdge());
+    // A source moves nothing by itself.
+    try std.testing.expect(!VerticalAlign.baseline.with(.source, held).isMoving() and held.isMoving());
+    try std.testing.expectEqual(VerticalAlign.length(-7), VerticalAlign.length(-3.5).scaled(2));
+    try std.testing.expectEqual(held, held.scaled(2));
 }
 
 test "vertical-align places an icon by its middle, by the line's top and by the line's bottom" {

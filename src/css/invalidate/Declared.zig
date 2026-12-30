@@ -248,6 +248,9 @@ noinline fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u3
     const tape = &core.views.items(.tape)[row];
     const nodes = tape.nodes.slice();
     const hashes = declared.hashes.items;
+    // Room for them all at once, since a new sheet keeps every element.
+    try declared.elements.ensureTotalCapacityPrecise(gpa, nodes.len);
+    try declared.classes.ensureTotalCapacityPrecise(gpa, nodes.len);
     var reader: Reader = .{ .tape = tape };
     for (nodes.items(.kind), nodes.items(.key), nodes.items(.parent), 0..) |kind, key, up, n| {
         if (kind == .text) continue;
@@ -260,7 +263,7 @@ noinline fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u3
             .name = attribute.name,
             .value = std.hash.Wyhash.hash(0, now.values[attribute.start..][0..attribute.len]),
         });
-        try declared.elements.append(gpa, .{
+        declared.elements.appendAssumeCapacity(.{
             .key = key,
             .tag = now.tag,
             .states = now.states,

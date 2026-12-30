@@ -31,7 +31,7 @@ const cases = [_]Case{
     .{ "translate", .{ .{ "none", "none" }, .{ "min(50%, 30px) max(10%, 12px)", "30px 12px" }, .{ "10% round(10%, 4px)", "10px 4px" } } },
     .{ "translate", .{ .{ "min(50%, 30px) 8px 5px", "30px 8px 5px" }, .{ "7px 10%", "7px 5px" }, .{ "4px max(1em, 50%)", "4px 25px" } } },
     .{ "transform", .{ .{ "translateX(min(50%, 30px))", "translateX(30px)" }, .{ "translateX(max(50%, 30px)) scale(2)", "translateX(50px) scale(2)" }, .{ "translateX(12px)", "translateX(12px)" } } },
-    .{ "offset-path: path('M 0 0 L 200 0'); offset-distance", .{ .{ "min(50%, 30px)", "30px" }, .{ "max(10%, 2em)", "28px" }, .{ "calc(10% + 4px)", "24px" } } },
+    .{ "offset-distance", .{ .{ "min(50%, 30px)", "30px" }, .{ "max(10%, 2em)", "28px" }, .{ "calc(10% + 4px)", "24px" } } },
     .{ "transform", .{ .{ "none", "none" }, .{ "rotate(30deg) translate(min(50%, 30px), 10%)", "rotate(30deg) translate(30px, 5px)" }, .{ "rotate(60deg) translate(8px, max(10%, 9px))", "rotate(60deg) translate(8px, 9px)" } } },
     .{ "margin", .{ .{ "min(50%, 30px) 0 0 10%", "30px 0 0 40px" }, .{ "max(5%, 4px) 7px", "20px 7px" }, .{ "calc(1em + min(10%, 9px)) 5% 3px 12px", "23px 20px 3px 12px" } } },
     .{ "display: flex; margin", .{ .{ "min(5%, 30px) auto 0 0", "20px auto 0 0" }, .{ "4px 7px 0 min(10%, 90px)", "4px 7px 0 40px" }, .{ "max(5%, 4px) auto", "20px auto" } } },
@@ -136,7 +136,8 @@ fn shownIn(window: *const TestWindow) [24 + (3 * 9)]f32 {
     return [_]f32{ rect.w, rect.h, rect.x, rect.y, words.w, words.h, words.x, words.y, m.r0.x, m.r0.y, m.r0.z, m.r0.w, m.r1.x, m.r1.y, m.r1.z, m.r1.w } ++ @as([8]f32, @bitCast(corners.radii)) ++ @as([3 * 9]f32, @bitCast(outlines));
 }
 
-const page = ".card {{ position: relative; width: 400px; height: 200px }} .inner {{ width: 100px; height: 50px; {[name]s}: {[rest]s} }} .inner::before {{ content: ''; display: block; width: 20px; height: 9px }} ";
+/// The box follows a path that no animation moves, for its place on it.
+const page = ".card {{ position: relative; width: 400px; height: 200px }} .inner {{ width: 100px; height: 50px; offset-path: path('M 0 0 L 200 0'); {[name]s}: {[rest]s} }} .inner::before {{ content: ''; display: block; width: 20px; height: 9px }} ";
 
 test "a transition moves between functions and lengths as between the lengths they come to, and turns back and aside on its way" {
     for (&(cases ++ shape_cases)) |*case| {
@@ -261,13 +262,15 @@ test "a radius moves between a share of each side, two lengths and a function, a
 }
 
 test "a size that turns to a keyword on its way shows what it showed until half way" {
-    var pair: Pair = .{};
-    try pair.init(page ++ ".inner {{ transition: all 1s linear allow-discrete }} .on .inner {{ {[name]s}: {[on]s} }} .card:hover .inner {{ {[name]s}: {[hover]s} }}", &.{ "width", .{ .{ "min(50%, 120px)", "120px" }, .{ "max(10%, 90px)", "90px" }, .{ "auto", "auto" } } });
-    defer pair.deinit();
-    try pair.turn(true);
-    try pair.step(500);
-    try pair.point(5);
-    for ([_]i96{ 600, 700, 800, 900, 990, 1100, 1600 }) |milliseconds| try pair.step(milliseconds);
+    inline for (.{ "all", "width" }) |moved| {
+        var pair: Pair = .{};
+        try pair.init(page ++ ".inner {{ transition: " ++ moved ++ " 1s linear allow-discrete }} .on .inner {{ {[name]s}: {[on]s} }} .card:hover .inner {{ {[name]s}: {[hover]s} }}", &.{ "width", .{ .{ "min(50%, 120px)", "120px" }, .{ "max(10%, 90px)", "90px" }, .{ "auto", "auto" } } });
+        defer pair.deinit();
+        try pair.turn(true);
+        try pair.step(500);
+        try pair.point(5);
+        for ([_]i96{ 600, 700, 800, 900, 990, 1100, 1600 }) |milliseconds| try pair.step(milliseconds);
+    }
 }
 
 test "keyframes multiply the lengths in their functions by the zoom of the element that runs them (css-viewport-1 §zoom-property)" {

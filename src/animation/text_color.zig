@@ -35,7 +35,7 @@ pub const Giver = enum {
 pub fn movedOf(table: *const animation.Table, tape: *const Tape, key: Tape.Key) ?Color {
     if (animation.isHeld(table, key, .initOne(.color))) return colorIn(animation.heldColor(table, tape, key));
     const entry = table.entries.getPtr(.{ .element = key, .property = .color }) orelse return null;
-    const moving = &entry.value.property;
+    const moving = entry.value.property;
     return if (moving.running == null) null else colorIn(moving.at(table.now));
 }
 
@@ -55,7 +55,7 @@ pub fn moves(table: *const animation.Table, key: Tape.Key) bool {
 
 /// Whether element `node` of the view at row `row` has a text color that it
 /// does not inherit, by its body or by a rule that applies to it.
-fn setsColor(core: *const Core, row: u32, node: u32) bool {
+pub fn setsColor(core: *const Core, row: u32, node: u32) bool {
     if (core.views.items(.tape)[row].inheritedOf(node)) |declared| {
         if (declared.color != null) return true;
     }
@@ -155,15 +155,18 @@ pub noinline fn takeDeclared(core: *Core) Allocator.Error!void {
     var hands_color = false;
     for (table.active.items) |at| {
         const entry = &table.entries.values()[at];
-        const view, const node, const renders = switch (entry.value) {
-            .transform => continue,
-            inline else => |*found| if (found.has_views) .{ found.view, found.node, found.renders } else continue,
+        const has_views = switch (entry.value) {
+            .transform, .unmoved => false,
+            .property => |moving| moving.has_views,
+            .keyframes => |keyframed| keyframed.has_views,
         };
+        if (!has_views) continue;
+        const found = entry.value.place().?;
         const key = table.entries.keys()[at].element;
-        const tape = animation.tapeTakenIn(core, key, view, node, renders) orelse continue;
+        const tape = animation.tapeTakenIn(core, key, found.view, found.node, found.renders) orelse continue;
         const color = movedOf(table, tape, key) orelse continue;
         hands_color = true;
-        try hand(core, view, node, color, if (entry.seen == table.pass) .take_in else .refresh);
+        try hand(core, found.view, found.node, color, if (entry.seen == table.pass) .take_in else .refresh);
     }
     table.hands_color = hands_color;
     var i = table.colored.count();

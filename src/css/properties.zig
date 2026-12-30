@@ -683,6 +683,8 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-emphasis-position", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis-skip", .target = .box, .fields = &.{} },
     .{ .property = "text-emphasis-style", .target = .box, .fields = &.{} },
+    .{ .property = "text-fit", .target = .box, .fields = &.{} },
+    .{ .property = "dominant-baseline", .target = .box, .fields = &.{} },
     .{ .property = "text-indent", .target = .box, .fields = &.{} },
     .{ .property = "text-justify", .target = .box, .fields = &.{} },
     .{ .property = "text-overflow", .target = .box, .fields = &.{} },
@@ -702,6 +704,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "translate", .target = .box, .fields = &.{} },
     .{ .property = "unicode-bidi", .target = .line, .fields = &.{"unicode_bidi"} },
     .{ .property = "vertical-align", .target = .line, .fields = &.{"vertical_align"} },
+    .{ .property = "alignment-baseline", .target = .line, .fields = &.{"vertical_align"} },
+    .{ .property = "baseline-shift", .target = .line, .fields = &.{"vertical_align"} },
+    .{ .property = "baseline-source", .target = .line, .fields = &.{"vertical_align"} },
     .{ .property = "view-transition-name", .target = .box, .fields = &.{} },
     // Visibility is no field of the box: the cascade writes it into the
     // tape's inherited records, as `Ui.styleVisibility` declares it.

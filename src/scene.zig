@@ -27,6 +27,8 @@ const view_groups = @import("scene/view_groups.zig");
 pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
+const changes = @import("scene/changes.zig");
+pub const covering = @import("scene/covering.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
 pub const group_stamp = @import("scene/group_stamp.zig");
 const ImageStore = @import("image/Store.zig");
@@ -46,7 +48,7 @@ const css_flows = @import("layout/flows.zig");
 const logical = @import("css/logical.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
-const scrollable_overflow = @import("scene/scrollable_overflow.zig");
+pub const scrollable_overflow = @import("scene/scrollable_overflow.zig");
 const emphasis = @import("scene/emphasis.zig");
 const gap_rules = @import("scene/gap_rules.zig");
 const marks = @import("text/emphasis.zig");
@@ -106,6 +108,7 @@ pub const Record = extern struct {
     /// For a shadow, `inset_flag`, `later_flag` and `outside_flag`. For a
     /// styled quad, the corners whose two sides blend, as `corner_blend`
     /// says. For a ramp, its shape and flags. For a glyph, `corrected_flag`.
+    /// For an image, `nearest_flag`, `picture_flag` and its serial.
     padding: u8 = 0,
     /// For a glyph or an image, the atlas page. For a gradient, where its
     /// line points, in steps of `angle_steps` to a turn clockwise from up.
@@ -396,7 +399,7 @@ pub const Record = extern struct {
 
     /// A bitmap from the `rgba8` atlas, multiplied by `tint`.
     pub fn image(rect: Rect, source: AtlasRect, page: u16, tint: Color) Record {
-        return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .page = page };
+        return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .padding = picture_flag, .page = page };
     }
 
     /// The bit of an image's `padding` that asks a renderer to take each
@@ -405,10 +408,31 @@ pub const Record = extern struct {
     /// §the-image-rendering, where it would otherwise mix the four nearest.
     pub const nearest_flag: u8 = 0x01;
 
+    /// The bit of an image's `padding` that says that it is a picture. A letter
+    /// in colors of its own is an image without it.
+    pub const picture_flag: u8 = 0x02;
+
+    /// The image record `record` of a picture whose cell in the atlas has
+    /// `serial`, as `text.Atlas.ImageCell` says. No renderer reads it. It tells the
+    /// record from that of the picture that had the room before, so that `compose`
+    /// damages the picture.
+    pub fn withSerial(record: Record, serial: u6) Record {
+        var result = record;
+        // Above the two flags.
+        result.padding |= @as(u8, serial) << 2;
+        return result;
+    }
+
+    /// Whether the record is a letter or an icon, whose picture was made for
+    /// whole device pixels.
+    pub fn isLetter(record: Record) bool {
+        return record.kind == .glyph or (record.kind == .image and record.padding & picture_flag == 0);
+    }
+
     /// The image record `record`, drawn by nearest texels when `is_nearest`.
     pub fn sampled(record: Record, is_nearest: bool) Record {
         var result = record;
-        if (record.kind == .image) result.padding = if (is_nearest) nearest_flag else 0;
+        if (record.kind == .image) result.padding = (record.padding & ~nearest_flag) | if (is_nearest) nearest_flag else 0;
         return result;
     }
 
@@ -1299,17 +1323,29 @@ pub const Stacking = struct {
         /// runs before it, `around`, are where they are now, and the origin of
         /// each sticky element around it is in `runs`.
         fn originAt(sticky: *const StickyRun, placed: Point, around: []const StickyRun, runs: []const Segment.Clip) Point {
+            if (sticky.sticky.outer != position.none) return sticky.originInside(placed, around, runs);
+            return sticky.sticky.offset(sticky.port, placed, sticky.scale);
+        }
+
+        /// `originAt` of an element with a sticky one around it. Out of line, as
+        /// few have one.
+        noinline fn originInside(sticky: *const StickyRun, placed: Point, around: []const StickyRun, runs: []const Segment.Clip) Point {
             var scroll = placed;
+            // What moves the element inside its containing block.
+            var moved: Point = .{};
+            var is_inside = true;
             var outer = sticky.sticky.outer;
             var i = around.len;
             while (outer != position.none and i > 0) {
                 i -= 1;
                 if (around[i].sticky.node != outer) continue;
-                const moved = runs[around[i].run].origin;
-                scroll = .{ .x = scroll.x - moved.x, .y = scroll.y - moved.y };
+                if (outer == sticky.sticky.block_outer) is_inside = false;
+                const origin = runs[around[i].run].origin;
+                scroll = .{ .x = scroll.x - origin.x, .y = scroll.y - origin.y };
+                if (is_inside) moved = .{ .x = moved.x + origin.x, .y = moved.y + origin.y };
                 outer = around[i].sticky.outer;
             }
-            return sticky.sticky.offset(sticky.port, scroll, sticky.scale);
+            return sticky.sticky.movedBy(moved).offset(sticky.port, scroll, sticky.scale);
         }
 
         /// How far the run may move what it holds, up and to the left and down
@@ -1433,6 +1469,17 @@ pub const Drawn = struct {
     /// placed it, by the run's index, so that it finds a run that a scroll
     /// moved since. A paint gives it the room.
     origins: std.ArrayList(Point) = .empty,
+
+    /// Leaves the records and clips of `segment` here before a paint writes new
+    /// ones. A segment painted again before a compose, or after a paint that
+    /// failed, keeps what it set aside the first time, which is what was drawn.
+    pub fn setAside(drawn: *Drawn, segment: *Segment) void {
+        if (drawn.state == .painted) return;
+        std.mem.swap(std.ArrayList(Record), &segment.records, &drawn.records);
+        std.mem.swap(std.ArrayList(Segment.Clip), &segment.clips, &drawn.clips);
+        drawn.state = .painted;
+        drawn.has_order = false;
+    }
 
     pub const State = enum(u8) {
         /// `compose` placed it.
@@ -1974,8 +2021,44 @@ pub const Scene = struct {
     /// out of the rest while this stands, and never at 0, where a scene made
     /// by hand leaves it.
     arrangement: u32 = 0,
+    /// Moves on with each layout of the window, which puts out of date what paint
+    /// keeps of the one before.
+    layouts: u32 = 0,
+    /// By a segment's index, how often texels that its records draw became
+    /// others in their place in the atlas. A segment past the end is at 0.
+    texel_moves: std.ArrayList(u32) = .empty,
+    /// The moves that count for every segment.
+    shared_texel_moves: u32 = 0,
 
     pub const empty: Scene = .{};
+
+    /// How often texels that records of segment `index` draw changed with none
+    /// of the records changed. A renderer that keeps what they drew asks it
+    /// beside the segment's generation.
+    pub fn texelMovesOf(scene: *const Scene, index: u32) u32 {
+        const moves = scene.texel_moves.items;
+        return (if (index < moves.len) moves[index] else 0) +% scene.shared_texel_moves;
+    }
+
+    /// Whether a renderer may keep what records of the scene drew, and texels
+    /// that move are counted by segment. While it keeps none, a frame counts
+    /// all that move as one with `countSharedTexelMove`.
+    pub fn countsBySegment(scene: *const Scene) bool {
+        return scene.effects.items.len != 0 or scene.spatial.items.len != 0;
+    }
+
+    /// Counts a change of texels that records of any segment may draw.
+    pub fn countSharedTexelMove(scene: *Scene) void {
+        scene.shared_texel_moves +%= 1;
+    }
+
+    /// Counts a change of texels that records of segment `index` draw. Out of
+    /// line, as only an animated picture's next frame makes one.
+    pub noinline fn countTexelMove(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+        const moves = &scene.texel_moves;
+        if (index >= moves.items.len) try moves.appendNTimes(gpa, 0, index + 1 - moves.items.len);
+        moves.items[index] +%= 1;
+    }
 
     /// The innermost curve that cuts placement `placement`, as an index
     /// into `curves`, or `Curve.none`.
@@ -2007,6 +2090,18 @@ pub const Scene = struct {
     /// but a frame that only rewrites records has none.
     pub noinline fn damageMounted(scene: *Scene, index: u32) void {
         if (scene.isMounted(index)) scene.damageRect(scene.drawn.items[index].covered);
+    }
+
+    /// Sets aside the views of segment `index`, whose records `Drawn.setAside`
+    /// did, where the paint may put them in another order. Out of line, as few
+    /// paints may.
+    pub noinline fn setOrderAside(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+        const drawn = &scene.drawn.items[index];
+        if (drawn.has_order) return;
+        const kept = &scene.drawn_children;
+        if (index >= kept.items.len) try kept.appendNTimes(gpa, .empty, index + 1 - kept.items.len);
+        std.mem.swap(std.ArrayList(Segment.Child), &scene.segments.items[index].children, &kept.items[index]);
+        drawn.has_order = true;
     }
 
     /// Says that every pixel of the window changed.
@@ -2055,6 +2150,7 @@ pub const Scene = struct {
         scene.bars.shown.deinit(gpa);
         scene.curves.deinit(gpa);
         scene.placement_curves.deinit(gpa);
+        scene.texel_moves.deinit(gpa);
         scene.inserted.plane_groups.deinit(gpa);
         if (scene.inserted.highlight) |highlight| {
             highlight.deinit(gpa);
@@ -2258,6 +2354,48 @@ fn paintFloated(
     return paintOrdered(scene, gpa, system, frame, tape, index, segments);
 }
 
+/// `paint` for a tape whose walk in tree order came to an element with an effect
+/// that goes over what comes after it, as `covering` says: anew, by the steps of
+/// `position.plan`. Out of line, as few walks meet one.
+noinline fn paintCovering(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    forgetNotes(scene, tape, index);
+    try paintFloated(scene, gpa, system, frame, tape, index, segments);
+    tape.positionScratch().?.is_planned = true;
+}
+
+/// `paintCovering` for a tape with planes, whose walk `paintSpatial` began.
+noinline fn paintCoveringPlanes(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    forgetNotes(scene, tape, index);
+    scene.spatial.items[index].beginPaint();
+    const positions = try readyPositions(tape);
+    try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
+    positions.is_planned = true;
+}
+
+/// Forgets what a walk of `tape` noted outside the records it wrote.
+fn forgetNotes(scene: *Scene, tape: *Tape, index: u32) void {
+    if (tape.decorations) |declared| declared.drawn.clearRetainingCapacity();
+    if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
+}
+
 /// `paint` for a tape in the order of CSS 2.2 Appendix E whose clips round no
 /// edge. The walk that cuts by curves also takes the steps of a table, so
 /// that the plain one asks nothing about them.
@@ -2293,7 +2431,7 @@ noinline fn paintRounded(
     try paintStacked(false, true, false, scene, gpa, system, frame, tape, index, segments);
     // `position.plan` says that the paint followed its order only for a
     // tape that floats an element or orders an item.
-    if (positions.cuts_pointer or tape.declaredParagraphs().len == 0) positions.is_planned = true;
+    if (positions.cuts_pointer or positions.met.has_open_context or tape.declaredParagraphs().len == 0) positions.is_planned = true;
 }
 
 /// `paint` for a tape that lays content out in columns, in the order of CSS
@@ -2412,19 +2550,29 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     if (glyph.kind != .glyph) return null;
     const metrics = try text_element.alphabeticMetrics(system, gpa, tape, run, scene.scale);
     const box = nodes.items(.parent)[n];
-    const mode = css_flows.Lines.of(tape, n).mode;
-    const axes = vertical.axesOf(mode);
-    const rect = axes.flowRect(nodes.items(.rect)[box], .{});
+    const lines: css_flows.Lines = .of(tape, n);
+    const axes = vertical.axesOf(lines.mode);
     const reads_left = run.bidi.direction == .right_to_left;
     // One out of flow may stand in a later column than its item starts in.
     const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
+    // The cascade displays an outside marker as an inline block. A float
+    // beside its line may leave it inside its item's box.
+    const is_inside = !is_out and !inline_layout.isAtomic(tape, box);
+    const rect = axes.flowRect(nodes.items(.rect)[box], .{});
+    const held = axes.flowRect(nodes.items(.rect)[n], .{});
+    var off = if (is_inside) offInLine(tape, box) else lines.cornerFromTape(tape.cornerOf(n)).offset();
+    // An outside one goes by the end and the middle of its line, which is as
+    // large as its text before layout rounds it.
+    if (!is_inside and run.has_content) {
+        if (!reads_left) off.x += (run.content.w - rect.w) * scene.scale;
+        off.y += (run.content.h - held.h) / 2 * scene.scale;
+    }
     const drawn = bulletRecord(bullet.shape, .{
-        .mode = mode,
+        .mode = lines.mode,
         .rect = rect,
-        .text = axes.flowRect(nodes.items(.rect)[n], .{}),
-        // The cascade displays an outside marker as an inline block. A float
-        // beside its line may leave it inside its item's box.
-        .is_inside = !is_out and !inline_layout.isAtomic(tape, box),
+        .text = held,
+        .off = .{ .x = off.x / scene.scale, .y = off.y / scene.scale },
+        .is_inside = is_inside,
         .reads_left = reads_left,
         .metrics = metrics,
         .scale = scene.scale,
@@ -2434,15 +2582,30 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     return drawn.rect;
 }
 
+/// How far inline box `n` of `tape` starts from the device pixel its rectangle
+/// is on, in device pixels in the flow of its line.
+fn offInLine(tape: *const Tape, n: u32) geometry.Point {
+    const scratch = tape.paragraphScratch() orelse return .{};
+    const fragments = scratch.fragmentsOf(tape, n) orelse return .{};
+    for (fragments.all) |fragment| {
+        if (fragment.box != fragments.box) continue;
+        const x = fragment.rect.x + fragments.at.x;
+        const y = fragment.rect.y + fragments.at.y;
+        return .{ .x = x - @floor(x + 0.5), .y = y - @floor(y + 0.5) };
+    }
+    return .{};
+}
+
 /// Where a bullet goes: the mode of its line, its `::marker` box and the
-/// box's text in the flow of `vertical.axesOf` of that, whether the marker is
-/// inside its item, whether the item reads right to left, the metrics of the
-/// text's font as a line rounds them in device pixels, and the scale they are
-/// at.
+/// box's text in the flow of `vertical.axesOf` of that, how far the two stood
+/// from there before layout rounded them, whether the marker is inside its
+/// item, whether the item reads right to left, the metrics of the text's font
+/// as a line rounds them in device pixels, and the scale they are at.
 const BulletPlace = struct {
     mode: style.WritingMode,
     rect: Rect,
     text: Rect,
+    off: geometry.Point,
     is_inside: bool,
     reads_left: bool,
     metrics: inline_layout.Box,
@@ -2463,11 +2626,12 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
     const side = (offset + 1) / 2;
     // The text of an outside marker is as high as its line, and that of an
     // inside one as its font.
-    const leading = @floor((place.text.h * place.scale - metrics.ascent - metrics.descent) / 2);
-    const baseline = (place.text.y * place.scale + leading + metrics.ascent) / place.scale;
-    const top = baseline - ascent + 3 * (ascent - offset) / 2;
+    const leading = (place.text.h * place.scale - metrics.ascent - metrics.descent) / 2;
+    const baseline = (place.text.y * place.scale + @floor(leading) + metrics.ascent) / place.scale;
+    // WebKit rounds where text stands, and not where a shape does.
+    const top = place.text.y + place.off.y + (leading + metrics.ascent) / place.scale - ascent + 3 * (ascent - offset) / 2;
     const hang: f32 = @floor(offset) + 7;
-    const x = if (place.reads_left)
+    const x = place.off.x + if (place.reads_left)
         (if (place.is_inside) place.rect.x + place.rect.w else place.rect.x + hang) - @floor(side)
     else if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - hang;
     const rect = vertical.axesOf(place.mode).rectOf(.{ .x = x, .y = top, .w = side, .h = side }, .{});
@@ -2610,8 +2774,14 @@ inline fn tablesOf(tape: *const Tape) ?*css_table.Scratch {
 /// when it is a table or a part of one that paints a substitute, or null for
 /// any other element and for one that paints its own box in each column that
 /// breaks it.
-pub fn tablePieces(tape: *const Tape, n: u32) ?u32 {
+/// Inlined, as few tapes have such a table.
+pub inline fn tablePieces(tape: *const Tape, n: u32) ?u32 {
     const tables = substitutesOf(tape) orelse return null;
+    return piecesOf(tables, tape, n);
+}
+
+/// `tablePieces` for a tape whose tables are `tables`.
+fn piecesOf(tables: *const css_table.Scratch, tape: *const Tape, n: u32) ?u32 {
     const substitute = tables.substituteOf(n) orelse return null;
     if (substitute.kind == .background) if (tape.columnScratch()) |columns| {
         if (columns.cut.fragmentsOf(n).len != 0) return null;
@@ -2766,6 +2936,7 @@ noinline fn paintSubstituteDecor(
         bare.effect.more_shadows_len = 0;
     }
     if (substitute.part == .column) bare.effect.outline = null;
+    if (has_look and bare.effect.more_shadows_len != 0) passLaterShadows(tape, n, bare.effect);
     look.border_color = .transparent;
     var drawn: ?Rect = null;
     if (substitute.kind == .background) {
@@ -3195,15 +3366,8 @@ fn paintStacked(
                 out_index = scene.lifted.items[index].segments.items[lifts_painted];
                 lifts_painted += 1;
                 out = &scene.segments.items[out_index];
+                if (out_index < scene.drawn.items.len) try setLiftAside(scene, gpa, out_index, reserve);
                 try reserve.ready(gpa, out);
-                // No window sets aside a lift's records, and `compose` keeps
-                // where its runs are, which the window makes room for in a
-                // view's segment.
-                if (out_index < scene.drawn.items.len) {
-                    const drawn = &scene.drawn.items[out_index];
-                    try drawn.origins.ensureTotalCapacity(gpa, reserve.runs);
-                    drawn.paints += 1;
-                }
                 out.clearRetainingCapacity();
                 if (out_index < scene.effects.items.len) scene.effects.items[out_index].groups.clearRetainingCapacity();
                 if (curves and out_index < scene.contours.items.len) scene.contours.items[out_index].clearRetainingCapacity();
@@ -3267,6 +3431,7 @@ fn paintStacked(
     }
     const is_empty = view.records.items.len == 0 and tape.targets.items.len == 0;
     view.bounds = if (is_empty) .{} else reachOfStuck(tape, view, 0, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
+    if (scratch.is_nested and (scratch.met.is_layered or view.stacking.stickyRuns().len != 0 or standsOutside(tape.declaredPositions(), rects, view.bounds))) holdStrays(tape, view, is_empty);
     if (planes) {
         // An element inside a plane has no record in the view's segment for
         // a look to rewrite, and the plane segment's record goes to `looks`.
@@ -3440,6 +3605,18 @@ fn isInTop(tops: []const position.Top, ends: []const u32, node: u32) bool {
     return false;
 }
 
+/// Sets aside what lift segment `index` was drawn with before a paint writes it
+/// anew, and makes room for what `compose` keeps of its runs, as the window does
+/// for the segment of a view. Out of line, as few views hand a lift.
+noinline fn setLiftAside(scene: *Scene, gpa: Allocator, index: u32, reserve: Reserve) Allocator.Error!void {
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    drawn.setAside(segment);
+    if (segment.children.items.len != 0) try scene.setOrderAside(gpa, index);
+    try drawn.origins.ensureTotalCapacity(gpa, reserve.runs);
+    drawn.paints += 1;
+}
+
 /// Empties lift segment `index`, which nothing places any more, and damages
 /// where it showed, since no `compose` reaches it to say so.
 fn emptyLift(scene: *Scene, index: u32) void {
@@ -3450,7 +3627,9 @@ fn emptyLift(scene: *Scene, index: u32) void {
     if (scene.has_damage and index < scene.drawn.items.len) {
         const drawn = &scene.drawn.items[index];
         scene.damageRect(drawn.covered);
+        // What a paint set aside is on the screen no more.
         drawn.covered = .{};
+        drawn.placement = .{ .clip = .{} };
         drawn.generation = segment.generation;
     }
 }
@@ -3517,13 +3696,17 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
     return null;
 }
 
-/// Returns what fades the group that the element of decor `index` of `tape`
-/// opens, or null where each record fades apart, by `alpha`, which the walk
-/// that reached it gave it. Inside a group `alpha` is 1. Out of line, as few
-/// elements fade.
-noinline fn fadeDecor(tape: *Tape, index: u32, has_look: bool, alpha: *f32) ?f32 {
+/// Paints what the element of decor `index` of `tape`, that of view `view`, does
+/// before its records where it fades or goes into a texture. It is in a walk in
+/// tree order that writes to `segment`, whose index is `at`, and that gave the
+/// element `alpha`, by which its records fade apart. One that paints whole opens
+/// its group here, inside which `alpha` is 1. Returns whether it or a later one
+/// goes over what comes after it, which only a walk of the steps of
+/// `position.plan` paints. Out of line, as few elements fade.
+noinline fn paintFade(scene: *Scene, gpa: Allocator, tape: *Tape, view: u32, segment: *Segment, at: u32, index: u32, has_look: bool, alpha: *f32) Allocator.Error!bool {
     const decor = &tape.decors.items[index];
-    if (!fade.isWhole(tape, decor)) return null;
+    if (isFirstGroup(tape, index) and try covering.groupsCoverLater(scene, gpa, tape, view, index)) return true;
+    if (!fade.isWhole(tape, decor)) return false;
     const faded = alpha.*;
     alpha.* = 1;
     decor.alpha = 1;
@@ -3533,7 +3716,24 @@ noinline fn fadeDecor(tape: *Tape, index: u32, has_look: bool, alpha: *f32) ?f32
         target.record += 1;
         target.alpha = 1;
     }
-    return faded;
+    try openGroup(scene, gpa, tape, segment, at, decor, faded);
+    return false;
+}
+
+/// Whether the element of decor `index` of `tape` may be the first one that shows
+/// in a group and that a walk meets.
+inline fn isFirstGroup(tape: *const Tape, index: u32) bool {
+    const decors = tape.decors.items;
+    if (!decors[index].isShownInGroup()) return false;
+    var at = index;
+    while (at != 0) {
+        at -= 1;
+        if (!decors[at].isShownInGroup()) continue;
+        // The walk passes over a hidden one.
+        const scratch = tape.layout_scratch orelse return false;
+        return scratch.block.hidden.items.len != 0;
+    }
+    return true;
 }
 
 /// Whether the element of decor `found` of `tape` opens a group for an effect
@@ -4331,7 +4531,10 @@ fn paintTape(
                 }
             } else unreachable,
             .group => if (decorated) {
-                if (fadeDecor(tape, run.decor, run.has_look, &runs.alpha)) |faded| try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], faded);
+                if (try paintFade(scene, gpa, tape, index, segment, index, run.decor, run.has_look, &runs.alpha)) {
+                    @branchHint(.cold);
+                    return paintCovering(scene, gpa, system, frame, tape, index, segments);
+                }
                 continue :paint .decor;
             } else unreachable,
             .decor => if (decorated) {
@@ -5184,7 +5387,9 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
         if (marks.isOn(tape)) _ = try emphasis.paint(scene, gpa, system, tape, segment, own.find(m), @intCast(m));
         if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .over, color orelse white);
         if (position.hasShift(tape)) _ = moveRun(tape, segment, &own, m, start, nodes.items(.rect)[m]);
-        if (holder == .paragraph) _ = scene_fragments.moveLines(tape, segment, holder.paragraph, @intCast(m), start, scene.scale, null);
+        if (holder == .paragraph) if (scene_fragments.LineMover.of(tape, holder.paragraph, scene.scale)) |lines| {
+            _ = scene_fragments.moveLines(tape, segment, lines, @intCast(m), start, null);
+        };
     }
     for (segment.records.items[first..]) |*record| {
         if (record.kind != .glyph and record.kind != .image) continue;
@@ -5773,6 +5978,41 @@ fn boundsOfGroup(tape: *const Tape, segment: *const Segment, open: u32, n: usize
     return reachOfStuck(tape, segment, open, bounds);
 }
 
+/// Grows the bounds of `segment`, which hold nothing where it `is_empty`, to hold
+/// each element of `position.Strays`: the pointer on one is on the element around
+/// it, though it may paint nothing. The hit test reads the bounds of the views
+/// inside another, so the root view needs none of this. Out of line, since inlined
+/// it takes registers from the loop that paints each element.
+noinline fn holdStrays(tape: *const Tape, segment: *Segment, is_empty: bool) void {
+    const rects = tape.nodes.items(.rect);
+    const hides = visibility.hasHidden(tape);
+    // A sticky run may move an element out of the bounds that hold it.
+    const is_stuck = segment.stacking.stickyRuns().len != 0;
+    var strays: position.Strays = .init(tape);
+    var held: ?Rect = null;
+    while (strays.next()) |node| {
+        const rect = rects[node];
+        if (!is_empty and !is_stuck and isWithin(rect, segment.bounds)) continue;
+        if (!(rect.w > 0 and rect.h > 0) or (hides and visibility.isHidden(tape, node))) continue;
+        held = if (held) |around| hull(around, rect) else rect;
+    }
+    const reached = reachOfStuck(tape, segment, 0, held orelse return);
+    segment.bounds = if (is_empty) reached else hull(segment.bounds, reached);
+}
+
+/// Whether one of the elements that `positions` place stands outside `bounds`.
+/// Most views that position one have none, and pay this in place of `holdStrays`.
+noinline fn standsOutside(positions: []const Tape.Position, rects: []const Rect, bounds: Rect) bool {
+    return for (positions) |placed| {
+        if (!isWithin(rects[placed.node], bounds)) break true;
+    } else false;
+}
+
+/// Whether `outer` holds all of `rect`.
+fn isWithin(rect: Rect, outer: Rect) bool {
+    return rect.x >= outer.x and rect.y >= outer.y and rect.x + rect.w <= outer.x + outer.w and rect.y + rect.h <= outer.y + outer.h;
+}
+
 /// Returns `rect`, which holds what the records of `segment` from `first` on
 /// draw where layout put them, grown to hold it where the runs of sticky
 /// elements among them move it too.
@@ -5958,7 +6198,7 @@ noinline fn passLaterShadows(tape: *Tape, n: usize, effect: Tape.Effect) void {
 
 /// How many of `records` from the first are outer shadows after the first
 /// of their element's list, as `passLaterShadows` counts them.
-fn laterShadows(records: []const Record) usize {
+pub fn laterShadows(records: []const Record) usize {
     var count: usize = 0;
     while (count < records.len and records[count].kind == .shadow and records[count].padding & Record.later_flag != 0) count += 1;
     return count;
@@ -7024,6 +7264,22 @@ pub const PaddingCurve = struct {
         return !@reduce(.Or, is_near & (x * x + y * y > ones));
     }
 
+    /// Whether no part of `rect` is within `margin` of the rectangle that a
+    /// corner's arc spans, so that the curve cuts none of it.
+    pub fn clears(curve: PaddingCurve, rect: Rect, margin: f32) bool {
+        const box = curve.box;
+        const across: Radii = curve.across;
+        const down: Radii = curve.down;
+        const zero: Radii = @splat(0);
+        const left = rect.x - margin;
+        const top = rect.y - margin;
+        const right = rect.x + rect.w + margin;
+        const bottom = rect.y + rect.h + margin;
+        const past_x: Radii = .{ box.x + across[0] - left, right - (box.x + box.w - across[1]), right - (box.x + box.w - across[2]), box.x + across[3] - left };
+        const past_y: Radii = .{ box.y + down[0] - top, box.y + down[1] - top, bottom - (box.y + box.h - down[2]), bottom - (box.y + box.h - down[3]) };
+        return !@reduce(.Or, (past_x > zero) & (past_y > zero) & (across > zero) & (down > zero));
+    }
+
     /// The curve with every length times `scale`, as `fitRadii` scales
     /// along with the box it fits.
     pub fn scaled(curve: PaddingCurve, scale: f32) PaddingCurve {
@@ -7185,7 +7441,7 @@ const Runs = struct {
         /// One element that has a decor, and perhaps a look.
         decor,
         /// As `decor`, of an element with an effect or an opacity, for which
-        /// `fadeDecor` says whether it opens a group.
+        /// `paintFade` says whether it opens a group.
         group,
         /// One text with no decor and no look inside an element that
         /// decorates text, or in a tape whose texts cast shadows, which
@@ -7721,20 +7977,18 @@ fn composeFilterRun(comptime has_damage: bool, comptime extras: Extras, scene: *
     if (passed_over) scene.damage.passed_over = true;
 }
 
-/// The most records of a painted segment that damage names one by one.
-/// When more of them differ from what was drawn, the whole segment is
-/// damaged.
-const max_damaged_records = 16;
+/// The most records of a painted segment that damage names one by one, past
+/// which it takes the rectangle around them.
+pub const max_damaged_records = 16;
 
 /// Adds to the damage what segment `index` changed since `compose` last
 /// placed it, and keeps where it is placed now. A segment that moved, whose
 /// clip shows another part of it, whose opacity changed, or whose records
 /// something other than paint rewrote, damages all it covered and all it
-/// covers. A painted one
-/// damages the records that differ from those it was drawn with, or all of
-/// it when its clips differ or too many records do. Everything a segment
-/// draws is inside its bounds, so one that did none of these draws the
-/// same pixels.
+/// covers. A painted one damages the records that differ from those it was
+/// drawn with, or all of it where `changes.damage` cannot tell them apart.
+/// Everything a segment draws is inside its bounds, so one that did none of
+/// these draws the same pixels.
 inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visible: bool, is_damaged: bool) void {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
@@ -7750,7 +8004,10 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     if (is_damaged) {
         if (!std.meta.eql(clip, drawn.placement.clip)) scene.damageRect(drawn.covered);
     }
-    const is_moved = !std.meta.eql(offset, drawn.placement.offset) or !std.meta.eql(covered, drawn.covered) or opacity != drawn.placement.opacity;
+    // A paint may let the segment reach farther or less far, and the records
+    // that do are among those that differ.
+    const is_moved = !std.meta.eql(offset, drawn.placement.offset) or opacity != drawn.placement.opacity or
+        (!std.meta.eql(covered, drawn.covered) and (drawn.state != .painted or !std.meta.eql(clip, drawn.placement.clip)));
     // A painted segment's records are compared with those it was drawn
     // with, which finds a rewrite of a look as well.
     const is_whole = !is_damaged and (is_moved or if (drawn.state == .painted)
@@ -7760,7 +8017,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     if (is_whole) {
         scene.damageRect(drawn.covered);
         scene.damageRect(covered);
-        if (is_moved and drawn.state == .painted and drawn.has_order) damageReordered(scene, index);
+        if (drawn.state == .painted and drawn.has_order) changes.damageReordered(scene, index, null);
     }
     drawn.placement = placement;
     drawn.covered = covered;
@@ -7845,18 +8102,27 @@ pub fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
 /// Adds to the damage each record of painted segment `index` that differs
 /// from the record it was drawn with, where it was and where it is, and
 /// returns true. Returns false and adds nothing when the two cannot be
-/// compared one by one, or when too many differ. The segment shows the part
-/// `covered` of the window, as it did before.
-fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
+/// compared one by one, when too many differ, or when `changes.damage` does. The
+/// segment shows the part `covered` of the window.
+noinline fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
-    if (drawn.has_order) damageReordered(scene, index);
+    if (segment.records.items.len != drawn.records.items.len) return changes.damage(scene, index, covered);
+    return damageEachRecord(scene, index, covered, segment, drawn);
+}
+
+/// `damageRecords` for `segment`, which has as many records as `drawn`. Out of
+/// line, so that a segment with more or fewer saves no register for it.
+noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect, segment: *const Segment, drawn: *const Drawn) bool {
     const records = segment.records.items;
     const before = drawn.records.items;
-    if (records.len != before.len or segment.clips.items.len != drawn.clips.items.len) return false;
+    if (segment.clips.items.len != drawn.clips.items.len) return changes.damage(scene, index, covered);
     for (segment.clips.items, drawn.clips.items) |a, b| {
-        if (!std.meta.eql(a, b)) return false;
+        if (!std.meta.eql(a, b)) return changes.damage(scene, index, covered);
     }
+    // A text that wraps elsewhere moves the edge of what the segment covers and
+    // most of its glyphs, of which the search below would find too many.
+    if (!std.meta.eql(covered, drawn.covered) and isMostlyChanged(records, before)) return false;
     // A repaint that changed nothing is the common case, a body that ran
     // because its parent did, and finds no record.
     var changed: [max_damaged_records]u32 = undefined;
@@ -7868,49 +8134,34 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
         count += 1;
         next = record + 1;
     }
+    if (drawn.has_order) changes.damageReordered(scene, index, .{});
     for (changed[0..count]) |record| {
         scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(records[record]))));
-        scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(before[record]))));
+        scene.damageRect(intersect(drawn.covered, placeComposed(scene, index, record, drawnRect(before[record]))));
     }
+    if (count != 0 and index < scene.effects.items.len) changes.damageRegrouped(scene, index, covered, .{}, changed[0..count]);
     return true;
 }
 
-/// Adds to the damage what each view in painted segment `index` covers, with
-/// the views inside it, that draws after another view or fewer or more of the
-/// segment's records than when the segment was last drawn, which neither its
-/// records nor its own say. One that was not drawn covers nothing yet.
-noinline fn damageReordered(scene: *Scene, index: u32) void {
-    const segment = &scene.segments.items[index];
-    const drawn = &scene.drawn.items[index];
-    var before = scene.drawn_children.items[index].items;
-    if (std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(before))) return;
-    // Where they differ, the segment is damaged whole.
-    const has_same_records = segment.records.items.len == drawn.records.items.len;
-    // How many views that went are passed over to find one that stays.
-    const reach = 32;
-    for (segment.children.items) |child| {
-        const found = for (before[0..@min(reach, before.len)], 0..) |other, at| {
-            if (other.segment == child.segment) break at;
-        } else {
-            damageWithin(scene, child.segment);
-            continue;
-        };
-        if (has_same_records and before[found].before != child.before) damageWithin(scene, child.segment);
-        before = before[found + 1 ..];
+/// Whether most of a few records spread over `a` differ from those in their
+/// places in `b`, where `a` is so long that then more than `max_damaged_records`
+/// do.
+noinline fn isMostlyChanged(a: []const Record, b: []const Record) bool {
+    const looks = 8;
+    const step = a.len / looks;
+    if (step < max_damaged_records / 2) return false;
+    var count: u32 = 0;
+    for (0..looks) |look| {
+        const at = (look * step) + (step / 2);
+        count += @intFromBool(!std.mem.eql(u8, std.mem.asBytes(&a[at]), std.mem.asBytes(&b[at])));
     }
-}
-
-/// Adds to the damage what segment `index` and the views inside it covered when
-/// `compose` last placed them.
-fn damageWithin(scene: *Scene, index: u32) void {
-    scene.damageRect(scene.drawn.items[index].covered);
-    for (scene.segments.items[index].children.items) |child| damageWithin(scene, child.segment);
+    return count > looks / 2;
 }
 
 /// The first record from `start` on where `a` and `b` differ, or null when
 /// none does. Compares runs of records as bytes, as `std.mem.eql` does, and
 /// looks record by record only inside a run that differs.
-fn findChanged(a: []const Record, b: []const Record, start: usize) ?usize {
+pub fn findChanged(a: []const Record, b: []const Record, start: usize) ?usize {
     const run = 16;
     var at = start;
     while (at < a.len) : (at += run) {
@@ -8205,6 +8456,10 @@ pub const Plane = struct {
     /// it, has no inverse, so that it and what is inside it show nothing
     /// (css-transforms-1 §transform-rendering).
     is_collapsed: bool = false,
+    /// Whether an animation or a transition moves it now.
+    is_moving: bool = false,
+    /// Written by the sort: whether one moves it or a plane around it.
+    is_carried: bool = false,
 
     pub const none = std.math.maxInt(u32);
     /// Marks in `Tape.Transform.plane` the plane of the last fragment of an
@@ -8314,6 +8569,9 @@ pub const PlaneItem = struct {
     half_planes: []const space.HalfPlane,
     /// Multiplies the alpha of every record, with the placement's.
     opacity: f32,
+    /// What to add to the place of each letter among the records, in their
+    /// coordinates, so that it stands on whole device pixels.
+    letter_shift: Point = .{},
 };
 
 /// What one view holds of CSS's shared 3D space. `Scene.spatial` keeps it
@@ -8358,12 +8616,22 @@ pub const Spatial = struct {
     /// that a sticky element moves, so that `reaches_out` holds whatever a pass
     /// finds.
     may_reach_out: bool = false,
-    /// Whether a paint found an element that a transform moves over one after
-    /// it.
+    /// Whether a paint found an element with a transform that draws over one
+    /// after it.
     is_covering: bool = false,
     /// The allocator that grows these lists, which paint hands over, so
     /// that `movePlane` sorts again with it.
     gpa: ?Allocator = null,
+
+    /// Clears what the last paint wrote, for one that writes all of it anew.
+    inline fn beginPaint(spatial: *Spatial) void {
+        spatial.planes.clearRetainingCapacity();
+        spatial.may_reach_out = false;
+        spatial.runs.clearRetainingCapacity();
+        spatial.contexts.clearRetainingCapacity();
+        spatial.fragments.clearRetainingCapacity();
+        @memset(spatial.clip_runs.items, Plane.none);
+    }
 
     pub fn deinit(spatial: *Spatial, gpa: Allocator) void {
         spatial.planes.deinit(gpa);
@@ -8443,6 +8711,28 @@ pub fn heldLook(scene: *const Scene, index: u32, target: u32) ?struct { u32, u32
     return null;
 }
 
+/// The segment that holds the records of text or icon `n` of `tape`, whose own
+/// segment is `index` and which are not there: that of the view's planes, or of
+/// what the view hands to the view around it. Null where the last paint left no
+/// note of it.
+pub fn heldSegment(scene: *const Scene, tape: *const Tape, index: u32, n: u32) ?u32 {
+    const ends = tape.nodes.items(.end);
+    if (position.planeAround(tape.declaredTransforms(), ends, n) != Tape.Transform.none) {
+        return if (index < scene.spatial.items.len) scene.spatial.items[index].segment else null;
+    }
+    const scratch = tape.positionScratch() orelse return null;
+    if (index >= scene.lifted.items.len) return null;
+    const hands = scene.lifted.items[index].hands.items;
+    const lift = scratch.liftOf(ends, n);
+    return if (lift < hands.len) hands[lift].segment else null;
+}
+
+/// Whether the records of text `n` of `tape`, and those of the lines and the
+/// shadows across it, are in the segment that `heldSegment` finds.
+pub fn isHeld(tape: *const Tape, n: u32) bool {
+    return tape.texts.items[tape.nodes.items(.payload)[n]].end_record & Tape.Text.held_flag != 0;
+}
+
 /// Forgets where the held records of the elements that `visibility.mute`
 /// found hidden in `tape` are, so that no look shows on one. `index` is the
 /// segment of the view of `tape`.
@@ -8482,15 +8772,17 @@ fn orderLiftedLook(target: u32, look: LiftedLook) std.math.Order {
 /// Adds to the damage what segment `held`, which `heldLook` found for the
 /// view whose segment is `index`, showed, after a look rewrote its record
 /// `record`: where the 3D context that draws the record shows, for the view's
-/// plane segment, and where the segment showed, for one of what the view
-/// hands, which no paint set aside for `compose` to compare. The context
-/// takes a new stamp, by which a renderer finds that the texture of an effect
-/// group around it is out of date. A null `record` stands for one in each
-/// context, as an element that columns break may have.
+/// plane segment, and where the segment showed and the record shows, for one of
+/// what the view hands, whose records a paint to come sets aside as they are
+/// now. The context takes a new stamp, by which a renderer finds that the
+/// texture of an effect group around it is out of date. A null `record` stands
+/// for one in each context, as an element that columns break may have.
 pub fn damageHeld(scene: *Scene, index: u32, held: u32, record: ?u32) void {
     if (index < scene.spatial.items.len and scene.spatial.items[index].segment == held) return stampContext(scene, index, record);
-    if (!scene.has_damage) return;
-    if (held < scene.drawn.items.len) scene.damageRect(scene.drawn.items[held].covered);
+    if (!scene.has_damage or held >= scene.drawn.items.len) return;
+    scene.damageRect(scene.drawn.items[held].covered);
+    const len: u32 = @intCast(scene.segments.items[held].records.items.len);
+    scene.damageRect(if (record) |at| shownComposed(scene, held, at) else shownRecords(scene, held, 0, len));
 }
 
 /// Gives the 3D context of the view whose segment is `index` that draws
@@ -8535,7 +8827,7 @@ noinline fn paintSpatial(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
-    const is_covering = placePlanes(&scene.animations, tape) and coversLater(scene, tape, index);
+    const is_covering = placePlanes(&scene.animations, tape) and try covering.coversLater(scene, gpa, tape, index);
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (is_covering or (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape)))) {
         if (!is_stacked) try tape.markStepped(gpa);
@@ -8566,12 +8858,7 @@ noinline fn paintSpatial(
     try spatial.runs.ensureTotalCapacity(gpa, declared.len + clips);
     try spatial.contexts.ensureTotalCapacity(gpa, declared.len);
     try spatial.clip_runs.resize(gpa, clips);
-    spatial.planes.clearRetainingCapacity();
-    spatial.may_reach_out = false;
-    spatial.runs.clearRetainingCapacity();
-    spatial.contexts.clearRetainingCapacity();
-    spatial.fragments.clearRetainingCapacity();
-    @memset(spatial.clip_runs.items, Plane.none);
+    spatial.beginPaint();
     if (broken) {
         const positions = try readyPositions(tape);
         try paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
@@ -8587,8 +8874,8 @@ noinline fn paintSpatial(
         if (scene.segments.items[index].stacking.stickyRuns().len != 0) noteStuckContexts(scene, tape, index);
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
-    } else {
-        try paintPlanes(false, scene, gpa, system, frame, tape, index, segments);
+    } else if (try paintPlanes(false, scene, gpa, system, frame, tape, index, segments)) {
+        try paintCoveringPlanes(scene, gpa, system, frame, tape, index, segments);
     }
     if (tape.bullets != null) {
         try paintBullets(scene, gpa, system, tape, index);
@@ -8615,8 +8902,8 @@ noinline fn paintSpatial(
 ///
 /// An element inside an element whose `display` is `none`, or that is one,
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
-/// Returns whether an element comes after one that a transform moves, which it
-/// may then lie under.
+/// Returns whether an element comes after one with a transform, which it may
+/// then lie under.
 /// Inline, since each copy of `paintSpatial` calls it and a frame with a
 /// plane pays for the call.
 inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
@@ -8660,6 +8947,8 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         // (css-transforms-2 §3d-rendering-contexts), even where it moves
         // nothing.
         const has_transform = declared.matrix != null or declared.individual.isSet();
+        // At rest it makes a stacking context too, though it has no plane.
+        if (has_transform) ends_early |= ends[declared.node] ^ count;
         const moves = has_transform or declared.movesTransform();
         declared.rests = moves and !(is_participant and has_transform) and animation.restsFlat(motions, tape, declared);
         const is_transformed = moves and !declared.rests;
@@ -8676,87 +8965,6 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
     }
     return ends_early != 0;
 }
-
-/// Whether an element of `tape`, that of view `index`, that a transform moves may
-/// reach over one after it, which it then paints over, as the stacking context it
-/// is does (CSS 2.2 Appendix E). `placePlanes` has placed the planes.
-noinline fn coversLater(scene: *const Scene, tape: *const Tape, index: u32) bool {
-    if (tape.declaredPositions().len != 0) return false;
-    // One that lies over an element after it stays there until it has moved
-    // back, though it rests clear of it.
-    if (index < scene.spatial.items.len and scene.spatial.items[index].is_covering) return true;
-    // An origin on its way may take what turns or is seen about it anywhere.
-    if (animation.movesOrigins(&scene.animations, index)) return true;
-    const nodes = tape.nodes.slice();
-    const parents = nodes.items(.parent);
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
-    for (tape.declaredTransforms(), 0..) |*declared, i| {
-        if (declared.role != .root and declared.role != .flattened) continue;
-        if (ends[declared.node] == nodes.len) continue;
-        // Keyframes may take it anywhere.
-        if (declared.animation) |list| if (list.setsPlane()) return true;
-        const reach = Reach.of(tape, @intCast(i)) orelse return true;
-        var at = declared.node;
-        while (parents[at] != at) {
-            var next = ends[at];
-            at = parents[at];
-            while (next < ends[at]) : (next = ends[next]) if (reach.isOver(rects[next])) return true;
-        }
-    }
-    return false;
-}
-
-/// The least rectangle around the box of an element and where its transform
-/// puts it.
-const Reach = struct {
-    /// The right and the bottom edge, and the left and the top one negated, so
-    /// that one comparison of all four says whether a box is under it.
-    edges: @Vector(4, f32),
-
-    /// That of the element of 3D record `index` of `tape` once no transition
-    /// moves it, or null when a part of it lands behind the eye.
-    fn of(tape: *const Tape, index: u32) ?Reach {
-        const declared = &tape.declaredTransforms()[index];
-        const rect = tape.nodes.items(.rect)[declared.node];
-        const pivot = declared.origin.in(animation.referenceBox(tape, declared));
-        const rest = animation.restOf(tape, declared);
-        const start: @Vector(2, f32) = .{ rect.x, rect.y };
-        const size: @Vector(2, f32) = .{ rect.w, rect.h };
-        var low = start;
-        var high = start + size;
-        if (rest.isPlanar()) {
-            // A perspective leaves what stays in the plane where it is.
-            const half = size * @as(@Vector(2, f32), @splat(0.5));
-            const about: @Vector(2, f32) = .{ pivot.x, pivot.y };
-            const middle = start + half - about;
-            const x: @Vector(2, f32) = .{ rest.r0.x, rest.r1.x };
-            const y: @Vector(2, f32) = .{ rest.r0.y, rest.r1.y };
-            const z: @Vector(2, f32) = .{ rest.r0.z, rest.r1.z };
-            const moved: @Vector(2, f32) = .{ rest.r0.w, rest.r1.w };
-            const place = about + moved + (x * @as(@Vector(2, f32), @splat(middle[0]))) + (y * @as(@Vector(2, f32), @splat(middle[1]))) - (z * @as(@Vector(2, f32), @splat(pivot.z)));
-            const extent = (@abs(x) * @as(@Vector(2, f32), @splat(half[0]))) + (@abs(y) * @as(@Vector(2, f32), @splat(half[1])));
-            low = @min(low, place - extent);
-            high = @max(high, place + extent);
-        } else {
-            const matrix = perspectiveOf(false, tape, index).times(rest.about(pivot));
-            for ([_]f32{ low[0], high[0], low[0], high[0] }, [_]f32{ low[1], low[1], high[1], high[1] }) |x, y| {
-                const corner = matrix.timesVec4(.{ .x = x, .y = y, .z = 0, .w = 1 });
-                if (corner.w <= 0) return null;
-                const place: @Vector(2, f32) = .{ corner.x / corner.w, corner.y / corner.w };
-                low = @min(low, place);
-                high = @max(high, place);
-            }
-        }
-        // More than a rounding of an edge lies over a box.
-        const slack: @Vector(4, f32) = @splat(0.01);
-        return .{ .edges = @as(@Vector(4, f32), .{ high[0], high[1], -low[0], -low[1] }) - slack };
-    }
-
-    fn isOver(reach: Reach, rect: Rect) bool {
-        return @reduce(.And, reach.edges > @Vector(4, f32){ rect.x, rect.y, -(rect.x + rect.w), -(rect.y + rect.h) });
-    }
-};
 
 /// The parent of element `node` in the box tree, which has no box of an element
 /// whose `display` is `contents`, or `node` for the first of its view.
@@ -8824,7 +9032,7 @@ noinline fn paintTabledPlanes(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    return paintPlanes(true, scene, gpa, system, frame, tape, index, segments);
+    if (try paintPlanes(true, scene, gpa, system, frame, tape, index, segments)) try paintCoveringPlanes(scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Moves clip `clip` of `tape`, which `paintPlanes` just opened in the view's
@@ -8881,7 +9089,8 @@ noinline fn closeHeldClip(scene: *Scene, gpa: Allocator, tape: *const Tape, inde
 /// with decors, which writes what is inside a plane to the view's plane
 /// segment. A copy of its own, so that the walk of a tape with no plane
 /// pays nothing for planes: two more kinds of run in that walk's switch
-/// cost an instruction for each element.
+/// cost an instruction for each element. Returns whether it ended at an element
+/// that goes over what comes after it, which `paintCoveringPlanes` paints.
 fn paintPlanes(
     comptime tabled: bool,
     scene: *Scene,
@@ -8891,7 +9100,7 @@ fn paintPlanes(
     tape: *Tape,
     index: u32,
     segments: []const u32,
-) @TypeOf(system.*).Error!void {
+) @TypeOf(system.*).Error!bool {
     const spatial = &scene.spatial.items[index];
     const view = &scene.segments.items[index];
     const held = &scene.segments.items[spatial.segment];
@@ -8974,7 +9183,12 @@ fn paintPlanes(
                 try paintContent(scene, gpa, system, frame, tape, &nodes, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .group => {
-                if (fadeDecor(tape, run.decor, run.has_look, &runs.alpha)) |faded| try openGroup(scene, gpa, tape, out, if (is_held) spatial.segment else index, &tape.decors.items[run.decor], faded);
+                var alpha = runs.alpha;
+                if (try paintFade(scene, gpa, tape, index, out, if (is_held) spatial.segment else index, run.decor, run.has_look, &alpha)) {
+                    @branchHint(.cold);
+                    return true;
+                }
+                runs.alpha = alpha;
                 continue :paint .decor;
             },
             .decor => {
@@ -9054,6 +9268,7 @@ fn paintPlanes(
     spatial.flat_bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
     view.bounds = spatial.flat_bounds;
     held.bounds = .{};
+    return false;
 }
 
 /// What an element of kind `n` of `tape` holds past its quad: the child of
@@ -9091,7 +9306,7 @@ inline fn paintContent(
         },
         .icon => if (try paintIcon(scene, gpa, system, tape, out, n)) |drawn| {
             if (is_held) {
-                tape.icons.items[nodes.items(.payload)[n]].record = Tape.Target.no_record;
+                tape.icons.items[nodes.items(.payload)[n]].record |= Tape.Text.held_flag;
             } else {
                 low.* = @min(low.*, @Vector(2, f32){ drawn.x, drawn.y });
                 high.* = @max(high.*, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
@@ -9100,8 +9315,8 @@ inline fn paintContent(
     }
 }
 
-/// Forgets where the records of the decorated element `n` are, after a
-/// plane held them.
+/// Marks where the records of the decorated element `n` are as a place in the
+/// segment of a plane or of what the view hands, which `heldSegment` finds.
 fn forgetHeld(tape: *Tape, n: u32) void {
     const nodes = tape.nodes.slice();
     switch (nodes.items(.kind)[n]) {
@@ -9110,7 +9325,7 @@ fn forgetHeld(tape: *Tape, n: u32) void {
             run.first_record |= Tape.Text.held_flag;
             run.end_record |= Tape.Text.held_flag;
         },
-        .icon => tape.icons.items[nodes.items(.payload)[n]].record = Tape.Target.no_record,
+        .icon => tape.icons.items[nodes.items(.payload)[n]].record |= Tape.Text.held_flag,
         .box, .slot => {},
     }
 }
@@ -9162,11 +9377,13 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .none => {},
     }
     declared.plane = plane;
+    const transform = animation.shownOf(animations, tape, declared);
     spatial.planes.appendAssumeCapacity(.{
         .run = @intCast(spatial.runs.items.len),
         .outer = outer,
         .role = declared.role,
-        .transform = animation.shownOf(animations, tape, declared),
+        .transform = transform,
+        .is_moving = animation.isGliding(animations, tape, declared, transform),
         .origin = declared.origin.in(rect),
         .perspective = perspectiveOf(true, tape, index),
         .outline = .{},
@@ -9204,7 +9421,7 @@ pub fn closePlane(tape: *Tape, held: *const Segment, spatial: *Spatial, index: u
 /// context. Each is `perspective()` about the element's
 /// `perspective_origin`, and a length under one pixel takes one, as CSS's
 /// used value of `perspective` does.
-fn perspectiveOf(comptime opens: bool, tape: *const Tape, index: u32) space.Mat4 {
+pub fn perspectiveOf(comptime opens: bool, tape: *const Tape, index: u32) space.Mat4 {
     // Each caller has a copy of its own, which the compiler then inlines.
     _ = opens;
     const nodes = tape.nodes.slice();
@@ -9306,6 +9523,7 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
         const outer: ?*const Plane = if (plane.outer == Plane.none) null else &planes[plane.outer];
         // A perspective has an inverse, so the transform alone decides.
         plane.is_collapsed = (outer != null and outer.?.is_collapsed) or plane.transform.isSingular();
+        plane.is_carried = plane.is_moving or (outer != null and outer.?.is_carried);
         plane.placed = if (plane.is_collapsed)
             .scaling(.{ .x = 0, .y = 0, .z = 0 })
         else if (outer) |around|
@@ -9448,19 +9666,22 @@ pub fn growGroups(scene: *Scene, index: u32) ?Rect {
 /// renderer uploads nothing. With damage, the part of the window that each
 /// context of the view covered before and covers now is damaged.
 pub fn movePlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) Allocator.Error!void {
-    if (setPlane(scene, index, plane, transform)) try sortPlanes(scene, index);
+    if (setPlane(scene, index, plane, transform, false)) try sortPlanes(scene, index);
 }
 
 /// Gives plane `plane` of the view whose segment is `index` the transform
 /// `transform`, as `movePlane` does, and sorts nothing, so that a caller
 /// that moves several planes of one view sorts it once, with `sortPlanes`.
-/// Returns false when the view has no such plane, which a paint that failed
-/// may have left out.
-pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) bool {
+/// `is_moving` says whether a motion is under way, during which the letters
+/// go exactly with their plane. Returns false when the view has no such plane,
+/// which a paint that failed may have left out.
+pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4, is_moving: bool) bool {
     if (index >= scene.spatial.items.len) return false;
     const spatial = &scene.spatial.items[index];
-    if (plane >= spatial.planes.items.len) return setFragments(spatial, plane, transform);
-    spatial.planes.items[plane].transform = transform;
+    if (plane >= spatial.planes.items.len) return setFragments(spatial, plane, transform, is_moving);
+    const held = &spatial.planes.items[plane];
+    held.is_moving = is_moving;
+    held.transform = transform;
     return true;
 }
 
@@ -9480,13 +9701,14 @@ pub noinline fn setOrigins(scene: *Scene, index: u32, tape: *const Tape) void {
 
 /// `setPlane` for an element that is broken, which has a plane for each of
 /// its fragments.
-noinline fn setFragments(spatial: *Spatial, plane: u32, transform: space.Mat4) bool {
+noinline fn setFragments(spatial: *Spatial, plane: u32, transform: space.Mat4, is_moving: bool) bool {
     @branchHint(.cold);
     const planes = spatial.planes.items;
     var fragments = PlaneFragment.of(spatial.fragments.items, plane);
     while (fragments.next()) |at| {
         if (at >= planes.len) return false;
         planes[at].transform = transform;
+        planes[at].is_moving = is_moving;
     }
     return plane != Plane.none;
 }
@@ -9600,7 +9822,7 @@ const PlaneRuns = struct {
 
     /// Whether the innermost clip or plane that is open is inside the
     /// innermost group, which one is.
-    fn isGroupHolding(runs: *const PlaneRuns) bool {
+    inline fn isGroupHolding(runs: *const PlaneRuns) bool {
         const group = runs.decors[runs.group].node;
         if (runs.innermost != Tape.Clip.none and runs.clips[runs.innermost].node >= group) return true;
         return runs.inner_plane != Tape.Transform.none and runs.transforms[runs.inner_plane].node > group;
@@ -9648,7 +9870,11 @@ const PlaneRuns = struct {
         }
         if (runs.hidden.len != 0 and runs.hidden[0] == start) {
             const first_clip = runs.next_clip;
-            runs.skipHidden();
+            // A copy, so that the walk's own is in no other function's hands and
+            // LLVM keeps it out of memory.
+            var passed = runs.*;
+            passed.skipHidden();
+            runs.* = passed;
             return .{ .kind = .hidden, .start = first_clip, .end = runs.next_clip };
         }
         if (plane_open == start) {
@@ -9770,6 +9996,7 @@ fn emitUncut(
             .matrix = shift.times(plane.placed),
             .first_half = 0,
             .end_half = @intCast(half_planes.items.len),
+            .is_moving = plane.is_carried,
         };
         try emitter.plane(&frame, plane.run, .sorted);
     }
@@ -9786,6 +10013,8 @@ const Frame = struct {
     first_half: u32,
     end_half: u32,
     opacity: f32 = 1,
+    /// Whether a motion of the plane, or of one around it, is under way.
+    is_moving: bool,
     /// For the planes of a context drawn flat in paint order: the matrix of
     /// the plane they are drawn into, its half-planes in its own
     /// coordinates, and the map from the records' coordinates into that
@@ -9799,6 +10028,16 @@ const Frame = struct {
         map: space.Mat4,
     };
 };
+
+/// What to add to the place of a letter that `matrix` draws at `scale`, so that
+/// a matrix which only moves it leaves it on whole device pixels, a half going
+/// right and down. Zero for any other matrix, which leaves no letter on them.
+fn letterShift(matrix: space.Mat4, scale: f32) Point {
+    const moved = PlaneGroups.Map.init(matrix, scale).shift() orelse return .{};
+    // The sum of the moves is rounded, so what should be a half may be under it.
+    const half = 0.5 + 1.0 / 256.0;
+    return .{ .x = @floor(moved.x * scale + half) / scale - moved.x, .y = @floor(moved.y * scale + half) / scale - moved.y };
+}
 
 /// Whether the walk of a piece's own records passes over the planes of its
 /// context inside it, which draw in pieces of their own, or draws every
@@ -9861,6 +10100,7 @@ fn Emitter(comptime Visitor: type) type {
                                         .first_half = 0,
                                         .end_half = 0,
                                         .opacity = frame.opacity,
+                                        .is_moving = frame.is_moving or held_plane.is_moving,
                                         .projection = .{ .matrix = projection.matrix, .first_half = projection.first_half, .end_half = projection.end_half, .map = map },
                                     };
                                     flattened.first_half, flattened.end_half = try self.through(projection.first_half, projection.end_half, .of(map));
@@ -9959,6 +10199,7 @@ fn Emitter(comptime Visitor: type) type {
                 .first_half = 0,
                 .end_half = 0,
                 .opacity = frame.opacity,
+                .is_moving = frame.is_moving or held.is_moving,
                 .projection = .{ .matrix = frame.matrix, .first_half = frame.first_half, .end_half = frame.end_half, .map = own },
             };
             flattened.first_half, flattened.end_half = try self.through(frame.first_half, frame.end_half, .of(own));
@@ -9995,6 +10236,7 @@ fn Emitter(comptime Visitor: type) type {
                 .first_half = first,
                 .end_half = @intCast(halves.items.len),
                 .opacity = frame.opacity,
+                .is_moving = frame.is_moving,
             };
         }
 
@@ -10017,6 +10259,7 @@ fn Emitter(comptime Visitor: type) type {
                 .matrix = frame.matrix,
                 .half_planes = self.half_planes.items[frame.first_half..frame.end_half],
                 .opacity = frame.opacity,
+                .letter_shift = if (frame.is_moving) .{} else letterShift(frame.matrix, self.scene.scale),
             });
         }
     };
@@ -10167,10 +10410,14 @@ test {
     _ = @import("scene/stops_test.zig");
     _ = @import("scene/planes_test.zig");
     _ = @import("scene/mounted_planes_test.zig");
+    _ = @import("scene/moved_letters_test.zig");
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");
     _ = @import("scene/nested_planes_test.zig");
+    _ = @import("scene/changes_test.zig");
+    _ = @import("scene/covering_test.zig");
     _ = @import("scene/damage_test.zig");
+    _ = @import("scene/look_damage_test.zig");
     _ = @import("scene/view_groups_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");

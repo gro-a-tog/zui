@@ -1,0 +1,484 @@
+//! Tests that an element with a transform goes over all that is in flow around
+//! it, as the stacking context it is does (CSS 2.2 Appendix E,
+//! css-transforms-1 §transform-rendering), and so does one with an effect, by the
+//! picture of the same element with a position.
+
+const std = @import("std");
+const testing = std.testing;
+const PixelRect = @import("../scene.zig").PixelRect;
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+const Ui = @import("../Ui.zig");
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("../software/Renderer.zig");
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+/// Keeps the damage of a frame, which `Window` draws and clears.
+const Kept = @import("../testing.zig").Window;
+
+fn named(comptime name: []const u8) []const Tape.Class {
+    return comptime &.{.named(name)};
+}
+
+/// Three boxes 20 pixels square in a row that is 30 from the top left of the
+/// window, of the classes `before`, `box` and `after`. Each holds an element of
+/// the class `inner` and a text. An element of the class `foot` is under the row.
+const Page = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Page, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(30), .classes = named("root") });
+        defer ui.close(root);
+        {
+            const around = ui.open(.{ .classes = named("around") });
+            defer ui.close(around);
+            inline for (.{ "before", "box", "after" }) |name| {
+                const box = ui.open(.{ .direction = .column, .classes = named(name) });
+                defer ui.close(box);
+                ui.close(ui.open(.{ .classes = named("inner") }));
+                const words = ui.open(.{ .classes = named("words") });
+                defer ui.close(words);
+                ui.write("a wide text", .{});
+            }
+        }
+        ui.close(ui.open(.{ .classes = named("foot") }));
+    }
+};
+
+const base =
+    \\.root { background: white } .around { flex-direction: row } .before, .box, .after { width: 20px; height: 20px }
+    \\.inner { width: 20px; height: 5px; background: yellow } .words { width: 20px; height: 5px; overflow: hidden; font-size: 8px; line-height: 8px; white-space: nowrap; color: transparent }
+    \\.box { background: red } .after { background: blue }
+    \\
+;
+
+fn open(sheet: []const u8) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, Page, .{}, .{ .size = .{ .w = 120, .h = 80 }, .sheet = sheet });
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+fn hasPicture(window: *const Window, comptime sheet: []const u8) !bool {
+    var other = try open(sheet);
+    defer other.deinit();
+    return std.mem.eql(u8, other.renderer.pixels(), window.renderer.pixels());
+}
+
+/// Sheets by which the element of class X draws past its box, into the ones
+/// beside it.
+const reaching = [_][]const u8{
+    ".X { box-shadow: 0 0 0 6px green }",
+    ".X { box-shadow: 0 0 12px black }",
+    ".X { box-shadow: 0 0 0 1px yellow, 0 0 0 6px green }",
+    ".X { outline: 6px solid green }",
+    ".X { margin: 0 -6px }",
+    ".X .inner { box-shadow: 0 0 0 6px green }",
+    ".X .inner { width: 32px; margin-left: -6px; background: green }",
+    ".X .words { overflow: visible; color: black; margin-left: -8px }",
+    ".X .words { overflow: visible; font-size: 3px; line-height: 5px; color: black; text-shadow: -9px 0 2px green, 9px 0 2px green }",
+};
+
+fn of(comptime sheet: []const u8, comptime name: []const u8) []const u8 {
+    comptime {
+        var result: []const u8 = sheet;
+        while (std.mem.findScalar(u8, result, 'X')) |at| result = result[0..at] ++ name ++ result[at + 1 ..];
+        return base ++ result;
+    }
+}
+
+test "an element with a transform at rest goes over what a later one draws past its box" {
+    @setEvalBranchQuota(100_000);
+    inline for (reaching) |sheet| {
+        const page = comptime of(sheet, "after");
+        errdefer std.log.err("{s}", .{page});
+        inline for (.{ "perspective(180px) translateZ(0)", "translateX(0)", "rotate(0deg)" }) |list| {
+            var window = try open(page ++ ".box { transform: " ++ list ++ " }");
+            defer window.deinit();
+            try testing.expect(try hasPicture(&window, page ++ ".box { position: relative; z-index: 0 }"));
+            try testing.expect(!try hasPicture(&window, page));
+        }
+        var turned = try open(page ++ ".box { rotate: 0deg }");
+        defer turned.deinit();
+        try testing.expect(try hasPicture(&turned, page ++ ".box { position: relative; z-index: 0 }"));
+    }
+}
+
+test "an element with a transform goes over what stands past a later box inside the clip around both" {
+    const page = base ++ ".after .inner { margin-left: -8px; width: 28px; background: green } ";
+    inline for (.{ ".around { overflow: hidden } ", ".root { overflow: hidden } " }) |clip| {
+        errdefer std.log.err("{s}", .{clip});
+        var window = try open(page ++ clip ++ ".box { transform: translateZ(0) }");
+        defer window.deinit();
+        try testing.expect(try hasPicture(&window, page ++ clip ++ ".box { position: relative; z-index: 0 }"));
+        try testing.expect(!try hasPicture(&window, page ++ clip));
+    }
+}
+
+test "what an element with a transform draws past its box goes over a later one" {
+    @setEvalBranchQuota(100_000);
+    inline for (reaching) |sheet| {
+        const page = comptime of(sheet, "box");
+        errdefer std.log.err("{s}", .{page});
+        var window = try open(page ++ ".box { transform: perspective(180px) translateZ(0) }");
+        defer window.deinit();
+        try testing.expect(try hasPicture(&window, page ++ ".box { position: relative; z-index: 0 }"));
+        try testing.expect(!try hasPicture(&window, page));
+        var moved = try open(page ++ ".box { transform: translateY(2px) }");
+        defer moved.deinit();
+        try testing.expect(try hasPicture(&moved, page ++ ".box { position: relative; z-index: 0; top: 2px }"));
+    }
+}
+
+/// What makes an element a stacking context without a transform or a position.
+const effects = [_][]const u8{
+    "opacity: 0.6",
+    "filter: brightness(0.5)",
+    "backdrop-filter: brightness(0.5)",
+    "mask-image: linear-gradient(black, black)",
+    "clip-path: inset(0)",
+    "mix-blend-mode: multiply",
+    "isolation: isolate",
+};
+
+test "an element with an effect goes over what a later one draws past its box, and so does what it draws past its own" {
+    @setEvalBranchQuota(1_000_000);
+    inline for (reaching) |sheet| inline for (.{ "after", "box" }) |name| {
+        const page = comptime of(sheet, name);
+        inline for (effects) |effect| {
+            errdefer std.log.err("{s}.box {{ {s} }}", .{ page, effect });
+            var window = try open(page ++ ".box { " ++ effect ++ " }");
+            defer window.deinit();
+            try testing.expect(try hasPicture(&window, page ++ ".box { " ++ effect ++ "; position: relative; z-index: 0 }"));
+        }
+        var faded = try open(page ++ ".box { opacity: 0.6; position: relative; z-index: 0 }");
+        defer faded.deinit();
+        try testing.expect(!try hasPicture(&faded, page ++ ".box { opacity: 0.6 } .after { position: relative; z-index: 0 }"));
+    };
+}
+
+/// Moves the pointer onto the root of `window`, beside all that is in it, or off
+/// the window.
+fn point(window: *Window, is_on: bool) !void {
+    try window.dispatch(if (is_on) .{ .pointer_move = .{ .x = 110, .y = 70 } } else .pointer_leave);
+    try window.frame();
+}
+
+/// Draws the frame of `window` `ms` milliseconds after it opened.
+fn stepTo(window: *Window, ms: i96) !void {
+    try window.runTimers(.fromNanoseconds(ms * std.time.ns_per_ms));
+    try window.runFrameTimers();
+    try window.frame();
+}
+
+test "an element goes over what comes after it while it fades, and under it once it is opaque" {
+    @setEvalBranchQuota(1_000_000);
+    const positioned = [_][]const u8{
+        // A later element over one that is over the faded one while that is opaque.
+        ".X { position: relative; z-index: 0; margin-right: -6px }",
+        // One inside of it that is under an earlier element for as long.
+        ".before { background: orange } .box .inner { position: relative; z-index: -1; left: -14px; height: 10px }",
+    };
+    // One whose parts lie over one another fades as one picture, which a paint
+    // draws, and one with a background alone, or with one beside it, fades in
+    // place.
+    const single = ".box .words, .box .inner { display: none; background: none } .box:hover { color: black }";
+    const beside = ".box .words { display: none } .box .inner { width: 12px } .box:hover, .inner:hover { color: black }";
+    inline for (reaching ++ positioned, 0..) |sheet, i| inline for (.{ "", single, beside }) |parts| {
+        const page = comptime of(sheet, if (i == reaching.len) "before" else "after") ++ parts;
+        errdefer std.log.err("{s}", .{page});
+        {
+            var window = try open(page ++ ".root:hover .box { opacity: 0.5 }");
+            defer window.deinit();
+            for (0..2) |_| {
+                try point(&window, true);
+                try testing.expect(try hasPicture(&window, page ++ ".box { opacity: 0.5 }"));
+                try point(&window, false);
+                try testing.expect(try hasPicture(&window, page));
+            }
+        }
+        var window = try open(page ++ ".box { transition: opacity 1s linear } .root:hover .box { opacity: 0.5 }");
+        defer window.deinit();
+        try testing.expect(try hasPicture(&window, page));
+        for ([_]i96{ 0, 2000 }) |start| {
+            try stepTo(&window, start);
+            try point(&window, true);
+            try stepTo(&window, start + 500);
+            try testing.expect(try hasPicture(&window, page ++ ".box { opacity: 0.75 }"));
+            try stepTo(&window, start + 1000);
+            try testing.expect(try hasPicture(&window, page ++ ".box { opacity: 0.5 }"));
+            try point(&window, false);
+            try stepTo(&window, start + 1500);
+            try testing.expect(try hasPicture(&window, page ++ ".box { opacity: 0.75 }"));
+            try stepTo(&window, start + 2000);
+            try testing.expect(try hasPicture(&window, page));
+        }
+    };
+}
+
+test "the pointer is on what an element with an effect draws over a later one" {
+    @setEvalBranchQuota(1_000_000);
+    const page = base ++ ".box .inner { width: 32px } .inner:hover { background: black } .after:hover { background: orange } ";
+    inline for (effects) |effect| {
+        if (comptime std.mem.startsWith(u8, effect, "clip-path")) continue;
+        errdefer std.log.err("{s}", .{effect});
+        var window = try open(page ++ ".box { " ++ effect ++ " }");
+        defer window.deinit();
+        try window.dispatch(.{ .pointer_move = .{ .x = 74, .y = 32 } });
+        try window.frame();
+        try testing.expect(try hasPicture(&window, page ++ ".box { " ++ effect ++ " } .box .inner { background: black }"));
+    }
+}
+
+test "a view walks its elements in tree order while nothing after a transform reaches what it draws" {
+    const placed = ".box { transform: translateX(0) }";
+    for ([_][]const u8{
+        placed,
+        placed ++ ".after { box-shadow: 0 0 0 6px green; margin-left: 6px }",
+        placed ++ ".after { box-shadow: inset 0 0 0 6px green }",
+        placed ++ ".after { overflow: hidden } .after .inner { margin-left: -6px }",
+        placed ++ ".before { box-shadow: 0 0 0 6px green }",
+        // One that makes a stacking context of its own goes over it in any order.
+        placed ++ ".after { transform: rotate(0deg); box-shadow: 0 0 0 6px green }",
+        // What a scroll container holds shows inside of it alone.
+        placed ++ ".around { flex-direction: column; height: 20px; overflow: auto } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px; box-shadow: 0 4px 0 green }",
+    }) |sheet| {
+        const page = try std.mem.concat(testing.allocator, u8, &.{ base, sheet });
+        defer testing.allocator.free(page);
+        errdefer std.log.err("{s}", .{sheet});
+        var window = try open(page);
+        defer window.deinit();
+        try testing.expect(!window.core.scene.spatial.items[0].is_covering);
+    }
+    var window = try open(base ++ placed ++ ".around { flex-direction: column; height: 20px; overflow: visible } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px }");
+    defer window.deinit();
+    try testing.expect(window.core.scene.spatial.items[0].is_covering);
+}
+
+/// Whether the last paint of the root of `window` followed its stacking contexts.
+fn isPlanned(window: *const Window) bool {
+    const positions = window.core.views.items(.tape)[0].positionScratch() orelse return false;
+    return positions.is_planned;
+}
+
+test "a view walks its elements in tree order while nothing after an effect reaches what it draws" {
+    const faded = ".box { opacity: 0.6 }";
+    for ([_][]const u8{
+        faded,
+        ".box { filter: brightness(0.5) }",
+        ".box { mask-image: linear-gradient(black, black) }",
+        faded ++ ".after { box-shadow: 0 0 0 6px green; margin-left: 6px }",
+        faded ++ ".after { overflow: hidden } .after .inner { margin-left: -6px }",
+        faded ++ ".before { box-shadow: 0 0 0 6px green }",
+        faded ++ ".after { opacity: 0.5; box-shadow: 0 0 0 6px green }",
+        faded ++ ".around { flex-direction: row-reverse }",
+        ".box { opacity: 0 } .after { box-shadow: 0 0 0 6px green }",
+    }) |sheet| {
+        const page = try std.mem.concat(testing.allocator, u8, &.{ base, sheet });
+        defer testing.allocator.free(page);
+        errdefer std.log.err("{s}", .{sheet});
+        var window = try open(page);
+        defer window.deinit();
+        try testing.expect(!isPlanned(&window));
+    }
+    // One that a `display` hides says nothing of the one after it.
+    var window = try open(base ++ ".before { display: none; opacity: 0.5 } .box { opacity: 0.6 } .after { box-shadow: 0 0 0 6px green }");
+    defer window.deinit();
+    try testing.expect(isPlanned(&window));
+}
+
+/// A column of `len` boxes and five after them.
+const Column = struct {
+    pub const Props = struct { len: usize };
+
+    pub fn render(_: *Column, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .direction = .column, .classes = named("root") });
+        defer ui.close(root);
+        for (0..props.len) |_| ui.close(ui.open(.{ .classes = named("box") }));
+        for (0..5) |_| ui.close(ui.open(.{ .classes = named("after") }));
+    }
+};
+
+test "a long view looks once at each element where nothing draws over a transform, and else no more than its length says" {
+    const sheet = ".box, .after { width: 20px; height: 2px; flex-shrink: 0 } .box { transform: translateX(0) } .after { margin-top: 20px }";
+    // Their shadows are right of every box but the first, in the rectangle around all.
+    const beside = ".box, .after { width: 4px } .box:first-child { width: 20px } .after { margin: 0 0 0 10px } ";
+    const Case = struct { usize, []const u8, bool };
+    for ([_]Case{
+        .{ 20, sheet, false },
+        .{ 400, sheet, false },
+        .{ 400, sheet ++ ".after { box-shadow: 0 0 2px black }", false },
+        .{ 400, sheet ++ ".box { outline: 1px solid black; margin-top: 2px }", false },
+        .{ 400, sheet ++ ".box { transform: translateX(3px) }", false },
+        .{ 12, sheet ++ beside ++ ".after { box-shadow: 0 -4px 0 black }", false },
+        .{ 400, sheet ++ beside ++ ".after { box-shadow: 0 -4px 0 black }", true },
+        .{ 400, sheet ++ beside ++ ".after:last-child { box-shadow: 0 -10px 0 black }", false },
+    }) |case| {
+        var window: Window = try .init(testing.allocator, testing.io, Column, .{ .len = case[0] }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = case[1] });
+        defer window.deinit();
+        try window.frame();
+        errdefer std.log.err("{d} boxes, {s}", .{ case[0], case[1] });
+        try testing.expectEqual(case[2], isPlanned(&window));
+    }
+    // Past the first element they lie over nothing, clipped or not.
+    for ([_][]const u8{ "visible", "hidden" }) |overflow| {
+        const short = try std.mem.concat(testing.allocator, u8, &.{ sheet, ".root { height: 20px; overflow: ", overflow, " }" });
+        defer testing.allocator.free(short);
+        var window: Window = try .init(testing.allocator, testing.io, Column, .{ .len = 400 }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = short });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(.none, window.core.views.items(.tape)[0].layout_scratch.?.overlaps);
+    }
+}
+
+/// A box and one after it. The first holds one that goes over the second while
+/// `is_wide`.
+const Beside = struct {
+    pub const Props = struct { is_wide: *const bool, box: style.Box };
+
+    pub fn render(_: *Beside, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .direction = .row, .padding = .all(10), .background = .rgb(0xffffff) });
+        defer ui.close(root);
+        {
+            const box = ui.open(props.box);
+            defer ui.close(box);
+            ui.close(ui.open(.{ .width = .{ .fixed = if (props.is_wide.*) 40 else 10 }, .height = .{ .fixed = 10 }, .background = .rgb(0xff0000) }));
+        }
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(0x0000ff) }));
+    }
+};
+
+test "a view asks again what lies over what once a layout has moved it, in a tape that layout has no records of" {
+    const options: Window.Options = .{ .size = .{ .w = 80, .h = 40 } };
+    const box: style.Box = .{ .direction = .column, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } };
+    var is_wide = false;
+    var moved = box;
+    moved.transform = .identity;
+    var window: Window = try .init(testing.allocator, testing.io, Beside, .{ .is_wide = &is_wide, .box = moved }, options);
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, window.core.views.items(.tape)[0].rare_layouts.items.len);
+    try testing.expect(!isPlanned(&window));
+    is_wide = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(0, window.core.views.items(.tape)[0].rare_layouts.items.len);
+    try testing.expect(isPlanned(&window));
+    var placed = box;
+    placed.position = .relative;
+    placed.z_index = 0;
+    var other: Window = try .init(testing.allocator, testing.io, Beside, .{ .is_wide = &is_wide, .box = placed }, options);
+    defer other.deinit();
+    try other.frame();
+    try testing.expectEqualSlices(u8, other.renderer.pixels(), window.renderer.pixels());
+}
+
+/// Boxes in boxes, whose places, sizes and looks `seed` picks.
+const Forest = struct {
+    pub const Props = struct { seed: u64 };
+
+    /// Those of the pages with an odd seed, whose boxes stand beside each other.
+    const calm = named("lift") ++ named("lift") ++ named("cast") ++ named("plain") ++ named("plain") ++ named("plain");
+    const kinds = named("lift") ++ named("lift") ++ named("cast") ++ named("line") ++ named("far") ++ named("clip") ++ named("wide") ++ named("plain");
+    const colors = named("red") ++ named("green") ++ named("blue") ++ named("gray");
+
+    pub fn render(_: *Forest, ui: *Ui, props: Props) !void {
+        var prng: std.Random.DefaultPrng = .init(props.seed);
+        var left: usize = 24;
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .column, .padding = .all(20), .classes = named("root") });
+        defer ui.close(root);
+        if (props.seed % 2 == 0) grow(ui, prng.random(), 3, &left, kinds) else grow(ui, prng.random(), 2, &left, calm);
+    }
+
+    fn grow(ui: *Ui, random: std.Random, depth: usize, left: *usize, comptime among: []const Tape.Class) void {
+        for (0..random.intRangeAtMost(usize, 1, 4)) |_| {
+            if (left.* == 0) return;
+            left.* -= 1;
+            var classes: [3]Tape.Class = .{ .named("box"), among[random.uintLessThan(usize, among.len)], colors[random.uintLessThan(usize, colors.len)] };
+            const box = ui.open(.{ .direction = if (random.boolean()) .row else .column, .classes = &classes });
+            defer ui.close(box);
+            if (depth != 0) grow(ui, random, depth - 1, left, among);
+        }
+    }
+};
+
+test "boxes in boxes go over each other as those with a position in place of each transform do" {
+    const sheet =
+        \\.root { background: white } .box { padding: 1px; min-width: 7px; min-height: 5px; flex-shrink: 0 }
+        \\.red { background: red } .green { background: green } .blue { background: blue } .gray { background: gray }
+        \\.cast { box-shadow: 2px 3px 0 1px black } .line { outline: 2px solid yellow } .far { margin: -3px 0 0 -4px } .clip { overflow: hidden; max-width: 14px } .wide { width: 26px; max-width: 26px }
+        \\
+    ;
+    var planned: [2]usize = .{ 0, 0 };
+    var beside: [2]usize = .{ 0, 0 };
+    inline for (.{
+        .{ "translateX(0)", "" },
+        .{ "translate(3px, -2px)", "; left: 3px; top: -2px" },
+    }) |lift| for (0..60) |seed| {
+        errdefer std.log.err("{s}, seed {d}", .{ lift[0], seed });
+        const options: Window.Options = .{ .size = .{ .w = 90, .h = 70 } };
+        var moved_options = options;
+        moved_options.sheet = sheet ++ ".lift { transform: " ++ lift[0] ++ " }";
+        var moved: Window = try .init(testing.allocator, testing.io, Forest, .{ .seed = seed }, moved_options);
+        defer moved.deinit();
+        try moved.frame();
+        var placed_options = options;
+        placed_options.sheet = sheet ++ ".lift { position: relative; z-index: 0" ++ lift[1] ++ " }";
+        var placed: Window = try .init(testing.allocator, testing.io, Forest, .{ .seed = seed }, placed_options);
+        defer placed.deinit();
+        try placed.frame();
+        try testing.expectEqualSlices(u8, placed.renderer.pixels(), moved.renderer.pixels());
+        planned[@intFromBool(isPlanned(&moved))] += 1;
+        if (moved.core.views.items(.tape)[0].layout_scratch.?.overlaps == .none) beside[@intFromBool(isPlanned(&moved))] += 1;
+    };
+    // The pages hold views that keep the order of the tree and views that leave it,
+    // and of each some whose boxes do not meet.
+    for (planned ++ beside) |count| try testing.expect(count > 10);
+}
+
+/// A box with a transform under the shadow of the box after it, and a view that
+/// hands on what is in it while `is_hung`.
+const Hanging = struct {
+    pub const Props = struct { is_hung: *const bool };
+
+    pub fn render(_: *Hanging, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .classes = named("box") }));
+        ui.close(ui.open(.{ .classes = named("after") }));
+        _ = ui.mount(Inner, .{ .is_hung = props.is_hung.* }, .{});
+    }
+
+    const Inner = struct {
+        pub const Props = struct { is_hung: bool };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            const inner = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 } });
+            defer ui.close(inner);
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x00ff00), .position = if (props.is_hung) .relative else .static }));
+        }
+    };
+};
+
+test "a view that starts or stops to hand something on moves nothing beside it" {
+    const sheet =
+        \\.box, .after { width: 20px; height: 20px; background: red } .box { transform: perspective(180px) translateZ(0) }
+        \\.after { background: blue; box-shadow: 0 0 6px black; margin-right: 10px }
+    ;
+    var is_hung = false;
+    var window: Kept = try .init(testing.allocator, testing.io, Hanging, .{ .is_hung = &is_hung }, .{ .size = .{ .w = 100, .h = 40 }, .has_damage = true, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    const inner: PixelRect = .{ .x = 50, .w = 20, .h = 20 };
+    for ([_]bool{ true, false, true }) |next| {
+        is_hung = next;
+        window.core.scene.damage.clear();
+        window.invalidate();
+        try window.frame();
+        errdefer std.log.err("{any}", .{window.core.scene.damage.rects()});
+        for (window.core.scene.damage.rects()) |rect| try testing.expect(inner.contains(rect));
+    }
+}

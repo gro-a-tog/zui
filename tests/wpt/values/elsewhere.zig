@@ -12,6 +12,10 @@ const zui = @import("zui");
 const css = zui.css;
 const Styles = css.cascade.Styles;
 const meaning = @import("meaning.zig");
+const timelines = zui.animation.timelines;
+const Registry = @FieldType(@FieldType(Styles, "generated"), "counter_styles");
+const Counters = @FieldType(Styles, "counters");
+const OwnMotions = @FieldType(Styles, "own_motions");
 
 /// Whether one of them took declaration `at`.
 pub fn isRead(styles: *const Styles, at: u32) bool {
@@ -22,10 +26,14 @@ pub fn isRead(styles: *const Styles, at: u32) bool {
     return false;
 }
 
+/// Which value of a declaration to describe: what it computes to, or what
+/// `getComputedStyle` gives a page for that (CSSOM §resolved-values).
+pub const Form = enum { computed, resolved };
+
 /// What they took of declaration `at`, on the element at `node` of the page.
-pub fn describe(arena: Allocator, core: anytype, node: u32, at: u32) Allocator.Error![]const u8 {
+pub fn describe(arena: Allocator, core: anytype, node: u32, at: u32, form: Form) Allocator.Error![]const u8 {
     var out: Writer.Allocating = .init(arena);
-    write(&out.writer, core, node, at, null) catch return error.OutOfMemory;
+    write(&out.writer, core, node, at, null, form) catch return error.OutOfMemory;
     return out.written();
 }
 
@@ -33,18 +41,22 @@ pub fn describe(arena: Allocator, core: anytype, node: u32, at: u32) Allocator.E
 /// through its shorthand.
 pub fn describeLonghand(arena: Allocator, core: anytype, node: u32, at: u32, name: []const u8) Allocator.Error![]const u8 {
     var out: Writer.Allocating = .init(arena);
-    write(&out.writer, core, node, at, name) catch return error.OutOfMemory;
+    write(&out.writer, core, node, at, name, .computed) catch return error.OutOfMemory;
     return out.written();
 }
 
 /// Writes what they took of declaration `at`, of the longhand `only` alone
 /// where one is given.
-fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Writer.Error!void {
-    const styles: *const Styles = core.styles.?;
+fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, form: Form) (Writer.Error || Allocator.Error)!void {
+    const styles: *Styles = core.styles.?;
     const sheet = &styles.rules.sheet;
     const declaration = sheet.declarations[at];
-    for (styles.motions.reads.items) |*read| {
-        if (read.declaration != at) continue;
+    const element: css.tree.Element = .{ .view = 0, .node = node };
+    for (0..styles.motions.reads.items.len) |index| {
+        if (styles.motions.reads.items[index].declaration != at) continue;
+        // The read of one that waits for its element comes before those for each.
+        const waits = styles.motions.reads.items[index].needs.count() != 0;
+        const read = styles.motions.reads.items[if (waits) try OwnMotions.read(core.gpa, core, element, @intCast(index)) else index];
         var it = read.sets.iterator();
         while (it.next()) |longhand| {
             // `transform` is in the style too.
@@ -54,10 +66,14 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Wri
             const range = read.lists.get(longhand);
             for (styles.motions.items.items[range.start..range.end]) |item| {
                 try out.writeAll(" ");
-                try meaning.write(out, item);
+                // `auto`, of an animation that follows the clock
+                // (css-animations-2 §animation-duration).
+                const is_clocked = longhand == .animation_duration and item == .auto and form == .resolved;
+                try meaning.write(out, if (is_clocked) @TypeOf(item){ .time = .zero } else item);
             }
             try out.writeAll("; ");
         }
+        if (waits) break;
     }
     for (styles.motions.timelines.reads.items) |*read| {
         if (read.declaration != at) continue;
@@ -67,13 +83,22 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Wri
             try out.print("{t}=", .{longhand});
             if (read.inherits) try out.writeAll("inherit");
             const range = read.lists.get(longhand);
+            const units: timelines.Units = .{ .core = core, .element = element };
             for (styles.motions.timelines.items.items[range.start..range.end]) |item| {
                 try out.writeAll(" ");
-                try meaning.write(out, item);
+                switch (item) {
+                    .point => |point| {
+                        try meaning.write(out, point.range);
+                        try writeLength(out, point.at, units);
+                    },
+                    .inset => |inset| for ([_]?timelines.Length{ inset.start, inset.end }) |edge| if (edge) |length| try writeLength(out, length, units) else try out.writeAll(" auto"),
+                    else => try meaning.write(out, item),
+                }
             }
             try out.writeAll("; ");
         }
     }
+    const generated = &styles.generated;
     const counters = &styles.counters;
     for (counters.declarations) |*read| {
         if (read.order != at) continue;
@@ -89,9 +114,12 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Wri
         if (!isNamed(only, name)) continue;
         try out.print("{s}=", .{name});
         if (read.is_inherited) try out.writeAll("inherit ") else switch (read.value) {
-            .reset, .increment, .set => |range| try meaning.write(out, counters.ops.items[range.start..range.end]),
+            .reset, .increment, .set => |own| {
+                const range = if (read.is_substituted) stepOf(counters, node, read.value) else own;
+                try meaning.write(out, counters.ops.items[range.start..range.end]);
+            },
             .marker => |marker| switch (marker) {
-                .style => |style| try meaning.write(out, style),
+                .style => |style| try writeCounterStyle(out, &generated.counter_styles, style),
                 .string => |range| try meaning.write(out, counters.bytes.items[range.start..range.end]),
             },
             .position => |position| try meaning.write(out, position),
@@ -106,17 +134,24 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Wri
         }
         try out.writeAll("; ");
     }
-    const generated = &styles.generated;
     for (generated.declarations) |*read| {
         if (read.order != at) continue;
-        try out.print("content={t} ", .{read.content});
-        switch (read.content) {
+        const content = switch (read.content) {
+            .substituted => |range| content: {
+                const tokens = try styles.computeFor(core, element, styles.customsOf(element), sheet.tokens[range.start..range.end]);
+                break :content try generated.compute(core.gpa, sheet, styles.customs.sourceOf(sheet.source), tokens);
+            },
+            else => |own| own,
+        };
+        try out.print("content={t} ", .{content});
+        switch (content) {
             .none, .normal, .inherited => {},
             .text => |range| try meaning.write(out, generated.bytes.items[range.start..range.end]),
             .parts => |range| for (generated.parts.items[range.start..range.end]) |part| switch (part) {
                 .text => |text| try meaning.write(out, generated.bytes.items[text.start..text.end]),
                 .counter, .counters => |counter| {
-                    try meaning.write(out, .{ counter.name, counter.style });
+                    try meaning.write(out, counter.name);
+                    try writeCounterStyle(out, &generated.counter_styles, counter.style);
                     try meaning.write(out, generated.bytes.items[counter.separator.start..counter.separator.end]);
                 },
                 .attr => |attribute| {
@@ -124,9 +159,9 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Wri
                     try meaning.write(out, generated.bytes.items[attribute.fallback.start..attribute.fallback.end]);
                 },
                 .quote => |quote| try meaning.write(out, quote),
-                .picture => |picture| try out.print("picture {d}", .{picture}),
+                .picture => |picture| try meaning.write(out, generated.pictures.values()[picture].image),
             },
-            .substituted => |range| try writeTokens(out, sheet, range),
+            .substituted => unreachable,
         }
         try out.writeAll("; ");
     }
@@ -143,7 +178,9 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Wri
     const name = declaration.property.text() orelse return;
     if (std.mem.eql(u8, name, "caret-color") or std.mem.eql(u8, name, "accent-color")) {
         const colors = styles.controlColorsOf(core, 0, node, core.groups.get(styles.groupAt(0, node).?).color);
-        try meaning.write(out, if (name[0] == 'c') colors.caret else colors.accent);
+        const color = if (name[0] == 'c') colors.caret else colors.accent;
+        const is_resolved = form == .resolved and name[0] == 'c';
+        try meaning.write(out, if (is_resolved) color orelse core.groups.get(styles.groupAt(0, node).?).color else color);
     } else if (std.mem.eql(u8, name, "user-select")) {
         const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
         try meaning.write(out, zui.selection.user_select.valueOf(tokens, sheet.source));
@@ -159,6 +196,34 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8) Wri
         const spacing = core.groups.spacingOf(core.groups.get(styles.groupAt(0, node).?).spacing);
         if (std.mem.eql(u8, name, "hyphenate-character")) try out.writeAll(spacing.hyphenation.character.slice() orelse "auto") else try meaning.write(out, spacing.hyphenation.limits);
     } else if (std.mem.startsWith(u8, name, "view-transition-")) try writeTokens(out, sheet, declaration.value);
+}
+
+/// The counters that the property of `value`, which waits for its element, names
+/// on the element at `node`, as its last restyle left them.
+fn stepOf(counters: *const Counters, node: u32, value: @FieldType(Counters.Declaration, "value")) css.Sheet.Range {
+    for (counters.views.items[0].steps.items) |step| if (step.node == node) return switch (value) {
+        .reset => step.reset,
+        .increment => step.increment,
+        .set => step.set,
+        else => unreachable,
+    };
+    return .empty;
+}
+
+/// Writes what `length` comes to where a percentage of it is of nothing, and of
+/// two lengths, which tells every one from every other.
+fn writeLength(out: *Writer, length: timelines.Length, units: timelines.Units) Writer.Error!void {
+    for ([_]f64{ 0, 100, 1000 }) |basis| {
+        try out.writeAll(" ");
+        try meaning.write(out, units.resolve(length, basis));
+    }
+}
+
+/// Writes the name of `counter_style`, or what the `symbols()` that makes it
+/// says.
+fn writeCounterStyle(out: *Writer, styles: *const Registry, counter_style: @FieldType(Registry.Named, "style")) Writer.Error!void {
+    for (styles.anonymous) |one| if (one.style == counter_style) return meaning.write(out, styles.definitions[@backingInt(counter_style)]);
+    try meaning.write(out, counter_style);
 }
 
 /// Whether `only`, the name of a property or null for every one, is the longhand

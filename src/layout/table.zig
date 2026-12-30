@@ -116,6 +116,9 @@ pub const Column = struct {
     max: f32 = 0,
     declared: Width = .auto,
     is_empty: bool = true,
+    /// Written by `measure`: whether a cell of this column alone declares a
+    /// width that is a length.
+    has_fixed_cell: bool = false,
     /// Written by `measure` for fixed layout: what the border and the padding
     /// of a cell add to the percentage that its content box declares.
     extra: f32 = 0,
@@ -123,6 +126,9 @@ pub const Column = struct {
     /// table's content box, and its width.
     offset: f32 = 0,
     size: f32 = 0,
+    /// Written by `sizeColumns`: how far right the line that it starts at
+    /// moved to stand on a device pixel.
+    moved: f32 = 0,
 };
 
 pub const RowGroup = struct {
@@ -148,8 +154,6 @@ pub const Row = struct {
     /// group declares none, that it or a cell of one row in it declares, or
     /// null.
     share: ?f32 = null,
-    /// Written by `startRow`: whether it declares a height itself.
-    declares_height: bool = false,
     border: Border = .{},
     /// Whether it or its group is `visibility: collapse`, which takes its
     /// height and the spacing after it out of the table (CSS 2.2 §17.5.5).
@@ -209,6 +213,8 @@ pub const Cell = struct {
     /// on each side, which stand in for its declared border. Equal to the
     /// declared border in the separated model.
     used: Insets = .{},
+    /// Written by layout: the `takenWidth` that its padding makes up for.
+    taken: f32 = 0,
 
     /// The least height of its border box: its content's or the one it
     /// declares.
@@ -292,6 +298,9 @@ pub const Table = struct {
     /// Filled in by the caller before it places the cells: whether the table
     /// has a definite height.
     is_height_definite: bool = false,
+    /// Whether a cell of one column declares a width that is a length, which only
+    /// a table with one pays for.
+    has_fixed_cells: bool = false,
     /// Whether a row or a group of rows declares a part of the height around
     /// it, and whether a group of rows declares a height, which only a table
     /// with one pays for.
@@ -300,6 +309,12 @@ pub const Table = struct {
     /// Filled in by the caller before `measure`: the least width of its
     /// widest caption, with the caption's margins.
     caption_min: f32 = 0,
+    /// Written by `measure` for a table that `options.widening` keeps from it:
+    /// the largest width of the grid that `percentMax` gives, which it fills
+    /// room up to though it asks for none.
+    shared_max: f32 = 0,
+    /// Written by `sizeColumns`: the width of the table's content box.
+    inner_width: f32 = 0,
     /// Written by the pass going up: the width that it gave the table's box,
     /// before the box around it had a say.
     measured_width: f32 = 0,
@@ -337,6 +352,7 @@ pub const Table = struct {
         table.down.clearRetainingCapacity();
         table.used = .{};
         table.is_height_definite = false;
+        table.has_fixed_cells = false;
         table.has_shares = false;
         table.has_group_heights = false;
         table.has_late_columns = false;
@@ -349,6 +365,8 @@ pub const Table = struct {
         table.collapsed_min = 0;
         table.collapsed_max = 0;
         table.caption_min = 0;
+        table.shared_max = 0;
+        table.inner_width = 0;
         table.measured_width = 0;
     }
 
@@ -409,7 +427,6 @@ pub const Table = struct {
         assert(table.row_groups.items.len != 0);
         var added = row;
         added.group = @intCast(table.row_groups.items.len - 1);
-        added.declares_height = row.height != null;
         try table.rows.append(gpa, added);
         table.row_groups.items[added.group].count += 1;
         table.collapsed_rows += @intFromBool(added.is_collapsed);
@@ -451,6 +468,7 @@ pub const Table = struct {
         }
         for (table.covered.items[column..end]) |*until| until.* = @max(until.*, row + added.rows);
         try table.cells.append(gpa, added);
+        if (added.columns == 1 and added.width == .fixed) table.has_fixed_cells = true;
         return @intCast(table.cells.items.len - 1);
     }
 
@@ -751,6 +769,12 @@ pub const Table = struct {
             column.max = 0;
             column.declared = .auto;
             column.is_empty = true;
+            column.has_fixed_cell = false;
+        }
+        if (table.has_fixed_cells) {
+            for (table.cells.items) |cell| {
+                if (cell.columns == 1 and cell.width == .fixed) columns[cell.column].has_fixed_cell = true;
+            }
         }
         // A column element's width, or its group's, comes first, and a
         // fixed one is the least the column's largest width is.
@@ -770,11 +794,12 @@ pub const Table = struct {
                 continue;
             }
             column.min = @max(column.min, cell.min);
-            // In a column of a fixed width, a cell of none of its own is as wide as
-            // the column (css-tables-3 §outer-max-content).
+            // In a column that its element or a cell gives a fixed width, a cell of
+            // none of its own is no wider than its content must be
+            // (css-tables-3 §outer-max-content).
             const most = if (cell.width != .auto) cell.max else switch (table.elementWidth(column)) {
                 .fixed => |length| @max(cell.min, length),
-                .auto, .percent => cell.max,
+                .auto, .percent => if (column.has_fixed_cell) cell.min else cell.max,
             };
             const is_largest = most > column.max;
             if (is_largest) column.max = most;
@@ -804,8 +829,12 @@ pub const Table = struct {
             min += column.min;
             max += column.max;
         }
-        if (table.options.widening != .none) max = @max(max, table.percentMax());
         const spacing = table.gapsAcross();
+        if (table.options.widening != .none) {
+            max = @max(max, table.percentMax());
+        } else {
+            table.shared_max = table.percentMax() + spacing;
+        }
         table.min = min + spacing;
         table.max = max + spacing;
     }
@@ -976,8 +1005,9 @@ pub const Table = struct {
                     if (column.declared != .auto) continue;
                     switch (cell.width) {
                         .fixed => |length| if (length > 0) {
-                            column.declared = .{ .fixed = length / span };
-                            used += length / span;
+                            const part = @max(length, cell.used.left + cell.used.right) / span;
+                            column.declared = .{ .fixed = part };
+                            used += part;
                         },
                         .percent => |fraction| if (fraction > 0) {
                             column.declared = .{ .percent = fraction / span };
@@ -1015,6 +1045,7 @@ pub const Table = struct {
         }
         table.min -= min;
         table.max -= max;
+        if (table.shared_max > 0) table.shared_max -= max;
         table.collapsed_min = min;
         table.collapsed_max = max;
     }
@@ -1026,6 +1057,7 @@ pub const Table = struct {
     /// columns with neither in proportion to their largest widths, as
     /// WebKit's `AutoTableLayout::layout` does (§17.5.2.2).
     pub fn sizeColumns(table: *Table, width: f32) void {
+        table.inner_width = width;
         if (table.collapsed_columns != 0) return table.sizeCollapsed(width);
         const spacing = table.spacingAcross();
         const available_width = width - table.gapsAcross();
@@ -1042,6 +1074,7 @@ pub const Table = struct {
         for (columns, 0..) |*column, i| {
             const end = offset + column.size;
             column.offset = table.lineAt(i, offset);
+            column.moved = column.offset - offset;
             column.size = (if (i + 1 == columns.len) end else table.lineAt(i + 1, end)) - column.offset;
             offset = end + spacing;
         }
@@ -1234,8 +1267,10 @@ pub const Table = struct {
 
     /// `sizeColumns` for fixed layout, as WebKit's `FixedTableLayout::layout`
     /// shares `table_width`: fixed and percent columns take their widths,
-    /// the other columns share what is left equally, and a table wider than
-    /// all of them gives the rest to every column equally (§17.5.2.1).
+    /// and the other columns share what is left equally. A table of none that is
+    /// wider than all of them gives the rest to its fixed columns in proportion,
+    /// or else to its percent ones (§17.5.2.1, css-tables-3
+    /// §distributing-width-to-columns).
     fn sizeFixed(table: *Table, table_width: f32) void {
         const columns = table.columns.items;
         var auto_count: u32 = 0;
@@ -1261,10 +1296,11 @@ pub const Table = struct {
         if (auto_count == 0 or total > table_width) {
             if (total != table_width) {
                 if (total_fixed != 0 and total < table_width) {
+                    const part = (table_width - total_percent_width) / total_fixed;
                     total_fixed = 0;
                     for (columns) |*column| {
                         if (column.declared != .fixed) continue;
-                        column.size = column.size * table_width / total;
+                        column.size *= part;
                         total_fixed += column.size;
                     }
                 }
@@ -1312,6 +1348,15 @@ pub const Table = struct {
         if (columns.len == 0) return 0;
         const last = columns[columns.len - 1];
         return last.offset + last.size - columns[0].offset;
+    }
+
+    /// How much narrower cell `i` got as the lines it stands between moved to
+    /// device pixels, less than none where it got wider.
+    pub fn takenWidth(table: *const Table, i: usize) f32 {
+        const cell = table.cells.items[i];
+        const columns = table.columns.items;
+        const end = cell.column + cell.columns;
+        return columns[cell.column].moved - if (end < columns.len) columns[end].moved else 0;
     }
 
     /// The tracks a cell spans up to the last that shows, since the spacing
@@ -1418,6 +1463,16 @@ pub const Table = struct {
         if (longest > 1) table.growSpanned(longest);
         if (table.has_group_heights) table.growGroups();
         table.placeRows();
+        if (table.cells.items.len == 0 and table.isFlat()) table.height = 0;
+    }
+
+    /// Whether no row has a height. Without a cell such rows are nothing, and
+    /// take no spacing.
+    fn isFlat(table: *const Table) bool {
+        for (table.rows.items) |row| {
+            if (row.size > 0) return false;
+        }
+        return true;
     }
 
     /// Makes the rows under each cell that spans rows as tall together as the
@@ -1537,6 +1592,7 @@ pub const Table = struct {
 
     /// Gives a grid that must be `height` tall the room it lacks.
     pub fn stretchRows(table: *Table, height: f32) void {
+        if (table.height == 0 and height > 0) table.placeRows();
         const extra = height - table.height;
         if (extra <= 0 or table.rows.items.len == 0) return;
         table.shareOut(.{ .table = table, .row = 0, .end = @intCast(table.rows.items.len) }, extra, height);
@@ -1696,14 +1752,9 @@ pub const Table = struct {
     }
 
     /// Whether cell `i` has a definite height once its rows have theirs: it
-    /// declares one, or a row it spans or the table does.
+    /// declares one, or the table does.
     pub fn isDefiniteCell(table: *const Table, i: usize) bool {
-        const cell = table.cells.items[i];
-        if (table.is_height_definite or cell.height != null) return true;
-        for (table.rows.items[cell.row..][0..cell.rows]) |row| {
-            if (row.declares_height) return true;
-        }
-        return false;
+        return table.is_height_definite or table.cells.items[i].height != null;
     }
 
     /// Whether `cell` starts in a part of the table: its first row is the
@@ -1741,9 +1792,11 @@ pub const Table = struct {
         return if (table.columns.items.len != 0) table.columns.items[0].offset else 0;
     }
 
+    /// The width of the rows: that of the columns with the spacing between them,
+    /// or of the whole table where it has no column.
     fn columnsWidth(table: *const Table) f32 {
         const columns = table.columns.items;
-        if (columns.len == 0) return 0;
+        if (columns.len == 0) return table.inner_width;
         const last = columns[columns.len - 1];
         const end = if (last.is_collapsed) last.offset - table.spacingAcross() else last.offset + last.size;
         return @max(end - columns[0].offset, 0);
@@ -1980,7 +2033,15 @@ pub const Segment = struct {
 };
 
 /// The collapsed borders of a table, as a range of `Scratch.segments`.
-pub const Borders = struct { table: u32, first: u32, end: u32 };
+pub const Borders = struct {
+    table: u32,
+    first: u32,
+    end: u32,
+
+    fn isBefore(_: void, a: Borders, b: Borders) bool {
+        return a.table < b.table;
+    }
+};
 
 /// What layout and paint keep for the tables of a tape. The tables keep
 /// their lists across layouts, so that laying the same tables out again
@@ -2009,6 +2070,10 @@ pub const Scratch = struct {
     /// the collapsed borders of its table, which then paint in the order of
     /// CSS 2.2 Appendix E.
     has_covered_borders: bool = false,
+    /// Written by `preparePaint`: whether a line in a table of fixed layout is
+    /// wider than its box, and so paints over the background of the next cell
+    /// (CSS 2.2 Appendix E).
+    has_wide_lines: bool = false,
     /// Written by `position.plan`: whether it has a step for the borders of
     /// each collapsing table, which the last cell then leaves to it.
     has_border_steps: bool = false,
@@ -2293,6 +2358,25 @@ pub const Scratch = struct {
         return false;
     }
 
+    /// Whether a line of a paragraph in `table`, which an element makes, is wider
+    /// than its box, which does not clip it.
+    fn hasWideLines(tape: *const Tape, table: *const Table) bool {
+        const paragraphs = tape.paragraphScratch() orelse return false;
+        const nodes = tape.nodes.slice();
+        const end = nodes.items(.end)[table.node];
+        const declared = tape.declaredParagraphs();
+        const len = @min(declared.len, paragraphs.kept.items.len);
+        for (declared[0..len], paragraphs.kept.items[0..len]) |paragraph, *kept| {
+            const n = paragraph.node;
+            if (n <= table.node or n >= end or tape.clipOf(n) != null) continue;
+            const padding = nodes.items(.layout)[n].padding;
+            const width = nodes.items(.rect)[n].w - padding.left - padding.right;
+            // The box is on whole device pixels, and its lines need not be.
+            if (kept.lines.size.w > width * kept.shaped.scale + 1) return true;
+        }
+        return false;
+    }
+
     /// Finds the tables of `tape`, which layout has placed at `scale`, and writes what
     /// their elements paint in place of what they declared: the collapsed
     /// borders of each edge of a collapsing table, from the edges of its
@@ -2303,6 +2387,7 @@ pub const Scratch = struct {
         scratch.segments.clearRetainingCapacity();
         scratch.borders.clearRetainingCapacity();
         scratch.has_covered_borders = false;
+        scratch.has_wide_lines = false;
         scratch.has_border_steps = false;
         scratch.pieces.clearRetainingCapacity();
         scratch.collapsed.clearRetainingCapacity();
@@ -2352,6 +2437,8 @@ pub const Scratch = struct {
             }
         }
         for (scratch.late.items) |late| scratch.tables.items[late.table].has_late_columns = true;
+        // Each mode has noted its own tables in their order.
+        std.mem.sortUnstable(Borders, scratch.borders.items, {}, Borders.isBefore);
     }
 
     /// `preparePaint` for the tables of `mode`, whose flow the tape is in, or
@@ -2385,6 +2472,8 @@ pub const Scratch = struct {
             const found: ?css_fragments.Breaks = if (table.node != none) .of(tape, table.node, scale) else null;
             const breaks: ?*const css_fragments.Breaks = if (found) |*columns| columns else null;
             if (breaks) |columns| try scratch.placeInFlow(&source, index, columns) else try scratch.placeCells(table, rects);
+            // Any other table is as wide as the words in it.
+            if (table.options.layout == .fixed and !scratch.has_wide_lines) scratch.has_wide_lines = hasWideLines(tape, table);
             if (table.collapsed_columns + table.collapsed_rows != 0) {
                 for (table.cells.items) |*cell| {
                     if (cell.node == none) continue;
@@ -3514,7 +3603,8 @@ fn contentAlign(alignment: style.AlignContent) VerticalAlign {
     return if (share == 0) .top else if (share == 1) .bottom else .middle;
 }
 
-fn alignOf(cell: *const Tape.RareLayout) VerticalAlign {
+/// Where a cell that declares `cell` puts its content.
+pub fn alignOf(cell: *const Tape.RareLayout) VerticalAlign {
     return if (cell.align_content == .stretch) cell.vertical_align else contentAlign(cell.align_content);
 }
 
@@ -6292,6 +6382,74 @@ test "a cell is as wide as its text, between device pixels, also in an inline bl
     try testing.expectEqual(15, glyphs[2].x);
     try testing.expectEqual(15, glyphs[5].x);
     try testing.expectEqual(15, glyphs[8].x);
+}
+
+/// A table of four rows whose borders collapse, in which each cell holds a few
+/// words: as its own text, in a block, or across two columns. Beside a float or
+/// in a flex container that wraps, layout places it across more than once.
+const BorderedWords = struct {
+    pub const Props = struct { border: f32, first: style.Sizing, place: enum { alone, beside_float, in_column } };
+
+    pub fn render(_: *BorderedWords, ui: *Ui, props: Props) !void {
+        const root = ui.open(switch (props.place) {
+            .alone, .beside_float => .{ .display = .block },
+            .in_column => .{ .display = .flex, .direction = .column, .wrap = .wrap, .height = .{ .fixed = 200 } },
+        });
+        defer ui.close(root);
+        if (props.place == .beside_float) ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .fixed = 20.3 }, .height = .{ .fixed = 10 } }));
+        ui.styleText(.{ .size = 13.3 });
+        const table = ui.open(.{ .display = .table, .border_collapse = .collapse });
+        defer ui.close(table);
+        for ([4][3][]const u8{ .{ "a bc de", "a", "ab cd" }, .{ "a", "a b cd ef gh", "" }, .{ "a b cd ef gh", "", "a b" }, .{ "ab", "ab c", "a b c d" } }, 0..) |texts, r| {
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            for (texts, 0..) |text, c| {
+                if (text.len == 0) continue;
+                const is_wide = c < 2 and texts[c + 1].len == 0;
+                const box: style.Box = .{
+                    .display = .table_cell,
+                    .padding = .symmetric(3, 1),
+                    .border = .{ .widths = .all(props.border), .color = .rgb(0xff0000) },
+                    .width = if (c == 0 and !is_wide) props.first else .auto,
+                    .column_span = if (is_wide) 2 else 1,
+                };
+                if (r == 3) {
+                    const cell = ui.open(box);
+                    defer ui.close(cell);
+                    const block = ui.openParagraph(.{ .display = .block }, .{});
+                    defer ui.closeParagraph(block);
+                    ui.write(text, .{});
+                } else {
+                    const cell = ui.openParagraph(box, .{});
+                    defer ui.closeParagraph(cell);
+                    ui.write(text, .{});
+                }
+            }
+        }
+    }
+};
+
+test "a text that fits its column stays on one line, though the collapsed borders beside it move to device pixels (CSS 2.2 §17.5.2, §17.6.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    for ([_]f32{ 1, 1.25, 1.5, 2 }) |scale| for ([_]f32{ 1, 2, 3 }) |border| for ([_]BorderedWords.Props{
+        .{ .border = border, .first = .auto, .place = .alone },
+        .{ .border = border, .first = .{ .fixed = 60.4 }, .place = .alone },
+        .{ .border = border, .first = .{ .percent = 0.45 }, .place = .alone },
+        .{ .border = border, .first = .auto, .place = .beside_float },
+        .{ .border = border, .first = .auto, .place = .in_column },
+    }) |props| {
+        const driver = try harness.openWindow(BorderedWords, props, .{ .size = .{ .w = 300, .h = 200 }, .scale = scale });
+        const glyphs = try paintedOf(driver, .glyph);
+        defer testing.allocator.free(glyphs);
+        var lines: usize = 0;
+        for (glyphs, 0..) |glyph, i| {
+            for (glyphs[0..i]) |other| {
+                if (other.y == glyph.y) break;
+            } else lines += 1;
+        }
+        try testing.expectEqual(4, lines);
+    };
 }
 
 test "the lines of a cell go inside its half of the borders that collapse, of which a hidden one takes nothing (CSS 2.2 §17.6.2)" {

@@ -155,6 +155,33 @@ pub fn forget(core: *Core) void {
     if (core.styles) |styles| styles.forgetGroups();
 }
 
+/// Ends what `forget` began, once every view was restyled and has its groups
+/// again. Raises the limit to twice as many as are in use, so that a window with
+/// many forgets them no more often than one with few. Lets each spacing that
+/// nothing in the window has any more give its id to a new one, which only a new
+/// group brings.
+pub fn endForgetting(core: *Core) Allocator.Error!void {
+    core.groups.limit = @max(core.groups.limit, 2 * core.groups.count());
+    const table = core.groups.spacings orelse return;
+    try table.beginSweep(core.gpa);
+    core.groups.markSpacings();
+    if (core.styles) |styles| table.mark(styles.root_font.spacing);
+    for (core.views.items(.tape)) |*tape| markSpacings(table, tape);
+    for (core.spares.items) |spare| {
+        if (spare.tape) |tape| markSpacings(table, tape);
+    }
+    table.forgetUnmarked();
+}
+
+fn markSpacings(table: *style.text_spacing.Table, tape: *const Tape) void {
+    for ([_][]const Tape.Text{ tape.texts.items, tape.last_texts.items }) |texts| {
+        for (texts) |*run| table.mark(run.spacing);
+    }
+    const paragraphs = tape.paragraphScratch() orelse return;
+    // Layout compares the spacing that the lines were cut for with the text's.
+    for (paragraphs.kept.items) |*kept| table.mark(kept.spacing);
+}
+
 /// Restyles every view from the root, with no body, in a window with no
 /// sheet: after a sheet goes, and after the groups were forgotten.
 pub fn restyleAll(core: *Core) Allocator.Error!void {
@@ -228,7 +255,9 @@ pub fn restyleText(core: *Core, run: *Tape.Text, group: Group, source: u32) Allo
     const size = if (own.size) run.size else value.size;
     const line_height = if (own.line_height) run.line_height else value.line_height;
     var change: Change = .none;
-    if (!std.meta.eql(font, run.font) or size != run.size or line_height != run.line_height or value.spacing != run.spacing) {
+    const has_font_changed = !std.meta.eql(font, run.font) or size != run.size;
+    if (has_font_changed or line_height != run.line_height or value.spacing != run.spacing) {
+        if (!has_font_changed and value.spacing != run.spacing) core.groups.spacings.?.noteRespaced(run.spacing, value.spacing);
         run.font = font;
         run.size = size;
         run.line_height = line_height;

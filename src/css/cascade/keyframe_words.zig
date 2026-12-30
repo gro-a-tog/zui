@@ -63,6 +63,7 @@ pub const Given = struct {
     /// names none, and `rules` are those that number its radii.
     fn of(arena: Allocator, rules: ?*const Rules, s: *const Style, ink: Color) Allocator.Error!Given {
         const layers = s.rare(.layers);
+        const more_layers = s.rare(.more_layers);
         const transforms = s.rare(.transforms);
         const placement = s.rare(.placement);
         const inset = try arena.create(style.Inset);
@@ -100,9 +101,19 @@ pub const Given = struct {
             .color = s.color,
             .longhands = .{
                 .corner_radii = radii,
+                .border_top_color = s.border_top_color,
+                .border_right_color = s.border_right_color,
+                .border_bottom_color = s.border_bottom_color,
+                .border_left_color = s.border_left_color,
                 .row_gap = s.gapOf(.row_gap),
                 .column_gap = s.gapOf(.column_gap),
-                .border_shape = s.rare(.more_layers).border_shape,
+                .border_shape = more_layers.border_shape,
+                .background_position = layers.background_position,
+                .background_position_x = more_layers.background_position_x,
+                .background_position_y = more_layers.background_position_y,
+                .background_size = layers.background_size,
+                .object_position = more_layers.object_position orelse .center,
+                .flex_basis = s.get(.flex_basis).mixed_basis,
                 .text_decoration_color = layers.text_decoration_color orelse ink,
                 .text_shadow = layers.text_shadow,
                 .translate = transforms.translate,
@@ -164,7 +175,12 @@ pub const Element = struct {
                 if ((takes_own and held != .inherit) != is_own) continue;
                 try given.set(up.arena, property, if (is_own) held else element.valueOf(property, if (takes_own) .inherit else word.value, word));
             }
-            if (is_own and element.zoom != 1) try zooming.scaleStyle(up, &given, 1 / element.zoom);
+            if (!is_own) continue;
+            // A side with no color of its own has that of the whole border.
+            inline for (.{ "border_top_color", "border_right_color", "border_bottom_color", "border_left_color" }) |name| {
+                if (@field(given, name) == null) @field(given, name) = element.own.border_color;
+            }
+            if (element.zoom != 1) try zooming.scaleStyle(up, &given, 1 / element.zoom);
         }
         if (up.failure) |err| return err;
         return .of(up.arena, &element.styles.rules, &given, element.ink());

@@ -67,6 +67,7 @@ const Tape = @import("Tape.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
+const text_faces = @import("text/faces.zig");
 const vertical = @import("text/vertical.zig");
 const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
@@ -367,6 +368,7 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     try accessibility.setWindowName(&core, options.title);
     core.scene.viewport = options.size;
     core.scene.scale = options.scale;
+    core.scene.animations.scale = options.scale;
     core.scene.background = options.background;
     core.scene.has_damage = options.has_damage;
     core.scene.filters = options.filters;
@@ -520,6 +522,7 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
+    scene.animations.scale = scale;
     // A nested view that placed a `fixed` element or a background layer
     // against the window lays out again, whatever space its slot gives it,
     // and so do the views on the way to it, whose layout reaches it. One with
@@ -701,7 +704,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // A virtual list that paint found taller, or scrolled while it
     // rendered, declares the rows it shows now. Should it still lack rows,
     // the next frame tries again.
-    if (@as(u8, @bitCast(core.after_paint)) != 0) {
+    if (@as(u16, @bitCast(core.after_paint)) != 0) {
         try core.finishPaint(system, stages);
     } else if (core.columns.items(.dirty)[root].render) {
         try core.paintAgain(system, stages);
@@ -735,39 +738,46 @@ fn updateChecked(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*
     return is_changed;
 }
 
+/// Tells the text stack what a restyle read that it may not know, and measures
+/// the fonts that a unit of the restyle needs, before a text is laid out in either.
+/// Out of line, so that a layout with neither pays only `Styles.hasNewFonts`.
+noinline fn learnFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const styles = core.styles.?;
+    if (styles.resolver.has_new_names) try core.nameFonts(system);
+    if (!styles.fonts.is_wanting) return;
+    try core.measureFonts(system);
+    if (styles.resolver.has_new_names) try core.nameFonts(system);
+}
+
 /// Measures with the text stack each font a restyle met that a unit of the
 /// sheet measures (`cascade.Styles.Fonts`), and restyles every view with them,
-/// which runs no body. Out of line, as it happens once for each font.
-noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
+/// which runs no body.
+fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     const styles = core.styles.?;
+    if (styles.fonts.isFull()) try styles.forgetFonts(core);
     styles.fonts.is_wanting = false;
     for (styles.fonts.list.items) |*entry| {
         if (entry.is_measured) continue;
         entry.proportions = proportionsOf(system, core.gpa, entry.font, entry.variant, entry.upright, styles.rules.has_water_unit);
         entry.is_measured = true;
     }
-    try styles.restyleAll(core);
+    try styles.restyleMeasured(core);
 }
 
 /// Tells the text stack each list of families and of features and each mix of
-/// palettes that a restyle read from custom properties, and lays out again when it learned
-/// one. Out of line, as it happens once for each list.
-noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+/// palettes that a restyle computed, and marks every text for layout when it
+/// learned a family, in which one may have been shaped before.
+fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const resolver = &core.styles.?.resolver;
     resolver.has_new_names = false;
+    if (system.hasManyNames()) try text_faces.forgetNames(core, system);
     var has_learned = false;
     for (resolver.named.?.lists.items) |list| {
         if (try system.addFamily(core.gpa, list.family, list.entries)) has_learned = true;
     }
-    for (resolver.named.?.feature_lists.items) |listed| {
-        if (try system.addFeatures(core.gpa, listed.list, listed.entries)) has_learned = true;
-    }
-    for (resolver.named.?.mixes.items) |mix| {
-        if (try system.addPaletteMix(core.gpa, mix)) has_learned = true;
-    }
-    if (!has_learned) return;
-    core.relayoutText();
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    for (resolver.named.?.feature_lists.items) |listed| try system.nameFeatures(listed.list, listed.entries);
+    for (resolver.named.?.mixes.items) |mix| try system.namePaletteMix(mix);
+    if (has_learned) core.relayoutText();
 }
 
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
@@ -778,7 +788,7 @@ inline fn markStage(stages: anytype, stage: hud.Stages.Stage) void {
 /// What `update` does after paint for a window that asks for more than a
 /// frame, each bit for one feature, so that a window that asks for none
 /// pays one test for all of them.
-pub const AfterPaint = bitpack struct(u8) {
+pub const AfterPaint = bitpack struct(u16) {
     /// A body read where an element stands, which `element_rect.check`
     /// finds again.
     has_rects: bool = false,
@@ -803,6 +813,10 @@ pub const AfterPaint = bitpack struct(u8) {
     /// A body asked for the focus to go to an element that the last render
     /// did not have, which `focus.finishRequest` finds.
     has_focus_request: bool = false,
+    /// A container moved its content after the frame placed the open elements,
+    /// which then hang on elements that stand elsewhere.
+    has_moved: bool = false,
+    _: u7 = 0,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -822,6 +836,13 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
         try view_transition.attach(core);
     }
     if (core.after_paint.has_snaps) scroll.resnap(core, core.stats.layouts != 0);
+    if (core.after_paint.has_moved) {
+        core.after_paint.has_moved = false;
+        if (core.overlays.is_active) {
+            try Layer.sync(core);
+            if (core.repaint.items.len != 0) try core.paint(system);
+        }
+    }
     if (core.after_paint.has_bars) try scrollbar.place(core);
     if (core.after_paint.has_selection) try text_selection.finish(core, system);
     if (core.after_paint.has_focus_request) focus.finishRequest(core);
@@ -832,7 +853,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
 fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!void {
     try core.render();
     markStage(stages, .declare);
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
     if (core.overlays.is_active) try Layer.sync(core);
     markStage(stages, .layout);
     try core.paint(system);
@@ -850,11 +871,10 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     }
     core.is_stale = true;
     if (core.views.items(.dirty)[root].render) try core.render();
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
     if (core.styles != null) try core.requery(system);
-    if (core.scene.animations.measures != 0) try core.remeasure(system);
+    if (core.scene.animations.measures) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
 }
 
@@ -867,40 +887,41 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const width = core.scene.viewport.w;
     const height = core.scene.viewport.h;
     if (core.isLaidOut(&core.columns, root, width, height)) return;
+    if (core.styles) |styles| if (styles.hasNewFonts()) try core.learnFonts(system);
     const views = core.columns;
+    core.scene.layouts +%= 1;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
-    if (core.scene.animations.measures != 0) try core.remeasure(system);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
+    if (core.scene.animations.measures) try core.remeasure(system);
+    if (system.isCrowded()) try text_faces.closeUnused(core, system);
 }
 
-/// Starts the transitions of a size to a keyword that wait for the size
-/// layout found, moves the animations whose timelines it placed, and lays
-/// out again, so that the frame shows where each is. Out of line, so that a
-/// frame with none pays only the check before the call.
+/// Lays out the root view in the window where a view waits for it, after the
+/// layout of the frame or outside of one. Inlined, as each caller is rare.
+inline fn layoutAgain(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    if (core.styles) |styles| if (styles.hasNewFonts()) try core.learnFonts(system);
+    core.scene.layouts +%= 1;
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+}
+
+/// Moves the animations whose timelines the layout placed, and lays out again,
+/// so that the frame shows where each is. Out of line, so that a frame with none
+/// pays only the check before the call.
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const is_measured = try animation.measure(core);
     const is_followed = if (core.styles) |styles| try styles.followTimelines(core) else false;
     if (!is_measured and !is_followed) return;
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
 }
 
-/// Measures the fonts that a restyle met where `cap` or `lh` measure them,
-/// and then restyles what the sheet's container queries reach, laying out
-/// again after each, the queries at most three times over. Out of line, so
-/// that a window with no sheet pays only the check before the call.
+/// Restyles what the sheet's container queries reach and lays out again, at most
+/// three times over. Out of line, so that a window with no sheet pays only the
+/// check before the call.
 noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const styles = core.styles.?;
-    if (styles.resolver.has_new_names) try core.nameFonts(system);
-    // The restyle styled such an element with the window's font, so the
-    // frame lays out again with the element's own.
-    if (styles.fonts.is_wanting) {
-        try core.measureFonts(system);
-        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
-    }
     for (0..3) |_| {
         if (!try styles.requery(core)) break;
-        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        try core.layoutAgain(system);
     }
 }
 
@@ -946,6 +967,9 @@ const Relit = struct {
     /// Null when there were more than `capacity`, and when a look colored a
     /// view inside its element.
     elements_len: ?u8 = 0,
+    /// Whether lines, columns or cells part one of the elements, so that the
+    /// record after its own may be a part of it too.
+    has_parts: bool = false,
     /// How many of the records that looks rewrote since the last frame are in
     /// the damage. A window that keeps none leaves it as it is.
     damaged: u32 = 0,
@@ -980,8 +1004,16 @@ const Relit = struct {
 fn damageLooks(core: *Self) void {
     const patched = core.pending.records_patched - core.relit.damaged;
     core.relit.damaged = core.pending.records_patched;
-    defer core.relit.elements_len = 0;
-    const elements = core.relit.elements() orelse return core.damageChanged();
+    const has_parts = core.relit.has_parts;
+    core.relit.has_parts = false;
+    const elements = core.relit.elements();
+    core.relit.elements_len = 0;
+    return if (elements) |known| core.damageElements(known, patched, has_parts) else core.damageChanged();
+}
+
+/// `damageLooks` for `elements`, whose looks rewrote `patched` records. Out of
+/// line, as `damageChanged`, so that neither saves the registers of the other.
+noinline fn damageElements(core: *Self, elements: []const Relit.Element, patched: u32, has_parts: bool) void {
     const segments = core.scene.segments.items;
     const drawn = core.scene.drawn.items;
     const rows = core.views.items(.segment);
@@ -1003,15 +1035,16 @@ fn damageLooks(core: *Self) void {
         const index = one.segment;
         // `compose` compares a painted segment with what was drawn.
         if (drawn[index].state != .composed) continue;
-        // A look rewrites the element's record, and the shadow under it
-        // when it has one, which comes first.
-        const records = segments[index].records.items.len;
+        const records = segments[index].records.items;
         // `no_record`, which an element has whose record a plane or what
         // its view hands holds, is past them all, as in `looks.apply`, and
         // `looks.applyHeld` damaged where such a record shows.
-        if (one.record >= records) continue;
-        for (one.record..@min(one.record + 2, records)) |record| {
-            core.scene.damageRect(shownComposed(&core.scene, index, @intCast(record)));
+        if (one.record >= records.len) continue;
+        core.scene.damageRect(shownComposed(&core.scene, index, one.record));
+        // An outer shadow comes before the element's quad. Any other record
+        // that follows is another element's.
+        if ((has_parts or records[one.record].kind == .shadow) and one.record + 1 < records.len) {
+            core.scene.damageRect(shownComposed(&core.scene, index, one.record + 1));
         }
     }
     // A painted segment keeps a generation it has moved past, so that
@@ -1026,8 +1059,7 @@ fn damageLooks(core: *Self) void {
 /// Out of line, as `damageLooks` knows the records of most looks.
 noinline fn damageChanged(core: *Self) void {
     // A paint sets aside records that the looks have already rewritten, so
-    // `compose` would find no difference in them. It damages a lift painted
-    // since the last one whole, by its generation.
+    // `compose` would find no difference in them.
     for (core.scene.segments.items, core.scene.drawn.items) |segment, *was| {
         if (segment.generation == was.generation or was.paints != 0 or was.state == .painted) continue;
         core.scene.damageRect(was.covered);
@@ -1039,33 +1071,16 @@ noinline fn damageChanged(core: *Self) void {
 /// `owner` with `tape`, was drawn with, before a paint writes new ones, for
 /// `compose` to compare them, and its children where the paint may put them in
 /// another order: after a run of the body, or in a view whose elements a sheet
-/// may put over others. A segment painted again before a compose, or after a
-/// paint that failed, keeps what it set aside the first time, which is what
-/// was drawn.
+/// may put over others.
 fn keepDrawn(core: *Self, owner: u32, tape: *const Tape, index: u32) Allocator.Error!void {
     const segment = &core.scene.segments.items[index];
     const drawn = &core.scene.drawn.items[index];
-    if (drawn.state != .painted) {
-        std.mem.swap(@TypeOf(segment.records), &segment.records, &drawn.records);
-        std.mem.swap(@TypeOf(segment.clips), &segment.clips, &drawn.clips);
-        drawn.state = .painted;
-        drawn.has_order = false;
-    }
+    drawn.setAside(segment);
     if (segment.children.items.len == 0) return;
     const renders: u16 = @truncate(core.columns.items(.renders)[owner]);
     if (drawn.renders == renders and tape.positionScratch() == null) return;
-    if (!drawn.has_order) try core.keepOrder(index);
+    try core.scene.setOrderAside(core.gpa, index);
     drawn.renders = renders;
-}
-
-/// Sets aside the children of segment `index` for `keepDrawn`. Out of line, as
-/// few paints may put them in another order.
-noinline fn keepOrder(core: *Self, index: u32) Allocator.Error!void {
-    const segment = &core.scene.segments.items[index];
-    const kept = &core.scene.drawn_children;
-    if (index >= kept.items.len) try kept.appendNTimes(core.gpa, .empty, index + 1 - kept.items.len);
-    std.mem.swap(@TypeOf(segment.children), &segment.children, &kept.items[index]);
-    core.scene.drawn.items[index].has_order = true;
 }
 
 /// Counts a paint of `tape` into segment `index` that ended, and takes the ink
@@ -1145,9 +1160,13 @@ pub fn render(core: *Self) Allocator.Error!void {
         try core.renderRootFn(core.views.items(.header)[root], &ui);
         if (core.styles) |styles| {
             try styles.restyle(core);
-            if (is_forgetting) try styles.restyleAll(core);
+            if (is_forgetting) {
+                try styles.restyleAll(core);
+                try inherit.endForgetting(core);
+            }
         } else if (is_forgetting) {
             try inherit.restyleAll(core);
+            try inherit.endForgetting(core);
         } else if (core.restyles.queue.items.len != 0) {
             try inherit.restyleQueued(core);
         }
@@ -1988,20 +2007,23 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
         return;
     }
-    const views = core.views.slice();
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
+    const views = &core.columns;
+    const dirty = views.items(.dirty);
+    const tapes = views.items(.tape);
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
-        const marks = &views.items(.dirty)[index];
+        const marks = &dirty[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        const tape = &views.items(.tape)[index];
+        const tape = &tapes[index];
         const segment = segments[index];
         if (core.scene.has_damage) try core.keepDrawn(index, tape, segment);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
         if (core.scene.has_damage) {
             try core.notePainted(system, tape, segment);
             const hidden = hiddenOf(tape);
-            if (hidden.len != 0) core.damageHidden(&views, index, hidden);
+            if (hidden.len != 0) core.damageHidden(views, index, hidden);
         }
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
@@ -2041,10 +2063,18 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         try readyHost(core.gpa, tape);
         if (core.scene.has_damage) try core.keepDrawn(parent, tape, segments[parent]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
-        if (core.scene.has_damage) try core.notePainted(system, tape, segments[parent]);
+        // It is not painted again, so what `paint` does after a view's paint is
+        // done here.
+        if (core.scene.has_damage) {
+            try core.notePainted(system, tape, segments[parent]);
+            const hidden = hiddenOf(tape);
+            if (hidden.len != 0) core.damageHidden(&views, parent, hidden);
+        }
+        if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, parent);
         core.askForGroups();
         views.items(.dirty)[parent].paint = false;
         core.stats.segments_painted += 1;
+        core.checkLists(parent, tape);
         at = parent;
     }
 }
@@ -2171,9 +2201,10 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
             core.stats.segments_painted += 1;
         }
         if (system.atlas.generation == generation) {
-            core.atlas_generation = generation;
             // A glyph may be where the atlas held another, so that its record
             // is the same as the one drawn before.
+            core.scene.countSharedTexelMove();
+            core.atlas_generation = generation;
             if (core.scene.has_damage) core.scene.damageAll();
             return;
         }
@@ -5140,6 +5171,48 @@ test "a slot in a row stands on the baselines of the first and the last row of a
     // baseline end 30 below the top of the grid and 20 below its second row.
     try testing.expectEqual(70, rects[3].y - rects[1].y);
     try testing.expectEqual(50, rects[6].y - rects[4].y);
+}
+
+/// A row on its first or its last baselines, of a box 100 high and a view
+/// whose root is a block of two lines 40 high, and then of a text that is out
+/// of flow.
+const LinesBaselined = struct {
+    pub const Props = struct { alignment: @import("style.zig").AlignCross };
+
+    pub fn render(_: *LinesBaselined, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .align_cross = props.alignment });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 100 } }));
+        _ = ui.mount(Lines, .{}, .{ .width = .{ .fixed = 100 } });
+    }
+
+    const Lines = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Lines, ui: *Ui, _: Lines.Props) !void {
+            const page = ui.open(.{ .display = .block, .position = .relative });
+            defer ui.close(page);
+            for (0..2) |_| {
+                const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(paragraph);
+                ui.write("ab", .{ .size = 16, .line_height = 40 });
+            }
+            const out = ui.open(.{ .display = .block, .position = .absolute });
+            defer ui.close(out);
+            ui.write("cd", .{ .size = 32 });
+        }
+    };
+};
+
+test "a slot stands on the first and the last line of its view, which a box out of flow has no part in (css-align-3 §9.1)" {
+    // The baseline of a line lies 24 down.
+    for ([_]@import("style.zig").AlignCross{ .baseline, .last_baseline }, [_]f32{ 24, 64 }) |alignment, baseline| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, LinesBaselined, .{ .alignment = alignment }, .{ .size = .{ .w = 300, .h = 200 } });
+        defer window.deinit();
+        try window.frame();
+        const rects = window.core.tapeOf(0).nodes.items(.rect);
+        try testing.expectEqual(100 - baseline, rects[2].y - rects[1].y);
+    }
 }
 
 /// A grid of three columns that share 98 pixels, each holding a text of

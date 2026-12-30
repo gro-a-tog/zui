@@ -13,6 +13,7 @@ const geometry = @import("../geometry.zig");
 const layout = @import("../layout.zig");
 const position = @import("position.zig");
 const regions = @import("regions.zig");
+const css_table = @import("table.zig");
 const LineCache = @import("../text/LineCache.zig");
 const Tape = @import("../Tape.zig");
 
@@ -223,11 +224,24 @@ pub fn Nested(comptime Error: type, comptime Innermost: type) type {
         /// The region that element `node` stands for, or null for an element
         /// that is of the flow of the tape.
         pub fn region(leaf: Self, node: Tape.Node) ?*const regions.Region {
+            const found = leaf.regionAt(node) orelse return null;
+            return if (found.is_orthogonal) found else null;
+        }
+
+        /// `region`, or the one that element `node` is the box of along the flow
+        /// of the tape.
+        pub fn regionAt(leaf: Self, node: Tape.Node) ?*regions.Region {
             return switch (leaf) {
-                .nested_regions => |wrapper| wrapper.regionOf(node),
-                .nested_whole => |wrapper| wrapper.context.region(node),
-                .nested_float => |wrapper| wrapper.context.region(@fromBackingInt(wrapper.first + @backingInt(node))),
-                inline .nested_part, .nested_paragraphs, .nested_boxes => |wrapper| wrapper.context.region(@fromBackingInt(wrapper.nodes[@backingInt(node)])),
+                .nested_regions => |wrapper| wrapper.regionAt(node),
+                .nested_whole => |wrapper| wrapper.context.regionAt(node),
+                .nested_float => |wrapper| wrapper.context.regionAt(@fromBackingInt(wrapper.first + @backingInt(node))),
+                .nested_boxes => |wrapper| {
+                    const at = wrapper.nodes[@backingInt(node)];
+                    // The tape has no element for a box that CSS makes around
+                    // the parts of a table.
+                    return if (at == css_table.none) null else wrapper.context.regionAt(@fromBackingInt(at));
+                },
+                inline .nested_part, .nested_paragraphs => |wrapper| wrapper.context.regionAt(@fromBackingInt(wrapper.nodes[@backingInt(node)])),
                 else => null,
             };
         }

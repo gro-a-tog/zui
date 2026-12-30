@@ -621,7 +621,7 @@ const Slices = struct {
         const start = if (k > place.last) column.start else if (own < slices.broken.len) slices.broken[own].start else place.top;
         var box = mode.flowRect(if (own < slices.broken.len) slices.broken[own].rect else tape.nodes.items(.rect)[n], .{});
         const from = &container.columns.items[place.first + own];
-        box = fragments.exactAcross(box, container, from.by.x, finder.scale);
+        box = fragments.exactAcross(box, container, from.by.x, finder.scale, mode);
         const height = if (k < place.last) box.h else @max(column.start + column.heightFor(n, ends) - start, box.h);
         if (k > place.last) {
             box.x += column.by.x - from.by.x;

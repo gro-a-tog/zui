@@ -135,6 +135,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .replaced => ".a { content: linear-gradient(#ff0000, #0000ff) }",
         .floats => ".a { float: left; display: table-cell; align-content: center }",
         .firsts => ".p::first-line { color: #ff0000 }",
+        .text_fit => ".a { text-fit: grow }",
         .text_shadows => ".a { text-shadow: 1px 1px #000000 }",
         .text_fill => ".a { -webkit-text-fill-color: #00ff00 }",
         .scrollbar_colors => ".a { scrollbar-color: #ff0000 #0000ff }",
@@ -149,10 +150,11 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .inline_align => ".p { white-space-trim: discard-inner; wrap-inside: avoid }",
         .font_sizes => ".a { font-size: 10px; transition: font-size 1s }",
         .float_shape_motions => ".a { float: left; shape-outside: circle(10px); transition: shape-outside 1s }",
-        .gap_rule_motions => ".a { rule: 2px solid red; transition: rule 1s }",
+        .value_motions => ".a { order: 1; transition: order 1s }",
         .timelines => ".a { pointer-timeline: --card }",
         .moved_inherited => ".a { visibility: hidden; transition: visibility 1s }",
         .waiting_motions => ".a { animation: grow 1s } @keyframes grow { to { width: inherit } }",
+        .measures => ".a { font-size: 30px; counter-reset: n calc(10 + sign(2em - 40px) * 5) }",
         .gutters => ".a { overflow: auto; scrollbar-gutter: stable }",
     };
 }
@@ -177,7 +179,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .replaced => if (tape.decorOf(0)) |decor| tape.decors.items[decor].effect.backgrounds.len != 0 else false,
         // The block that the cell becomes aligns what is inside it.
         .floats => position.rareLayoutOf(tape, 0).display == .flow_root,
-        .firsts => if (tape.paragraphScratch()) |paragraphs| paragraphs.firsts.items.len != 0 else false,
+        .firsts, .text_fit => if (tape.paragraphScratch()) |paragraphs| paragraphs.firsts.items.len != 0 else false,
         .text_shadows => if (tape.text_shadows) |shadows| shadows.entries.items.len != 0 else false,
         .text_fill => std.meta.eql(tape.texts.items[0].color, .rgb(0x00ff00)),
         .scrollbar_colors => window.core.scrollbars.styled.count() != 0,
@@ -197,12 +199,16 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .inline_align => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming and paragraphs.has_avoids else false,
         .font_sizes => styles.custom_motions.sizes.count() != 0,
         .float_shape_motions => styles.custom_motions.shapes.count() != 0,
-        .gap_rule_motions => styles.custom_motions.gap_rules.count() != 0,
+        .value_motions => styles.custom_motions.values.count() != 0,
         .timelines => window.core.scene.animations.timelines.named.count() != 0,
         // The view inside notes what it inherits, for its transitions.
         .moved_inherited => styles.views.items[1].handed_visibility == .hidden,
         // The keyframes are those of the element.
         .waiting_motions => styles.own_keyframes.memo.count() != 0,
+        // The `em` is that of the box, not of what is around it.
+        .measures => for (styles.counters.views.items[0].steps.items) |step| {
+            if (step.node == 0) break styles.counters.ops.items[step.reset.start].value == 15;
+        } else false,
         .gutters => tape.nodes.items(.layout)[0].padding.right != 0,
     };
 }

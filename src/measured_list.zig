@@ -774,19 +774,20 @@ fn settle(core: *Core, index: u32, at: u32) void {
     const stood = clip.offset.y;
     if (offset == clip.offset.y or !core.scrollTo(index, at, .{ .x = clip.offset.x, .y = offset })) {
         if (!list.covers(clip.offset.y, clip.rect.h)) core.invalidate(index);
-    } else if (scroll.isMoving(core)) {
+    } else {
+        if (core.overlays.is_active) core.after_paint.has_moved = true;
         // A list that coasts or glides goes on from where its rows now
         // stand.
-        scroll.shift(core, clip.key, .{ .y = clip.offset.y - stood });
+        if (scroll.isMoving(core)) scroll.shift(core, clip.key, .{ .y = clip.offset.y - stood });
     }
     state.anchored_at = clip.offset.y;
     if (glide_to) |y| _ = scroll.to(core, index, at, .{ .x = clip.offset.x, .y = y }, .smooth);
 }
 
 /// Takes the anchor of each measured list from a scroll since its last
-/// paint. `Window` calls it after a layout and before the paint that cuts the
-/// list's offset to its new size and to content that leaves out the rows not
-/// declared. Out of line for the reason `settleAll` is.
+/// paint. `Window` calls it before each paint, which cuts the list's offset to
+/// its new size and to content that leaves out the rows not declared. Out of
+/// line for the reason `settleAll` is.
 pub noinline fn followScrolls(core: *Core) void {
     for (core.lists.states.keys(), core.lists.states.values()) |key, *state| {
         if (state.went != null) continue;
@@ -1271,6 +1272,40 @@ test "a scroll that runs no body moves the anchor, which a layout after it keeps
     try testing.expectEqual(geometry.Rect{ .y = 20, .w = 300, .h = 20 }, try rowRect(log, 2));
 }
 
+test "a scroll that runs no body moves the anchor, which a paint with no layout after it keeps" {
+    const cases = [_]struct { follow: Follow, start: f32, by: f32 }{
+        .{ .follow = .none, .start = 0, .by = 40 },
+        .{ .follow = .none, .start = 2000, .by = 40 },
+        .{ .follow = .end, .start = 0, .by = -40 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Log.Data = try .init(testing.allocator, 200);
+        defer state.deinit(testing.allocator);
+        @memset(state.heights.items, 20);
+        state.follow = case.follow;
+        const log = try harness.openWindow(Log, .{ .state = &state }, .{
+            .size = .{ .w = 200, .h = 120 },
+            .sheet = "@media (prefers-color-scheme: dark) { .frame { background: black; color: white } }",
+        });
+        try log.scroll(log_target, .{ .y = case.start });
+        const runs = state.runs;
+        try log.scroll(log_target, .{ .y = case.by });
+        const kept = try log.scrollOffset(log_target);
+
+        const layouts = log.window.core.scene.layouts;
+        const paints = log.window.core.frame;
+        log.window.setPreferences(.{ .color_scheme = .dark });
+        try log.settle();
+        try testing.expect(log.window.core.frame != paints);
+        try testing.expectEqual(layouts, log.window.core.scene.layouts);
+        try testing.expectEqual(runs, state.runs);
+        try testing.expectEqual(kept, try log.scrollOffset(log_target));
+    }
+}
+
 test "a measured list scrolled at once to its top, from rows that lowered the mean of those before them, shows its first rows and rests" {
     for ([_]bool{ false, true }) |is_paged| {
         errdefer std.debug.print("a page came before the paint: {}\n", .{is_paged});
@@ -1444,6 +1479,62 @@ test "a list that follows its end stays there as rows arrive, stops when scrolle
     log.window.invalidate();
     try log.settle();
     try testing.expectEqual(120, bottomOf(try rowRect(log, 24)));
+}
+
+/// A list 120 high of 30 rows, the first 24 of them 10 high and the others
+/// 40, that shows its end. Each row is a view, and row `open` has a
+/// positioned element, which it hands to the list.
+const Handing = struct {
+    pub const Props = struct { open: *const ?usize };
+
+    pub fn render(_: *Handing, ui: *Ui, props: Props) !void {
+        const list = ui.measuredList(.named("log"), .{
+            .count = 30,
+            .estimate = 40,
+            .overscan = 2,
+            .follow = .end,
+            .box = .{ .width = .fill, .height = .fill },
+        });
+        defer ui.close(list.node);
+        for (list.first..list.end) |i| {
+            _ = ui.mount(Row, .{ .height = if (i < 24) 10 else 40, .is_open = props.open.* == i }, .{ .id = .index(i), .width = .fill });
+        }
+    }
+
+    const Row = struct {
+        pub const Props = struct { height: f32, is_open: bool };
+
+        pub fn render(_: *Row, ui: *Ui, props: Row.Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .{ .fixed = props.height } });
+            defer ui.close(root);
+            const more = ui.open(.{ .id = .named("more"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 10 } });
+            ui.close(more);
+            if (props.is_open) ui.close(ui.open(.{ .id = .named("bar"), .position = .absolute, .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 } }));
+        }
+    };
+};
+
+test "a list that follows its end and is scrolled up from it stays there when a view in it hands it a positioned element in the frame that has the list take in a row" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var open: ?usize = null;
+    const window = try harness.openWindow(Handing, .{ .open = &open }, .{ .size = .{ .w = 200, .h = 120 } });
+    const more: Harness.Target = .{ .id = .named("more"), .in = .index(27) };
+    // Up by less than the rows declared, so that the list takes in row 23
+    // only as its body runs next, in the frame that shows the element.
+    try window.scroll(.{ .id = .named("log") }, .{ .y = -30 });
+    const before = (try window.find(more)).rect;
+    open = 27;
+    // As an animation in the row does, so that the row paints before the
+    // list, and has the list paint for the element.
+    const core = &window.window.core;
+    try @import("animation.zig").repaint(core, core.by_key.get((try window.find(more)).view).?);
+    window.window.invalidate();
+    try window.settle();
+    try testing.expectEqual(before, (try window.find(more)).rect);
+    window.window.invalidate();
+    try window.settle();
+    try testing.expectEqual(before, (try window.find(more)).rect);
 }
 
 test "a list that follows its end and is scrolled back there still shows it after its window grows and shrinks" {

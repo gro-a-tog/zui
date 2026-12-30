@@ -97,6 +97,7 @@ test "anchor() gives an inset the side of an anchor, and anchor-size() a size it
         leaf("share", &.{ "box", "share" }),
         leaf("sized", &.{ "box", "sized" }),
         leaf("fallback", &.{ "box", "fallback" }),
+        leaf("alone", &.{ "box", "alone" }),
         leaf("invalid", &.{ "box", "invalid" }),
         leaf("sum", &.{ "box", "sum" }),
         leaf("centered", &.{ "box", "centered" }),
@@ -107,6 +108,7 @@ test "anchor() gives an inset the side of an anchor, and anchor-size() a size it
         \\.share { left: anchor(25%); top: anchor(center) }
         \\.sized { left: 0; top: 0; width: anchor-size(); height: anchor-size(width); max-width: anchor-size(--a height) }
         \\.fallback { left: anchor(--none left, 11px); top: anchor(top, 12px); width: anchor-size(--none width, 13px) }
+        \\.alone { left: 0; top: 0; position-anchor: --none; width: anchor-size(14px); height: calc(anchor-size(5px) + 1px) }
         \\.invalid { left: anchor(--none left); top: 5px; margin-left: 3px }
         \\.sum { left: calc(anchor(right) + 10px); top: min(anchor(bottom), 50%); margin-left: anchor-size(height) }
         \\.centered { justify-self: anchor-center; top: anchor(bottom); left: 0; right: 0 }
@@ -117,6 +119,7 @@ test "anchor() gives an inset the side of an anchor, and anchor-size() a size it
     try expectRect(&window, "share", .{ 115, 100, 20, 10 });
     try expectRect(&window, "sized", .{ 0, 0, 40, 60 });
     try expectRect(&window, "fallback", .{ 11, 80, 13, 10 });
+    try expectRect(&window, "alone", .{ 0, 0, 14, 6 });
     // A side that finds no anchor is `auto`.
     try expectRect(&window, "invalid", .{ 3, 5, 20, 10 });
     try expectRect(&window, "sum", .{ 210, 120, 20, 10 });
@@ -586,6 +589,25 @@ test "an inline anchor reaches over the block it holds, whose anonymous box fill
         \\.over { display: block; position: absolute; left: anchor(--broken left); bottom: anchor(--broken bottom); width: anchor-size(--broken width); height: 7px }
     });
     try expectRect(driver.window, "over", .{ 10, 43, 180, 7 });
+}
+
+test "the lines of a centered box that run down are no longer than its insets leave them (css-anchor-position-1 §4.2, css-sizing-3 §5.1)" {
+    const over: Element = comptime .{
+        .box = .{ .id = .named("over"), .classes = classes(&.{"over"}) },
+        .is_paragraph = true,
+        .children = &.{ leaf("one", &.{"part"}), leaf("two", &.{"part"}), leaf("three", &.{"part"}), leaf("four", &.{"part"}) },
+    };
+    const root = comptime pageOf(&.{over});
+    inline for (.{ .{ "top: 20px", 20, 280 }, .{ "bottom: 50px", 0, 250 }, .{ "top: 10px; bottom: 20px", 10, 270 }, .{ "bottom: -20px", 0, 320 } }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try examples.open(&root, page ++ ".part { display: inline-block; height: 100px; width: 5px } .over { display: block; position: absolute; position-anchor: --a; align-self: anchor-center; writing-mode: vertical-rl; width: 20px; " ++ case[0] ++ " }");
+        defer window.deinit();
+        try expectRect(&window, "over", .{ 0, case[1], 20, case[2] });
+    }
+    // A limit that is a share is of all of the containing block.
+    var window = try examples.open(&root, page ++ ".part { display: inline-block; height: 100px; width: 5px } .over { display: block; position: absolute; position-anchor: --a; align-self: anchor-center; writing-mode: vertical-rl; width: 20px; top: 100px; max-height: 50% }");
+    defer window.deinit();
+    try testing.expectEqual(150, examples.rect(&window, .named("over")).h);
 }
 
 fn heightOf(window: anytype, comptime name: []const u8) f32 {

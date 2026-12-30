@@ -96,6 +96,7 @@ pub fn ShapeOf(comptime Length: type) type {
         pub const Path = struct {
             commands: []const Command,
             rule: FillRule = .nonzero,
+            forms: Forms = .{},
         };
 
         /// One step of a path, with every point measured from the corner of the
@@ -186,7 +187,7 @@ pub fn ShapeOf(comptime Length: type) type {
                 .circle => |circle| b == .circle and circle.radius == .length and b.circle.radius == .length,
                 .ellipse => |ellipse| b == .ellipse and ellipse.x == .length and ellipse.y == .length and b.ellipse.x == .length and b.ellipse.y == .length,
                 .polygon => |polygon| b == .polygon and polygon.points.len == b.polygon.points.len and polygon.rule == b.polygon.rule,
-                .path => |path| b == .path and path.commands.len == b.path.commands.len and path.rule == b.path.rule and
+                .path => |path| b == .path and path.commands.len == b.path.commands.len and path.rule == b.path.rule and path.forms.areAlike(b.path.forms) and
                     for (path.commands, b.path.commands) |from, to| {
                         if (@backingInt(from) != @backingInt(to)) break false;
                         if (from == .arc and from.arc.is_shared != to.arc.is_shared) break false;
@@ -212,7 +213,7 @@ pub fn ShapeOf(comptime Length: type) type {
                     } else true;
                 },
                 .path => |path| {
-                    if (path.rule != b.path.rule or path.commands.len != b.path.commands.len) return false;
+                    if (path.rule != b.path.rule or path.commands.len != b.path.commands.len or !path.forms.areAlike(b.path.forms)) return false;
                     return for (path.commands, b.path.commands) |one, two| {
                         if (!std.meta.eql(one, two)) break false;
                     } else true;
@@ -312,86 +313,261 @@ pub fn ShapeOf(comptime Length: type) type {
             }
         };
 
-        /// The shape `t` of the way from `a` to `b`, whose lists are in `lists`,
-        /// which has room for them, until two more are made. Asserts that
-        /// `isMovable` says that one moves into the other.
-        pub fn mix(a: Self, b: Self, t: f32, lists: *Lists) Self {
-            if (a != .calculated and b != .calculated) return mixInto(Self, a, b, t, lists, {});
+        /// A shape and how much of it a sum takes.
+        pub const Term = struct { shape: Self, weight: f32 };
+
+        /// The numbers of `terms`, at most `most_terms`, each times its weight,
+        /// together. Its lists are in `lists`, which has room for them, until two
+        /// more are made, and a term may be the last one made. Asserts that
+        /// `isMovable` says that each moves into the first.
+        pub fn sum(terms: []const Term, lists: *Lists) Self {
+            for (terms) |term| {
+                if (term.shape == .calculated) break;
+            } else return sumInto(Self, terms, lists, {});
             const functions = lists.functions.?;
             const moving = &functions.moving[functions.next];
             functions.next +%= 1;
             moving.sums.clear();
-            moving.shape = if (a != .calculated)
-                mixInto(Calculated, a, b.calculated.*, t, &moving.lists, &moving.sums)
-            else if (b != .calculated)
-                mixInto(Calculated, a.calculated.*, b, t, &moving.lists, &moving.sums)
-            else
-                mixInto(Calculated, a.calculated.*, b.calculated.*, t, &moving.lists, &moving.sums);
+            moving.shape = sumInto(Calculated, terms, &moving.lists, &moving.sums);
             return .{ .calculated = &moving.shape };
+        }
+
+        /// `sum` with its lists in `arena`.
+        pub fn sumIn(arena: Allocator, terms: []const Term) Allocator.Error!Self {
+            var lists: Lists = .{};
+            var parts: usize = 0;
+            for (terms) |term| {
+                try lists.ensureRoom(arena, term.shape);
+                parts += term.shape.countParts();
+            }
+            try lists.ensureParts(arena, parts);
+            return sum(terms, &lists);
         }
     };
 }
 
-/// `Shape.mix` into an `R` of two of either type, neither of them calculated.
-/// `sums` holds the lengths that functions give, or is void where none does.
-fn mixInto(comptime R: type, a: anytype, b: anytype, t: f32, lists: *R.Lists, sums: anytype) R {
-    switch (a) {
-        .polygon => |polygon| {
-            assert(lists.points.capacity >= polygon.points.len);
-            lists.points.items.len = polygon.points.len;
-            for (lists.points.items, polygon.points, b.polygon.points) |*point, from, to| point.* = between(R.Place, from, to, t, sums);
-            return .{ .polygon = .{ .points = lists.points.items, .rule = polygon.rule, .round = between(@FieldType(R.Polygon, "round"), polygon.round, b.polygon.round, t, sums) } };
+/// The two that a motion is between, and the one they add to.
+pub const most_terms = 3;
+
+/// How the commands of a path were written, which they no longer show: an
+/// `hline` is a line, and one `by` a distance ends where it goes `to`. Paths
+/// move into each other by commands written alike (css-shapes-2
+/// §interpolating-shape).
+pub const Forms = struct {
+    /// Of the name of each command.
+    names: u32 = 0,
+    /// Of what each command and each of its control points counts from.
+    origins: u32 = 0,
+    /// Whether SVG's path data gave them, of which a relative command moves
+    /// into an absolute one.
+    is_data: bool = false,
+
+    /// Whether two paths are written alike. Of two in path data, `h 20` and
+    /// `H 70` are, since `path()` computes to absolute commands.
+    pub fn areAlike(a: Forms, b: Forms) bool {
+        return a.names == b.names and (a.origins == b.origins or (a.is_data and b.is_data));
+    }
+};
+
+/// `Shape.sum` into an `R`, a shape of either type. `sums` holds the lengths that
+/// functions give, or is void where none does.
+fn sumInto(comptime R: type, terms: []const Shape.Term, lists: *R.Lists, sums: anytype) R {
+    const first = terms[0].shape;
+    const tag: std.meta.Tag(R) = switch (first) {
+        .calculated => |calculated| switch (calculated.*) {
+            inline else => |_, tag| @field(std.meta.Tag(R), @tagName(tag)),
         },
-        .path => |path| {
-            assert(lists.commands.capacity >= path.commands.len);
-            lists.commands.items.len = path.commands.len;
-            for (lists.commands.items, path.commands, b.path.commands) |*command, from, to| command.* = between(R.Command, from, to, t, sums);
-            return .{ .path = .{ .commands = lists.commands.items, .rule = path.rule } };
+        inline else => |_, tag| @field(std.meta.Tag(R), @tagName(tag)),
+    };
+    switch (tag) {
+        .polygon => {
+            const len, const rule = switch (first) {
+                .polygon => |polygon| .{ polygon.points.len, polygon.rule },
+                .calculated => |calculated| .{ calculated.polygon.points.len, calculated.polygon.rule },
+                else => unreachable,
+            };
+            assert(lists.points.capacity >= len);
+            lists.points.items.len = len;
+            for (lists.points.items, 0..) |*point, i| point.* = sumOf(R.Place, terms, Parts.point, i, sums);
+            return .{ .polygon = .{ .points = lists.points.items, .rule = rule, .round = notNegative(sumOf(@FieldType(R.Polygon, "round"), terms, Parts.round, 0, sums)) } };
         },
-        inline .inset, .circle, .ellipse => |from, tag| {
-            const name = @tagName(tag);
-            return @unionInit(R, name, between(@FieldType(R, name), from, @field(b, name), t, sums));
+        .path => {
+            const len, const rule, const forms = switch (first) {
+                .path => |path| .{ path.commands.len, path.rule, path.forms },
+                .calculated => |calculated| .{ calculated.path.commands.len, calculated.path.rule, calculated.path.forms },
+                else => unreachable,
+            };
+            assert(lists.commands.capacity >= len);
+            lists.commands.items.len = len;
+            const is_data = for (terms) |term| {
+                if (term.shape != .path or !term.shape.path.forms.is_data) break false;
+            } else true;
+            for (lists.commands.items, 0..) |*command, i| {
+                command.* = sumOf(R.Command, terms, Parts.command, i, sums);
+                if (is_data and command.* == .arc) command.arc.radii = lifted(@TypeOf(command.arc.radii), radiiOfData(terms, i));
+            }
+            var written = forms;
+            written.is_data = is_data;
+            return .{ .path = .{ .commands = lists.commands.items, .rule = rule, .forms = written } };
+        },
+        inline .inset, .circle, .ellipse => |kind| {
+            const name = @tagName(kind);
+            return @unionInit(R, name, sumOf(@FieldType(R, name), terms, @field(Parts, name), 0, sums));
         },
         .calculated => unreachable,
     }
 }
 
-/// Every number of `a` moved `t` of the way to that of `b`, as an `R`. An arc
-/// whose flags differ is the clockwise and the large one on the way
-/// (css-shapes-1 §interpolating-shape).
-fn between(comptime R: type, a: anytype, b: anytype, t: f32, sums: anytype) R {
-    if (R == AnyDistance) return sums.add(&.{ .{ .of = anyOf(a), .weight = 1 - t }, .{ .of = anyOf(b), .weight = t } });
-    switch (@typeInfo(R)) {
-        .float => return a + (b - a) * t,
-        .bool => return if (t <= 0) a else if (t >= 1) b else a or b,
-        .void => return,
-        .optional => |optional| {
-            if (a == null and b == null) return null;
-            const from = a orelse @typeInfo(@TypeOf(a)).optional.child.center;
-            return between(optional.child, from, b orelse @typeInfo(@TypeOf(b)).optional.child.center, t, sums);
-        },
+/// The sum of the radii of an arc of SVG's path data, of which one below zero
+/// counts without its sign (SVG 2 §ArcOutOfRangeParameters).
+fn radiiOfData(terms: []const Shape.Term, at: usize) paint.Contour.Radius {
+    var x: f32 = 0;
+    var y: f32 = 0;
+    for (terms) |term| {
+        const radii = &term.shape.path.commands[at].arc.radii;
+        x += term.weight * radii.x.px;
+        y += term.weight * radii.y.px;
+    }
+    return .{ .x = .pixels(@abs(x)), .y = .pixels(@abs(y)) };
+}
+
+/// The parts of a shape that a sum adds one by one.
+const Parts = struct {
+    fn point(shape: anytype, at: usize) @TypeOf(shape).Place {
+        return shape.polygon.points[at];
+    }
+
+    fn round(shape: anytype, _: usize) @FieldType(@TypeOf(shape).Polygon, "round") {
+        return shape.polygon.round;
+    }
+
+    fn command(shape: anytype, at: usize) @TypeOf(shape).Command {
+        return shape.path.commands[at];
+    }
+
+    fn inset(shape: anytype, _: usize) @TypeOf(shape).Inset {
+        return shape.inset;
+    }
+
+    fn circle(shape: anytype, _: usize) @TypeOf(shape).Circle {
+        return shape.circle;
+    }
+
+    fn ellipse(shape: anytype, _: usize) @TypeOf(shape).Ellipse {
+        return shape.ellipse;
+    }
+};
+
+/// The sum of what `part` gives of each of `terms` at `at`.
+fn sumOf(comptime T: type, terms: []const Shape.Term, comptime part: anytype, at: usize, sums: anytype) T {
+    var values: [most_terms]T = undefined;
+    var weights: [most_terms]f32 = undefined;
+    for (terms, values[0..terms.len], weights[0..terms.len]) |term, *value, *weight| {
+        weight.* = term.weight;
+        value.* = if (term.shape != .calculated)
+            lifted(T, part(term.shape, at))
+        else if (@TypeOf(sums) != void)
+            part(term.shape.calculated.*, at)
+        else
+            unreachable;
+    }
+    return added(T, values[0..terms.len], weights[0..terms.len], sums);
+}
+
+/// `value` as a `T`, which holds each length as an `AnyDistance` or is its own
+/// type.
+fn lifted(comptime T: type, value: anytype) T {
+    if (T == @TypeOf(value)) return value;
+    if (T == AnyDistance) return .{ .distance = value };
+    switch (@typeInfo(T)) {
+        .optional => |optional| return if (value) |held| lifted(optional.child, held) else null,
         .@"struct" => |info| {
-            var result: R = undefined;
-            inline for (info.field_names, info.field_types) |name, Field| @field(result, name) = between(Field, @field(a, name), @field(b, name), t, sums);
+            var result: T = undefined;
+            inline for (info.field_names, info.field_types) |name, Field| @field(result, name) = lifted(Field, @field(value, name));
             return result;
         },
-        .@"union" => switch (a) {
-            inline else => |from, tag| {
-                const name = @tagName(tag);
-                return @unionInit(R, name, between(@FieldType(R, name), from, @field(b, name), t, sums));
-            },
+        .@"union" => switch (value) {
+            inline else => |held, tag| return @unionInit(T, @tagName(tag), lifted(@FieldType(T, @tagName(tag)), held)),
         },
         .array => |array| {
-            var result: R = undefined;
-            for (&result, a, b) |*to, from, target| to.* = between(array.child, from, target, t, sums);
+            var result: T = undefined;
+            for (&result, value) |*to, from| to.* = lifted(array.child, from);
             return result;
         },
         else => comptime unreachable,
     }
 }
 
-fn anyOf(length: anytype) AnyDistance {
-    return if (@TypeOf(length) == AnyDistance) length else .{ .distance = length };
+/// Every number of `values`, each times its weight, together. An arc whose
+/// flags differ is the clockwise and the large one on the way (css-shapes-1
+/// §interpolating-shape), and no radius is below zero.
+fn added(comptime T: type, values: []const T, weights: []const f32, sums: anytype) T {
+    if (T == AnyDistance) {
+        var terms: [most_terms]Calculation.Term = undefined;
+        for (terms[0..values.len], values, weights) |*term, value, weight| term.* = .{ .of = value, .weight = weight };
+        return sums.add(terms[0..values.len]);
+    }
+    switch (@typeInfo(T)) {
+        .float => {
+            var sum: T = 0;
+            for (values, weights) |value, weight| sum += value * weight;
+            return sum;
+        },
+        // An easing may take one end past the other, whose weight is then none.
+        .bool => return for (values, weights) |value, weight| {
+            if (value and weight > 0) break true;
+        } else false,
+        .void => return,
+        .optional => |optional| {
+            var held: [most_terms]optional.child = undefined;
+            var is_null = true;
+            for (held[0..values.len], values) |*to, from| {
+                is_null = is_null and from == null;
+                to.* = from orelse .center;
+            }
+            return if (is_null) null else added(optional.child, held[0..values.len], weights, sums);
+        },
+        .@"struct" => |info| {
+            var result: T = undefined;
+            inline for (info.field_names, info.field_types) |name, Field| {
+                var held: [most_terms]Field = undefined;
+                for (held[0..values.len], values) |*to, *from| to.* = @field(from, name);
+                @field(result, name) = added(Field, held[0..values.len], weights, sums);
+            }
+            if (T == paint.Contour.Radius or T == paint.Contour.CalculatedRadius) return .{ .x = notNegative(result.x), .y = notNegative(result.y) };
+            return result;
+        },
+        .@"union" => switch (values[0]) {
+            inline else => |_, tag| {
+                const name = @tagName(tag);
+                const Held = @FieldType(T, name);
+                var held: [most_terms]Held = undefined;
+                for (held[0..values.len], values) |*to, *from| to.* = @field(from, name);
+                const sum = added(Held, held[0..values.len], weights, sums);
+                return @unionInit(T, name, if (Held != void and (T == RadiusOf(Distance) or T == RadiusOf(AnyDistance))) notNegative(sum) else sum);
+            },
+        },
+        .array => |array| {
+            var result: T = undefined;
+            for (&result, 0..) |*to, i| {
+                var held: [most_terms]array.child = undefined;
+                for (held[0..values.len], values) |*one, *from| one.* = from[i];
+                to.* = added(array.child, held[0..values.len], weights, sums);
+            }
+            return result;
+        },
+        else => comptime unreachable,
+    }
+}
+
+/// `length`, or zero for pixels or a share alone that an easing took below it.
+/// The drawing stops a sum of both at zero.
+pub fn notNegative(length: anytype) @TypeOf(length) {
+    const distance = if (@TypeOf(length) == AnyDistance) length.distance else length;
+    if (@TypeOf(length) == AnyDistance and length.calculation != null) return length;
+    if (distance.px != 0 and distance.percent != 0) return length;
+    const kept: Distance = .{ .px = @max(distance.px, 0), .percent = @max(distance.percent, 0) };
+    return if (@TypeOf(length) == AnyDistance) .{ .distance = kept } else kept;
 }
 
 /// How many trees the functions in `value`, a part of a calculated shape, hold.
@@ -589,6 +765,10 @@ test "two insets longer than the box together shrink in proportion (css-shapes-1
     try std.testing.expectEqual(Rect{ .x = 15, .y = 20 + 120, .w = 90, .h = 0 }, left);
 }
 
+fn mixed(a: Shape, b: Shape, t: f32, lists: *Shape.Lists) Shape {
+    return .sum(&.{ .{ .shape = a, .weight = 1 - t }, .{ .shape = b, .weight = t } }, lists);
+}
+
 test "two shapes of a kind move into each other number by number, and others do not (css-shapes-1 §basic-shape-interpolation)" {
     const gpa = std.testing.allocator;
     var lists: Shape.Lists = .{};
@@ -596,7 +776,7 @@ test "two shapes of a kind move into each other number by number, and others do 
     const small: Shape = .{ .circle = .{ .radius = .{ .length = .pixels(10) } } };
     const large: Shape = .{ .circle = .{ .radius = .{ .length = .share(1) }, .center = .top_left } };
     try std.testing.expect(small.isMovable(large) and !small.isMovable(.{ .circle = .{} }) and !small.isMovable(.{ .inset = .{} }));
-    const half = small.mix(large, 0.5, &lists).circle;
+    const half = mixed(small, large, 0.5, &lists).circle;
     try std.testing.expectEqual(Distance{ .px = 5, .percent = 0.5 }, half.radius.length);
     try std.testing.expectEqual(Position{ .x = .share(0.25), .y = .share(0.25) }, half.center.?);
 
@@ -605,7 +785,7 @@ test "two shapes of a kind move into each other number by number, and others do 
     const from: Shape = .{ .polygon = .{ .points = &line } };
     try std.testing.expect(!from.isMovable(.{ .polygon = .{ .points = &lower, .rule = .even_odd } }) and !from.isMovable(.{ .polygon = .{ .points = lower[0..1] } }));
     try lists.ensureRoom(gpa, from);
-    const quarter = from.mix(.{ .polygon = .{ .points = &lower } }, 0.25, &lists);
+    const quarter = mixed(from, .{ .polygon = .{ .points = &lower } }, 0.25, &lists);
     try std.testing.expectEqual(Position{ .x = .pixels(8), .y = .pixels(1) }, quarter.polygon.points[1]);
 
     const arc: Shape.Command.Arc = .{ .to = .top_left, .radii = .{ .x = .pixels(4), .y = .pixels(4) } };
@@ -616,6 +796,16 @@ test "two shapes of a kind move into each other number by number, and others do 
     const b: Shape = .{ .path = .{ .commands = &.{ .{ .move = .top_left }, .{ .arc = turned } } } };
     try std.testing.expect(a.isMovable(b) and !a.isMovable(.{ .path = .{ .commands = &.{ .{ .move = .top_left }, .close } } }));
     try std.testing.expect(!a.eql(b) and a.eql(try lists.hold(gpa, a)));
-    const moved = a.mix(b, 0.5, &lists).path.commands[1].arc;
+    const moved = mixed(a, b, 0.5, &lists).path.commands[1].arc;
     try std.testing.expect(moved.degrees == 45 and moved.is_clockwise and !moved.is_large);
+
+    // Path data takes a radius below zero without its sign, and shape() has none.
+    var wide = arc;
+    wide.radii = .{ .x = .pixels(10), .y = .pixels(6) };
+    for ([_]bool{ true, false }, [_]f32{ 2, 0 }) |is_data, expected| {
+        const forms: Forms = .{ .is_data = is_data };
+        const small_arc: Shape = .{ .path = .{ .commands = &.{ .{ .move = .top_left }, .{ .arc = arc } }, .forms = forms } };
+        const wide_arc: Shape = .{ .path = .{ .commands = &.{ .{ .move = .top_left }, .{ .arc = wide } }, .forms = forms } };
+        try std.testing.expectEqual(paint.Contour.Radius{ .x = .pixels(expected), .y = .pixels(2) }, mixed(small_arc, wide_arc, -1, &lists).path.commands[1].arc.radii);
+    }
 }

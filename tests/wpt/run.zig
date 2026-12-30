@@ -554,13 +554,14 @@ pub fn Renderer(comptime Backend: type) type {
             }
 
             /// Scrolls elements as far as their content goes, and draws a
-            /// frame between two scrolls where time passed. No bar shows
-            /// for it, as none does once a scroll is over.
+            /// frame between two scrolls where time passed. Each is over at
+            /// once, so no bar shows for it.
             fn scroll(shown: *Shown, wanted: []const Script.Scroll) !void {
                 const core = &shown.window.core;
                 const document = &shown.plan.page.document;
                 for (wanted, 0..) |item, at| {
                     if (at != 0 and wanted[at - 1].time != item.time) {
+                        zui.scroll.noteEnd(core);
                         core.scrollbars.bars.clearRetainingCapacity();
                         try shown.window.frame();
                     }
@@ -575,15 +576,22 @@ pub fn Renderer(comptime Backend: type) type {
                             var offset = zui.scroll.hidden.offsetOf(tape, clip.key, &clip);
                             if (item.x) |x| offset.x = if (item.is_relative) offset.x + x else start.x + x;
                             if (item.y) |y| offset.y = if (item.is_relative) offset.y + y else start.y + y;
-                            // A box of `overflow: hidden` scrolls once it is laid out.
-                            if (zui.scroll.hidden.isClosedTo(&clip, offset)) {
-                                _ = zui.scroll.to(core, 0, @intCast(index), offset, .instant);
-                                shown.is_redrawn = true;
-                            } else if (core.scrollTo(0, @intCast(index), offset)) shown.is_redrawn = true;
+                            if (shown.scrollClip(@intCast(index), offset)) shown.is_redrawn = true;
                         }
                     }
                 }
+                zui.scroll.noteEnd(core);
                 core.scrollbars.bars.clearRetainingCapacity();
+            }
+
+            /// Scrolls clip `index` of the page to `offset`, and returns whether
+            /// that moves it. A box of `overflow: hidden` moves once the next
+            /// frame has laid it out.
+            fn scrollClip(shown: *Shown, index: u32, offset: zui.geometry.Point) bool {
+                const core = &shown.window.core;
+                if (!zui.scroll.hidden.isClosedTo(&core.views.items(.tape)[0].clips.items[index], offset)) return core.scrollTo(0, index, offset);
+                _ = zui.scroll.to(core, 0, index, offset, .instant);
+                return true;
             }
 
             /// Moves the window's clock to `time`, in milliseconds.
@@ -733,19 +741,25 @@ pub fn Renderer(comptime Backend: type) type {
             }
 
             /// Scrolls each box as far as it is scrolled in `other`, whose page
-            /// is the same, and returns whether that moved any.
-            fn followScrolls(shown: *Shown, other: *const Shown) !bool {
+            /// is the same.
+            fn followScrolls(shown: *Shown, other: *const Shown) !void {
                 const core = &shown.window.core;
-                const clips = other.window.core.views.items(.tape)[0].clips.items;
-                if (clips.len != core.views.items(.tape)[0].clips.items.len) return false;
+                const theirs = &other.window.core.views.items(.tape)[0];
+                const own = &core.views.items(.tape)[0];
+                if (theirs.clips.items.len != own.clips.items.len) return;
                 var has_moved = false;
-                for (clips, 0..) |clip, i| {
-                    if (clip.scroll != .none and core.scrollTo(0, @intCast(i), clip.offset)) has_moved = true;
+                for (theirs.clips.items, 0..) |clip, i| {
+                    if (clip.scroll == .none) continue;
+                    // What a box that has not scrolled holds has no start yet, so
+                    // each counts from its own.
+                    const from = zui.scroll.startOf(theirs, clip.key);
+                    const start = zui.scroll.startOf(own, own.clips.items[i].key);
+                    if (shown.scrollClip(@intCast(i), .{ .x = start.x + (clip.offset.x - from.x), .y = start.y + (clip.offset.y - from.y) })) has_moved = true;
                 }
-                if (!has_moved) return false;
+                if (!has_moved) return;
+                zui.scroll.noteEnd(core);
                 core.scrollbars.bars.clearRetainingCapacity();
                 shown.is_redrawn = true;
-                return true;
             }
 
             /// What the window shows, until its next frame.
@@ -791,10 +805,7 @@ pub fn Renderer(comptime Backend: type) type {
                     }
                     // A new window starts its motions anew.
                     if (shown.keepsPast() or std.ascii.findIgnoreCase(page.sheet, "animation") != null) continue;
-                    // A box keeps to its anchor from the scroll it was first
-                    // placed at (css-anchor-position-1 §scroll), which a new
-                    // window has not.
-                    if (try other.followScrolls(&shown) and std.ascii.findIgnoreCase(page.sheet, "anchor") != null) continue;
+                    try other.followScrolls(&shown);
                     try other.redraw();
                     if (!fuzzy.measure(shown.picture(), other.picture()).isRounding()) renewed = try copied(gpa, other.picture());
                 }
@@ -906,7 +917,17 @@ pub fn Renderer(comptime Backend: type) type {
                     const shown = living.?.top();
                     const marks = try live.marksIn(arena, &shown.window.core, hovers.len);
                     const is_over = try shown.pointAt(marks.whole, number);
-                    if (is_over and hovers[number].state == .active) try shown.press(true);
+                    if (is_over and hovers[number].state == .active) {
+                        try shown.press(true);
+                        // A scrollbar over the element took the press, and may
+                        // have scrolled its box.
+                        if (shown.window.core.pointer.held == null) {
+                            held.* = null;
+                            living.?.deinit();
+                            living = null;
+                            continue;
+                        }
+                    }
                     const found = if (is_over) try shown.rulesHeld(arena, marks, hovers) else null;
                     if (!is_cut) held.* = if (found != null and !stylesPart(&shown.plan, hovers, found.?)) found else null;
                     const holds = found orelse continue;

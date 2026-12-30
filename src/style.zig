@@ -277,12 +277,14 @@ pub const Display = enum(u5) {
     }
 
     /// Whether layout stacks its children as blocks where no table places
-    /// them: a block container, or a part of a table, which css-display-3
-    /// §2.7 makes a block where its parent is a flex or a grid container.
+    /// them: a block container, an `inline` and an `inline_block` outside a
+    /// paragraph, or a part of a table, which css-display-3 §2.7 makes a
+    /// block where its parent is a flex or a grid container.
     pub inline fn isBlockOrPart(display: Display) bool {
+        // Not `isBetween`, which costs `flexMain` in `layout.zig` more.
         const set: std.EnumSet(Display) = comptime .initMany(&.{
-            .block,              .flow_root,          .table_cell, .table_caption,      .table_row_group,
-            .table_header_group, .table_footer_group, .table_row,  .table_column_group, .table_column,
+            .block,           .flow_root,          .@"inline",          .inline_block, .table_cell,         .table_caption,
+            .table_row_group, .table_header_group, .table_footer_group, .table_row,    .table_column_group, .table_column,
         });
         return set.contains(display);
     }
@@ -785,7 +787,7 @@ pub const Lengths = struct {
     /// record holds it: `Tape.RareLayout.calculated_ratio` where there is
     /// none and a calculation is over a size of content.
     pub fn markRatio(lengths: *const Lengths, ratio: f32) f32 {
-        return if (ratio == 0 and lengths.calculations.areOverContent()) Tape.RareLayout.calculated_ratio else ratio;
+        return if (ratio == 0 and lengths.calculations.areMeasured()) Tape.RareLayout.calculated_ratio else ratio;
     }
 
     /// Whether an origin of a transform or of a perspective is more than a share.
@@ -1337,6 +1339,18 @@ pub const Animatable = enum(u6) {
     /// planes that turn or are seen about them.
     transform_origin,
     perspective_origin,
+    /// Where the images of `Box.backgrounds` lie along each axis and their
+    /// sizes, layer by layer, which paint the element's view again. A size moves
+    /// where each side is `auto` at both ends or a length at both, and else jumps
+    /// with the sizes of every layer.
+    background_position_x,
+    background_position_y,
+    background_size,
+    /// Where a picture lies in its box (css-images-3 §the-object-position), which
+    /// paints the element's view again. It moves by no math function.
+    object_position,
+    /// `Flex.basis`, a length or a percentage, or a keyword, which does not move.
+    flex_basis,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -1364,10 +1378,14 @@ pub const Animatable = enum(u6) {
         radius_top_right,
         radius_bottom_right,
         radius_bottom_left,
+        border_top_color,
+        border_right_color,
+        border_bottom_color,
+        border_left_color,
 
         pub const Set = std.EnumSet(Side);
 
-        const groups = [_]Animatable{ .padding, .margin, .inset, .border_widths, .radius };
+        const groups = [_]Animatable{ .padding, .margin, .inset, .border_widths, .radius, .border_color };
 
         /// The property that it is a side or a corner of.
         pub fn whole(side: Side) Animatable {
@@ -1392,7 +1410,7 @@ pub const Animatable = enum(u6) {
     /// element's view out again. Paint alone reads every other.
     pub fn isLayout(property: Animatable) bool {
         return switch (property) {
-            .width, .height, .padding, .row_gap, .column_gap, .border_widths, .margin, .inset, .min_width, .max_width, .min_height, .max_height => true,
+            .width, .height, .padding, .row_gap, .column_gap, .border_widths, .margin, .inset, .min_width, .max_width, .min_height, .max_height, .flex_basis => true,
             else => false,
         };
     }
@@ -1401,7 +1419,7 @@ pub const Animatable = enum(u6) {
     /// gives an element that has none.
     pub fn isRareLayout(property: Animatable) bool {
         return switch (property) {
-            .margin, .min_width, .max_width, .min_height, .max_height => true,
+            .margin, .min_width, .max_width, .min_height, .max_height, .flex_basis => true,
             else => false,
         };
     }
@@ -1419,6 +1437,9 @@ pub const Animatable = enum(u6) {
     pub fn isOrigin(property: Animatable) bool {
         return property == .transform_origin or property == .perspective_origin;
     }
+
+    /// The properties that are a color or hold one, but for the filters.
+    pub const colored: Set = .initMany(&.{ .background, .border_color, .color, .outline_color, .text_decoration_color, .shadow, .text_shadow });
 
     /// The properties that move an element's plane.
     pub const planes: Set = .initMany(&.{ .transform, .translate, .rotate, .scale, .offset_distance, .offset_rotate });
@@ -1453,6 +1474,10 @@ pub const Transition = struct {
     /// `interpolate-size` says. A sheet's inherited `interpolate-size` goes
     /// over it.
     sizes: InterpolateSize = .numeric_only,
+    /// In the first item of a list, the properties whose colors the element
+    /// declares to mix with any other in Oklab, as CSS mixes one written in
+    /// `oklch()` (css-color-4 §12.1). Those of any other mix in sRGB.
+    oklab: Animatable.Set = .empty,
     /// The transition of other properties, as the next item of a `transition`
     /// list. Where two items name a property, the later one moves it.
     next: ?*const Transition = null,
@@ -1566,6 +1591,11 @@ pub const Translate = struct {
         if (by.isCalculated()) return .{ .z = z, .calculated = by };
         const at = by.distances();
         return .{ .x = at.x, .y = at.y, .z = z };
+    }
+
+    /// Whether it takes a share of its reference box.
+    pub fn hasShare(translate: Translate) bool {
+        return translate.x.percent != 0 or translate.y.percent != 0 or translate.calculated != null;
     }
 
     /// The translation in a reference box of `size`.
@@ -1774,11 +1804,18 @@ pub const Keyframe = struct {
     /// `animation-timing-function` inside a keyframe, or null for the
     /// animation's own.
     easing: ?motion.Easing = null,
+    /// How its values go with those under them, as `animation-composition`
+    /// inside a keyframe, or null for the animation's own.
+    composition: ?Animation.Composition = null,
+    /// The properties it sets whose colors mix with any other in Oklab, as
+    /// `Transition.oklab` has them.
+    oklab: Animatable.Set = .empty,
     transform: ?Transforms = null,
-    /// The functions of the transform in their order, where `transform`
-    /// cannot hold them or those of another keyframe, which it then stands
-    /// for as the identity.
+    /// The functions of the transform in their order, where a sheet gives them.
     functions: ?[]const TransformFunction = null,
+    /// Whether it moves by those functions, since `transform` cannot hold them
+    /// or those of another keyframe.
+    is_listed: bool = false,
     background: ?Color = null,
     border_color: ?Color = null,
     radius: ?geometry.Corners = null,
@@ -1805,8 +1842,8 @@ pub const Keyframe = struct {
     max_height: ?Length = null,
     filter: ?[]const Filter = null,
     backdrop_filter: ?[]const Filter = null,
-    clip_path: ?ClipPath = null,
-    /// A null inside is `none`, which jumps.
+    /// A null inside is `none`, which jumps, as in `border_shape`.
+    clip_path: ??ClipPath = null,
     border_shape: ??*const paint.BorderShape = null,
     offset_distance: ?paint.AnyDistance = null,
     offset_rotate: ?Offset.Rotation = null,
@@ -1821,6 +1858,12 @@ pub const Keyframe = struct {
     pointer_events: ?PointerEvents = null,
     transform_origin: ?Pivot = null,
     perspective_origin: ?Pivot = null,
+    /// One for each layer, over again for more of them.
+    background_position_x: ?[]const paint.AnyDistance = null,
+    background_position_y: ?[]const paint.AnyDistance = null,
+    background_size: ?[]const paint.LayerSize = null,
+    object_position: ?paint.Position = null,
+    flex_basis: ?Basis = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,
     /// The sides and the corners that it leaves to the element, of the
@@ -1837,11 +1880,18 @@ pub const Keyframe = struct {
         max_width: f32 = 0,
         min_height: f32 = 0,
         max_height: f32 = 0,
+        basis: f32 = 0,
+        /// Whether the size is a `calc-size()`, as `style.Lengths` marks it.
+        is_width_calc_size: bool = false,
+        is_height_calc_size: bool = false,
         margin: geometry.Edges = .{},
         inset: geometry.Edges = .{},
         padding_share: geometry.Edges = .{},
         /// What gives a corner more than the one length of `radius`, or null.
         radii: ?*const [4]paint.Contour.AnyRadius = null,
+        /// The colors of the sides of a border in more than one, in place of
+        /// `border_color`.
+        border_colors: ?paint.BorderColors = null,
         /// The gaps hold their own.
         calculations: Calculations = .{},
     };
@@ -1900,6 +1950,26 @@ pub const Keyframes = struct {
         return set;
     }
 
+    /// The properties whose colors some keyframe has mix in Oklab.
+    pub fn oklab(keyframes: *const Keyframes) Animatable.Set {
+        var set: Animatable.Set = .empty;
+        for (keyframes.frames) |*frame| set.setUnion(frame.oklab);
+        return set;
+    }
+
+    /// Whether the transform of some keyframe takes a share of its reference
+    /// box.
+    pub fn hasShare(keyframes: *const Keyframes) bool {
+        for (keyframes.frames) |*frame| {
+            const transforms = frame.transform orelse continue;
+            if (transforms.translate_fraction.x != 0 or transforms.translate_fraction.y != 0) return true;
+            for (frame.functions orelse continue) |*function| {
+                if (function.* == .translate and function.translate.hasShare()) return true;
+            }
+        }
+        return false;
+    }
+
     /// Whether some keyframe sets `property`, which costs less than looking
     /// for it in `properties`.
     pub fn sets(keyframes: *const Keyframes, property: Animatable) bool {
@@ -1951,6 +2021,9 @@ pub const Animation = struct {
     /// The timeline it follows in place of the clock, or null for the clock:
     /// CSS's `animation-timeline`.
     timeline: ?*const timelines.Attachment = null,
+    /// The colors of the element's own that mix in Oklab, as `Transition.oklab`
+    /// has them.
+    oklab: Animatable.Set = .empty,
     /// The next item of an `animation` list. Where two set a property, the
     /// later one wins.
     next: ?*const Animation = null,

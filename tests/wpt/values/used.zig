@@ -21,7 +21,9 @@ pub const Basis = struct {
 /// The lengths of `value`, the value of `property`, in pixels, or null for one
 /// that is no length or that nothing here resolves.
 pub fn lengthsOf(property: Style.Property, value: Style.Value, basis: Basis) ?[4]f32 {
-    const along = if (isDown(property)) basis.around.h else basis.around.w;
+    const around = if (isDown(property)) basis.around.h else basis.around.w;
+    // Every share of an empty box is 0, which would make all of them one.
+    const along = if (around == 0) 100 else around;
     return switch (value) {
         .length => |length| if (property != .line_height or length == 0) null else one(if (length < 0) -length * basis.font_size else length),
         .mixed => |mixed| one(if (mixed.calculation) |calculation| calculation.resolve(along, 0) else switch (mixed.length) {
@@ -38,9 +40,12 @@ pub fn lengthsOf(property: Style.Property, value: Style.Value, basis: Basis) ?[4
         }),
         .gap => |distance| one(distance.resolve(along)),
         .padding => |padding| sides: {
-            if (padding.calculations != null) break :sides null;
+            const calculations: zui.style.CalculatedSides = if (padding.calculations) |sides| sides.* else .{};
             var found: [4]f32 = undefined;
-            inline for (&found, .{ "top", "right", "bottom", "left" }) |*side, name| side.* = @field(padding.px, name) + @field(padding.share, name) * basis.around.w;
+            inline for (&found, .{ "top", "right", "bottom", "left" }) |*side, name| side.* = if (@field(calculations, name)) |calculation|
+                calculation.resolve(along, 0)
+            else
+                @field(padding.px, name) + @field(padding.share, name) * along;
             break :sides found;
         },
         .pivot => |pivot| point: {
@@ -77,6 +82,9 @@ test lengthsOf {
     try expectEqual(one(80), lengthsOf(.line_height, .{ .length = -2 }, basis).?);
     try expectEqual(one(41), lengthsOf(.inset_left, .{ .mixed = .{ .length = .{ .percent = 0.2 }, .offset = 1 } }, basis).?);
     try expectEqual(one(16), lengthsOf(.inset_top, .{ .mixed = .{ .length = .{ .percent = 0.2 } } }, basis).?);
+    try expectEqual(one(20), lengthsOf(.inset_top, .{ .mixed = .{ .length = .{ .percent = 0.2 } } }, .{ .around = .{ .w = 200 }, .own = .{}, .font_size = 40 }).?);
     try expectEqual([4]f32{ 25, 10, 0, 0 }, lengthsOf(.transform_origin, .{ .pivot = .{} }, basis).?);
+    const calculations: zui.style.CalculatedSides = .{ .right = &.{ .nodes = &.{.{ .tag = .value, .value = .init(25, .percent) }} } };
+    try expectEqual([4]f32{ 21, 50, 0, 3 }, lengthsOf(.padding, .{ .padding = .{ .px = .{ .top = 1, .left = 3 }, .share = .{ .top = 0.1, .right = 1 }, .calculations = &calculations } }, basis).?);
     try expectEqual(null, lengthsOf(.opacity, .{ .length = 1 }, basis));
 }

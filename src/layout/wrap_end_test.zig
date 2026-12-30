@@ -10,7 +10,7 @@ const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
 
 /// `raise` lifts the box declared last by as many logical pixels.
-const Piece = union(enum) { text: []const u8, open: style.Box, close, raise: i12 };
+const Piece = union(enum) { text: []const u8, open: style.Box, close, raise: f32 };
 
 const empty: style.Box = .{ .display = .@"inline" };
 
@@ -41,7 +41,7 @@ const Page = struct {
                 depth -= 1;
                 ui.close(opened[depth]);
             },
-            .raise => |length| ui.alignInline(.{ .kind = .length, .amount = length * 8 }),
+            .raise => |length| ui.alignInline(.length(length)),
         };
     }
 };
@@ -111,4 +111,27 @@ test "the edge of a box with no text before a soft wrap widens the box around it
     try expectFragments(.{}, pieces, &.{
         .{ 1, .{ .w = 26, .h = 16 } }, .{ 2, .{ .x = 24, .w = 2, .h = 16 } },
     });
+}
+
+const out: style.Box = .{ .display = .@"inline", .position = .absolute, .width = .{ .fixed = 6 }, .height = .{ .fixed = 6 } };
+
+/// Expects the box out of flow that `pieces` declare at `x` and `y`.
+fn expectOut(options: Options, pieces: []const Piece, x: f32, y: f32) !void {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .pieces = &pieces }, .{ .sheet = if (options.is_right_to_left) ".text { direction: rtl }" else "" });
+    defer window.deinit();
+    try window.frame();
+    const tape = window.core.tapeOf(Core.root);
+    const rect = tape.nodes.items(.rect)[tape.positionScratch().?.records.items[0].node];
+    try testing.expectEqual([2]f32{ x, y }, [2]f32{ rect.x, rect.y });
+}
+
+test "a box out of flow between the space a line wraps at and the next word starts the next line, as its content in flow would (CSS 2.2 §10.3.7, css-text-3 §5.1)" {
+    try expectOut(.{}, &.{ .{ .text = "aaaa " }, .{ .open = out }, .close, .{ .text = "bbbb" } }, 0, 16);
+    try expectOut(.{}, &.{ .{ .open = empty }, .{ .text = "aaaa " }, .{ .open = out }, .close, .close, .{ .open = padded(2) }, .{ .text = "bbbb" }, .close }, 0, 16);
+    try expectOut(.{ .is_right_to_left = true }, &.{ .{ .text = "\u{5d0}\u{5d0}\u{5d0} " }, .{ .open = out }, .close, .{ .text = "\u{5d1}\u{5d1}\u{5d1}" } }, 34, 16);
+    // One with a space after it as well would fit at the end of the line.
+    try expectOut(.{}, &.{ .{ .text = "aaaa " }, .{ .open = out }, .close, .{ .text = " bbbb" } }, 32, 0);
+    try expectOut(.{}, &.{ .{ .text = "aaaa" }, .{ .open = out }, .close, .{ .text = " bbbb" } }, 32, 0);
+    // The letters around a break with no space say nothing of its content.
+    try expectOut(.{}, &.{ .{ .text = "aaaa-" }, .{ .open = out }, .close, .{ .text = "bbbb" } }, 40, 0);
 }

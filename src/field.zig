@@ -17,6 +17,7 @@ const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const inherit = @import("inherit.zig");
 const Keyboard = @import("Keyboard.zig");
+const layout = @import("layout.zig");
 const css_flows = @import("layout/flows.zig");
 const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
@@ -673,7 +674,9 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
     // Under a sheet the text takes what the box hands down: the sheet's
     // look, the program's rules over it, and over both what the field's
     // `Look` sets apart from zui's own.
-    if (!is_plain) if (ownText(look)) |own| ui.styleText(own);
+    if (!is_plain) {
+        if (ownText(look)) |own| ui.styleText(own);
+    } else if (shape != null and ui.inherited().spacing == .none) ui.styleText(.{ .spacing = &area_spacing });
     // A tool reads the area as a text input and its text as the label
     // inside it. `accessibility.Description` has no caret, no selection and
     // no word for several lines, so the area says none of them.
@@ -790,7 +793,12 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
 pub const sheet_look: SheetLook = .{ .css =
     \\input, textarea { padding: 6px 8px; border: 1px solid #a1a1aa; border-radius: 4px; background-color: #ffffff; color: #18181b; font-family: sans-serif; font-size: 14px; font-weight: normal; font-style: normal }
     \\input:focus, textarea:focus { border-color: #2563eb }
+    \\textarea { overflow-wrap: break-word }
 };
+
+/// What an area without a sheet hands to its text: a word wider than the
+/// area breaks, as `sheet_look` has it.
+const area_spacing: style.TextSpacing = .{ .wrapping = .{ .overflow_wrap = .break_word } };
 
 /// The element types of a field and an area, which a field declares only
 /// under a sheet, where selectors read them.
@@ -1754,6 +1762,17 @@ const Flow = struct {
     fn size(flow: Flow) geometry.Size {
         return flow.mode.sizeOf(.{ .w = flow.clip.w, .h = flow.clip.h });
     }
+
+    /// The device pixel that an edge goes on which stands `y` of them down the
+    /// lines, as their text goes on its own.
+    fn edgeOf(flow: Flow, y: f32) f32 {
+        return @floor(y + layout.halvesOf(flow.mode)[1]);
+    }
+
+    /// `edgeOf` for an edge that stands `x` of them along the lines.
+    fn edgeAlong(flow: Flow, x: f32) f32 {
+        return @floor(x + layout.halvesOf(flow.mode)[0]);
+    }
 };
 
 /// Turns what the fields of view `index` declare of the sizes of their text,
@@ -1852,15 +1871,15 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     const font_height = @round(metrics.ascent) + @round(metrics.descent);
     const half = ((line.h * scale) - font_height) / 2;
     var marks = line;
-    marks.y = line.y + (@round(half) / scale);
+    marks.y = line.y + (flow.edgeOf(half) / scale);
     marks.h = font_height / scale;
     // A caret at the right end of the clip stands inside it, as WebKit
     // draws one there.
     const drawn_x = if (dropPlace(core, key)) |drop| caret.xOf(edges, drop.offset) else caret_x;
-    const caret_left = @max(@min(snap(origin + drawn_x, scale), (area.x + area.w) - width), area.x);
+    const caret_left = @max(@min(flow.edgeAlong((origin + drawn_x) * scale) / scale, (area.x + area.w) - width), area.x);
     rects[state.caret] = flow.shownRect(.{ .x = caret_left, .y = marks.y, .w = width, .h = marks.h });
     placeSelection(rects, state, flow, origin, marks, scale);
-    var underline = rectOver(edges, state.composed, origin, line, scale);
+    var underline = rectOver(edges, state.composed, flow, origin, line, scale);
     underline.y = (line.y + line.h) - underline_width;
     underline.h = underline_width;
     rects[state.underline] = flow.shownRect(underline);
@@ -1924,8 +1943,8 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     const drawn_row = rows.rows.items[rows.rowOf(drawn)];
     const half = ((drawn_row.height * scale) - font_height) / 2;
     const caret_width = state.caret_width;
-    const caret_left = @max(@min(snap(origin.x + rows.xOf(drawn), scale), (box.x + box.w) - caret_width), box.x);
-    rects[state.caret] = flow.shownRect(.{ .x = caret_left, .y = (origin.y + drawn_row.top) + (@round(half) / scale), .w = caret_width, .h = font_height / scale });
+    const caret_left = @max(@min(flow.edgeAlong((origin.x + rows.xOf(drawn)) * scale) / scale, (box.x + box.w) - caret_width), box.x);
+    rects[state.caret] = flow.shownRect(.{ .x = caret_left, .y = origin.y + (flow.edgeOf((drawn_row.top * scale) + half) / scale), .w = caret_width, .h = font_height / scale });
 
     for (0..state.selection_slots) |k| {
         const node = state.selection + k;
@@ -1934,9 +1953,11 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
             continue;
         }
         const mark = marks.rects[k];
-        const left = snap(origin.x + mark.x, scale);
-        const right = snap(origin.x + mark.x + mark.w, scale);
-        rects[node] = flow.shownRect(.{ .x = left, .y = origin.y + mark.y, .w = right - left, .h = mark.h });
+        const left = flow.edgeAlong((origin.x + mark.x) * scale) / scale;
+        const right = flow.edgeAlong((origin.x + mark.x + mark.w) * scale) / scale;
+        const top = flow.edgeOf(mark.y * scale) / scale;
+        const bottom = flow.edgeOf((mark.y + mark.h) * scale) / scale;
+        rects[node] = flow.shownRect(.{ .x = left, .y = origin.y + top, .w = right - left, .h = bottom - top });
     }
 
     // What an input method composes is underlined on the caret's row.
@@ -1946,7 +1967,7 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
         .end = std.math.clamp(state.composed.end, row.start, row.end),
     };
     const row_rect: geometry.Rect = .{ .x = origin.x, .y = origin.y + row.top, .w = width, .h = row.height };
-    var underline = rectOver(edges, composed, origin.x, row_rect, scale);
+    var underline = rectOver(edges, composed, flow, origin.x, row_rect, scale);
     underline.y = (row_rect.y + row_rect.h) - underline_width;
     underline.h = underline_width;
     rects[state.underline] = flow.shownRect(underline);
@@ -2203,8 +2224,8 @@ fn placeSelection(rects: []geometry.Rect, state: *const State, flow: Flow, origi
             continue;
         }
         const last = if (k + 1 == state.selection_slots) spans[spans.len - 1] else spans[k];
-        const left = snap(origin + spans[k].left, scale);
-        const right = snap(origin + last.right, scale);
+        const left = flow.edgeAlong((origin + spans[k].left) * scale) / scale;
+        const right = flow.edgeAlong((origin + last.right) * scale) / scale;
         rects[node] = flow.shownRect(.{ .x = left, .y = line.y, .w = right - left, .h = line.h });
     }
 }
@@ -2214,9 +2235,9 @@ const underline_width = 1;
 
 /// The rectangle over the part `range` of a line laid out at `line` and
 /// moved to `origin`, through the edges of its text.
-fn rectOver(edges: []const caret.Edge, range: Model.Range, origin: f32, line: geometry.Rect, scale: f32) geometry.Rect {
-    const start = snap(origin + caret.xOf(edges, range.start), scale);
-    const end = snap(origin + caret.xOf(edges, range.end), scale);
+fn rectOver(edges: []const caret.Edge, range: Model.Range, flow: Flow, origin: f32, line: geometry.Rect, scale: f32) geometry.Rect {
+    const start = flow.edgeAlong((origin + caret.xOf(edges, range.start)) * scale) / scale;
+    const end = flow.edgeAlong((origin + caret.xOf(edges, range.end)) * scale) / scale;
     return .{ .x = @min(start, end), .y = line.y, .w = @abs(end - start), .h = line.h };
 }
 
@@ -4077,6 +4098,29 @@ test "an area wraps its text to its width, and the caret follows the rows" {
     try testing.expectEqual(29, log.model.anchor);
 }
 
+test "a word wider than an area breaks where its row ends, unless the sheet says otherwise" {
+    const Case = struct { sheet: ?[:0]const u8, rows: f32 };
+    for ([_]Case{
+        .{ .sheet = null, .rows = 2 },
+        .{ .sheet = "", .rows = 2 },
+        .{ .sheet = "textarea { overflow-wrap: normal }", .rows = 1 },
+    }) |case| {
+        var log: Log = .{ .gpa = testing.allocator };
+        defer log.deinit();
+        var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+        defer harness.deinit();
+        const window = try openChat(&harness, &log);
+        if (case.sheet) |sheet| try window.window.setSheet(sheet, null);
+
+        try window.click(message);
+        const least = (try window.find(message)).rect.h;
+        try window.typeText("abcdefghijklmnopqrstabcdefghijklmnopqrst");
+        try testing.expectEqual(40, log.model.caret);
+        try testing.expectEqual(least + ((case.rows - 1) * row_height), (try window.find(message)).rect.h);
+        try testing.expectEqual(case.rows - 1, (try caretCell(window))[1]);
+    }
+}
+
 test "up and down move the caret by drawn rows and keep its column across a short row" {
     var log: Log = .{ .gpa = testing.allocator };
     defer log.deinit();
@@ -4542,6 +4586,57 @@ test "the arrows along the lines of a field move its caret, whichever way they r
         const selected = try TurnedForm.inFlow(window, name_field, mode, (try quadOf(window, (Look{}).selection)).?);
         try testing.expectEqual(2 * 7, selected.x);
         try testing.expectEqual(7, selected.w);
+    }
+}
+
+test "the caret of a field with an odd leading stands on the pixels of its text, whichever side the lines follow each other from" {
+    inline for (turned_modes) |turned| {
+        const name, const mode = turned;
+        inline for (.{ false, true }) |is_area| {
+            var log: Log = .{ .gpa = testing.allocator };
+            defer log.deinit();
+            var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+            defer harness.deinit();
+            const window = try harness.openWindow(TurnedForm, .{ .log = &log, .is_area = is_area }, .{
+                .size = .{ .w = 400, .h = 300 },
+                .sheet = ".turned { box-sizing: border-box; height: 214px; line-height: 21px; writing-mode: " ++ name ++ " }",
+            });
+            const target = if (is_area) message else name_field;
+            try window.click(target);
+            try window.typeText("one");
+            const drawn = (try quadOf(window, (Look{}).caret)).?;
+            const records = try window.records(testing.allocator);
+            defer testing.allocator.free(records);
+            const glyph = for (records) |record| {
+                if (record.kind == .glyph) break record.rect;
+            } else return error.TestExpectedEqual;
+            // The picture of a letter starts at the top of the font, as the caret does.
+            const above = if (mode == .sideways_lr) glyph.x - drawn.x else (drawn.x + drawn.w) - (glyph.x + glyph.w);
+            errdefer std.debug.print("{s}, several lines {}\n", .{ name, is_area });
+            try testing.expectEqual(0, above);
+        }
+    }
+}
+
+test "a caret halfway between two pixels along its lines stands on the lower one, whichever way they run" {
+    inline for (turned_modes) |turned| {
+        const name, const mode = turned;
+        inline for (.{ false, true }) |is_area| {
+            var log: Log = .{ .gpa = testing.allocator };
+            defer log.deinit();
+            var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+            defer harness.deinit();
+            const window = try harness.openWindow(TurnedForm, .{ .log = &log, .is_area = is_area }, .{
+                .size = .{ .w = 400, .h = 300 },
+                .sheet = ".turned { box-sizing: border-box; height: 214px; letter-spacing: 0.5px; writing-mode: " ++ name ++ " }",
+            });
+            const target = if (is_area) message else name_field;
+            try window.click(target);
+            try window.typeText("a");
+            errdefer std.debug.print("{s}, several lines {}\n", .{ name, is_area });
+            const drawn = try TurnedForm.inFlow(window, target, mode, (try quadOf(window, (Look{}).caret)).?);
+            try testing.expectEqual(if (mode == .sideways_lr) 7 else 8, drawn.x);
+        }
     }
 }
 

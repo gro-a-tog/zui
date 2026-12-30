@@ -28,6 +28,7 @@ const Tape = @import("../Tape.zig");
 const Rect = geometry.Rect;
 const Point = geometry.Point;
 const Container = css_columns.Container;
+const Fits = @import("text_fit.zig").Fits;
 
 const none = css_columns.none;
 const inf = std.math.inf(f32);
@@ -247,6 +248,8 @@ pub const Cut = struct {
     /// The column whose part of a transformed box paint draws, or null while
     /// it draws every column.
     shown: ?Spot = null,
+    /// The column whose part of an element paint draws, or null for each.
+    column: ?u32 = null,
     /// What each step of paint that opens or closes a plane goes on to draw,
     /// and how many of them it has taken.
     turns: std.ArrayList(Turn) = .empty,
@@ -352,7 +355,7 @@ pub const Breaks = struct {
             .flow = place.flow,
             .first = place.first,
             .last = place.last,
-            .moved = mode.flowRect(fragments[0].rect, .{}).y - snapped(place.top + by.y, scale),
+            .moved = mode.flowRect(fragments[0].rect, .{}).y - snapped(place.top + by.y, scale, layout.halvesOf(mode)[1]),
             .scale = scale,
             .mode = mode,
         };
@@ -365,8 +368,14 @@ pub const Breaks = struct {
         const rect = if (fragments.len != 0) breaks.mode.flowRect(fragments[0].rect, .{}) else breaks.rects[n];
         if (!place.isSet() or place.flow != breaks.flow) return rect;
         const by = breaks.all()[place.first].by.x;
-        const exact = exactAcross(rect, &breaks.columns.all()[breaks.flow], by, breaks.scale);
+        const exact = exactAcross(rect, &breaks.columns.all()[breaks.flow], by, breaks.scale, breaks.mode);
         return .{ .x = exact.x - by, .y = place.top, .w = exact.w, .h = place.bottom - place.top };
+    }
+
+    /// `at`, a corner in the flow, on the device pixels that layout gives its edges.
+    fn cornerOf(breaks: *const Breaks, at: geometry.Point) geometry.Point {
+        const halves = layout.halvesOf(breaks.mode);
+        return .{ .x = snapped(at.x, breaks.scale, halves[0]), .y = snapped(at.y, breaks.scale, halves[1]) };
     }
 
     /// Whether a column ends between what ends at `end` and what starts at
@@ -386,7 +395,8 @@ pub const Breaks = struct {
         const by = for (breaks.all()[breaks.first .. breaks.last + 1]) |column| {
             if (holds(.{ .x = column.at.x, .y = column.at.y, .w = width, .h = column.height }, center)) break column.by;
         } else return rect;
-        return .{ .x = snapped(rect.x + by.x, breaks.scale), .y = snapped(rect.y + by.y, breaks.scale) + breaks.moved, .w = rect.w, .h = rect.h };
+        const corner = breaks.cornerOf(.{ .x = rect.x + by.x, .y = rect.y + by.y });
+        return .{ .x = corner.x, .y = corner.y + breaks.moved, .w = rect.w, .h = rect.h };
     }
 
     /// `rect`, which holds what stands from `top` to `bottom` in the flow,
@@ -425,14 +435,9 @@ pub const Breaks = struct {
                 const top = if (k == breaks.first) rect.y else @max(rect.y, column.start + over);
                 const bottom = if (k == breaks.last) rect.y + rect.h else @min(rect.y + rect.h, column.start + column.height - under);
                 if (bottom - top <= tolerance) continue;
-                const x = snapped(rect.x + column.by.x, breaks.scale);
-                const y = snapped(top + column.by.y, breaks.scale);
-                return .{
-                    .x = x,
-                    .y = y + breaks.moved,
-                    .w = snapped(rect.x + rect.w + column.by.x, breaks.scale) - x,
-                    .h = snapped(bottom + column.by.y, breaks.scale) - y,
-                };
+                const low = breaks.cornerOf(.{ .x = rect.x + column.by.x, .y = top + column.by.y });
+                const high = breaks.cornerOf(.{ .x = rect.x + rect.w + column.by.x, .y = bottom + column.by.y });
+                return .{ .x = low.x, .y = low.y + breaks.moved, .w = high.x - low.x, .h = high.y - low.y };
             }
             return null;
         }
@@ -1379,6 +1384,7 @@ const Walk = struct {
             if (own) |m| {
                 const was = walk.state;
                 walk.state.is_whole = true;
+                walk.state.orphans, walk.state.widows = leastLines(walk, i);
                 _ = try walk.columns(m, i, rect.y + shift, k, true);
                 walk.state = was;
                 i = walk.ends[i];
@@ -3756,6 +3762,8 @@ const Walk = struct {
         items: []const inline_layout.Line,
         bottom: f32 = inf,
         trims: Trims = .{},
+        /// The factors of the lines where `text-fit` scales them, or null.
+        fits: ?*const Fits = null,
         /// The floats among them, as how far each is from the paragraph.
         floats: []const u32 = &.{},
         /// Where the flow stands before the first, and which line of the
@@ -3780,15 +3788,20 @@ const Walk = struct {
         fn above(all: Lines, i: u32, scale: f32) f32 {
             const over = all.trims.over orelse return 0;
             if (all.items[i].top < 0) return 0;
-            return (all.items[i].baseline - over) / scale;
+            return (all.items[i].baseline - over * all.factorOf(i)) / scale;
         }
 
         /// How far line `i` goes past the end of a column that it ends.
         fn below(all: Lines, i: u32, scale: f32) f32 {
             const under = all.trims.under orelse return 0;
             const line = all.items[i];
-            const cut = all.top + (line.top + line.baseline + under) / scale;
+            const cut = all.top + (line.top + line.baseline + under * all.factorOf(i)) / scale;
             return @max(all.of(i, scale)[1] - cut, 0);
+        }
+
+        /// The factor at which `text-fit` scales line `i` apart from the others.
+        fn factorOf(all: Lines, i: u32) f32 {
+            return if (all.fits) |fits| fits.ownFactor(all.base + i) else 1;
         }
 
         /// Whether they take no height, as lines that hold nothing do, and so
@@ -3889,6 +3902,7 @@ const Walk = struct {
             .items = kept.lines.lines.items[0..count],
             .bottom = if (kept.lines.trim.under != .none) top + kept.lines.size.h / walk.scale else inf,
             .trims = walk.trimsOf(n, p),
+            .fits = if (kept.lines.fitsOf().is_scaled) kept.lines.fits else null,
             .floats = kept.floats.items,
         };
         const first_float = walk.cutOf().floats.items.len;
@@ -4139,6 +4153,14 @@ const Walk = struct {
         return if (keeps) .perfect else .violates_lines;
     }
 
+    /// Whether a break before line `i` of `count` leaves the orphans, which end
+    /// at line `least`, before it and the `widows` after it. Where none leaves
+    /// both, the one right after the orphans does, as browsers have it.
+    fn keepsLines(walk: *const Walk, i: u32, least: u32, count: u32, widows: u32) bool {
+        if (i < least or i >= count) return false;
+        return count - i >= widows or (i == least and walk.state.widows <= walk.state.orphans);
+    }
+
     /// Places the lines of `n`, moved by `shift`, from column `k` on, with no
     /// break that leaves fewer than `orphans` before it or `widows` after it
     /// where another keeps to them (css-break-3 §3.3). Null where the first
@@ -4180,7 +4202,7 @@ const Walk = struct {
                 }
                 const appeal = walk.appealOfLines(i >= first + orphans and all.count - i >= widows);
                 walk.offer(.{ .node = n, .line = all.base + i, .appeal = appeal, .y = line[0] + by, .column = column });
-                if (appeal == .perfect) walk.endRun(all.of(i - 1, walk.scale)[1] - all.below(i - 1, walk.scale) + by, line[0] + all.above(i, walk.scale) + by);
+                if (walk.keepsLines(i, first + orphans, all.count, widows) and !walk.state.is_avoiding) walk.endRun(all.of(i - 1, walk.scale)[1] - all.below(i - 1, walk.scale) + by, line[0] + all.above(i, walk.scale) + by);
             }
             if (float < all.floats.len) float = try walk.floatsAbove(n, all, float, line[0], by, column);
             const hang = all.below(i, walk.scale);
@@ -4219,7 +4241,9 @@ const Walk = struct {
             var at = i;
             // Lines move over to make the widows up.
             if (all.count - at < widows) at = all.count - @min(widows, all.count);
-            const keeps = at >= first + orphans and at > first;
+            const least = first + orphans;
+            if (at < least and i >= least and walk.keepsLines(least, least, all.count, widows)) at = least;
+            const keeps = at >= least and at > first;
             if (!keeps) {
                 if (i == 0 and line[0] > all.start + tolerance and line[0] + by > walk.startOf(column) + tolerance) {
                     // A float holds the line below the top of its box, and the
@@ -4240,8 +4264,8 @@ const Walk = struct {
                 // have theirs before those under it.
                 at = if (at < i and first + orphans <= i) first + orphans else i;
                 if (first == 0 and i != 0 and !walk.state.is_violating and !walk.state.is_avoiding) {
-                    const least = if (all.count < orphans + widows) all.count else @max(orphans, 1);
-                    if (try walk.higher(column, all.of(least - 1, walk.scale)[1] - all.of(0, walk.scale)[0], .violates_lines)) |higher_one| {
+                    const together = if (walk.keepsLines(least, least, all.count, widows)) least else all.count;
+                    if (try walk.higher(column, all.of(together - 1, walk.scale)[1] - all.of(0, walk.scale)[0], .violates_lines)) |higher_one| {
                         float = walk.takeBackFloats(n, all, float, all.of(0, walk.scale)[0]);
                         column = higher_one;
                         by = walk.shiftTo(all, 0, column);
@@ -4349,9 +4373,11 @@ fn noteHeights(walk: *const Walk, out: u32) void {
         if (container.out != out or walk.isTurned(n)) continue;
         // The walk moves what is under a container in a column, but the line
         // or the row that holds one takes its height from layout.
-        if (container.outer != none and walk.scratch.all()[container.outer].out == out and !isInLine(walk, n, walk.scratch.all()[container.outer].node)) continue;
-        if (walk.displayOf(n) == .table_cell) {
-            // The other cells of its row may make it higher than its content.
+        const is_inside = container.outer != none and walk.scratch.all()[container.outer].out == out;
+        if (is_inside and !isInLine(walk, n, walk.scratch.all()[container.outer].node)) continue;
+        // The other cells of its row may make a cell higher than its content,
+        // and the walk has given one inside a container its new height already.
+        if (walk.displayOf(n) == .table_cell or (is_inside and !walk.hasOwnHeight(n))) {
             if (@abs(held - container.laid) > tolerance) walk.scratch.is_changed = true;
             continue;
         }
@@ -4456,9 +4482,10 @@ fn baselinesIn(walk: *const Walk, container: *Container) ?[2]f32 {
     const places = walk.cutOf().places.items;
     const around = places[container.node].flow;
     for (container.columns.items) |*column| column.baselines = @splat(.{});
-    var n = container.node + 1;
+    // A paragraph may hold its lines in columns of its own.
+    var n = container.node;
     while (n < walk.ends[container.node]) : (n += 1) {
-        if (walk.isOut(n) or walk.floatOf(n) != .none) {
+        if (n != container.node and (walk.isOut(n) or walk.floatOf(n) != .none)) {
             n = walk.ends[n] - 1;
             continue;
         }
@@ -4474,7 +4501,11 @@ fn baselinesIn(walk: *const Walk, container: *Container) ?[2]f32 {
                 k = piece.column;
                 y += piece.by.y;
                 break;
-            } else y += places[n].top - walk.rects[n].y + walk.fallOf(n);
+            } else {
+                // One in no columns stands where the layout put it.
+                if (places[n].isSet()) y += places[n].top - walk.rects[n].y;
+                y += walk.fallOf(n);
+            }
             // Out of the columns that hold the line to those around these.
             var own = k;
             while (flow != around and flow != none) {
@@ -4513,15 +4544,19 @@ fn stackedAround(walk: *const Walk, n: u32, around: u32) u32 {
     return found;
 }
 
-/// Whether a line of a flex container or a row of a grid or a table holds
-/// `n`, or a box around it that is inside `around`. CSS makes a table around
-/// a cell or a caption that has none (CSS 2.2 §17.2.1).
+/// Whether layout alone places what goes on beside or under `n` inside
+/// `around`: a line of text or of a flex container or a row of a grid or a
+/// table holds it, a float, or a box that no break goes through. CSS makes a
+/// table around a cell or a caption that has none (CSS 2.2 §17.2.1).
 fn isInLine(walk: *const Walk, n: u32, around: u32) bool {
+    if (walk.recordOf(n)) |record| if (walk.isAtomic(n, record)) return true;
     var at = n;
     while (at != around) {
         if (walk.displayOf(at).isTablePart()) return true;
+        if (walk.floatOf(at) != .none) return true;
         at = walk.parents[at];
         if (!walk.isBlockContainer(walk.displayOf(at)) or walk.isGrid(at)) return true;
+        if (at != around and walk.isMonolithic(at)) return true;
     }
     return false;
 }
@@ -4976,6 +5011,7 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
     const ends = nodes.items(.end);
+    const halves: [2]f32 = if (can_turn) layout.halvesOf(tape.layout_scratch.?.flows.?.frame) else .{ 0.5, 0.5 };
     for (cut.places.items, 0..) |place, i| {
         const n: u32 = @intCast(i);
         const rect = &rects[n];
@@ -4985,7 +5021,7 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
             if (modeOf(scratch, place.flow, own) != flows.frame) {
                 // Its height in its own flow keeps the fractions of a device
                 // pixel that a column of another flow rounds only across.
-                if (own == flows.frame) rect.* = snappedDown(rect.*, 0, scale);
+                if (own == flows.frame) rect.* = snappedDown(rect.*, 0, scale, halves[1]);
                 continue;
             }
         }
@@ -4998,12 +5034,12 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
             if (!place.isSet()) finishLines(tape, scale, n, from);
         }
         if (!place.isSet() or place.flow == none) {
-            rect.* = snappedDown(rect.*, 0, scale);
+            rect.* = snappedDown(rect.*, 0, scale, halves[1]);
             if (can_turn) {
                 // The box around may have another mode, whose blocks kept the
                 // fractions that this one has along its lines.
-                const right = snapped(rect.x + rect.w, scale);
-                rect.x = snapped(rect.x, scale);
+                const right = snapped(rect.x + rect.w, scale, halves[0]);
+                rect.x = snapped(rect.x, scale, halves[0]);
                 rect.w = right - rect.x;
             }
             continue;
@@ -5011,8 +5047,8 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
         const columns = scratch.all()[place.flow].columns.items;
         if (place.first == place.last) {
             const by = columns[place.first].by;
-            moveAcross(rect, &scratch.all()[place.flow], by.x, scale);
-            rect.* = snappedDown(rect.*, by.y, scale);
+            moveAcross(rect, &scratch.all()[place.flow], by.x, scale, halves[0]);
+            rect.* = snappedDown(rect.*, by.y, scale, halves[1]);
         } else {
             const moved = rect.y - place.top;
             const least = if (isCloned(tape, n)) layouts[n].padding.top + layouts[n].padding.bottom + least_height else 0;
@@ -5025,8 +5061,8 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
                 const limit = column.start + column.heightFor(n, ends) - if (k < place.until) place.under else 0;
                 const end = if (k == place.last) place.bottom else @max(@min(@max(limit, start + least), place.stop), start);
                 var part: Rect = .{ .x = natural.x, .y = start + moved + column.by.y, .w = natural.w, .h = @max(end - start, 0) };
-                moveAcross(&part, &scratch.all()[place.flow], column.by.x, scale);
-                part = snappedDown(part, 0, scale);
+                moveAcross(&part, &scratch.all()[place.flow], column.by.x, scale, halves[0]);
+                part = snappedDown(part, 0, scale, halves[1]);
                 try cut.broken.append(gpa, .{
                     .node = n,
                     .flow = place.flow,
@@ -5068,37 +5104,41 @@ fn lowOf(tape: *const Tape, n: u32, k: u32) ?Low {
 
 /// Moves `rect` across by `by`, from the first column of `container`. An
 /// edge that layout put on the device pixel nearest to an edge of the column
-/// goes on the one nearest to where that edge goes.
-fn moveAcross(rect: *Rect, container: *const Container, by: f32, scale: f32) void {
+/// goes on the one nearest to where that edge goes. `half` is what
+/// `layout.halvesOf` adds to an edge across.
+fn moveAcross(rect: *Rect, container: *const Container, by: f32, scale: f32, half: f32) void {
     const left = container.left;
     const right = left + container.width;
-    const from = if (rect.x == snapped(left, scale)) left else rect.x;
-    const to = if (rect.x + rect.w == snapped(right, scale)) right else rect.x + rect.w;
-    rect.x = snapped(from + by, scale);
-    rect.w = snapped(to + by, scale) - rect.x;
+    const from = if (rect.x == snapped(left, scale, half)) left else rect.x;
+    const to = if (rect.x + rect.w == snapped(right, scale, half)) right else rect.x + rect.w;
+    rect.x = snapped(from + by, scale, half);
+    rect.w = snapped(to + by, scale, half) - rect.x;
 }
 
 /// `rect`, which `moveAcross` put in the column that stands `by` from the first
 /// of `container`, with each edge that is one of the column's where that is. It
 /// rounds down to 1/64 of a pixel, as browsers do, so that an edge that a third
 /// of a width puts at half a pixel does not round away from the boxes beside it.
-pub fn exactAcross(rect: Rect, container: *const Container, by: f32, scale: f32) Rect {
+pub fn exactAcross(rect: Rect, container: *const Container, by: f32, scale: f32, mode: style.WritingMode) Rect {
     const left = @floor((container.left + by) * 64) / 64;
     const right = left + container.width;
-    const from = if (rect.x == snapped(left, scale)) left else rect.x;
-    const to = if (rect.x + rect.w == snapped(right, scale)) right else rect.x + rect.w;
+    const half = layout.halvesOf(mode)[0];
+    const from = if (rect.x == snapped(left, scale, half)) left else rect.x;
+    const to = if (rect.x + rect.w == snapped(right, scale, half)) right else rect.x + rect.w;
     return .{ .x = from, .y = rect.y, .w = to - from, .h = rect.h };
 }
 
-/// `rect` moved down by `by`, with its edges on the nearest device pixels.
-fn snappedDown(rect: Rect, by: f32, scale: f32) Rect {
-    const top = snapped(rect.y + by, scale);
-    return .{ .x = rect.x, .y = top, .w = rect.w, .h = snapped(rect.y + by + rect.h, scale) - top };
+/// `rect` moved down by `by`, with its edges on the nearest device pixels. `half`
+/// is what `layout.halvesOf` adds to an edge down.
+fn snappedDown(rect: Rect, by: f32, scale: f32, half: f32) Rect {
+    const top = snapped(rect.y + by, scale, half);
+    return .{ .x = rect.x, .y = top, .w = rect.w, .h = snapped(rect.y + by + rect.h, scale, half) - top };
 }
 
-/// `value` at the nearest device pixel, as layout rounds an edge.
-fn snapped(value: f32, scale: f32) f32 {
-    return @floor(value * scale + 0.5) / scale;
+/// `value` at the nearest device pixel, as layout rounds an edge along an axis to
+/// which `layout.halvesOf` adds `half`.
+fn snapped(value: f32, scale: f32, half: f32) f32 {
+    return @floor(value * scale + half) / scale;
 }
 
 /// Whether section `n` of a table, `height` high, stands in each column that
@@ -5336,7 +5376,7 @@ fn isOnPart(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bo
     const origin = position.lineOrigin(tape, lines.paragraph, lines.inset, n);
     for (lines.all) |fragment| {
         if (fragment.box != lines.box) continue;
-        const piece = pieceAround(tape, lines.paragraph, lines.inset.y + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
+        const piece = pieceOf(tape, lines.paragraph, fragment, scale);
         if (spot) |shown| if (piece) |held| if (!shown.holds(columns, placeOf(tape, n).flow, held.column)) continue;
         const by: Point = if (piece) |held| flow.vectorToTape(held.by) else .{};
         const corner: Point = .{ .x = origin.x + by.x, .y = origin.y + by.y };
@@ -5347,6 +5387,14 @@ fn isOnPart(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bo
 
 fn holds(rect: Rect, point: Point) bool {
     return point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h;
+}
+
+/// The part of the lines of paragraph `n` of `tape` that holds the line of
+/// `fragment`, as `pieceAround` finds it.
+pub fn pieceOf(tape: *const Tape, n: u32, fragment: inline_layout.Fragment, scale: f32) ?*const Piece {
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return null];
+    return pieceAround(tape, n, kept.inset.y + kept.middleOf(fragment) / scale, scale);
 }
 
 /// The part of the lines of element `n` of `tape` that holds the line at `y`,
@@ -6879,6 +6927,51 @@ test "a break leaves as many lines before it as orphans asks and after it as wid
     }
 }
 
+/// Lines in balanced columns.
+const FewLines = struct {
+    pub const Props = struct {
+        text: []const u8,
+        /// The lines of a paragraph under it.
+        after: []const u8 = "",
+        count: u16,
+        orphans: ?i32 = null,
+        widows: ?i32 = null,
+    };
+
+    pub fn render(_: *FewLines, ui: *Ui, props: Props) !void {
+        const columns = ui.open(.{ .id = .named("columns"), .display = .block, .width = .{ .fixed = 300 }, .lengths = &.{ .columns = .{ .column_count = props.count, .orphans = props.orphans, .widows = props.widows } } });
+        defer ui.close(columns);
+        for ([_][]const u8{ props.text, props.after }) |text| {
+            if (text.len == 0) continue;
+            const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write(text, .{ .size = 20, .line_height = 20 });
+        }
+    }
+};
+
+test "a paragraph with fewer lines than its orphans and widows breaks after the orphans, unless it asks for more widows, css-break-3 §3.3" {
+    const three = "a\nb\nc";
+    const five = "a\nb\nc\nd\ne";
+    for ([_]struct { FewLines.Props, f32 }{
+        .{ .{ .text = three, .count = 2 }, 40 },
+        .{ .{ .text = three, .count = 3 }, 40 },
+        .{ .{ .text = five, .count = 3 }, 40 },
+        // The first one breaks though a taller row would keep it whole.
+        .{ .{ .text = three, .after = "d", .count = 2 }, 40 },
+        .{ .{ .text = three, .count = 2, .orphans = 3, .widows = 1 }, 60 },
+        .{ .{ .text = three, .count = 2, .orphans = 4, .widows = 1 }, 60 },
+        .{ .{ .text = three, .count = 2, .orphans = 1, .widows = 3 }, 60 },
+        .{ .{ .text = three, .count = 3, .orphans = 1, .widows = 1 }, 20 },
+    }) |case| {
+        errdefer std.log.err("{any}", .{case[0]});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(FewLines, case[0], .{ .size = .{ .w = 400, .h = 200 } });
+        try testing.expectEqual(case[1], (try driver.find(.{ .id = .named("columns") })).rect.h);
+    }
+}
+
 /// Three lines in columns inside a column, which leaves the first row of them
 /// 40 of its 100 pixels.
 const ShortRow = struct {
@@ -6890,6 +6983,7 @@ const ShortRow = struct {
         /// Whether no break may go before the columns.
         is_held: bool = false,
         line_height: f32 = 20,
+        orphans: ?i32 = null,
     };
 
     pub fn render(_: *ShortRow, ui: *Ui, props: Props) !void {
@@ -6899,7 +6993,7 @@ const ShortRow = struct {
         const columns = ui.open(.{ .display = .block, .lengths = &.{ .columns = .{ .column_count = 3, .column_fill = .auto, .break_before = if (props.is_held) .avoid else .auto } } });
         defer ui.close(columns);
         if (props.above != 0) ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = props.above }, .lengths = if (props.is_kept) &.{ .columns = .{ .break_inside = .avoid } } else null }));
-        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        const paragraph = ui.openParagraph(.{ .display = .block, .lengths = &.{ .columns = .{ .orphans = props.orphans } } }, .{});
         defer ui.closeParagraph(paragraph);
         ui.write("aa\nbb\ncc", .{ .size = 20, .line_height = props.line_height });
     }
@@ -6909,11 +7003,16 @@ test "lines go to the next column around where a short row keeps too few of them
     const Case = struct { props: ShortRow.Props, pieces: []const [3]u32, first_row: f32 };
     for ([_]Case{
         // A break before the columns keeps every rule.
-        .{ .props = .{}, .pieces = &.{}, .first_row = 100 },
+        .{ .props = .{ .orphans = 3 }, .pieces = &.{}, .first_row = 100 },
+        .{ .props = .{ .orphans = 4 }, .pieces = &.{}, .first_row = 100 },
         // The row goes on without lines to its third column.
-        .{ .props = .{ .above = 30 }, .pieces = &.{.{ 0, 3, 3 }}, .first_row = 40 },
+        .{ .props = .{ .orphans = 3, .above = 30 }, .pieces = &.{.{ 0, 3, 3 }}, .first_row = 40 },
         // No column holds three of these.
-        .{ .props = .{ .line_height = 40 }, .pieces = &.{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 2, 3, 2 } }, .first_row = 40 },
+        .{ .props = .{ .orphans = 3, .line_height = 40 }, .pieces = &.{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 2, 3, 2 } }, .first_row = 40 },
+        // Two orphans stay together, and the one line that is left goes on.
+        .{ .props = .{}, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 3, 1 } }, .first_row = 40 },
+        .{ .props = .{ .above = 30 }, .pieces = &.{ .{ 0, 2, 1 }, .{ 2, 3, 2 } }, .first_row = 40 },
+        .{ .props = .{ .line_height = 40 }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 3, 1 } }, .first_row = 100 },
         // No break between the rows keeps the rule that the box above broke.
         .{ .props = .{ .above = 50, .is_kept = true, .is_held = true }, .pieces = &.{ .{ 0, 2, 2 }, .{ 2, 3, 3 } }, .first_row = 40 },
     }) |case| {
@@ -7518,6 +7617,73 @@ test "a text stands in the first part of a box that goes on under it" {
     try testing.expectEqual(Point{ .x = 0, .y = 20 }, pieces[0].by);
 }
 
+/// Columns of three boxes or lines on a line of a paragraph, and a box under
+/// the line, as a sheet styles them.
+const ColumnsOnLine = struct {
+    pub const Props = struct {
+        /// Whether a box on the line holds the columns.
+        has_box: bool = false,
+        /// Whether lines of text are in the columns, whose baseline has layout run
+        /// again by itself.
+        has_text: bool = false,
+        /// Whether the box under the line is on one too.
+        has_line: bool = false,
+    };
+
+    pub fn render(_: *ColumnsOnLine, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .classes = &.{.named("root")} });
+        defer ui.close(root);
+        const page = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(page);
+        const line = ui.openParagraph(.{ .classes = &.{.named("line")} }, .{});
+        defer ui.closeParagraph(line);
+        ui.write("x", .{ .size = 5, .line_height = 5 });
+        {
+            const held = if (props.has_box) ui.open(.{ .classes = &.{.named("held")} }) else null;
+            defer if (held) |box| ui.close(box);
+            const spec: style.Box = .{ .id = .named("columns"), .classes = &.{.named("columns")} };
+            if (props.has_text) {
+                const columns = ui.openParagraph(spec, .{});
+                defer ui.closeParagraph(columns);
+                ui.write("a\nb\nc", .{ .size = 10, .line_height = 10 });
+            } else {
+                const columns = ui.open(spec);
+                defer ui.close(columns);
+                for (0..3) |_| ui.close(ui.open(.{ .classes = &.{.named("part")} }));
+            }
+        }
+        if (props.has_line) ui.write("\n", .{ .size = 5, .line_height = 5 });
+        ui.close(ui.open(.{ .id = .named("after"), .classes = if (props.has_line) &.{.named("atomic")} else &.{.named("block")} }));
+    }
+};
+
+test "a float whose display is inline and a box on a line of a column hold their own columns (css-multicol-1 §3, css-display-3 §2.7)" {
+    const plain = ".root, .page, .line, .block { display: block; font-size: 5px; line-height: 5px } .atomic { display: inline-block; width: 1px } .block, .atomic { height: 1px; clear: both } .held, .atomic { vertical-align: top } .columns { columns: 3; column-gap: 0; width: 60px; vertical-align: top } .part { display: block; height: 10px } ";
+    const Case = struct { sheet: []const u8, has_box: bool = false, has_text: bool = false, has_line: bool = false, after: f32 = 10 };
+    inline for ([_]Case{
+        .{ .sheet = ".columns { display: inline-block }" },
+        .{ .sheet = ".columns { display: inline; float: left }" },
+        .{ .sheet = ".columns { display: inline; position: absolute }", .after = 5 },
+        .{ .sheet = ".held { display: inline-flex } .columns { display: inline }", .has_box = true },
+        // In a column that the content does not make high.
+        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline-block }", .has_line = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline-block; orphans: 1; widows: 1; font-size: 10px; line-height: 10px }", .has_text = true, .has_line = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: inline-block } .columns { display: block }", .has_box = true, .has_line = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: inline-flex } .columns { display: inline }", .has_box = true, .has_line = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: block; overflow: hidden } .columns { display: block }", .has_box = true, .after = 15 },
+        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline; float: left }" },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: block; float: left } .columns { display: block }", .has_box = true },
+        .{ .sheet = ".page { columns: 1; height: 100px; position: absolute } .columns { display: inline-block }", .has_line = true },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case.sheet});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(ColumnsOnLine, .{ .has_box = case.has_box, .has_text = case.has_text, .has_line = case.has_line }, .{ .size = .{ .w = 400, .h = 200 }, .sheet = plain ++ case.sheet });
+        try testing.expectEqual(10, (try driver.find(.{ .id = .named("columns") })).rect.h);
+        try testing.expectEqual(case.after, (try driver.find(.{ .id = .named("after") })).rect.y);
+    }
+}
+
 test "columns laid out again as they were allocate nothing" {
     const tree: Tree = .block(.{ .width = .{ .fixed = 200 } }, &two, &.{ .high(40), .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{}), .block(.{}, &two, &.{ .kept(30), .high(50) }) });
     var tape: Tape = .{};
@@ -7531,4 +7697,30 @@ test "columns laid out again as they were allocate nothing" {
     defer scratch.gpa = gpa;
     try layOut(&tape);
     try testing.expectEqual(0, failing.allocated_bytes);
+}
+
+/// Columns on a line, which hold a line of their own and a float under it.
+const FloatUnderLine = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FloatUnderLine, ui: *Ui, _: Props) !void {
+        const line = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(line);
+        const inside = ui.open(.{ .display = .inline_block, .classes = &.{.named("inside")} });
+        defer ui.close(inside);
+        const columns = ui.openParagraph(.{ .classes = &.{.named("columns")} }, .{});
+        defer ui.closeParagraph(columns);
+        ui.write("A", .{ .size = 13.25, .line_height = 20 });
+        ui.close(ui.open(.{ .id = .named("float"), .classes = &.{.named("float")} }));
+    }
+};
+
+test "columns on a line whose own line stays in the first one stand on the baseline of that line, css-align-3 §9.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(FloatUnderLine, .{}, .{
+        .size = .{ .w = 400, .h = 200 },
+        .sheet = ".inside { width: 100px; height: 100px } .columns { display: block; columns: 2; column-gap: 0; orphans: 1; widows: 1 } .float { display: block; float: left; width: 100%; height: 20px; margin: 40px 0; contain: size }",
+    });
+    try testing.expectEqual(Rect{ .x = 50, .y = 0, .w = 50, .h = 20 }, (try driver.find(.{ .id = .named("float") })).rect);
 }

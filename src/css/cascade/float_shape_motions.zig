@@ -23,7 +23,6 @@ const Styles = @import("Styles.zig");
 const zooming = @import("zoom.zig");
 const AnyDistance = style.paint.AnyDistance;
 const Outside = style.FloatShape.Outside;
-const Shape = style.shape.Shape;
 
 /// Those of `Motions.Stepped` that this file steps.
 pub const properties = [_]Style.Property{ .shape_outside, .shape_margin, .shape_image_threshold };
@@ -145,7 +144,10 @@ fn Between(comptime T: type) type {
         fn shownAt(moving: *const Self, arena: Allocator, now: Io.Timestamp) Allocator.Error!T {
             const to = moving.ends[moving.end].value;
             const running = moving.transition orelse return to;
-            if (isMovable(moving.ends[0].value, moving.ends[1].value)) return try mix(arena, moving.ends[0].value, moving.ends[1].value, running.at(now)[0]);
+            if (isMovable(moving.ends[0].value, moving.ends[1].value)) {
+                const t = running.at(now)[0];
+                return mix(arena, moving.ends[0].value, moving.ends[1].value, .{ 1 - t, t });
+            }
             return if (running.run.output(now) < 0.5) moving.ends[1 - moving.end].value else to;
         }
 
@@ -182,10 +184,10 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     var animated: Motions.Stepped.Set = .empty;
     if (step.animations.len != 0) for (properties) |property| {
         if (font_sizes.isImportant(&styles.rules, entries, property)) continue;
-        if (try animate(styles, core, up, element, step.animations, property, own, step.now, &shown)) animated.insert(Motions.Stepped.of(property).?);
+        if (try animate(styles, core, up, element, step.animations, property, own, step.now, &shown)) animated.insert(property);
     };
     const has_transition = for (properties) |property| {
-        if (step.transitions.getPtrConst(Motions.Stepped.of(property).?).* != null) break true;
+        if (step.transitions.get(property) != null) break true;
     } else false;
     if (has_transition) {
         // Neither does an element that is not drawn start a transition
@@ -229,11 +231,10 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
     }
     const is_carried = font_sizes.isCarried(core, motions, up.element, true, now);
     for (properties) |property| {
-        const stepped = Motions.Stepped.of(property).?;
-        const change: Change = if (held.contains(stepped))
+        const change: Change = if (held.contains(property))
             .jumps
-        else if (step.transitions.get(stepped)) |timed|
-            if (is_carried) .follows else .{ .moves = timed }
+        else if (step.transitions.get(property)) |timed|
+            if (is_carried) .follows else .{ .moves = timed.* }
         else
             .jumps;
         switch (property) {
@@ -270,16 +271,19 @@ fn shapeBefore(styles: *const Styles, core: *const Core, element: tree.Element, 
 }
 
 /// Gives `shown` the value of `property` that `animations`, those of the
-/// element of `up` whose key is `key`, show at `now` over that of `own`, and
-/// returns whether one applies.
+/// element of `up` whose key is `key`, show at `now`, each over what the one
+/// before it does and the first over the element's, which `shown` holds. `own`
+/// is what the element declares. Returns whether one applies.
 fn animate(styles: *Styles, core: *const Core, up: *Styles.Parent, key: Tape.Key, animations: []const Motions.CustomAnimation, property: Style.Property, own: *const Style.FloatShape, now: Io.Timestamp, shown: *Style.FloatShape) Allocator.Error!bool {
     var applies = false;
     for (animations) |*item| {
         const at = styles.custom_motions.progressOf(key, item, now) orelse continue;
-        var stops: CustomMotions.Stops(*const Style.FloatShape) = .{ .own = own, .easing = item.easing };
+        const under = shown.*;
+        var stops: CustomMotions.Stops(*const Style.FloatShape) = .{ .own = &under, .easing = item.easing };
         for (item.steps) |frame| {
-            if (Motions.Stepped.of(property) != frame.property) continue;
-            stops.add(&frame, try keyframeShape(styles, core, up, property, frame.value, own) orelse continue);
+            if (property != frame.property) continue;
+            const value = try keyframeShape(styles, core, up, property, frame.value, own) orelse continue;
+            stops.add(&frame, if ((frame.composition orelse item.composition) == .replace) value else try composed(up.arena, property, &under, value));
         }
         const interval = stops.between(at) orelse continue;
         const from = interval.from;
@@ -288,15 +292,31 @@ fn animate(styles: *Styles, core: *const Core, up: *Styles.Parent, key: Tape.Key
         applies = true;
         switch (property) {
             .shape_outside => shown.shape_outside = if (isMovable(valueOf(from.shape_outside), valueOf(to.shape_outside)))
-                try pointerTo(up.arena, try mix(up.arena, valueOf(from.shape_outside), valueOf(to.shape_outside), t))
+                try pointerTo(up.arena, try mix(up.arena, valueOf(from.shape_outside), valueOf(to.shape_outside), .{ 1 - t, t }))
             else if (t < 0.5) from.shape_outside else to.shape_outside,
-            .shape_margin => shown.shape_margin = try mix(up.arena, from.shape_margin, to.shape_margin, t),
+            .shape_margin => shown.shape_margin = try mix(up.arena, from.shape_margin, to.shape_margin, .{ 1 - t, t }),
             // An easing may overshoot.
             .shape_image_threshold => shown.shape_image_threshold = std.math.clamp(std.math.lerp(from.shape_image_threshold, to.shape_image_threshold, t), 0, 1),
             else => unreachable,
         }
     }
     return applies;
+}
+
+/// A group whose `property` is that of `value`, a keyframe's, added to that of
+/// `under` where both are of one kind (css-shapes-2 §interpolating-shape).
+fn composed(arena: Allocator, property: Style.Property, under: *const Style.FloatShape, value: *const Style.FloatShape) Allocator.Error!*const Style.FloatShape {
+    const both = try arena.create(Style.FloatShape);
+    both.* = value.*;
+    switch (property) {
+        .shape_outside => if (isMovable(valueOf(under.shape_outside), valueOf(value.shape_outside))) {
+            both.shape_outside = try pointerTo(arena, try mix(arena, valueOf(under.shape_outside), valueOf(value.shape_outside), .{ 1, 1 }));
+        },
+        .shape_margin => both.shape_margin = try mix(arena, under.shape_margin, value.shape_margin, .{ 1, 1 }),
+        .shape_image_threshold => both.shape_image_threshold += under.shape_image_threshold,
+        else => unreachable,
+    }
+    return both;
 }
 
 /// A group that holds what `value`, which a keyframe declares, gives
@@ -325,17 +345,19 @@ fn isMovable(a: anytype, b: @TypeOf(a)) bool {
     return from == .shape and to == .shape and from.shape.isMovable(&to.shape);
 }
 
-/// The value `t` of the way from `a` to `b`, which `isMovable` says move into
-/// each other, with its lists in `arena`.
-fn mix(arena: Allocator, a: anytype, b: @TypeOf(a), t: f32) Allocator.Error!@TypeOf(a) {
-    if (@TypeOf(a) == AnyDistance) return style.Calculation.between(arena, a, b, t);
+/// `a` and `b`, which `isMovable` says move into each other, each times its
+/// weight, together, with the lists in `arena`.
+fn mix(arena: Allocator, a: anytype, b: @TypeOf(a), weights: [2]f32) Allocator.Error!@TypeOf(a) {
+    if (@TypeOf(a) == AnyDistance) {
+        const margin = try style.Calculation.sum(arena, &.{ .{ .of = a, .weight = weights[0] }, .{ .of = b, .weight = weights[1] } });
+        // An easing may overshoot, and no margin is below zero
+        // (css-values-4 §combining-range).
+        return if (margin.calculation == null and margin.distance.px <= 0 and margin.distance.percent <= 0) .{} else margin;
+    }
     const from = a.?.shape.shape.?;
     const to = b.?.shape.shape.?;
-    var lists: Shape.Lists = .{};
-    for ([_]Shape{ from, to }) |end| try lists.ensureRoom(arena, end);
-    try lists.ensureParts(arena, from.countParts() + to.countParts());
     var mixed = a.?;
-    mixed.shape.shape = from.mix(to, t, &lists);
+    mixed.shape.shape = try .sumIn(arena, &.{ .{ .shape = from, .weight = weights[0] }, .{ .shape = to, .weight = weights[1] } });
     return mixed;
 }
 

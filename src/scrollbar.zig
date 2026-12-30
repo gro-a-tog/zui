@@ -12,6 +12,7 @@ const hit = @import("hit.zig");
 const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
+const scroll = @import("scroll.zig");
 const Tape = @import("Tape.zig");
 const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
@@ -598,6 +599,7 @@ pub fn release(core: *Core, at: Point, button: input.Event.Button) Allocator.Err
     core.scrollbars.drag = null;
     if (core.scrollbars.bars.getPtr(drag.key)) |bar| bar.shown_at = nanosOf(core.now);
     core.is_stale = true;
+    scroll.noteEnd(core);
     try move(core, at);
     return true;
 }

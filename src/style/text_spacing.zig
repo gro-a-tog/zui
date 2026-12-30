@@ -10,6 +10,8 @@ const paint = @import("paint.zig");
 const AnyDistance = paint.AnyDistance;
 const Calculation = @import("calculation.zig").Calculation;
 const deep = @import("deep.zig");
+const Vacancies = @import("../Vacancies.zig");
+pub const Fit = @import("text_fit.zig").Fit;
 const text = @import("../text.zig");
 const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
@@ -82,6 +84,12 @@ pub const TextSpacing = struct {
     /// Which way the text's lines run and how its glyphs stand in them: CSS's
     /// `writing-mode`, `text-orientation` and `text-combine-upright`.
     writing: Writing = .{},
+    /// The baseline that the glyphs and the boxes in the text's box stand on:
+    /// CSS's `dominant-baseline`.
+    dominant_baseline: text.Baseline = .auto,
+    /// How the lines of a paragraph that a sheet styles scale to its width:
+    /// CSS's `text-fit`.
+    fit: Fit = .none,
 
     pub const none: TextSpacing = .{};
 
@@ -231,6 +239,20 @@ pub const Indent = struct {
         return indent.length.isNothing();
     }
 
+    /// Whether a motion between `a` and `b` goes through lengths, and not from
+    /// one to the other half way.
+    pub fn isMovable(a: Indent, b: Indent) bool {
+        return a.hanging == b.hanging and a.each_line == b.each_line and a.length.isMovable() and b.length.isMovable();
+    }
+
+    /// `a` and `b`, which `isMovable` says move into each other, each times its
+    /// weight, together. What it adds lies in `arena`.
+    pub fn sum(arena: Allocator, a: Indent, a_weight: f32, b: Indent, b_weight: f32) Allocator.Error!Indent {
+        var result = a;
+        result.length = try Calculation.sum(arena, &.{ .{ .of = a.length, .weight = a_weight }, .{ .of = b.length, .weight = b_weight } });
+        return result;
+    }
+
     /// How far it moves the line that `is_first` says is first, or follows
     /// a forced break, which `is_after_break` says, in a paragraph `width`
     /// wide, in the unit of `width`.
@@ -313,20 +335,22 @@ pub const Id = enum(u16) {
 };
 
 /// The spacings a window has met, each kept once. An index it hands out
-/// names its value for as long as the table lives, so that a text keeps it
-/// across frames and two texts with equal spacing hold equal ids. The
-/// values that bodies and sheets declare are few, and a table that would
-/// pass the largest id gives `none` for each new value past it.
+/// names its value until a sweep finds that nothing names it, so that a text
+/// keeps it across frames and two texts with equal spacing hold equal ids.
+/// While more values than an id counts are in use, each new one is `none`.
 pub const Table = struct {
-    values: std.array_hash_map.Auto(Key, void) = .empty,
+    /// Each with whether a text came to it from a value that shapes alike.
+    values: std.array_hash_map.Auto(Key, bool) = .empty,
     /// The strings of the values that have some, each pair kept once.
     strings: std.array_hash_map.Auto(text_overflow.Sides, void) = .empty,
     /// The emphasis marks of the values that have some, each kept once.
     emphases: std.array_hash_map.Auto(Emphasis, void) = .empty,
-    /// The calculations of the values that have some, each kept once, in
-    /// `arena`.
-    calculations: std.ArrayList(*const Calculation) = .empty,
-    arena: std.heap.ArenaAllocator.State = .init,
+    /// The fits of the values that have one, each kept once.
+    fits: std.ArrayList(Fit) = .empty,
+    /// The calculations of the values that have some, each kept once.
+    calculations: std.ArrayList(Calculated) = .empty,
+    /// The entries of each that no value in use has.
+    vacancies: Vacant = .{},
     /// Whether a value it met opens room between characters, and whether one
     /// opens any around punctuation.
     has_autospace: bool = false,
@@ -339,15 +363,44 @@ pub const Table = struct {
     has_lined: bool = false,
     /// Whether a value has a vertical writing mode.
     has_modes: bool = false,
+    /// Whether a value has a dominant baseline of its own.
+    has_baselines: bool = false,
 
     pub const empty: Table = .{};
+
+    const Vacant = struct {
+        values: Vacancies = .none,
+        strings: Vacancies = .none,
+        emphases: Vacancies = .none,
+        fits: Vacancies = .none,
+        calculations: Vacancies = .none,
+    };
+
+    /// A calculation with all that it points at in `arena`.
+    const Calculated = struct {
+        value: *const Calculation,
+        arena: std.heap.ArenaAllocator.State,
+
+        fn init(gpa: Allocator, value: *const Calculation) Allocator.Error!Calculated {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            errdefer arena.deinit();
+            const copy = try deep.dupe(arena.allocator(), value);
+            return .{ .value = copy, .arena = arena.state };
+        }
+
+        fn deinit(calculated: Calculated, gpa: Allocator) void {
+            calculated.arena.promote(gpa).deinit();
+        }
+    };
 
     pub fn deinit(table: *Table, gpa: Allocator) void {
         table.values.deinit(gpa);
         table.strings.deinit(gpa);
         table.emphases.deinit(gpa);
+        table.fits.deinit(gpa);
+        for (table.calculations.items) |calculated| calculated.deinit(gpa);
         table.calculations.deinit(gpa);
-        table.arena.promote(gpa).deinit();
+        inline for (@typeInfo(Vacant).@"struct".field_names) |name| @field(table.vacancies, name).deinit(gpa);
         table.* = undefined;
     }
 
@@ -356,15 +409,35 @@ pub const Table = struct {
         if (id == .none) return .none;
         const key = &table.values.keys()[@backingInt(id) - 1];
         var result = key.value();
-        if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
-        if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
+        if (key.strings | key.emphasis | key.fit != 0) {
+            if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
+            if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
+            if (key.fit != 0) result.fit = table.fits.items[key.fit - 1];
+        }
         if (key.flags & Key.is_calculated != 0) {
             @branchHint(.unlikely);
             inline for (Key.lengths) |name| {
-                if (@field(key, name[1]) == Key.calculated) Key.setLength(&result, name[0], .{ .calculation = table.calculations.items[@field(key, name[0])] });
+                if (@field(key, name[1]) == Key.calculated) Key.setLength(&result, name[0], .{ .calculation = table.calculations.items[@field(key, name[0])].value });
             }
         }
         return result;
+    }
+
+    /// Notes that a text goes from the value `from` to the value `to`. Out of
+    /// line, as few texts change their spacing.
+    pub noinline fn noteRespaced(table: *Table, from: Id, to: Id) void {
+        if (to != .none and std.meta.eql(table.variantOf(from), table.variantOf(to))) table.values.values()[@backingInt(to) - 1] = true;
+    }
+
+    /// Whether a text came to the value `id` from another that asks the same of
+    /// a font, so that it shaped alike in both but for the ligatures, and may
+    /// go on to a next.
+    pub fn isRespaced(table: *const Table, id: Id) bool {
+        return id != .none and table.values.values()[@backingInt(id) - 1];
+    }
+
+    fn variantOf(table: *const Table, id: Id) text.Variant {
+        return if (id == .none) .none else table.values.keys()[@backingInt(id) - 1].variant;
     }
 
     /// The writing of the value that `id` names.
@@ -376,15 +449,16 @@ pub const Table = struct {
     pub fn intern(table: *Table, gpa: Allocator, value: TextSpacing) Allocator.Error!Id {
         var key: Key = .of(value);
         if (value.wrapping.overflow == .strings or value.blockString() != null) {
-            const strings = (try table.strings.getOrPut(gpa, value.overflow_strings.?.*)).index + 1;
+            const strings = try keep(gpa, &table.strings, &table.vacancies.strings, value.overflow_strings.?.*, {}) + 1;
             // Past as many pairs as an id counts, a text shows an ellipsis.
             if (std.math.cast(u16, strings)) |index| key.strings = index else key.wrapping = @bitCast(asEllipsis(value.wrapping));
         }
         if (value.emphasis) |emphasis| {
-            const index = (try table.emphases.getOrPut(gpa, emphasis.*)).index + 1;
+            const index = try keep(gpa, &table.emphases, &table.vacancies.emphases, emphasis.*, {}) + 1;
             // Past as many as an id counts, a text shows no marks.
             key.emphasis = std.math.cast(u16, index) orelse 0;
         }
+        if (value.fit.kind != .none) key.fit = try table.keyFit(gpa, value.fit);
         if (value.isCalculated()) try table.keyCalculations(gpa, &key, value);
         if (std.meta.eql(key, Key.of(.none))) return .none;
         if (value.autospace != Autospace.none) {
@@ -394,12 +468,60 @@ pub const Table = struct {
         if (value.hanging != Hanging.none) table.has_hanging = true;
         if (value.emphasis != null or value.writing.mode.isVertical()) table.has_lined = true;
         if (value.writing.mode.isVertical()) table.has_modes = true;
-        const index = table.values.getIndex(key) orelse made: {
-            if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
-            try table.values.put(gpa, key, {});
-            break :made table.values.count() - 1;
-        };
-        return @fromBackingInt(@as(u16, @intCast(index + 1)));
+        if (value.dominant_baseline != .auto) table.has_baselines = true;
+        if (table.values.count() >= std.math.maxInt(u16) - 1 and table.vacancies.values.count == 0 and !table.values.contains(key)) {
+            @branchHint(.unlikely);
+            return .none;
+        }
+        return @fromBackingInt(@as(u16, @intCast(try keep(gpa, &table.values, &table.vacancies.values, key, false) + 1)));
+    }
+
+    /// The index of `key` in `entries`, which takes the place of a vacant one
+    /// when it is new, with the value `initial`.
+    fn keep(gpa: Allocator, entries: anytype, vacancies: *Vacancies, key: anytype, initial: anytype) Allocator.Error!usize {
+        if (entries.getIndex(key)) |index| {
+            vacancies.restore(index);
+            return index;
+        }
+        if (vacancies.take()) |index| {
+            entries.setKey(index, key);
+            entries.values()[index] = initial;
+            return index;
+        }
+        try entries.put(gpa, key, initial);
+        return entries.count() - 1;
+    }
+
+    /// Starts a sweep. The caller then calls `mark` for each id that something
+    /// holds, and ends it with `forgetUnmarked`.
+    pub fn beginSweep(table: *Table, gpa: Allocator) Allocator.Error!void {
+        try table.vacancies.values.beginSweep(gpa, table.values.count());
+        try table.vacancies.strings.beginSweep(gpa, table.strings.count());
+        try table.vacancies.emphases.beginSweep(gpa, table.emphases.count());
+        try table.vacancies.fits.beginSweep(gpa, table.fits.items.len);
+        try table.vacancies.calculations.beginSweep(gpa, table.calculations.items.len);
+    }
+
+    /// Says that something holds `id`.
+    pub fn mark(table: *Table, id: Id) void {
+        if (id != .none) table.vacancies.values.name(@backingInt(id) - 1);
+    }
+
+    /// Ends a sweep: each value whose id nothing holds gives it to the next
+    /// new one.
+    pub fn forgetUnmarked(table: *Table) void {
+        const vacancies = &table.vacancies;
+        for (table.values.keys(), 0..) |*key, index| {
+            if (vacancies.values.isVacant(index)) continue;
+            if (key.strings != 0) vacancies.strings.name(key.strings - 1);
+            if (key.emphasis != 0) vacancies.emphases.name(key.emphasis - 1);
+            if (key.fit != 0) vacancies.fits.name(key.fit - 1);
+            if (key.flags & Key.is_calculated == 0) continue;
+            inline for (Key.lengths) |length| {
+                if (@field(key, length[1]) == Key.calculated) vacancies.calculations.name(@field(key, length[0]));
+            }
+        }
+        inline for (@typeInfo(Vacant).@"struct".field_names) |field| @field(vacancies, field).endSweep();
     }
 
     /// Puts into `key` the index of each calculation of `value`, which the
@@ -407,19 +529,47 @@ pub const Table = struct {
     noinline fn keyCalculations(table: *Table, gpa: Allocator, key: *Key, value: TextSpacing) Allocator.Error!void {
         const all = [_]?*const Calculation{ value.letter_calculation, value.word_spacing.calculation, value.text_indent.length.calculation };
         inline for (Key.lengths, all) |name, any| if (any) |calculation| {
-            const index = for (table.calculations.items, 0..) |held, i| {
-                if (deep.eql(held.*, calculation.*)) break i;
-            } else made: {
-                try table.calculations.ensureUnusedCapacity(gpa, 1);
-                var arena = table.arena.promote(gpa);
-                defer table.arena = arena.state;
-                table.calculations.appendAssumeCapacity(try deep.dupe(arena.allocator(), calculation));
-                break :made table.calculations.items.len - 1;
-            };
+            const index = try table.keepCalculation(gpa, calculation);
             @field(key, name[0]) = @intCast(index);
             @field(key, name[1]) = Key.calculated;
             key.flags |= Key.is_calculated;
         };
+    }
+
+    fn keepCalculation(table: *Table, gpa: Allocator, calculation: *const Calculation) Allocator.Error!usize {
+        const vacancies = &table.vacancies.calculations;
+        for (table.calculations.items, 0..) |held, index| {
+            if (!deep.eql(held.value.*, calculation.*)) continue;
+            vacancies.restore(index);
+            return index;
+        }
+        try table.calculations.ensureUnusedCapacity(gpa, 1);
+        const made: Calculated = try .init(gpa, calculation);
+        const index = vacancies.take() orelse {
+            table.calculations.appendAssumeCapacity(made);
+            return table.calculations.items.len - 1;
+        };
+        table.calculations.items[index].deinit(gpa);
+        table.calculations.items[index] = made;
+        return index;
+    }
+
+    /// The index of `fit` plus one, which the table keeps when it is new, or 0
+    /// past as many as an index counts. Out of line, as few values have one.
+    noinline fn keyFit(table: *Table, gpa: Allocator, fit: Fit) Allocator.Error!u8 {
+        const vacancies = &table.vacancies.fits;
+        for (table.fits.items, 0..) |held, index| {
+            if (!std.meta.eql(held, fit)) continue;
+            vacancies.restore(index);
+            return @intCast(index + 1);
+        }
+        if (vacancies.take()) |index| {
+            table.fits.items[index] = fit;
+            return @intCast(index + 1);
+        }
+        if (table.fits.items.len == std.math.maxInt(u8)) return 0;
+        try table.fits.append(gpa, fit);
+        return @intCast(table.fits.items.len);
     }
 
     fn asEllipsis(wrapping: Wrapping) Wrapping {
@@ -452,8 +602,11 @@ const Key = extern struct {
     /// alignment.
     text_box: u8,
     autospace: u8,
+    /// The marks that hang, and the dominant baseline in the upper four bits.
     hanging: u8,
     writing: u8,
+    /// The index of its `text-fit` in the table, plus one, or 0 for none.
+    fit: u8 = 0,
     autospace_size: u32,
     start_owner: u16,
     end_owner: u16,
@@ -505,7 +658,7 @@ const Key = extern struct {
             .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
                 (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4) | (@as(u8, @backingInt(spacing.ruby.position)) << 5) | (@as(u8, @backingInt(spacing.ruby.alignment)) << 6),
             .autospace = @bitCast(spacing.autospace),
-            .hanging = @bitCast(spacing.hanging),
+            .hanging = @as(u8, @bitCast(spacing.hanging)) | (@as(u8, @backingInt(spacing.dominant_baseline)) << 4),
             .writing = @bitCast(spacing.writing),
             .autospace_size = bits(spacing.autospace_size),
             // An edge that none trims has no owner, so that two values
@@ -535,7 +688,8 @@ const Key = extern struct {
                 .language = @fromBackingInt(key.language),
             },
             .autospace = @bitCast(key.autospace),
-            .hanging = @bitCast(key.hanging),
+            .hanging = @bitCast(key.hanging & 0xf),
+            .dominant_baseline = @fromBackingInt(@as(u4, @truncate(key.hanging >> 4))),
             .writing = @bitCast(key.writing),
             .ruby = .{
                 .position = @fromBackingInt(@as(u1, @truncate(key.text_box >> 5))),
@@ -620,6 +774,58 @@ test "a table keeps the calculations of its values, each once" {
     try testing.expectEqual([3]f32{ 25, 30, 30 }, .{ kept.letterSpacing().resolve(50), kept.word_spacing.resolve(70), kept.text_indent.length.resolve(90) });
 }
 
+test "a table gives the ids that nothing names to new values, with what those held" {
+    const gpa = testing.allocator;
+    var table: Table = .empty;
+    defer table.deinit(gpa);
+    const Node = @import("../css/values.zig").Node;
+    const held = try table.intern(gpa, .{ .letter_spacing = 7 });
+    for (0..1000) |i| {
+        const length = @as(f32, @floatFromInt(i)) + 0.5;
+        const nodes = [_]Node{ .{ .tag = .min, .first = @fromBackingInt(1) }, .{ .tag = .value, .value = .init(50, .percent), .next = @fromBackingInt(2) }, .{ .tag = .value, .value = .init(length, .px) } };
+        const least: Calculation = .{ .nodes = &nodes };
+        const letters = [_]u8{ @intCast('a' + i % 26), @intCast('a' + (i / 26) % 26), @intCast('a' + i / 676) };
+        const sides: text_overflow.Sides = .{ .right = .of(&letters) };
+        const emphasis: Emphasis = .{ .mark = .of(letters[0..1]) };
+        const value: TextSpacing = .{
+            .word_spacing = .{ .calculation = &least },
+            .wrapping = .{ .overflow = .strings },
+            .overflow_strings = &sides,
+            .emphasis = &emphasis,
+            .fit = .{ .kind = .grow, .limit = length },
+        };
+        const id = try table.intern(gpa, value);
+        const kept = table.get(id);
+        try testing.expectEqual(length, kept.word_spacing.resolve(1 << 20));
+        try testing.expectEqual(sides, kept.overflow_strings.?.*);
+        try testing.expectEqual(emphasis, kept.emphasis.?.*);
+        try testing.expectEqual(value.fit, kept.fit);
+        if (i % 10 != 9) continue;
+        try table.beginSweep(gpa);
+        for ([_]Id{ held, id, .none }) |named| table.mark(named);
+        table.forgetUnmarked();
+        // A value that nothing names finds its id until another takes it.
+        try testing.expectEqual(id, try table.intern(gpa, table.get(id)));
+        try testing.expectEqual(7, table.get(held).letter_spacing);
+    }
+    try testing.expect(table.values.count() <= 12);
+    for ([_]usize{ table.strings.count(), table.emphases.count(), table.fits.items.len, table.calculations.items.len }) |len| try testing.expect(len <= 11);
+}
+
+test "a table keeps each fit once" {
+    const gpa = testing.allocator;
+    var table: Table = .empty;
+    defer table.deinit(gpa);
+    const grown: TextSpacing = .{ .fit = .{ .kind = .grow, .lines = .per_line, .limit = 1.5 } };
+    const id = try table.intern(gpa, grown);
+    try testing.expectEqual(grown, table.get(id));
+    try testing.expectEqual(id, try table.intern(gpa, grown));
+    const shrunk: TextSpacing = .{ .letter_spacing = 1, .fit = .{ .kind = .shrink } };
+    try testing.expectEqual(shrunk, table.get(try table.intern(gpa, shrunk)));
+    try testing.expectEqual(shrunk.fit, table.get(try table.intern(gpa, .{ .fit = shrunk.fit })).fit);
+    try testing.expectEqual(2, table.fits.items.len);
+}
+
 test Indent {
     const first: Indent = .{ .length = .pixels(20) };
     try testing.expectEqual(20, first.of(300, true, false));
@@ -640,6 +846,20 @@ test "a language's case rules come from the primary subtag of its tag, and from 
     try testing.expectEqual(Language.other, Language.ofTag("en-US"));
     try testing.expectEqual(Language.other, Language.ofTag("tr-Cyrl"));
     try testing.expectEqual(Language.other, Language.ofTag(""));
+}
+
+test "a table keeps the dominant baseline of a text beside its hanging marks" {
+    const gpa = std.testing.allocator;
+    var table: Table = .empty;
+    defer table.deinit(gpa);
+    const hung: TextSpacing = .{ .hanging = .{ .first = true, .end = .force } };
+    _ = try table.intern(gpa, hung);
+    try std.testing.expect(!table.has_baselines);
+    var based = hung;
+    based.dominant_baseline = .text_bottom;
+    const id = try table.intern(gpa, based);
+    try std.testing.expectEqual(based, table.get(id));
+    try std.testing.expect(table.has_baselines);
 }
 
 test "a table keeps the writing of a text" {

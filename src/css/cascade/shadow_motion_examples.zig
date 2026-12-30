@@ -518,6 +518,30 @@ test "keyframes give text shadows to an element that no rule gives any, and to t
     }
 }
 
+test "a keyframe adds its shadows and its filters or replaces with them as it says itself (box-shadow-composition.html, filter-composition.html)" {
+    const Said = struct { from: []const u8 = "", to: []const u8 = "", shows: []const Shadow, blurs: []const f32 };
+    const under = cast(4, 8, 0, .rgb(0x204060));
+    for ([_]Said{
+        .{ .from = "animation-composition: add", .to = "animation-composition: add", .shows = &.{ under, cast(15, 30, 0, .rgb(0x808080)) }, .blurs = &.{ 5, 8 } },
+        .{ .shows = &.{cast(15, 30, 0, .rgb(0x808080))}, .blurs = &.{8} },
+        .{ .from = "animation-composition: accumulate", .to = "animation-composition: accumulate", .shows = &.{cast(19, 38, 0, .rgb(0xa0c0e0))}, .blurs = &.{13} },
+        .{ .from = "animation-composition: accumulate", .shows = &.{cast(17, 34, 0, .rgb(0x90a0b0))}, .blurs = &.{10.5} },
+    }) |said| {
+        errdefer std.debug.print("{s} to {s}\n", .{ said.from, said.to });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer,
+            \\@keyframes part {{ from {{ box-shadow: 0 10px 20px #404040; filter: blur(6px); {s} }} to {{ box-shadow: 0 20px 40px #c0c0c0; filter: blur(10px); {s} }} }}
+            \\.inner {{ box-shadow: 0 4px 8px #204060; filter: blur(5px); animation: part 1s linear -0.5s paused }}
+        , .{ said.from, said.to }));
+        defer dial.window.deinit();
+        try expectShadows(&dial.window, .named("inner"), said.shows);
+        const filters = decorOf(&dial.window, .named("inner")).effect.filter;
+        try testing.expectEqual(said.blurs.len, filters.len);
+        for (said.blurs, filters) |wanted, filter| try testing.expectApproxEqAbs(wanted, filter.blur, 0.01);
+    }
+}
+
 test "zoom scales the lengths of the shadows and the outlines of keyframes (css-viewport-1 §zoom-property)" {
     var dial: Dial = .{};
     try dial.init(
@@ -574,7 +598,7 @@ test "an outline grows out of an element that has none, whose style jumps, and t
     try expectOutline(&dial.window, inner, 2, 4, .dashed, .rgb(0xff0000));
     try dial.step(500);
     try expectQuiet(&dial.window);
-    try expectOutline(&dial.window, card, 4.5, 2, .solid, .rgb(0x000080));
+    try expectOutline(&dial.window, card, 4, 2, .solid, .rgb(0x000080));
     try expectOutline(&dial.window, inner, 4, 4, .dashed, .rgb(0x800080));
     try dial.step(1000);
     try expectOutline(&dial.window, inner, 6, 4, .dashed, .rgb(0x0000ff));
@@ -583,7 +607,7 @@ test "an outline grows out of an element that has none, whose style jumps, and t
     try testing.expectEqual(.none, (decorOf(&dial.window, card).effect.outline orelse style.Outline{ .style = .none }).style);
     try dial.step(1500);
     try dial.turn(true);
-    try expectOutline(&dial.window, card, 4.5, 2, .solid, .rgb(0x000080));
+    try expectOutline(&dial.window, card, 4, 2, .solid, .rgb(0x000080));
 }
 
 /// How many parts of an outline the motions of `window` hold.
@@ -611,8 +635,9 @@ test "a transition of every property holds nothing of an outline that its elemen
     try dial.window.frame();
     try dial.step(500);
     try testing.expectEqual(0, countOutlineEntries(&dial.window));
+    // Its offset stays where it was.
     try dial.turn(true);
-    try testing.expectEqual(4, countOutlineEntries(&dial.window));
+    try testing.expectEqual(3, countOutlineEntries(&dial.window));
 }
 
 test "a transition of every property moves an outline that comes and goes as one of the outline alone does" {
@@ -1140,7 +1165,7 @@ const Arriving = struct {
 /// Opens `window` with `sheet` and turns its class on in a frame whose body
 /// offers a look, as a click does, so that the tape from before it stays for
 /// what the transitions start from.
-fn arrive(window: *TestWindow, is_on: *bool, sheet: []const u8) !void {
+pub fn arrive(window: *TestWindow, is_on: *bool, sheet: []const u8) !void {
     window.* = try .init(testing.allocator, testing.io, Arriving, .{ .is_on = is_on }, .{ .sheet = sheet });
     errdefer window.deinit();
     try window.frame();

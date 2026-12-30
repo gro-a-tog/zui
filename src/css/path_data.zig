@@ -9,9 +9,9 @@ const Shape = style.Shape;
 const Command = Shape.Command;
 const Position = style.paint.Position;
 
-/// The commands of `data`, allocated with `arena`, or null for data that is
-/// no path or an empty one (css-shapes-1 §funcdef-basic-shape-path).
-pub fn read(arena: Allocator, data: []const u8) Allocator.Error!?[]const Command {
+/// The path of `data` with its commands allocated with `arena`, or null for data
+/// that is no path or an empty one (css-shapes-1 §funcdef-basic-shape-path).
+pub fn read(arena: Allocator, data: []const u8) Allocator.Error!?Shape.Path {
     // The reader takes no data without a command first.
     const first = std.mem.trimStart(u8, data, " \t\n\r\x0c");
     if (first.len == 0 or std.ascii.toLower(first[0]) != 'm') return null;
@@ -23,7 +23,7 @@ pub fn read(arena: Allocator, data: []const u8) Allocator.Error!?[]const Command
     for (steps) |step| most += @max(step.values.len, 1);
     var pen: Pen = .{ .commands = try .initCapacity(arena, most) };
     for (steps) |step| if (!add(&pen, step.node_type, step.rel, step.values)) return null;
-    return pen.commands.items;
+    return .{ .commands = pen.commands.items, .forms = pen.forms(true) };
 }
 
 const Pen = PenOf(Shape);
@@ -37,6 +37,25 @@ pub fn PenOf(comptime Kind: type) type {
         commands: std.ArrayList(Kind.Command),
         at: Kind.Place = .top_left,
         start: Kind.Place = .top_left,
+        names: std.hash.Fnv1a_32 = .init(),
+        origins: std.hash.Fnv1a_32 = .init(),
+
+        /// Notes how the next command is written, by which name and from where
+        /// it counts its end, after `noteOrigin` for its control points.
+        pub fn note(pen: *Self, name: Name, origin: Origin) void {
+            pen.names.update(&.{@backingInt(name)});
+            pen.noteOrigin(origin);
+        }
+
+        /// How the commands so far are written, in SVG's path data or not.
+        pub fn forms(pen: *Self, is_data: bool) style.shape.Forms {
+            return .{ .names = pen.names.final(), .origins = pen.origins.final(), .is_data = is_data };
+        }
+
+        /// Notes from where a control point of the command counts.
+        pub fn noteOrigin(pen: *Self, origin: Origin) void {
+            pen.origins.update(&.{@backingInt(origin)});
+        }
 
         pub fn move(pen: *Self, to: Kind.Place) void {
             pen.commands.appendAssumeCapacity(.{ .move = to });
@@ -84,6 +103,13 @@ pub fn PenOf(comptime Kind: type) type {
 
 pub const Bend = enum { quad, cubic };
 
+/// The commands of a path as SVG and `shape()` tell them apart.
+pub const Name = enum(u8) { move, line, hline, vline, quad, smooth_quad, cubic, smooth_cubic, arc, close };
+
+/// What a point of a command counts from: the corner of the box, or an end of
+/// the command.
+pub const Origin = enum(u8) { origin, start, end };
+
 fn add(pen: *Pen, kind: svg2tvg.svg_ut.NodeType, is_relative: bool, values: []const f32) bool {
     const width: usize = switch (kind) {
         .move_to, .line_to, .smooth_quadratic_bezier_curve_to => 2,
@@ -93,6 +119,7 @@ fn add(pen: *Pen, kind: svg2tvg.svg_ut.NodeType, is_relative: bool, values: []co
         .elliptical_arc => 7,
         .close_path => {
             if (values.len != 0) return false;
+            pen.note(.close, .origin);
             pen.close();
             return true;
         },
@@ -103,6 +130,25 @@ fn add(pen: *Pen, kind: svg2tvg.svg_ut.NodeType, is_relative: bool, values: []co
     while (windows.next()) |v| : (is_first = false) {
         const from: Position = if (is_relative) pen.at else .top_left;
         const to = if (width == 1) pen.at else moved(from, v[width - 2 ..][0..2].*);
+        const origin: Origin = if (is_relative) .start else .origin;
+        const controls: usize = switch (kind) {
+            .quadratic_bezier_curve_to, .smooth_curve_to => 1,
+            .curve_to => 2,
+            else => 0,
+        };
+        for (0..controls) |_| pen.noteOrigin(origin);
+        pen.note(switch (kind) {
+            .move_to => if (is_first) .move else .line,
+            .line_to => .line,
+            .horizontal_line_to => .hline,
+            .vertical_line_to => .vline,
+            .quadratic_bezier_curve_to => .quad,
+            .smooth_quadratic_bezier_curve_to => .smooth_quad,
+            .curve_to => .cubic,
+            .smooth_curve_to => .smooth_cubic,
+            .elliptical_arc => .arc,
+            .close_path => unreachable,
+        }, if (pen.commands.items.len == 0) .origin else origin);
         switch (kind) {
             // A pair after the first of a move is a line.
             .move_to => if (is_first) pen.move(to) else pen.line(to),
@@ -145,11 +191,20 @@ const testing = std.testing;
 fn expectCommands(expected: []const Command, data: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try testing.expectEqualDeep(expected, (try read(arena.allocator(), data)).?);
+    try testing.expectEqualDeep(expected, (try read(arena.allocator(), data)).?.commands);
 }
 
 fn pixels(x: f32, y: f32) Position {
     return .{ .x = .pixels(x), .y = .pixels(y) };
+}
+
+test "a relative command computes to the absolute one, so two spellings of a path are one shape (css-shapes-1 §funcdef-basic-shape-path)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const relative: Shape = .{ .path = (try read(gpa, "m50 60 h20")).? };
+    try testing.expect(relative.eql(.{ .path = (try read(gpa, "M50 60 H70")).? }));
+    try testing.expect(!relative.eql(.{ .path = (try read(gpa, "M50 60 L70 60")).? }));
 }
 
 test read {

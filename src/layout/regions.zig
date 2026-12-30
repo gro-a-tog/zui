@@ -45,6 +45,10 @@ pub const Region = struct {
     /// What a share of its containing block along its lines is of, or null
     /// where only layout tells.
     basis: ?f32 = null,
+    /// The flex basis that hides the size it declares along the direction of its
+    /// container, or `auto`, and whether that size is the one along its lines.
+    flex_basis: style.Basis = .auto,
+    is_flexed_along: bool = false,
     /// The size of its border box in its flow that the boxes around it give
     /// it, where its content does not.
     inline_size: ?f32 = null,
@@ -73,6 +77,14 @@ pub const Region = struct {
     /// the corner that its content starts from stands from its own.
     corner: LineCache.Corner = .{},
     start: geometry.Point = .{},
+    /// How far layout moved what is in one that is mirrored before it was rounded.
+    shift: geometry.Point = .{},
+
+    /// Whether it lies along the flow around it, and its lines or its blocks
+    /// start from the other end.
+    pub fn isMirrored(region: Region) bool {
+        return !region.is_orthogonal and @reduce(.Or, @as(@Vector(2, bool), css_flows.isReversed(region.mode, false, region.around)));
+    }
 
     fn orderLeaf(leaf: u32, region: Region) std.math.Order {
         return std.math.order(leaf, region.leaf);
@@ -156,6 +168,7 @@ pub const Level = struct {
                     .is_orthogonal = is_orthogonal,
                     .is_cell = is_cell,
                 });
+                if (level.regions.getLast().isMirrored()) tape.layout_scratch.?.flows.?.has_mirrored = true;
                 if (is_orthogonal) {
                     @memset(before[n + 1 .. ends[n]], @intCast(level.nodes.items.len));
                     n = ends[n];
@@ -470,6 +483,16 @@ fn standAlone(held: *Tape.Layout, record: *Tape.RareLayout, lengths: ?*style.Len
     }
     // A share of a size that is not known before layout is none.
     if (region.basis == null and held.width == .percent) held.width = .auto;
+    // A flex basis takes the place of the size along the direction, which its
+    // content then knows nothing of (css-flexbox-1 §7.2, §4.5).
+    const is_width_hidden = region.flex_basis != .auto and region.is_flexed_along;
+    const is_height_hidden = region.flex_basis != .auto and !region.is_flexed_along;
+    if (is_width_hidden) held.width = switch (region.flex_basis) {
+        .min_content => .min_content,
+        .max_content => .max_content,
+        .auto, .content, .fixed, .percent, .fit_content => .auto,
+    };
+    if (is_height_hidden) held.height = .auto;
     const extra = layout.boxExtra(record, held.padding.left + held.padding.right);
     inline for (.{ .min_width, .max_width }) |name| {
         const limit = &@field(record, @tagName(name));
@@ -492,8 +515,8 @@ fn standAlone(held: *Tape.Layout, record: *Tape.RareLayout, lengths: ?*style.Len
     const kept = lengths orelse return;
     kept.margin = .{};
     kept.calculations.margin = .{};
-    if (region.inline_size != null) kept.calculations.width = null;
-    if (region.block_size != null) kept.calculations.height = null;
+    if (region.inline_size != null or is_width_hidden) kept.calculations.width = null;
+    if (region.block_size != null or is_height_hidden) kept.calculations.height = null;
 }
 
 /// Lays out `tape`, which `frames` has the sides of and whose first element
@@ -539,10 +562,8 @@ pub fn run(
         }
         if (!is_changed) break;
     }
-    const kinds = tape.nodes.items(.kind);
-    const ends = tape.nodes.items(.end);
     for (level.regions.items) |*region| {
-        if (!region.is_orthogonal or std.mem.findScalar(Tape.Kind, kinds[region.node..ends[region.node]], .text) == null) continue;
+        if (!region.is_orthogonal) continue;
         // A box among blocks stands on the pixels that their lines stand on.
         if (region.around == .horizontal_tb and isBlockIn(tape, region.node)) region.corner.y = 0;
         const start = startOf(&level.copy, region, space.scale);
@@ -550,22 +571,8 @@ pub fn run(
         region.start = start;
         try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
     }
-    if (comptime layout.keepsCorners(@TypeOf(context))) turnCorners(level, tape, context);
     place(level, tape, frames);
     return size;
-}
-
-/// Turns the corner of each text of a mirrored region into the flow of its
-/// lines, as the copy laid out in that around them.
-fn turnCorners(level: *const Level, tape: *const Tape, context: anytype) void {
-    const frame = tape.layout_scratch.?.flows.?.frame;
-    const parents = tape.nodes.items(.parent);
-    for (level.nodes.items, level.copy.nodes.items(.kind), 0..) |n, kind, i| {
-        if (kind != .text or (i != 0 and level.nodes.items[i - 1] == n)) continue;
-        const lines: css_flows.Lines = .{ .mode = level.modes.items[parents[n]], .frame = frame };
-        const corner = layout.leafCorner(context, @fromBackingInt(n));
-        corner.* = lines.mirroredCorner(corner.*);
-    }
 }
 
 /// The least width of `tape`, as `layout.leastWidth` finds that of one of one
@@ -885,14 +892,23 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
     var limit = room.h;
     if (region.leaf == 0) {
         if (std.math.isFinite(height)) limit = height;
-        region.basis = limit;
+        region.basis = if (copy.layout_scratch.?.containing) |around| around.size.h else limit;
     } else {
         var parent = parents[region.leaf];
         while (parent != 0 and displayOf(copy, parent) == .contents) parent = parents[parent];
         const definite = definiteHeight(copy, parent, height);
         limit = definite orelse @min(limit, largestHeight(copy, parent) orelse limit);
         // The area of a grid item comes of the tracks.
-        region.basis = if (isGrid(copy, parent)) null else limit;
+        const is_in_grid = isGrid(copy, parent);
+        region.basis = if (is_in_grid) null else limit;
+        const is_item = !is_in_grid and switch (displayOf(copy, parent)) {
+            .flex, .inline_flex => true,
+            else => false,
+        };
+        if (is_item) if (recordOf(copy, region.leaf)) |record| {
+            region.flex_basis = record.flex.basis;
+            region.is_flexed_along = nodes.items(.layout)[parent].direction == .column;
+        };
         if (definite != null) limit = lineRoom(copy, parent, limit);
     }
     if (region.is_cell) {
@@ -1039,8 +1055,14 @@ pub fn Leaf(comptime Error: type, comptime Outer: type) type {
         const Context = Outer.Context;
 
         pub fn regionOf(leaf: @This(), node: Tape.Node) ?*Region {
+            const found = leaf.regionAt(node) orelse return null;
+            return if (found.is_orthogonal) found else null;
+        }
+
+        /// The region whose box is `node`, along the flow of the tape or across it.
+        pub fn regionAt(leaf: @This(), node: Tape.Node) ?*Region {
             const found = std.sort.binarySearch(Region, leaf.regions, @backingInt(node), Region.orderLeaf) orelse return null;
-            return if (leaf.regions[found].is_orthogonal) &leaf.regions[found] else null;
+            return &leaf.regions[found];
         }
 
         fn outer(leaf: @This(), node: Tape.Node) Tape.Node {
