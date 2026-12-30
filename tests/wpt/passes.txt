@@ -6752,6 +6752,7 @@ css/css-animations/parent-after-change-style-pseudo-element-flicker.html
 css/css-animations/parsing/animation-name-edge-cases.html
 css/css-animations/transform-animation-under-large-scale.html
 css/css-animations/translation-animation-on-important-property.html
+css/css-animations/translation-animation-subpixel-offset.html
 css/css-backgrounds/animations/background-color-animation-element-not-visible-at-current-viewport.html
 css/css-backgrounds/animations/background-color-animation-fragmented.html
 css/css-backgrounds/animations/background-color-animation-in-body.html

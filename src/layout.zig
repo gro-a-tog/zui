@@ -9698,7 +9698,7 @@ fn placeParagraphs(
             var cut_top: f32 = 0;
             if (!cut.isOutside(tape, n)) {
                 const top = kept.corner.offset().y;
-                cut_top = top - @floor(top + 0.5);
+                cut_top = top - @floor(top + halvesOf(css_flows.frameOf(tape))[1]);
                 Axis.vertical.setCornerPart(&kept.corner, cut_top);
             }
             if (kept.cut_top != cut_top) {

@@ -16,7 +16,8 @@ const inline_layout = @import("../layout/inline.zig");
 const phantom = @import("../layout/phantom.zig");
 const position = @import("../layout/position.zig");
 const ruby = @import("../layout/ruby.zig");
-const Baselines = @import("../layout.zig").Baselines;
+const css_layout = @import("../layout.zig");
+const Baselines = css_layout.Baselines;
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const style_line_height = @import("../style/line_height.zig");
@@ -3302,7 +3303,7 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
         var down = now.y - before.y;
         if (spot.cut != null) {
             const top = inner.cut_top + down;
-            down -= @floor(top + 0.5);
+            down -= @floor(top + css_layout.halvesOf(css_flows.frameOf(tape))[1]);
             inner.cut_top += down;
         }
         inner.corner = .fromParts(.{ @floatCast(base.x - before.x + now.x), @floatCast(base.y + down) });
