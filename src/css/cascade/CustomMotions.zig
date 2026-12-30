@@ -561,7 +561,9 @@ fn hasOneRegion(customs: *const Customs, slot: ?Customs.Slot) bool {
 /// begin, or null when one takes a restyle, as the end of a motion does.
 /// `animated` is where one of its animations is, where the caller knows it.
 pub inline fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape.Key, first: usize, animated: ?u32, now: Io.Timestamp, stamp: u32) ?usize {
-    if (motions.animated.items.len != 0 and !motions.stepLiveAnimations(customs, element, animated, now, stamp)) return null;
+    if (animated) |i| {
+        if (!motions.stepLiveAnimations(customs, i, now, stamp)) return null;
+    } else if (motions.animated.items.len != 0 and !motions.stepLiveAnimationsOf(customs, element, now, stamp)) return null;
     const items = motions.running.items;
     var at = first;
     while (at < items.len and items[at].element == element) : (at += 1) {
@@ -584,32 +586,35 @@ pub inline fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape
     return at;
 }
 
-/// `stepLive` for the animations of the element, of which one is at `known`. An
-/// entry of `animating` has one of `animated`.
-noinline fn stepLiveAnimations(motions: *CustomMotions, customs: *Customs, element: Tape.Key, known: ?u32, now: Io.Timestamp, stamp: u32) bool {
-    const first = known orelse if (motions.chains.get(element)) |chain| chain.first else return true;
+/// `stepLive` for the animations of element `element`, if it has any.
+noinline fn stepLiveAnimationsOf(motions: *CustomMotions, customs: *Customs, element: Tape.Key, now: Io.Timestamp, stamp: u32) bool {
+    const chain = motions.chains.get(element) orelse return true;
+    return motions.stepLiveAnimations(customs, chain.first, now, stamp);
+}
+
+/// `stepLive` for the animations of an element, of which one is at `first`.
+/// False too for an entry of `animating` that has none of `animated`.
+noinline fn stepLiveAnimations(motions: *CustomMotions, customs: *Customs, first: u32, now: Io.Timestamp, stamp: u32) bool {
     const items = motions.animated.items;
-    var i = first;
-    // How far through its keyframes the one at `i` is.
-    var progress: ?f32 = undefined;
+    const element = items[first].element;
+    var animated = &items[first];
     while (true) {
-        const animated = &items[i];
-        progress = animated.progressAt(now);
-        if (!animated.is_live or animated.applied != (progress != null)) return false;
+        if (!animated.is_live or animated.applied != (animated.progressAt(now) != null)) return false;
         animated.stamp = stamp;
         animated.is_over = animated.isPast(now);
         if (animated.timeline) |*timeline| timeline.has_moved = false;
         if (animated.next == first) break;
-        i = animated.next;
+        animated = &items[animated.next];
     }
     for (motions.animating.items) |*animating| {
         if (animating.element != element) continue;
         if (!hasOneRegion(customs, animating.slot)) return false;
-        if (items[i].place != animating.place) {
-            while (items[i].place != animating.place) i = items[i].next;
-            progress = items[i].progressAt(now);
+        const last = animated;
+        while (animated.place != animating.place) {
+            animated = &items[animated.next];
+            if (animated == last) return false;
         }
-        const shown = animating.valueAt(progress orelse return false);
+        const shown = animating.valueAt(animated.progressAt(now) orelse return false);
         if (!customs.isLiveFor(animating.slot.?, shown)) return false;
         customs.moveLive(animating.slot.?, shown, stamp);
     }
