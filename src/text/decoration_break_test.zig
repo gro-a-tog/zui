@@ -84,7 +84,7 @@ test "the hyphen of a line stands inside the edge that a cloned box repeats afte
     try expectPainted(&narrow, &.{ .{ 0, 28 }, .{ 0, 52 } }, &.{ 8, 16, 8, 16, 24, 32, 40 });
 }
 
-test "the ellipsis of a clamp stands after the edge that a cloned box repeats, and that of text-overflow in its place" {
+test "the ellipsis of a clamp stands after the edge that a cloned box repeats, and that of text-overflow over it" {
     const page = [_]Item{ .{ .inside = "i" }, .{ .text = "aa bb cc" }, .close };
     var window = try open(&page, boxed ++ ".c { width: 60px; line-clamp: 1 }");
     defer window.deinit();
@@ -98,7 +98,7 @@ test "the ellipsis of a clamp stands after the edge that a cloned box repeats, a
     var cut = try open(&.{ .{ .inside = "i" }, .{ .text = "aa bb\ncc" }, .close }, boxed ++ ".c { white-space: pre; width: 48px; overflow: hidden; text-overflow: ellipsis }");
     defer cut.deinit();
     try clamp_test.expectLines(&cut, 0, &.{ "aa b", "cc" }, .none);
-    try expectPainted(&cut, &.{ .{ 0, 40 }, .{ 0, 28 } }, &.{ 40, 8, 16, 32, 8, 16 });
+    try expectPainted(&cut, &.{ .{ 0, 52 }, .{ 0, 28 } }, &.{ 40, 8, 16, 32, 8, 16 });
 }
 
 test "a cloned box in a right-to-left paragraph repeats its right edge at the start of a line" {

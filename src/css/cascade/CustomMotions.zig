@@ -47,6 +47,9 @@ showed: std.array_hash_map.Auto(Tape.Key, Showed) = .empty,
 maps_before: ?[]const Customs.Map = null,
 /// Where those are.
 kept_maps: std.ArrayList(Customs.Map) = .empty,
+/// Whether the view under restyle has the elements of `kept_maps` and nothing
+/// moves a custom property, so that an element with the map it had needs no look.
+is_still: bool = false,
 /// The font size of each element whose transition moves it, by the
 /// element's key, which `font_sizes.zig` steps.
 sizes: std.array_hash_map.Auto(Tape.Key, Size) = .empty,
@@ -322,6 +325,12 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
 /// The transitions under way keep running, since they own what they read.
 pub fn forgetMaps(motions: *CustomMotions) void {
     motions.showed.clearRetainingCapacity();
+}
+
+/// Lets go of what a restyle kept of the view it was of.
+pub fn forgetKept(motions: *CustomMotions) void {
+    motions.maps_before = null;
+    motions.is_still = false;
 }
 
 /// Whether a transition is under way or an animation moves, which the
@@ -629,6 +638,9 @@ pub fn hasPlaces(motions: *const CustomMotions) bool {
 /// animations: the elements that went, and those whose motions no longer
 /// move custom properties. With no `stamp`, every element of the view.
 pub fn sweep(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: Tape.Key, stamp: ?u32) void {
+    // No element went, and the restyle forgot each whose motions no longer move
+    // one.
+    if (motions.is_still) return;
     const showed = motions.showed.values();
     var i = showed.len;
     while (i > 0) {

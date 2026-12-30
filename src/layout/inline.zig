@@ -666,6 +666,15 @@ fn startEdgeOf(box: Box) f32 {
     };
 }
 
+/// The room of the edge of `box` where it ends in its direction, its margin
+/// included.
+fn endEdgeOf(box: Box) f32 {
+    return switch (box.direction) {
+        .left_to_right => box.margin_right + box.padding.right,
+        .right_to_left => box.margin_left + box.padding.left,
+    };
+}
+
 /// A stretch of a run's glyphs that the stack drew in a face other than
 /// the run's, in a run of `line-height: normal`. A line that holds it grows
 /// to its face's ascent and descent with half its line gap above and below,
@@ -1047,6 +1056,8 @@ pub const Lines = struct {
     /// `text/element.zig` sets with them, so that `layOut` tells a plain
     /// paragraph from one that needs any of them by one load.
     is_rare: bool = false,
+    /// Whether the line that `endLine` ended last was too wide for its room.
+    is_too_wide: bool = false,
     /// The most lines the clamp of a block around the paragraph leaves it
     /// once the texts before it took theirs, and whether that block goes on
     /// past them, so that the last line kept ends in the clamp's ellipsis,
@@ -1188,7 +1199,7 @@ pub const Lines = struct {
             on.advance(content.units, line.*);
             @call(.always_inline, stack, .{ lines, content, line, lines.lines.items[0..index], index == last, on, false });
             @call(.always_inline, alignLine, .{ content, line, limit, side, index == last });
-            try @call(.always_inline, place, .{ lines, gpa, content, line.*, index == last, on });
+            try @call(.always_inline, place, .{ lines, gpa, content, line.*, {}, index == last, on });
             top += line.height;
             widest = @max(widest, line.width);
         }
@@ -1368,7 +1379,7 @@ pub const Lines = struct {
             if (line.mark == .overflow) lines.stackHidden(content, line, lines.lines.items[0..index], end, is_last and !is_clamped, on);
             // A clamped paragraph's last line shown is no last line of the
             // paragraph, which goes on past it.
-            try lines.alignAndPlace(gpa, content, line, if (content.isRightToLeft(line.first)) 0 else by, room, text_align, is_last, is_last and !is_clamped, on);
+            try lines.alignAndPlace(gpa, content, line, if (content.isRightToLeft(line.first)) 0 else by, room, text_align, end, is_last, is_last and !is_clamped, on);
             top += line.height;
             widest = @max(widest, by + line.width);
         }
@@ -1476,7 +1487,7 @@ pub const Lines = struct {
             on.advance(content.units, line.*);
             lines.stack(own, line, lines.lines.items[0..index], is_end, on, true);
             if (line.mark == .overflow) lines.stackHidden(own, line, lines.lines.items[0..index], end, is_end, on);
-            try lines.alignAndPlace(gpa, own, line, if (content.isRightToLeft(line.first)) 0 else by, room, text_align, is_last, is_end, on);
+            try lines.alignAndPlace(gpa, own, line, if (content.isRightToLeft(line.first)) 0 else by, room, text_align, end, is_last, is_end, on);
             top += line.height;
             widest = @max(widest, by + line.width);
         }
@@ -1534,16 +1545,18 @@ pub const Lines = struct {
     /// `ends_clamp` says.
     fn endLine(lines: *Lines, gpa: Allocator, content: Content, line: *Line, room: f32, ends_clamp: bool) Allocator.Error!void {
         const wrapping = lines.wrapping;
+        lines.is_too_wide = false;
         if (ends_clamp and wrapping.clamp.has_ellipsis) return lines.endAt(content, line, lines.blockEllipsisEnd(content, line.*, room), .ellipsis);
-        const is_wide = wrapping.overflow == .ellipsis and line.width > room + wrap.tolerance;
-        if (is_wide or (ends_clamp and wrapping.overflow == .ellipsis)) try lines.endInOverflow(gpa, content, line, room);
+        lines.is_too_wide = wrapping.overflow == .ellipsis and line.width > room + wrap.tolerance;
+        if (lines.is_too_wide or (ends_clamp and wrapping.overflow == .ellipsis)) try lines.endInOverflow(gpa, content, line, room);
     }
 
     /// Aligns `line` within `room` as `text-align` and the paragraph's
     /// `text-align-last` and `text-justify` say, moves it `left` from the
-    /// start of the content box, and places it. `is_end` says whether it
-    /// ends the paragraph, which the last line a clamp keeps does not.
-    fn alignAndPlace(lines: *Lines, gpa: Allocator, content: Content, line: *Line, left: f32, room: f32, text_align: TextAlign, is_last: bool, is_end: bool, on: OnLine) Allocator.Error!void {
+    /// start of the content box, and places it. It ended at glyph `end` before a
+    /// mark cut it. `is_end` says whether it ends the paragraph, which the last
+    /// line a clamp keeps does not.
+    fn alignAndPlace(lines: *Lines, gpa: Allocator, content: Content, line: *Line, left: f32, room: f32, text_align: TextAlign, end: u32, is_last: bool, is_end: bool, on: OnLine) Allocator.Error!void {
         const wrapping = lines.wrapping;
         const is_last_like = is_end or !line.is_soft;
         const side = lineAlign(text_align, wrapping, is_last_like).physical(content.isRightToLeft(line.first));
@@ -1566,10 +1579,55 @@ pub const Lines = struct {
         const spreads = reach != .separators or (side == .justify and (lines.has_tabs or lines.reaches.items.len != 0) and (!is_last_like or wrapping.align_last == .justify));
         if (spreads) line.stretch = 0;
         const first_fragment = lines.fragments.items.len;
-        if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
-        if (lines.clones.items.len != 0) lines.placeClones(content, line.*, first_fragment);
-        if (spreads and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
+        const is_cut = lines.isCut(line.*);
+        if (is_cut) {
+            try lines.placeCut(gpa, content, line, left, room, end, is_last, on);
+        } else if (content.levels.len != 0) {
+            try lines.placeReordered(gpa, content, line.*, is_last, on, .all);
+        } else {
+            try lines.place(gpa, content, line.*, {}, is_last, on);
+        }
+        if (lines.clones.items.len != 0 and !is_cut) lines.placeClones(content, line.*, first_fragment);
+        if (spreads and !(is_cut and lines.is_too_wide) and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
         if (lines.is_flipped) lines.flipLine(content, line, first_fragment);
+    }
+
+    /// Whether the boxes on `line` go on under the mark it ends in: that of
+    /// `text-overflow`, which leaves the layout as it was (css-overflow-4 §4.1), and
+    /// of `-webkit-line-clamp`, as browsers have it.
+    pub fn isCut(lines: *const Lines, line: Line) bool {
+        return line.mark == .overflow or (lines.wrapping.clamp.is_legacy and line.mark.hasEllipsis());
+    }
+
+    /// Places `line`, which ended at glyph `end` before a mark cut it. A line
+    /// that was too wide starts where it did, and the boxes on it reach as far as
+    /// they did.
+    noinline fn placeCut(lines: *Lines, gpa: Allocator, content: Content, line: *Line, left: f32, room: f32, end: u32, is_last: bool, on: OnLine) Allocator.Error!void {
+        if (lines.is_too_wide) {
+            line.offset = left + if (content.isRightToLeft(line.first)) room - line.width else 0;
+            line.stretch = 0;
+        }
+        var whole = line.*;
+        whole.end = end;
+        whole.mark = .none;
+        whole.hides_glyphs = false;
+        if (content.levels.len == 0) {
+            const first_fragment = lines.fragments.items.len;
+            try lines.place(gpa, content, line.*, whole, is_last, on);
+            if (lines.clones.items.len == 0) return;
+            whole.width = lastRight(content, line.first, contentEnd(content, whole)) - line.x + Clone.after(lines.clones.items, end);
+            return lines.placeClones(content, whole, first_fragment);
+        }
+        try lines.placeReordered(gpa, content, whole, is_last, on, .boxes);
+        lines.hideBoxes(content, line.end);
+        try lines.placeReordered(gpa, content, line.*, is_last, on, .glyphs);
+    }
+
+    /// Takes the boxes that start at glyph `end` or after it from the line.
+    fn hideBoxes(lines: *Lines, content: Content, end: u32) void {
+        for (content.boxes[1..], lines.is_present.items[1..]) |box, *is_present| {
+            if (box.first >= end) is_present.* = false;
+        }
     }
 
     /// Mirrors about its middle what stands on `line`, whose ascenders point to
@@ -1783,7 +1841,7 @@ pub const Lines = struct {
         const order = lines.row_order.items;
         // From the end edge.
         if (!content.isRightToLeft(line.first)) std.mem.reverse(u32, order);
-        const shown = contentEnd(content, line.*);
+        const taken = try lines.roomByGlyph(gpa, content, line.*);
         const hidden_before = lines.hidden.items.len;
         var width = line.width - if (line.mark == .hyphen) lines.hyphenWidth(line.end) else 0;
         var i: usize = 0;
@@ -1794,7 +1852,7 @@ pub const Lines = struct {
             while (next < order.len and glyphs[order[next]].cluster == cluster) next += 1;
             if (next == order.len) break;
             for (order[i..next]) |g| {
-                if (line.first + g < shown) width -= glyphs[g].advance;
+                width -= taken[g];
                 try lines.hidden.append(gpa, line.first + @as(u32, @intCast(g)));
             }
             i = next;
@@ -1803,6 +1861,35 @@ pub const Lines = struct {
         line.width = width + lines.overflow_width;
         line.mark = .overflow;
         line.hides_glyphs = i != 0;
+    }
+
+    /// The room that each glyph of `line` takes on it, with the edges of the
+    /// boxes that start and end beside the glyph, in `row_advances`.
+    fn roomByGlyph(lines: *Lines, gpa: Allocator, content: Content, line: Line) Allocator.Error![]const f32 {
+        const glyphs = content.glyphs[line.first..line.end];
+        try lines.row_advances.resize(gpa, glyphs.len);
+        const taken = lines.row_advances.items;
+        const shown = contentEnd(content, line);
+        for (taken, glyphs, line.first..) |*room, glyph, g| room.* = if (g < shown) glyph.advance else 0;
+        if (glyphs.len == 0) return taken;
+        // The boxes that go on from the line before.
+        var b = content.units[content.owners[line.first]].box;
+        while (b != 0) : (b = content.boxes[b].parent) {
+            const box = content.boxes[b];
+            if (box.first < line.first and box.end <= line.end) taken[box.end - 1 - line.first] += endEdgeOf(box);
+        }
+        // A box starts no earlier than the one before it.
+        const boxes = content.boxes[1..];
+        for (boxes[std.sort.partitionPoint(Box, boxes, line.first, isBoxBefore)..]) |box| {
+            if (box.first >= line.end) break;
+            taken[box.first - line.first] += startEdgeOf(box);
+            if (box.end <= line.end) taken[@max(box.end, box.first + 1) - 1 - line.first] += endEdgeOf(box);
+        }
+        return taken;
+    }
+
+    fn isBoxBefore(glyph: u32, box: Box) bool {
+        return box.first < glyph;
     }
 
     /// Whether the mark of its line takes the place of glyph `g`, on a line
@@ -1916,7 +2003,7 @@ pub const Lines = struct {
             on.advance(content.units, line.*);
             lines.stack(content, line, lines.lines.items[0..index], index == last, on, false);
             alignLine(content, line, limit, side, index == last);
-            try lines.placeReordered(gpa, content, line.*, index == last, on);
+            try lines.placeReordered(gpa, content, line.*, index == last, on, .all);
             top += line.height;
             widest = @max(widest, line.width);
         }
@@ -2045,7 +2132,7 @@ pub const Lines = struct {
             }
             height = strut;
             is_shortened = false;
-            try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
+            try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, end, is_last, is_last, on);
             top += line.height;
             from = top;
             widest = @max(widest, line.offset + line.width);
@@ -2155,7 +2242,7 @@ pub const Lines = struct {
             }
             height = strut;
             is_shortened = false;
-            try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
+            try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, end, is_last, is_last, on);
             widest = @max(widest, line.offset + line.width);
             if (std.math.isInf(limit)) {
                 most = @max(most, line.offset - band.left + indent.by + line.width + lines.floatsBeside(own_count, top, top + line.height));
@@ -2406,9 +2493,8 @@ pub const Lines = struct {
         lines.stack(content, &whole, above, is_last, on_whole, true);
         line.height = whole.height;
         line.baseline = whole.baseline;
-        for (content.boxes[1..], lines.is_present.items[1..]) |box, *is_present| {
-            if (box.first >= line.end) is_present.* = false;
-        }
+        // The annotation of a base that the mark takes the place of does not show.
+        if (lines.rubies.items.len != 0) lines.hideBoxes(content, line.end);
     }
 
     /// Whether place `r` of the scratch is a box or an atomic inline on
@@ -2469,9 +2555,10 @@ pub const Lines = struct {
     }
 
     /// Writes where each glyph of `line` goes, grows the rectangles of the
-    /// units and boxes on it, and appends the fragments of its boxes. `on`
-    /// holds every unit on the line.
-    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, is_last: bool, on: OnLine) Allocator.Error!void {
+    /// units and boxes on it, and appends the fragments of its boxes, which
+    /// stand as they do on `uncut`, the line before a mark cut it, or `{}`.
+    /// `on` holds every unit on the line.
+    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, uncut: anytype, is_last: bool, on: OnLine) Allocator.Error!void {
         const glyphs = content.glyphs;
         const baseline = line.top + line.baseline;
         const boxes = content.boxes.len;
@@ -2526,19 +2613,20 @@ pub const Lines = struct {
         // edge when it ends here and to the line's content otherwise.
         for (content.boxes[1..], 1..) |box, b| {
             if (!lines.is_present.items[b]) continue;
+            const whole = if (@TypeOf(uncut) == void) &line else &uncut;
             // Found here, since few lines hold a box.
-            const end = removedFrom(content, line);
-            const starts = box.first >= line.first and (box.first < line.end or (box.first == line.end and (is_last or box.first == box.end)));
-            const ends = box.end <= line.end and (box.end > line.first or box.first == box.end);
+            const end = removedFrom(content, whole.*);
+            const starts = box.first >= whole.first and (box.first < whole.end or (box.first == whole.end and (is_last or box.first == box.end)));
+            const ends = box.end <= whole.end and (box.end > whole.first or box.first == box.end);
             const left = if (starts)
-                penAt(content, line, box.first, box.start_x) + box.margin_left - advancesIn(content.glyphs, end, box.first)
+                penAt(content, whole.*, box.first, box.start_x) + box.margin_left - advancesIn(content.glyphs, end, box.first)
             else
-                penAt(content, line, line.first, if (line.first < glyphs.len) glyphs[line.first].x else line.x);
+                penAt(content, whole.*, whole.first, if (whole.first < glyphs.len) glyphs[whole.first].x else whole.x);
             const right = if (ends)
-                penAt(content, line, box.end, box.end_x) - box.margin_right - advancesIn(content.glyphs, end, box.end)
+                penAt(content, whole.*, box.end, box.end_x) - box.margin_right - advancesIn(content.glyphs, end, box.end)
             else
                 // Past the edges that stand after the line's content.
-                penAt(content, line, end, lastRight(content, line.first, line.end)) - advancesIn(content.glyphs, end, line.end);
+                penAt(content, whole.*, end, lastRight(content, whole.first, whole.end)) - advancesIn(content.glyphs, end, whole.end);
             const y = baseline + lines.shiftOf(b);
             const rect: geometry.Rect = .{
                 .x = left,
@@ -2548,7 +2636,7 @@ pub const Lines = struct {
             };
             try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect, .has_left = starts, .has_right = ends });
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
-            if (box.first == line.end and box.start_x != box.end_x) lines.reachPast(content.boxes, b, rect.x + rect.w + box.margin_right);
+            if (box.first == whole.end and box.start_x != box.end_x) lines.reachPast(content.boxes, b, rect.x + rect.w + box.margin_right);
         }
     }
 
@@ -2574,7 +2662,8 @@ pub const Lines = struct {
     /// beside its leftmost and its rightmost glyph on the line
     /// (css-writing-modes-4 §2.4.5), and the white space that hangs at the end
     /// of a line that reads right to left stands past its start on the left.
-    fn placeReordered(lines: *Lines, gpa: Allocator, content: Content, line: Line, is_last: bool, on: OnLine) Allocator.Error!void {
+    /// `what` of it goes into the lists of the paragraph.
+    fn placeReordered(lines: *Lines, gpa: Allocator, content: Content, line: Line, is_last: bool, on: OnLine, what: enum { all, glyphs, boxes }) Allocator.Error!void {
         const glyphs = content.glyphs[line.first..line.end];
         const levels = content.levels[line.first..line.end];
         const boxes = content.boxes.len;
@@ -2604,8 +2693,12 @@ pub const Lines = struct {
         for (1..boxes) |b| {
             if (!lines.is_present.items[b]) continue;
             const part = lines.partOf(content.boxes, b, line, shown, is_last);
-            if (part.left) |beside| gaps[beside.glyph][beside.side] += part.edges[0];
-            if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
+            if (part.left) |beside| if (!line.hides_glyphs or !lines.isHidden(line.first + beside.glyph)) {
+                gaps[beside.glyph][beside.side] += part.edges[0];
+            };
+            if (part.right) |beside| if (!line.hides_glyphs or !lines.isHidden(line.first + beside.glyph)) {
+                gaps[beside.glyph][beside.side] += part.edges[1];
+            };
         }
         if (lines.gaps.items.len != 0) autospace.openRow(lines.gaps.items, line.first, line.end, levels, gaps);
         const broken = if (line.mark.hasHyphen()) brokenAgainst(content, line) else null;
@@ -2617,6 +2710,11 @@ pub const Lines = struct {
             pen += lines.markWidth(line.mark, line.end) - if (broken != null) lines.hyphenWidth(line.end) else 0;
             if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content.glyphs, shown, line.end);
             pen -= lines.hungBy(content, line);
+            if (what == .boxes) {
+                // Every glyph takes its room, and the line's start stays.
+                pen = line.offset + line.width;
+                for (advances, gaps) |advance, gap| pen -= advance + gap[0] + gap[1];
+            }
         }
         for (order) |g| {
             pen += gaps[g][0];
@@ -2628,7 +2726,7 @@ pub const Lines = struct {
             positions[line.first + g].x = pens[g] + if (levels[g] & 1 == 1) -offset else offset;
         }
 
-        for (content.units[on.first..on.end], on.first..) |unit, unit_index| {
+        if (what != .boxes) for (content.units[on.first..on.end], on.first..) |unit, unit_index| {
             const first = @max(unit.first, line.first);
             const end = @min(unit.end, line.end);
             if (first >= end) continue;
@@ -2642,7 +2740,8 @@ pub const Lines = struct {
             for (positions[first..end]) |*position| position.y = y;
             const left, const right = extentOf(content.glyphs, positions, first, end);
             cover(&lines.unit_rects.items[unit_index], .{ .x = left, .y = y - unit.ascent, .w = right - left, .h = unit.ascent + unit.descent });
-        }
+        };
+        if (what == .glyphs) return;
 
         // The fragments, from the innermost box out, since the edges of the
         // boxes inside one stand between its edges and its glyphs.
@@ -2773,7 +2872,7 @@ pub const Lines = struct {
     /// Grows the fragments of `line`, those from `first` on, whose boxes go on
     /// from the line before or to the next one by the edges that the line
     /// repeats: their own but for the margin, and those of the boxes inside
-    /// them. The string of `text-overflow` takes the place of an end edge.
+    /// them.
     noinline fn placeClones(lines: *Lines, content: Content, line: Line, first: usize) void {
         if (content.levels.len != 0) return;
         // An ellipsis stands after the boxes that it ends.
@@ -2784,7 +2883,7 @@ pub const Lines = struct {
             var right = left + fragment.rect.w;
             if (lines.isCloned(fragment.box)) {
                 fragment.has_left = true;
-                fragment.has_right = fragment.has_right or line.mark != .overflow;
+                fragment.has_right = true;
             }
             if (box.first < line.first) {
                 left = line.offset;
@@ -2793,7 +2892,7 @@ pub const Lines = struct {
                     left += if (clone.box == fragment.box) box.margin_left else clone.start_edge;
                 }
             }
-            if (box.end > line.end and line.mark != .overflow) {
+            if (box.end > line.end) {
                 right = right_edge;
                 for (lines.clones.items) |clone| {
                     if (!clone.isOpen(line.end) or !isAround(content.boxes, clone.box, fragment.box)) continue;
@@ -4570,6 +4669,11 @@ pub const Kept = struct {
     /// paragraph's segment, which paint notes and that order moves.
     line_paint: LinePaint = .none,
     fragment_records: std.ArrayList(u32) = .empty,
+    /// The run before whose glyphs paint draws the marks of the lines again,
+    /// as an element of the tape, or `Typographic.none`. Once it has, where the
+    /// records after the marks as they were first drawn start.
+    raising_run: u32 = Typographic.none,
+    raised_from: u32 = Typographic.none,
     /// For each element inside the paragraph, by its offset less one: for
     /// an element inside a float or a box that is an atomic inline, the
     /// rectangle layout gave it from the corner of that box's margin box, and

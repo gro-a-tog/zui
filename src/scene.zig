@@ -6630,6 +6630,9 @@ noinline fn paintLinedText(
     n: usize,
 ) @TypeOf(system.*).Error!Rect {
     const element: u32 = @intCast(n);
+    if (tape.text_shadows != null) if (paragraphs) |cursor| if (cursor.find(n)) |p| {
+        if (tape.paragraphScratch().?.kept.items[p].raising_run == element) try text_element.raiseMarks(gpa, tape, p, &segment.records);
+    };
     const lines: u32 = @intCast(segment.records.items.len);
     const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under, null);
     var drawn = if (text_element.writingOf(tape, tape.texts.items[tape.nodes.items(.payload)[n]]).mode.isVertical())
@@ -6812,6 +6815,8 @@ noinline fn paintAnchor(
     if (line.w != 0) rect = hull(rect, line);
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
+    kept.raising_run = inline_layout.Typographic.none;
+    kept.raised_from = inline_layout.Typographic.none;
     if (!kept.marks.cutsOff()) return rect;
     const origin = position.lineOrigin(tape, paragraphs.declared.items[p].node, kept.inset, @intCast(n));
     try text_element.paintMarks(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
@@ -6996,12 +7001,16 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
     const firsts = kept.glyph_records.items;
     if (kept.fragment_records.items.len != fragments.len or kept.records_layouts != kept.layouts) return;
     const records = segment.records.items;
-    const start = tape.texts.items[payloads[paragraph + 1]].end_record;
+    const anchor = &tape.texts.items[payloads[paragraph + 1]];
     // A plane or what the view hands holds them.
-    if (start > records.len) return;
+    if (anchor.end_record > records.len) return;
+    // The marks drawn again stand among the records of the runs.
+    const is_raised = kept.raised_from != inline_layout.Typographic.none;
+    const start = if (is_raised) kept.raised_from else anchor.end_record;
+    const marks_drawn = if (is_raised) records[anchor.first_record..anchor.end_record] else records[0..0];
     // The records paint drew for the paragraph: its quads and its runs'.
-    var end = start;
-    var count: usize = 0;
+    var end = anchor.end_record;
+    var count = marks_drawn.len;
     for (fragments, kept.fragment_records.items) |fragment, *record| {
         if (record.* < start or record.* >= records.len or records[record.*].kind != .quad or
             !std.meta.eql(records[record.*].rect.w > 0, fragment.rect.w > 0))
@@ -7052,7 +7061,12 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
             if (unit.end <= line.end) run.end_record = start + @as(u32, @intCast(ordered.items.len));
         }
     }
-    if (ordered.items.len != count) return;
+    if (ordered.items.len + marks_drawn.len != count) return;
+    if (is_raised) {
+        anchor.first_record = start + @as(u32, @intCast(ordered.items.len));
+        ordered.appendSliceAssumeCapacity(marks_drawn);
+        anchor.end_record = start + @as(u32, @intCast(ordered.items.len));
+    }
     @memcpy(records[start..end], ordered.items);
     segment.generation +%= 1;
     for (boxes[1..], 1..) |box, b| {

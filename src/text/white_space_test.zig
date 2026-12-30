@@ -522,8 +522,10 @@ test "what text-overflow hides at the end of a line leaves the line as high as i
     const lines = &keptOf(&window).lines;
     try testing.expectEqual(32, lines.lines.items[0].height);
     try testing.expectEqual(32, rectOf(&window, 1).h);
-    // The box has no fragment, since all of it is hidden.
-    try testing.expectEqual(0, lines.fragments.items.len);
+    // The box stays where it was, though all of its text is hidden.
+    try testing.expectEqual(1, lines.fragments.items.len);
+    try testing.expectEqual(48, lines.fragments.items[0].rect.x);
+    try testing.expectEqual(64, lines.fragments.items[0].rect.w);
 }
 
 test "white-space-trim takes the collapsible white space around a box, across the edges of other boxes and up to an atomic inline (css-text-4 §4.2)" {

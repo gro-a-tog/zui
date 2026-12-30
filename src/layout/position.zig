@@ -3677,6 +3677,15 @@ pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
     };
 }
 
+/// Whether inline box `n` of `tape` is painted in a layer above what is in flow
+/// around it (CSS 2.2 Appendix E, steps 8 and 9).
+pub fn isLayer(tape: *const Tape, n: u32) bool {
+    if (tape.positionScratch()) |scratch| {
+        if (scratch.positionOf(n) != .static) return true;
+    }
+    return isFaded(&tape.decors.items[tape.decorOf(n) orelse return false]);
+}
+
 /// The rectangle that `clip` cuts element `n` and everything inside it to
 /// (css-masking-1 §clip-property), or null when it cuts nothing, or cuts
 /// the group that the element's effects paint into.

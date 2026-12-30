@@ -1066,16 +1066,43 @@ pub fn mayMove(motions: *const Motions, moved: style.Animatable.Set) bool {
     return motions.mayTransition(moved);
 }
 
+/// Whether a transition may move every property, and so each custom one that the
+/// sheet registers.
+pub fn mayTransitionAll(motions: *const Motions) bool {
+    for (motions.runs) |run| {
+        const reads = motions.reads.items[run.start..run.end];
+        if (mayMoveAny(reads)) return true;
+        for (reads) |*read| for (motions.namesOf(read)) |item| {
+            if (isEvery(item)) return true;
+        };
+    }
+    return false;
+}
+
+/// Whether the rule of `reads` gives a transition its time and leaves it to
+/// another rule or to the element what that moves.
+fn mayMoveAny(reads: []const Read) bool {
+    var sets: std.EnumSet(Longhand) = .empty;
+    for (reads) |*read| {
+        if (read.sets.contains(.transition_property) and !read.needs.eql(.empty)) return true;
+        sets.setUnion(read.sets);
+    }
+    return !sets.contains(.transition_property) and (sets.contains(.transition_duration) or sets.contains(.transition_delay));
+}
+
+/// The items of `transition-property` that `read` gives.
+fn namesOf(motions: *const Motions, read: *const Read) []const Item {
+    if (!read.sets.contains(.transition_property)) return &.{};
+    const range = read.lists.get(.transition_property);
+    return motions.items.items[range.start..range.end];
+}
+
 /// `mayMove` for the transitions alone.
 fn mayTransition(motions: *const Motions, moved: style.Animatable.Set) bool {
-    for (motions.reads.items) |read| {
-        if (!read.sets.contains(.transition_property)) {
-            if (read.sets.contains(.transition_duration)) return true;
-            continue;
-        }
-        if (!read.needs.eql(.empty)) return true;
-        const range = read.lists.get(.transition_property);
-        for (motions.items.items[range.start..range.end]) |item| switch (item) {
+    for (motions.runs) |run| {
+        const reads = motions.reads.items[run.start..run.end];
+        if (mayMoveAny(reads)) return true;
+        for (reads) |*read| for (motions.namesOf(read)) |item| switch (item) {
             .properties => |set| if (set.intersectWith(moved).count() != 0) return true,
             .axis => |size| for ([_]logical.Flow{ .initial, .{ .mode = .vertical_rl } }) |flow| {
                 if (moved.contains(animatableOf(Style.flowed(size, flow)).?)) return true;
@@ -3842,6 +3869,31 @@ test "a sheet whose transitions name no custom property and allow no discrete mo
     try testing.expect(!motions.moves_customs);
     const built = try motions.resolve(testing.allocator, &rules, &.{0}, null);
     try testing.expectEqual(0, built.customs.len);
+}
+
+test "a transition may move every property as `all`, where it names none, and where the element says what" {
+    for ([_]struct { [:0]const u8, bool }{
+        .{ ".a { transition: 1s }", true },
+        .{ ".a { transition: opacity 1s, ALL 2s }", true },
+        .{ ".a { transition-duration: 1s }", true },
+        .{ ".a { transition-delay: 1s }", true },
+        .{ ".a { transition-property: initial }", true },
+        .{ ".a { transition-property: inherit }", true },
+        .{ ".a { transition: var(--t) }", true },
+        .{ ".a { transition: opacity 1s, --x 2s }", false },
+        .{ ".a { transition-property: opacity, width; transition-duration: 1s }", false },
+        .{ ".a { transition: none }", false },
+        .{ ".a { opacity: 1 }", false },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var rules: Rules = undefined;
+        var points: LinearPoints = .{};
+        defer points.deinit(testing.allocator);
+        var motions = try motionsOf(case[0], &rules, &points);
+        defer rules.deinit(testing.allocator);
+        defer motions.deinit(testing.allocator);
+        try testing.expectEqual(case[1], motions.mayTransitionAll());
+    }
 }
 
 test "a keyframe's custom properties are kept by offset with its easing, an important one left out, and an animation of those keyframes carries them" {
