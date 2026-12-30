@@ -4810,6 +4810,14 @@ pub const Kept = struct {
         return hangStart(shaped.text.items, shaped.glyphs.items, shaped.units.items, shaped.owners.items, last.first, box.end) > last.end;
     }
 
+    /// How far below the top of the first line the middle of the letters of
+    /// `fragment` lies, in device pixels, which is on its own line however far
+    /// its padding reaches.
+    pub fn middleOf(kept: *const Kept, fragment: Fragment) f32 {
+        const box = &kept.shaped.boxes.items[fragment.box];
+        return fragment.rect.y + box.padding.top + (box.ascent + box.descent) / 2;
+    }
+
     pub fn deinit(kept: *Kept, gpa: Allocator) void {
         kept.inputs.deinit(gpa);
         kept.marks.deinit(gpa);

@@ -258,6 +258,146 @@ test "a cloned inline box that text-overflow cuts has no end on that line, and b
     }
 }
 
+/// An inline box of class `b` around `written`.
+fn boxed(comptime written: []const u8) []const clamp_test.Item {
+    return &.{ .{ .inside = "b" }, .{ .text = written }, .close };
+}
+
+/// Lines of which `boxed` holds all, and ones of which it holds the third.
+const held = [_][]const clamp_test.Item{
+    boxed("aaaa\nbb\nccc\nd"),
+    [_]clamp_test.Item{.{ .text = "aaaa\nbb\n" }} ++ boxed("ccc") ++ [_]clamp_test.Item{.{ .text = "\nd" }},
+};
+
+/// Four lines, on the first of which `boxed` stands whole.
+const tall = boxed("aa") ++ [_]clamp_test.Item{.{ .text = "\n\n\nb" }};
+
+/// A paragraph of class `c` that holds `inside`, whose lines are 20 high, after
+/// a block of class `before`. The page around them has two
+/// columns 40 high where `are_cut`, and none where not.
+fn openLines(gpa: std.mem.Allocator, comptime inside: []const clamp_test.Item, comptime sheet: []const u8, comptime are_cut: bool) !Window {
+    const items: []const clamp_test.Item = [_]clamp_test.Item{ .{ .block = "page" }, .{ .block = "before" }, .close, .{ .paragraph = "c" } } ++ inside ++ [_]clamp_test.Item{ .close, .close };
+    const page = if (are_cut) ".page { width: 180px; height: 40px; columns: 2; column-gap: 20px; column-fill: auto } " else ".page { width: 80px } ";
+    const lines = page ++ ".c { orphans: 1; widows: 1; font-size: 20px; line-height: 20px; color: transparent; white-space: pre-line } ";
+    var window: Window = try .init(gpa, testing.io, clamp_test.Page(items), .{}, .{ .sheet = lines ++ sheet, .size = .{ .w = 180, .h = 110 } });
+    errdefer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    return window;
+}
+
+/// The bytes of the 80 pixels from (`x`, `y`) to the right.
+fn rowOf(window: *const Window, x: usize, y: usize) []const u8 {
+    return window.renderer.pixels()[(y * window.renderer.size[0] + x) * 4 ..][0 .. 80 * 4];
+}
+
+test "an inline box paints in the columns that take its lines what it paints on lines that none takes (css-break-3 §5.4)" {
+    inline for (.{
+        "background-color: #0000ff",
+        "background-image: linear-gradient(90deg, #000000, #f0f0f0)",
+        "background-color: #0000ff; box-shadow: 0 0 0 4px #ff0000",
+        "background-color: #0000ff; outline: 2px solid #ff0000",
+        "background-color: #0000ff; border: solid #ff0000; border-width: 0 3px",
+        "background-color: #0000ff; border-radius: 6px",
+        "background-color: #0000ff; box-decoration-break: clone; border-radius: 6px; padding: 0 3px",
+        "background-color: #0000ff; opacity: 0.5",
+        "background-color: #0000ff; mask-image: linear-gradient(90deg, #000 50%, transparent 50%)",
+        "background-image: linear-gradient(90deg, #ff0000, #0000ff); background-clip: text",
+        "background-color: #0000ff; position: relative; left: 7px; top: 3px",
+        "color: #ff0000; text-decoration: underline",
+        "color: #0000ff; text-shadow: 2px 2px #ff0000",
+    }) |declared| {
+        errdefer std.debug.print("with {s}\n", .{declared});
+        const sheet = ".page { height: 60px } .before { height: 20px } .b { " ++ declared ++ " }";
+        inline for (held) |inside| {
+            var whole = try openLines(testing.allocator, inside, sheet, false);
+            defer whole.deinit();
+            var cut = try openLines(testing.allocator, inside, sheet, true);
+            defer cut.deinit();
+            var is_painted = false;
+            // What a line paints past its own edges goes over the break in one of them alone.
+            for (0..2, [_]usize{ 60, 40 }) |column, end| for (5..end - 5) |y| {
+                const expected = rowOf(&whole, 0, 60 * column + y);
+                errdefer std.debug.print("in row {d} of column {d}\n", .{ y, column });
+                try testing.expectEqualSlices(u8, expected, rowOf(&cut, 100 * column, y));
+                is_painted = is_painted or !std.mem.allEqual(u8, expected, 255);
+            };
+            try testing.expect(is_painted);
+        }
+    }
+}
+
+test "what an inline box paints far from its line stays with the column of that line (css-break-3 §5.4)" {
+    inline for (comptime .{
+        // The second line, whose shadow falls below the first column.
+        .{ boxed("\naa\n\nb"), ".b { color: #0000ff; text-shadow: 0 20px #ff0000 }" },
+        .{ boxed("\naa\n\nb"), ".b { color: #0000ff; text-shadow: 0 20px 4px #ff0000 }" },
+        .{ boxed("\naa\n\nb"), ".b { box-shadow: 0 20px #ff0000 }" },
+        // The first line, whose background reaches below both.
+        .{ tall, ".b { background-color: #ff0000; padding-bottom: 90px }" },
+        .{ tall, ".b { background-image: linear-gradient(#ff0000, #ff0000); padding-bottom: 90px }" },
+        .{ tall, ".b { background-color: #ff0000; mask-image: linear-gradient(#000 50%, transparent 50%); padding-bottom: 90px }" },
+        // A block among the lines has the mask look for the blocks that it goes on over.
+        .{ tall ++ [_]clamp_test.Item{ .{ .block = "before" }, .close }, ".b { background-color: #ff0000; mask-image: linear-gradient(#000 50%, transparent 50%); padding-bottom: 90px }" },
+    }) |case| {
+        errdefer std.debug.print("with {s}\n", .{case[1]});
+        var window = try openLines(testing.allocator, case[0], case[1], true);
+        defer window.deinit();
+        for ([_]struct { usize, usize, bool }{ .{ 10, 50, true }, .{ 5, 50, true }, .{ 110, 10, false }, .{ 105, 5, false } }) |spot| {
+            const x, const y, const is_red = spot;
+            errdefer std.debug.print("at {d}, {d}\n", .{ x, y });
+            const color = at(&window, x, y);
+            try testing.expectEqual(is_red, color.r > color.g);
+        }
+    }
+}
+
+test "the lines of a paragraph that starts at half a pixel stand on whole ones in each column (css-break-3 §5.1)" {
+    const sheet = ".page { height: 46px } .b { color: #ff0000; background-color: #0000ff; text-decoration: underline } ";
+    inline for (held, .{ true, false }) |inside, is_first_held| {
+        var whole = try openLines(testing.allocator, inside, sheet ++ ".c { margin-top: 6px }", true);
+        defer whole.deinit();
+        var between = try openLines(testing.allocator, inside, sheet ++ ".c { margin-top: 5.5px }", true);
+        defer between.deinit();
+        for ([_]struct { usize, usize, bool }{ .{ 5, 5, false }, .{ 5, 6, is_first_held }, .{ 105, 0, true }, .{ 105, 19, true }, .{ 105, 40, false } }) |spot| {
+            const x, const y, const is_painted = spot;
+            errdefer std.debug.print("at {d}, {d}\n", .{ x, y });
+            try testing.expectEqual(is_painted, !std.meta.eql(at(&whole, x, y), white));
+        }
+        try testing.expectEqualSlices(u8, whole.renderer.pixels(), between.renderer.pixels());
+    }
+}
+
+test "a look repaints an inline box in each column that takes its lines, and a steady frame allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window = try openLines(failing.allocator(), held[0], ".b { background-color: #0000ff } .b:hover { background-color: #ff0000 }", true);
+    defer window.deinit();
+    for ([_]Color{ red, blue }, [_]geometry.Point{ .{ .x = 110, .y = 10 }, .{ .x = 60, .y = 60 } }) |color, pointer| {
+        try window.dispatch(.{ .pointer_move = pointer });
+        try window.frame();
+        for ([_][2]usize{ .{ 35, 10 }, .{ 15, 30 }, .{ 125, 10 }, .{ 105, 30 } }) |spot| try testing.expectEqual(color, at(&window, spot[0], spot[1]));
+        for ([_][2]usize{ .{ 45, 10 }, .{ 25, 30 }, .{ 135, 10 }, .{ 115, 30 } }) |spot| try testing.expectEqual(white, at(&window, spot[0], spot[1]));
+    }
+    for (0..3) |_| {
+        window.invalidate();
+        try window.frame();
+    }
+    const before = failing.allocations + failing.resize_index;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(before, failing.allocations + failing.resize_index);
+}
+
+test "the pointer is on a tall inline box in the column of its line (css-break-3 §5.4)" {
+    var window = try openLines(testing.allocator, tall, ".b { background-color: #0000ff; padding-bottom: 90px } .b:hover { background-color: #ff0000 }", true);
+    defer window.deinit();
+    for ([_]Color{ red, blue }, [_]geometry.Point{ .{ .x = 10, .y = 30 }, .{ .x = 110, .y = 10 } }) |color, pointer| {
+        try window.dispatch(.{ .pointer_move = pointer });
+        try window.frame();
+        try testing.expectEqual(color, at(&window, 10, 30));
+    }
+}
+
 /// `Broken` with a block in place of the letters.
 const Alone = struct {
     pub const Props = struct { box: *const style.Box };

@@ -70,14 +70,10 @@ fn addLines(hull: *Hull, tape: *const Tape, n: u32, place: fragments.Place, scal
     if (own.count() < 2) return false;
     for (own.all) |fragment| {
         if (fragment.box != own.box) continue;
-        const piece = pieceOf(tape, own, fragment, scale);
+        const piece = fragments.pieceOf(tape, own.paragraph, fragment, scale);
         hull.add(place.flow, if (piece) |found| found.column else place.first, lineRect(tape, n, own, fragment, scale));
     }
     return true;
-}
-
-fn pieceOf(tape: *const Tape, lines: inline_layout.Fragments, fragment: inline_layout.Fragment, scale: f32) ?*const fragments.Piece {
-    return fragments.pieceAround(tape, lines.paragraph, lines.inset.y + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
 }
 
 /// Where `fragment` of element `n` among the `lines` of a paragraph of `tape`
@@ -95,7 +91,7 @@ pub fn lineRect(tape: *const Tape, n: u32, lines: inline_layout.Fragments, fragm
 /// How far the line of `fragment` stands from where the corner of its paragraph
 /// puts it.
 noinline fn movedLine(tape: *const Tape, lines: inline_layout.Fragments, fragment: inline_layout.Fragment, scale: f32) Point {
-    const piece = pieceOf(tape, lines, fragment, scale) orelse return .{};
+    const piece = fragments.pieceOf(tape, lines.paragraph, fragment, scale) orelse return .{};
     if (!isInFlow(tape)) return piece.by;
     const scratch = tape.columnScratch().?;
     const n = lines.paragraph;
