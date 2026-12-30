@@ -2323,6 +2323,8 @@ fn Pass(
             if (length <= 1 or pass.columns.layout[i].scroll != .none or pass.columns.rareLayoutOf(i).context == .scroll_container) return;
             pass.scratch.has_spill = true;
             pass.scratch.may_overlap = true;
+            // The first test of whether elements lie over each other asks for it.
+            pass.scratch.has_block = true;
         }
 
         /// What `extentOf` gives element `i` whose width is a percent, in

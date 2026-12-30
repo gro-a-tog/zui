@@ -46,6 +46,7 @@ const fonts = @import("css/fonts.zig");
 const Sheet = @import("css/Sheet.zig");
 const Scene = @import("scene.zig").Scene;
 const layers = @import("scene/layers.zig");
+const mounted_reach = @import("scene/mounted_reach.zig");
 const view_groups = @import("scene/view_groups.zig");
 const stale_views = @import("debug/stale.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
@@ -2039,14 +2040,15 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         core.checkLists(index, tape);
     }
     if (core.scene.has_view_groups) try view_groups.notePaints(&core.scene, core.gpa, core.repaint.items, segments);
+    if (core.scene.mounted.is_used) try mounted_reach.settle(core, if (core.scene.has_damage) system.overhang else 0);
     core.repaint.clearRetainingCapacity();
     if (core.scene.hiding.changed.items.len != 0) return core.paintInherited(system);
     if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
 }
 
-/// Paints again each view whose slot hands it another visibility than at
-/// its last paint, as `visibility` says, which may change what it hands
-/// the views it mounts in turn.
+/// Paints again each view that `visibility` or `mounted_reach` listed. One
+/// whose slot hands it another visibility than at its last paint may hand
+/// another to the views it mounts in turn.
 noinline fn paintInherited(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     @branchHint(.unlikely);
     try visibility.markChanged(core);
@@ -2079,6 +2081,7 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         }
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, parent);
         core.askForGroups();
+        if (core.scene.mounted.is_used) try mounted_reach.ask(core, parent);
         views.items(.dirty)[parent].paint = false;
         core.stats.segments_painted += 1;
         core.checkLists(parent, tape);

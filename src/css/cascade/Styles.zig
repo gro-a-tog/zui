@@ -2679,7 +2679,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             next_record += tape.inherited.items.len - directions;
         }
         if (tracks_line) noteLine(view, tape, node, own_align orelse declaredAlign(tape, node) orelse outer_align);
-        var needed = styles.neededFlags(core, tape, element);
+        var needed = styles.neededFlags(core, element);
         if (restores) needed.restores = tape.pointerEventsOf(node) == .auto;
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         // The lines of an anonymous block are those of the block container it
@@ -3499,19 +3499,20 @@ fn hasViewInside(core: *const Core, element: tree.Element) bool {
 /// The flags the target of `element` in `tape` needs so that the pointer
 /// finds it and `zui.looks` hears when the states the sheet's rules read
 /// change on it: `hover` for an element whose hover a rule reads, and
-/// `active` for one a press lands on while a rule reads `:active`. The
-/// focus tells `zui.looks` of every element it leaves or takes.
-fn neededFlags(styles: *const Styles, core: *const Core, tape: *const Tape, element: tree.Element) Tape.Target.Flags {
+/// `active` for one whose `:active` a rule reads. The focus tells `zui.looks`
+/// of every element it leaves or takes.
+fn neededFlags(styles: *const Styles, core: *const Core, element: tree.Element) Tape.Target.Flags {
     var flags: Tape.Target.Flags = .{};
     const hover = styles.sets.anchors.get(.hover);
     if (!hover.isEmpty() and styles.sets.passes(core, hover, element)) flags.hover = true;
-    if (!styles.sets.anchors.get(.active).isEmpty()) {
-        if (tape.targetOf(element.node)) |i| {
-            const own = tape.targets.items[i].flags;
-            if (own.clickable or own.handle) flags.active = true;
-        }
-    }
+    const active = styles.sets.anchors.get(.active);
+    if (!active.isEmpty() and styles.sets.passes(core, active, element)) flags.active = true;
     return flags;
+}
+
+/// Whether a rule of the sheet reads `:active`.
+pub fn readsPress(styles: *const Styles) bool {
+    return !styles.sets.anchors.get(.active).isEmpty();
 }
 
 /// Gives the target of element `node`, or a new one, the looks `looks`
@@ -4296,7 +4297,7 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
         const saved = view.targets.orderedRemove(k);
         if (held != null) putBackTarget(tape, saved);
     }
-    var needed = styles.neededFlags(core, tape, element);
+    var needed = styles.neededFlags(core, element);
     if (styles.rules.features.contains(.pointer_events)) needed.restores = tape.pointerEventsOf(node) == .auto;
     if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
     if (change != .none) {
