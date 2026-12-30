@@ -2,12 +2,13 @@
 //! of a turn and of its `draw`, the GPU's time, and the instructions of the
 //! app's thread. `median_ns` is the CPU's part of a draw.
 //!
-//!     vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade> <frames> <warmup> [whole]
+//!     vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade|blink> <frames> <warmup> [whole]
 //!
 //! `rebuild` changes every cell each frame, `one-cell` one, `still` none,
 //! `wall` turns the tiles of `wall.zig`, `backdrop` moves the pointer over
-//! glass, `fade` moves a color of the chat window of `chat.zig` on, and
-//! `whole` draws all of every frame in place of its damage.
+//! glass, `fade` moves a color of the chat window of `chat.zig` on, `blink`
+//! shows and hides the caret in the popover of `popover.zig`, and `whole`
+//! draws all of every frame in place of its damage.
 
 const std = @import("std");
 const Io = std.Io;
@@ -15,11 +16,12 @@ const zui = @import("zui");
 const grid = @import("grid");
 const Renderer = @import("vulkan");
 const chat = @import("chat.zig");
+const popover = @import("popover.zig");
 const wall = @import("wall.zig");
 
-const usage = "usage: vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade> <frames> <warmup> [whole]";
+const usage = "usage: vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade|blink> <frames> <warmup> [whole]";
 
-const Variant = enum { rebuild, one_cell, still, wall, backdrop, fade };
+const Variant = enum { rebuild, one_cell, still, wall, backdrop, fade, blink };
 
 /// The chat client's shell over a wallpaper: an element that fills the
 /// window and carries `backdrop-filter: blur(23px) saturate(125%)` over
@@ -95,7 +97,7 @@ pub fn main(init: std.process.Init) !void {
     if (argv.len != 4 and argv.len != 5) std.process.fatal("{s}", .{usage});
     if (argv.len == 5 and !std.mem.eql(u8, argv[4], "whole")) std.process.fatal("{s}", .{usage});
     const is_whole = argv.len == 5;
-    const variants: std.StaticStringMap(Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "still", .still }, .{ "wall", .wall }, .{ "backdrop", .backdrop }, .{ "fade", .fade } });
+    const variants: std.StaticStringMap(Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "still", .still }, .{ "wall", .wall }, .{ "backdrop", .backdrop }, .{ "fade", .fade }, .{ "blink", .blink } });
     const variant = variants.get(argv[1]) orelse std.process.fatal("{s}", .{usage});
     const frames = std.fmt.parseInt(usize, argv[2], 10) catch std.process.fatal("{s}", .{usage});
     const warmup = std.fmt.parseInt(usize, argv[3], 10) catch std.process.fatal("{s}", .{usage});
@@ -120,14 +122,20 @@ pub fn main(init: std.process.Init) !void {
         options.size = chat.size;
         options.sheet = chat.sheet;
     }
+    if (variant == .blink) {
+        options.size = popover.size;
+        options.sheet = popover.sheet;
+    }
     var turn: f32 = 0;
     var hovered: usize = 0;
+    var has_caret = false;
     var window: Window = switch (variant) {
         .rebuild => try .init(gpa, io, grid.Whole, .{ .state = &state }, options),
         .one_cell, .still => try .init(gpa, io, grid.ByRow, .{ .state = &state }, options),
         .wall => try .init(gpa, io, wall.Wall, .{ .turn = &turn }, options),
         .backdrop => try .init(gpa, io, Shell, .{ .hovered = &hovered }, options),
         .fade => try .init(gpa, io, chat.Page, .{}, options),
+        .blink => try .init(gpa, io, popover.Page, .{ .has_caret = &has_caret }, options),
     };
     defer window.deinit();
     try window.frame();
@@ -160,6 +168,7 @@ pub fn main(init: std.process.Init) !void {
             .still => {},
             .wall => turn = @as(f32, @floatFromInt(frame % 300)) / 300,
             .backdrop => hovered = frame % Shell.rows,
+            .blink => has_caret = !has_caret,
             .fade => {
                 try window.runTimers(.fromNanoseconds(@as(i96, frame) * std.time.ns_per_s));
                 try window.runFrameTimers();
@@ -207,6 +216,7 @@ pub fn main(init: std.process.Init) !void {
         .wall => .{ "wall", "probe" },
         .backdrop => .{ "shell", "window" },
         .fade => .{ "chat", "window" },
+        .blink => .{ "popover", "window" },
     };
     var buffer: [1024]u8 = undefined;
     // Streaming, so that the runs of a loop redirected to one file follow
