@@ -25,9 +25,13 @@ const Cells = struct {
     }
 };
 
-/// The bytes that a window of cells at rest holds for each of them, whose
-/// transition is `transition`.
-fn heldPerCell(transition: []const u8) !usize {
+/// What a window of cells at rest holds, whose transition is `transition`.
+const Held = struct {
+    bytes_per_cell: usize,
+    entries: std.EnumArray(std.meta.Tag(animation.Value), usize),
+};
+
+fn hold(transition: []const u8) !Held {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var on: ?usize = null;
     var buffer: [512]u8 = undefined;
@@ -36,15 +40,19 @@ fn heldPerCell(transition: []const u8) !usize {
     defer window.deinit();
     try window.frame();
     try window.frame();
-    return (failing.allocated_bytes - failing.freed_bytes) / cell_count;
+    return .{ .bytes_per_cell = (failing.allocated_bytes - failing.freed_bytes) / cell_count, .entries = countEntries(&window) };
 }
 
 test "an element at rest keeps for transition: all about what it does for the properties that its sheet sets" {
-    const none = try heldPerCell("");
-    const named = try heldPerCell("transition: height 1s, border-width 1s, border-color 1s, border-radius 1s, background-color 1s");
-    const all = try heldPerCell("transition: all 1s");
-    try testing.expect(none < named);
-    try testing.expect(all < named + 500);
+    const none = try hold("");
+    const named = try hold("transition: height 1s, border-width 1s, border-color 1s, border-radius 1s, background-color 1s");
+    const all = try hold("transition: all 1s");
+    try testing.expectEqual(5 * cell_count, named.entries.get(.property));
+    try testing.expectEqual(5 * cell_count, all.entries.get(.property));
+    try testing.expectEqual(cell_count, all.entries.get(.unmoved));
+    try testing.expect(none.bytes_per_cell < named.bytes_per_cell);
+    // The room that the table and its pools have to spare differs.
+    try testing.expect(all.bytes_per_cell < named.bytes_per_cell * 3 / 2);
 }
 
 test "a frame and a restyle of elements at rest under transition: all allocate nothing, and so does a value that moves again" {
@@ -213,7 +221,7 @@ test "a list of properties that grows or shrinks with a change moves each value 
             // As an event does whose handler changes the class.
             dial.window.core.allowKeep(0);
             try dial.turn(is_on);
-            try dial.step(@as(i96, @intCast(turn)) * 2000 + 400);
+            try dial.step(@as(i96, @intCast(turn)) * 1500 + 400);
             const table = &dial.window.core.scene.animations;
             try testing.expectEqual(running, table.running);
             for (table.entries.keys(), table.entries.values()) |key, entry| {
@@ -222,7 +230,7 @@ test "a list of properties that grows or shrinks with a change moves each value 
                 const goal: f32 = if (is_on) 0.2 else 1;
                 try testing.expectApproxEqAbs(if (moving.running == null) goal else 1.2 - goal + ((2 * goal - 1.2) * 0.4), moving.at(table.now).vector[0], 0.001);
             }
-            try dial.step(@as(i96, @intCast(turn)) * 2000 + 1500);
+            try dial.step(@as(i96, @intCast(turn)) * 1500 + 1500);
             try testing.expectEqual(0, table.running);
         }
     }
