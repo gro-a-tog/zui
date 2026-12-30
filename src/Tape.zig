@@ -29,6 +29,7 @@ const hidden = @import("scroll/hidden.zig");
 const scroll_origin = @import("layout/scroll_origin.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
+const covering = @import("scene/covering.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
 pub const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
@@ -1043,7 +1044,8 @@ pub const Target = struct {
         clickable: bool = false,
         /// The element has a hover look.
         hover: bool = false,
-        /// The element has an active look.
+        /// The element has an active look, or a rule of the sheet reads `:active`
+        /// on it.
         active: bool = false,
         /// The element has a focus look.
         focus: bool = false,
@@ -1075,15 +1077,23 @@ pub const Target = struct {
         _: u2 = 0,
 
         /// What makes an element take the pointer.
-        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true, .droppable = true, .menu = true };
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .active = true, .focusable = true, .handle = true, .droppable = true, .menu = true };
 
         /// The looks an element may have, and its motion, which rewrites
         /// its record as a look does.
         pub const looks: Flags = .{ .hover = true, .active = true, .focus = true, .animates = true };
 
+        /// `looks`, and what says that one colors what is inside its element.
+        pub const shown: Flags = .{ .hover = true, .active = true, .focus = true, .animates = true, .tints = true };
+
         /// Whether any flag of `wanted` is set.
         pub fn hasAny(flags: Flags, wanted: Flags) bool {
             return (@backingInt(flags) & @backingInt(wanted)) != 0;
+        }
+
+        /// The flags that both `flags` and `other` set.
+        pub fn intersectWith(flags: Flags, other: Flags) Flags {
+            return @fromBackingInt(@backingInt(flags) & @backingInt(other));
         }
     };
 
@@ -2427,8 +2437,8 @@ pub const LayoutScratch = struct {
     /// `order`, which paint follows too.
     is_ordered: bool = false,
     /// Whether the last layout met a container that is no flex container, such
-    /// as a block container. Only such a one has blocks to stand over one
-    /// another.
+    /// as a block container, or a `has_spill`. Only then does an element stand
+    /// over one that it is not in.
     has_block: bool = false,
     /// Whether in the last layout an element that clips nothing had content past
     /// the height it declares, which paints over the background of a block after
@@ -2438,6 +2448,19 @@ pub const LayoutScratch = struct {
     /// `scene/covering.zig` finds when it first asks, and `Scene.layouts` then.
     overlaps: Overlaps = .unknown,
     overlaps_layout: u32 = 0,
+    /// Whether an element of the tape is a slot, found with `overlaps`.
+    has_slots: bool = false,
+    /// The slots whose views draw past them, in declaration order, as
+    /// `scene/mounted_reach.zig` finds them once every view has painted.
+    passed_slots: std.ArrayList(covering.Slot) = .empty,
+    /// Those that it found the last time, for it to compare.
+    last_passed_slots: std.ArrayList(covering.Slot) = .empty,
+    /// Written by paint: whether the tape was painted in the order of its elements
+    /// though one makes a stacking context, which a view in it may draw over.
+    awaits_views: bool = false,
+    /// The first element past the one at `clip` that makes a stacking context, as
+    /// `scene/covering.zig` last found it. It is `node` for each clip before that.
+    context_past: struct { clip: u32 = 0, node: u32 = 0 } = .{},
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,
@@ -2556,6 +2579,8 @@ pub const LayoutScratch = struct {
         scratch.grid_edges.deinit(gpa);
         scratch.bare_grid.deinit(gpa);
         scratch.block.deinit(gpa);
+        scratch.passed_slots.deinit(gpa);
+        scratch.last_passed_slots.deinit(gpa);
         if (scratch.position) |positions| {
             positions.deinit();
             gpa.destroy(positions);

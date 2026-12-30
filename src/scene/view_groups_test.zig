@@ -138,6 +138,28 @@ test "an effect shows what a view inside it draws once that alone changed" {
     }
 }
 
+test "an effect shows a shadow and an outline that grow step by step in a view inside it" {
+    const before = .{ "box-shadow: 0 0 0 ", "box-shadow: 1px 0 0 0 blue, 0 0 0 ", "outline: solid black " };
+    inline for (before, .{ " black", " black", "" }) |start, end| inline for (.{ "opacity: 0.5", "filter: brightness(50%)", "filter: blur(2px)", "mix-blend-mode: difference" }) |effect| {
+        errdefer std.debug.print("{s} {s}\n", .{ effect, start });
+        const sheet = ".around { position: absolute; left: 30px; top: 20px; width: 20px; height: 20px; display: block; " ++ effect ++ " } .box, .inside { display: block; width: 20px; height: 20px } .inside { background: green; " ++ start ++ "0" ++ end ++ " } ";
+        var window: Window = try .init(testing.allocator, testing.io, Boxed, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet ++ ".inside { transition: box-shadow 1s linear, outline-width 1s linear } .box:hover .inside { " ++ start ++ "8px" ++ end ++ " }" });
+        defer window.deinit();
+        try window.frame();
+        try window.runTimers(.zero);
+        try window.dispatch(.{ .pointer_move = .{ .x = 35, .y = 25 } });
+        inline for (.{ 0, 250, 500, 1000 }, .{ "0px", "2px", "4px", "8px" }) |ms, spread| {
+            try window.runTimers(.fromNanoseconds(ms * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            try window.frame();
+            var still: Window = try .init(testing.allocator, testing.io, Boxed, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet ++ ".inside { " ++ start ++ spread ++ end ++ " }" });
+            defer still.deinit();
+            try still.frame();
+            try testing.expectEqualSlices(u8, still.renderer.pixels(), window.renderer.pixels());
+        }
+    };
+}
+
 /// A view around a view in a box, which is of the class `on` while `is_on`.
 const Toggled = struct {
     pub const Props = struct { is_on: *const bool };

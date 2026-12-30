@@ -114,6 +114,11 @@ pub const Held = struct {
     /// container under it, which a drag near an edge scrolls, or an element
     /// that no key names, and no body hears of the press or the drag.
     selects: bool = false,
+    /// The innermost element that the left button went down on, past the last
+    /// that is disabled, where a rule of the sheet reads `:active`. It and the
+    /// elements around it are active until the release (selectors-4 §9.2), wherever
+    /// the pointer goes.
+    activated: ?Ref = null,
 };
 
 const Last = struct {
@@ -535,6 +540,7 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         pointer.held = .{ .over = over, .button = button, .start = at, .count = count };
         pointer.last = .{ .ref = over.ref, .button = button, .position = at, .at = now, .count = count };
         if (button == .left) {
+            activate(core);
             updateElement(core, over, .{ .press = true });
             // A window has one selection, as a document has, and the field
             // takes it.
@@ -588,6 +594,28 @@ fn chooseAsked(core: *Core, at: Point) Allocator.Error!void {
     } });
 }
 
+/// Has the rules for `:active` follow the press of the left button that is now
+/// held. A sheet with no such rule pays a test for it.
+inline fn activate(core: *Core) void {
+    const styles = core.styles orelse return;
+    if (styles.readsPress()) activateInnermost(core);
+}
+
+noinline fn activateInnermost(core: *Core) void {
+    const hovered = core.pointer.hovered.items;
+    // HTML gives `:active` to no disabled control.
+    var innermost: usize = 0;
+    for (hovered, 1..) |over, around| {
+        const at = locateNear(core, over.ref, over.target) orelse continue;
+        const tape = &core.columns.items(.tape)[at.view];
+        if (tape.declaredBy(tape.targets.items[at.target].node).states.contains(.disabled)) innermost = around;
+    }
+    if (innermost == hovered.len) return;
+    const over = hovered[innermost];
+    core.pointer.held.?.activated = over.ref;
+    looks.refresh(core, over.ref, over.target);
+}
+
 /// Starts or extends a selection of text with a press of the left button
 /// at `at` that no element takes. The press is held as any other, so that
 /// a move follows it with the test every move makes already.
@@ -599,6 +627,7 @@ fn pressText(core: *Core, at: Point) Allocator.Error!void {
         over.target = found.target;
     }
     core.pointer.held = .{ .over = over, .button = .left, .start = at, .count = 1, .selects = true };
+    activate(core);
     try selection.press(core, at, core.modifiers.shift);
 }
 
@@ -747,6 +776,7 @@ fn letGo(core: *Core, phase: ?Drag.Phase) Allocator.Error!void {
     const pointer = &core.pointer;
     const held = pointer.held.?;
     pointer.held = null;
+    if (held.activated) |ref| looks.refresh(core, ref, held.over.target);
     if (held.selects) return selection.release(core);
     if (held.button == .left) updateElement(core, held.over, .{ .press = true });
     const previous = held.dragged orelse return;
@@ -853,7 +883,12 @@ pub fn refresh(core: *Core) Allocator.Error!void {
 
     pointer.spare.clearRetainingCapacity();
     if (pointer.position) |point| {
-        if (hit.find(core, point, .pointer)) |top| {
+        var found: ?hit.Hit = undefined;
+        if (core.overlays.open.items.len != 0) {
+            @branchHint(.unlikely);
+            found = try findAmongOpen(core, point);
+        } else found = hit.findBelow(core, point, .pointer);
+        if (found) |top| {
             const keys = core.columns.items(.key);
             var ancestors: hit.Ancestors = .init(core, top);
             while (ancestors.next()) |at| {
@@ -911,6 +946,28 @@ pub fn refresh(core: *Core) Allocator.Error!void {
         // as when a modal dialog covers it.
         try tooltip.refresh(core);
     }
+}
+
+/// `hit.find` while an anchored element is open. Where the pointer is on one and
+/// nothing in it takes it, the elements around that are added to those the pointer
+/// is over, since a selector finds each hovered (selectors-4 §9.1). A press reaches
+/// none of them, and none gives the pointer its shape.
+noinline fn findAmongOpen(core: *Core, point: Point) Allocator.Error!?hit.Hit {
+    if (hit.find(core, point, .pointer)) |found| return found;
+    const views = core.columns;
+    const spare = &core.pointer.spare;
+    var around = hit.aroundOpen(core, point) orelse return null;
+    while (around.next()) |at| {
+        // With a second caller, `append` would no longer be inlined in `refresh`.
+        try spare.ensureUnusedCapacity(core.gpa, 1);
+        spare.appendAssumeCapacity(.{
+            .ref = .{ .view = views.items(.key)[at.view], .element = hit.keyOf(core, at) },
+            .flags = views.items(.tape)[at.view].targets.items[at.target].flags.intersectWith(.shown),
+            .handle = .{},
+            .target = at.target,
+        });
+    }
+    return null;
 }
 
 /// Leaves out of `overs`, the elements under the pointer from the

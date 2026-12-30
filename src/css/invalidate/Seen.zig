@@ -48,8 +48,7 @@ pub fn deinit(seen: *Seen, gpa: Allocator) void {
 pub fn isSame(seen: *const Seen, core: *const Core, input: *const Input) bool {
     const pointer = &core.pointer;
     const hovered: ?Pointer.Ref = if (pointer.hovered.items.len != 0) pointer.hovered.items[0].ref else null;
-    const pressed: ?Pointer.Ref = if (pointer.held) |held| (if (pointer.isPressing(held.over.ref.element)) held.over.ref else null) else null;
-    return std.meta.eql(hovered, seen.hover_ref) and std.meta.eql(pressed, seen.active_ref) and
+    return std.meta.eql(hovered, seen.hover_ref) and std.meta.eql(Input.activated(core), seen.active_ref) and
         std.meta.eql(core.focused, seen.focus_ref) and input.is_focus_visible == seen.is_focus_visible;
 }
 

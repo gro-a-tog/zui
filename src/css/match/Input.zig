@@ -85,9 +85,13 @@ pub fn refresh(input: *Input, gpa: Allocator, core: *const Core) Allocator.Error
     const pointer = &core.pointer;
     const hovered: ?Pointer.Ref = if (pointer.hovered.items.len != 0) pointer.hovered.items[0].ref else null;
     try fill(gpa, &input.hovered, core, hovered);
-    const pressed: ?Pointer.Ref = if (pointer.held) |held| (if (pointer.isPressing(held.over.ref.element)) held.over.ref else null) else null;
-    try fill(gpa, &input.active, core, pressed);
+    try fill(gpa, &input.active, core, activated(core));
     try fill(gpa, &input.focused, core, core.focused);
+}
+
+/// The innermost element being activated, or null when no press activates one.
+pub fn activated(core: *const Core) ?Pointer.Ref {
+    return if (core.pointer.held) |held| held.activated else null;
 }
 
 /// Fills `chain` with the element `ref` names and every element around it,
@@ -157,7 +161,7 @@ const Form = struct {
 };
 
 test "the pointer, a press and the focus give their elements and the elements around them" {
-    var window: TestWindow = try .init(testing.allocator, testing.io, Form, .{}, .{});
+    var window: TestWindow = try .init(testing.allocator, testing.io, Form, .{}, .{ .sheet = "#save:active { color: red }" });
     defer window.deinit();
     try window.frame();
     var input: Input = .{};
@@ -181,8 +185,11 @@ test "the pointer, a press and the focus give their elements and the elements ar
     try testing.expectEqual(States.initMany(&.{ .hover, .active, .focus, .focus_within }), input.of(save));
     try testing.expectEqual(States.initMany(&.{ .hover, .active, .focus_within }), input.of(page));
 
-    // The pointer leaves the button with the button down: nothing is active.
+    // The elements stay active until the button goes up, as in a browser.
     try window.dispatch(.{ .pointer_move = .{ .x = 200, .y = 200 } });
+    try input.refresh(testing.allocator, core);
+    try testing.expectEqual(States.initMany(&.{ .active, .focus, .focus_within }), input.of(save));
+    try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 200, .y = 200 }, .button = .left, .pressed = false } });
     try input.refresh(testing.allocator, core);
     try testing.expectEqual(States.initMany(&.{ .focus, .focus_within }), input.of(save));
     try testing.expectEqual(0, input.active.items.len);
