@@ -7,6 +7,7 @@ const TestWindow = @import("../../testing.zig").Window;
 const animation = @import("../../animation.zig");
 const examples = @import("examples.zig");
 const Dial = @import("font_size_examples.zig").Dial;
+const stepTo = @import("font_size_examples.zig").stepTo;
 
 const cell_count = 100;
 
@@ -44,6 +45,29 @@ test "an element at rest keeps for transition: all about what it does for the pr
     const all = try heldPerCell("transition: all 1s");
     try testing.expect(none < named);
     try testing.expect(all < named + 500);
+}
+
+test "a frame and a restyle of elements at rest under transition: all allocate nothing, and so does a value that moves again" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var on: ?usize = null;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Cells, .{ .on = &on }, .{ .sheet =
+        \\.cell { height: 6px; background-color: #e5e7eb; transition: all 1s linear }
+        \\.on { background-color: #000; box-shadow: 0 2px #000; translate: 4px }
+    });
+    defer window.deinit();
+    try window.frame();
+    var ms: i96 = 0;
+    for ([_]?usize{ 1, null, 2, null, 1, 1, null, null }, 0..) |cell, round| {
+        const before = failing;
+        on = cell;
+        window.invalidate();
+        try window.frame();
+        for ([_]i96{ 400, 700, 1100, 1200 }) |after| try stepTo(&window, ms + after);
+        ms += 2000;
+        if (round < 4) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+    }
 }
 
 /// How many entries `window` has of each kind.
