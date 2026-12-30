@@ -547,3 +547,22 @@ test "a table without a cell has the baseline of the text in it" {
     // A caption is no row, and gives the table box under it no baseline.
     try expectOnLine(&.{text}, sheet ++ ".subject { display: inline-table } .text { display: table-caption }", .{ 0, 0 });
 }
+
+test "a table without a cell in a flex container that asks for its last baseline ends the search for one (css-align-3 §9.1)" {
+    const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+        named("mark", "mark", &.{}),
+        named("subject", "subject", &.{box("table", &.{})}),
+    } }});
+    var window = try examples.open(&root,
+        \\.root, .line { display: block }
+        \\.mark { display: inline-block; width: 10px; height: 100px }
+        \\.subject { display: inline-flex; baseline-source: last }
+        \\.table { display: table; width: 10px; height: 20px }
+        \\
+    );
+    defer window.deinit();
+    const mark = examples.rect(&window, .named("mark"));
+    const subject = examples.rect(&window, .named("subject"));
+    try testing.expectEqual(20, subject.h);
+    try testing.expectEqual(mark.y + mark.h, subject.y + subject.h);
+}
