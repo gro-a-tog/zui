@@ -5813,14 +5813,17 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
                 const descent = @round(metrics.descent);
-                const distance = style.line_height.of(run.line_height, run.size);
-                const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
+                const is_normal = style.line_height.of(run.line_height, run.size) <= 0;
+                const line_height = text_element.lineHeightOf(run, scale * system.text_scale, ascent + descent + @round(metrics.line_gap));
                 const writing = text_element.writingOf(tape, run);
                 const is_central = text_vertical.isCentral(writing);
                 const over = if (is_central) text_vertical.centered(metrics).ascent else ascent;
                 const leading = line_height - ascent - descent;
-                const above = (if (distance > 0) leading / 2 else text_vertical.halfGap(leading, is_central)) + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
-                stand = .{ .y = if (takes_last and !hangs) (rect.y + rect.h) * scale - line_height + above else top * scale + above, .node = c };
+                const above = (if (is_normal) text_vertical.halfGap(leading, is_central) else leading / 2) + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
+                // Its rectangle ends on a device pixel, and its last line where
+                // the ones before it leave it.
+                const height = if (is_normal) rect.h * scale else @round(rect.h * scale / @max(line_height, 1.0 / 64.0)) * line_height;
+                stand = .{ .y = top * scale + (if (takes_last and !hangs) height - line_height else 0) + above, .node = c };
                 if (!takes_last) break;
                 c += 1;
             },

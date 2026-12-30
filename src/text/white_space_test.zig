@@ -902,6 +902,16 @@ test "a bullet stands as far from the right edge of an item that reads right to 
     }
 }
 
+test "an outside marker makes its item no taller, whatever part of a pixel the line height has" {
+    // A marker aligned from a whole line height would make it 20.6.
+    inline for (.{ "decimal", "disc" }) |kind| {
+        var window: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = ".item { display: list-item; font-size: 16px; line-height: 20.4px; list-style-type: " ++ kind ++ " }" });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(20, rectOf(&window, 1).h);
+    }
+}
+
 test "a bullet stands before the start of a vertical line, and a triangle points along it or to the block's end (css-counter-styles-3 6.1)" {
     // The item is 16 square at (40, 40). Its square hangs 15 before it, and the
     // box of a triangle reaches past its point as far again.

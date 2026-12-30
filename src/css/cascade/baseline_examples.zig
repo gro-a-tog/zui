@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const examples = @import("examples.zig");
+const TestWindow = @import("../../testing.zig").Window;
 const Element = examples.Element;
 
 /// An element with the class `name`, holding `children`.
@@ -485,6 +486,54 @@ test "a table on a line has the baseline of the cells in its first row that alig
     const inside = sheet ++ ".held { display: table; border-spacing: 0 }";
     try expectOnLine(&.{held}, inside ++ ".subject { display: inline-flex }", .{ 48, 100 });
     try expectOnLine(&.{held}, inside ++ ".subject { display: inline-grid; baseline-source: last }", .{ 98, 100 });
+}
+
+test "a text right inside an inline block has its last line on the baseline around it, whatever the line height" {
+    inline for (.{ "a", "a\nb" }, .{ 0, 1 }) |words, above| {
+        const root = comptime box("root", &.{.{ .box = .{ .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{
+            named("mark", "mark", &.{}),
+            .{ .box = .{ .id = .named("subject"), .classes = examples.classes(&.{"subject"}) }, .text = words },
+        } }});
+        for ([_]struct { []const u8, f32, f32 }{
+            .{ "", 16, 12 },
+            .{ "line-height: 0", 0, 4 },
+            .{ "line-height: 19px", 19, 13.5 },
+            .{ "line-height: 20.4px", 20.4, 14.2 },
+            .{ "line-height: 20.4px; height: 60px", 20.4, 14.2 },
+        }) |case| {
+            const sheet = try testing.allocator.print(
+                \\.root, .line {{ display: block }}
+                \\.mark, .subject {{ display: inline-block }}
+                \\.mark {{ width: 10px; height: 100px }}
+                \\.subject {{ font-size: 16px; {s} }}
+            , .{case[0]});
+            defer testing.allocator.free(sheet);
+            errdefer std.log.err("{s} {s}", .{ words, case[0] });
+            var window = try examples.open(&root, sheet);
+            defer window.deinit();
+            const mark = examples.rect(&window, .named("mark"));
+            const subject = examples.rect(&window, .named("subject"));
+            try testing.expectApproxEqAbs(above * case[1] + case[2], mark.y + mark.h - subject.y, 0.5);
+        }
+    }
+}
+
+test "a line of columns whose line height is 0 is as high as the box on it" {
+    const box_on_line: Element = comptime .{ .box = .{ .id = .named("block"), .classes = examples.classes(&.{"block"}) }, .text = "" };
+    const root = comptime box("root", &.{.{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .children = &.{box_on_line} }});
+    // A line without an end would fill the columns for ever.
+    const buffer = try testing.allocator.alloc(u8, 1 << 26);
+    defer testing.allocator.free(buffer);
+    var bounded: std.heap.FixedBufferAllocator = .init(buffer);
+    var window: TestWindow = try .init(bounded.allocator(), testing.io, examples.Page, .{ .root = &root }, .{ .sheet =
+        \\.root { display: block; columns: 2; font-size: 20px; line-height: 0 }
+        \\.line { display: block }
+        \\.block { display: inline-block; width: 20px; height: 20px }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(20, examples.rect(&window, .named("block")).h);
+    try testing.expectEqual(20, examples.rect(&window, .named("line")).h);
 }
 
 test "a table without a cell has the baseline of the text in it" {
