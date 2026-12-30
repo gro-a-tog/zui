@@ -15,6 +15,7 @@ const Pointer = @import("Pointer.zig");
 const scroll_origin = @import("layout/scroll_origin.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const timer = @import("timer.zig");
 const Core = @import("Window.zig");
 const Point = geometry.Point;
 
@@ -228,6 +229,10 @@ pub const Store = struct {
     /// The containers that those fingers scrolled, by the keys of their
     /// views and their own, which rest free until the fingers lift.
     panned: [2]?Panned = @splat(null),
+    /// When a scroll last moved something under a sheet with anchors, on the
+    /// window's clock, in nanoseconds, or null where the last such scroll has
+    /// ended.
+    moved: ?i64 = null,
 
     pub const empty: Store = .{};
 
@@ -275,6 +280,13 @@ const Box = struct {
 /// The share of a container's height that a page key scrolls: Chromium's
 /// `kMinFractionToStepWhenPaging`.
 pub const page_share: f32 = 0.875;
+
+/// The window's own timer that `endStill` runs for.
+pub const timer_id: Tape.Id = .named("scroll at rest");
+
+/// How long nothing scrolls before a scroll that tells no end, such as one of a
+/// wheel or of a drag past an edge, has ended: as long as `Velocity` looks back.
+const pause: i64 = Velocity.window * std.time.ns_per_ms;
 
 /// Two offsets nearer than this are one, in logical pixels.
 const epsilon: f32 = 0.01;
@@ -409,6 +421,47 @@ pub fn endPan(core: *Core) void {
         if (motionOf(core, panned.key) != null) continue;
         rest(core, container, .{});
     }
+    noteEnd(core);
+}
+
+/// Whether a scroll of the container whose key is `key`, or of any where that is
+/// null, is under way: a motion, fingers or the thumb of its bar move it, or one
+/// that tells no end just moved something.
+pub fn isUnderWay(core: *const Core, key: ?Tape.Key) bool {
+    if (core.scrolling.moved) |at| if (nanosOf(core.now) - at < pause) return true;
+    if (core.scrollbars.drag) |drag| if (key == null or drag.key == key.?) return true;
+    const named = key orelse return isMoving(core) or isPanning(core);
+    return motionOf(core, named) != null or isPanned(core, named);
+}
+
+/// A scroll that `Core.scrollTo` told of is over: what the sheet has stand
+/// against an anchor that it moved lays out where that is now. It runs no body.
+pub noinline fn noteEnd(core: *Core) void {
+    core.scrolling.moved = null;
+    if (core.styles) |styles| styles.noteScrollEnd(core);
+}
+
+/// A scroll under a sheet with anchors moved something now.
+pub fn noteMoved(core: *Core) void {
+    core.scrolling.moved = nanosOf(core.now);
+}
+
+fn nanosOf(at: Io.Timestamp) i64 {
+    return @intCast(at.nanoseconds);
+}
+
+/// Has `endStill` run once the scroll that is under way may have ended.
+pub fn awaitEnd(core: *Core) Allocator.Error!void {
+    if (core.scrolling.moved != null) try timer.declareOwnAfter(core, timer_id, .fromNanoseconds(pause));
+}
+
+/// Ends a scroll that moved nothing for `pause`, and looks again later where one
+/// did.
+pub fn endStill(core: *Core) Allocator.Error!void {
+    const at = core.scrolling.moved orelse return;
+    const still = nanosOf(core.now) - at;
+    if (still < pause) return timer.declareOwnAfter(core, timer_id, .fromNanoseconds(pause - still));
+    noteEnd(core);
 }
 
 /// Whether fingers scroll a container now, which rests free until they
@@ -456,12 +509,15 @@ pub fn pressed(core: *Core) void {
 fn endCoasts(core: *Core, rests: bool) void {
     const motions = &core.scrolling.motions;
     var i = motions.items.len;
+    var has_ended = false;
+    defer if (has_ended) noteEnd(core);
     while (i > 0) {
         i -= 1;
         if (i >= motions.items.len) continue;
         const motion = motions.items[i];
         if (motion.kind != .coast) continue;
         _ = motions.orderedRemove(i);
+        has_ended = true;
         if (!rests) continue;
         const container = locate(core, motion.view_key, motion.key, motion.view, motion.clip) orelse continue;
         rest(core, container, .{});
@@ -482,6 +538,7 @@ pub fn to(core: *Core, index: u32, clip: u32, offset: Point, behavior: Behavior)
     if (behavior == .auto and store.styled.count() == 0) {
         if (store.motions.items.len != 0) forget(core, container);
         _ = core.scrollTo(index, clip, offset);
+        noteEnd(core);
         return core.views.items(.tape)[index].clips.items[clip].placed(scale);
     }
     // A virtual list snaps among the rows it declares once it is there.
@@ -489,6 +546,7 @@ pub fn to(core: *Core, index: u32, clip: u32, offset: Point, behavior: Behavior)
     if (!glides(core, entry.key, behavior) or !start(core, container, .glide, .glide(farther(entry.offset, wanted)), wanted)) {
         forget(core, container);
         _ = core.scrollTo(index, clip, wanted);
+        noteEnd(core);
         return core.views.items(.tape)[index].clips.items[clip].placed(scale);
     }
     return .{ .x = @round(wanted.x * scale) / scale, .y = @round(wanted.y * scale) / scale };
@@ -669,6 +727,7 @@ pub fn locate(core: *const Core, view_key: Tape.Key, key: Tape.Key, view: u32, c
 pub noinline fn step(core: *Core) void {
     const motions = &core.scrolling.motions;
     var i = motions.items.len;
+    var has_ended = false;
     while (i > 0) {
         i -= 1;
         const motion = &motions.items[i];
@@ -684,6 +743,7 @@ pub noinline fn step(core: *Core) void {
         // motion ends where that left the container, which then rests.
         if (!near(clip.offset, motion.written)) {
             _ = motions.orderedRemove(i);
+            has_ended = true;
             if (core.scrolling.styled.count() != 0) rest(core, container, .{});
             continue;
         }
@@ -707,10 +767,12 @@ pub noinline fn step(core: *Core) void {
         motion.written = reached;
         if (progress < 1 and (motion.distance.x != 0 or motion.distance.y != 0)) continue;
         _ = motions.orderedRemove(i);
+        has_ended = true;
         // A glide that a body asked for while it rendered knew no snap
         // position, and a coast may have stopped at an end.
         if (core.scrolling.styled.count() != 0) rest(core, container, .{});
     }
+    if (has_ended) noteEnd(core);
     core.is_stale = true;
 }
 

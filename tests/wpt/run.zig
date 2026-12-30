@@ -554,13 +554,14 @@ pub fn Renderer(comptime Backend: type) type {
             }
 
             /// Scrolls elements as far as their content goes, and draws a
-            /// frame between two scrolls where time passed. No bar shows
-            /// for it, as none does once a scroll is over.
+            /// frame between two scrolls where time passed. Each is over at
+            /// once, so no bar shows for it.
             fn scroll(shown: *Shown, wanted: []const Script.Scroll) !void {
                 const core = &shown.window.core;
                 const document = &shown.plan.page.document;
                 for (wanted, 0..) |item, at| {
                     if (at != 0 and wanted[at - 1].time != item.time) {
+                        zui.scroll.noteEnd(core);
                         core.scrollbars.bars.clearRetainingCapacity();
                         try shown.window.frame();
                     }
@@ -579,6 +580,7 @@ pub fn Renderer(comptime Backend: type) type {
                         }
                     }
                 }
+                zui.scroll.noteEnd(core);
                 core.scrollbars.bars.clearRetainingCapacity();
             }
 
@@ -755,6 +757,7 @@ pub fn Renderer(comptime Backend: type) type {
                     if (shown.scrollClip(@intCast(i), .{ .x = start.x + (clip.offset.x - from.x), .y = start.y + (clip.offset.y - from.y) })) has_moved = true;
                 }
                 if (!has_moved) return false;
+                zui.scroll.noteEnd(core);
                 core.scrollbars.bars.clearRetainingCapacity();
                 shown.is_redrawn = true;
                 return true;

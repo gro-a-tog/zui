@@ -1693,11 +1693,21 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
 /// does nothing here.
 pub fn noteScroll(styles: *Styles, core: *Core) void {
     if (!styles.rules.follows_scroll) return;
-    if (styles.rules.has_anchors) _ = anchors.follow(core);
+    if (styles.rules.has_anchors) {
+        scroll.noteMoved(core);
+        _ = anchors.follow(core);
+    }
     if (!styles.rules.gates.has_scroll_state) return;
     _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
     styles.walkCounters(core) catch core.invalidate(Core.root);
+}
+
+/// Follows the end of a scroll, which `scroll.zig` tells of: has what stands
+/// against an anchor that it moved lay out where that is now. A sheet with no
+/// anchor does nothing here.
+pub fn noteScrollEnd(styles: *Styles, core: *Core) void {
+    if (styles.rules.has_anchors) _ = anchors.follow(core);
 }
 
 /// Restyles alone each element behind a container gate, or with a value
