@@ -248,6 +248,8 @@ pub const Cut = struct {
     /// The column whose part of a transformed box paint draws, or null while
     /// it draws every column.
     shown: ?Spot = null,
+    /// The column whose part of an element paint draws, or null for each.
+    column: ?u32 = null,
     /// What each step of paint that opens or closes a plane goes on to draw,
     /// and how many of them it has taken.
     turns: std.ArrayList(Turn) = .empty,
@@ -4486,7 +4488,11 @@ fn baselinesIn(walk: *const Walk, container: *Container) ?[2]f32 {
                 k = piece.column;
                 y += piece.by.y;
                 break;
-            } else y += places[n].top - walk.rects[n].y + walk.fallOf(n);
+            } else {
+                // One in no columns stands where the layout put it.
+                if (places[n].isSet()) y += places[n].top - walk.rects[n].y;
+                y += walk.fallOf(n);
+            }
             // Out of the columns that hold the line to those around these.
             var own = k;
             while (flow != around and flow != none) {
@@ -5353,7 +5359,7 @@ fn isOnPart(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bo
     const origin = position.lineOrigin(tape, lines.paragraph, lines.inset, n);
     for (lines.all) |fragment| {
         if (fragment.box != lines.box) continue;
-        const piece = pieceAround(tape, lines.paragraph, lines.inset.y + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
+        const piece = pieceOf(tape, lines.paragraph, fragment, scale);
         if (spot) |shown| if (piece) |held| if (!shown.holds(columns, placeOf(tape, n).flow, held.column)) continue;
         const by: Point = if (piece) |held| flow.vectorToTape(held.by) else .{};
         const corner: Point = .{ .x = origin.x + by.x, .y = origin.y + by.y };
@@ -5364,6 +5370,14 @@ fn isOnPart(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bo
 
 fn holds(rect: Rect, point: Point) bool {
     return point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h;
+}
+
+/// The part of the lines of paragraph `n` of `tape` that holds the line of
+/// `fragment`, as `pieceAround` finds it.
+pub fn pieceOf(tape: *const Tape, n: u32, fragment: inline_layout.Fragment, scale: f32) ?*const Piece {
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return null];
+    return pieceAround(tape, n, kept.inset.y + kept.middleOf(fragment) / scale, scale);
 }
 
 /// The part of the lines of element `n` of `tape` that holds the line at `y`,
@@ -7548,4 +7562,30 @@ test "columns laid out again as they were allocate nothing" {
     defer scratch.gpa = gpa;
     try layOut(&tape);
     try testing.expectEqual(0, failing.allocated_bytes);
+}
+
+/// Columns on a line, which hold a line of their own and a float under it.
+const FloatUnderLine = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FloatUnderLine, ui: *Ui, _: Props) !void {
+        const line = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(line);
+        const inside = ui.open(.{ .display = .inline_block, .classes = &.{.named("inside")} });
+        defer ui.close(inside);
+        const columns = ui.openParagraph(.{ .classes = &.{.named("columns")} }, .{});
+        defer ui.closeParagraph(columns);
+        ui.write("A", .{ .size = 13.25, .line_height = 20 });
+        ui.close(ui.open(.{ .id = .named("float"), .classes = &.{.named("float")} }));
+    }
+};
+
+test "columns on a line whose own line stays in the first one stand on the baseline of that line, css-align-3 §9.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(FloatUnderLine, .{}, .{
+        .size = .{ .w = 400, .h = 200 },
+        .sheet = ".inside { width: 100px; height: 100px } .columns { display: block; columns: 2; column-gap: 0; orphans: 1; widows: 1 } .float { display: block; float: left; width: 100%; height: 20px; margin: 40px 0; contain: size }",
+    });
+    try testing.expectEqual(Rect{ .x = 50, .y = 0, .w = 50, .h = 20 }, (try driver.find(.{ .id = .named("float") })).rect);
 }

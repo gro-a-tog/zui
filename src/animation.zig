@@ -6405,14 +6405,24 @@ const origin_properties: Property.Set = .initMany(&.{ .transform_origin, .perspe
 /// Whether an origin of an element of the view whose segment is `segment` is on
 /// its way.
 pub fn movesOrigins(table: *const Table, segment: u32) bool {
-    if (table.properties.intersectWith(origin_properties).count() == 0) return false;
+    return movesAny(table, segment, origin_properties);
+}
+
+/// Whether a shadow or an outline of an element of the view whose segment is
+/// `segment` is on its way.
+pub fn movesInk(table: *const Table, segment: u32) bool {
+    return movesAny(table, segment, comptime shadow_properties.unionWith(outline_properties));
+}
+
+fn movesAny(table: *const Table, segment: u32, properties: Property.Set) bool {
+    if (table.properties.intersectWith(properties).count() == 0) return false;
     return for (table.active.items) |at| {
         const entry = &table.entries.values()[at];
         if (entry.segment != segment) continue;
         switch (entry.value) {
             .transform => {},
-            .property => |*moving| if (moving.running != null and origin_properties.contains(table.entries.keys()[at].property)) break true,
-            .keyframes => |*keyframed| if (keyframed.sets.intersectWith(origin_properties).count() != 0) break true,
+            .property => |*moving| if (moving.running != null and properties.contains(table.entries.keys()[at].property)) break true,
+            .keyframes => |*keyframed| if (keyframed.sets.intersectWith(properties).count() != 0) break true,
         }
     } else false;
 }

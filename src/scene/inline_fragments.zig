@@ -66,17 +66,24 @@ pub const Iterator = struct {
     is_cloned: bool,
     /// The block-level boxes among the fragments, or null for none.
     blocks: ?Blocks = null,
+    /// What says where the columns that took the lines show them, or null for
+    /// lines that none took.
+    cut: ?Cut = null,
 
     pub fn next(it: *Iterator) ?Piece {
         const fragments = &it.fragments;
         const all = fragments.all;
-        while (it.index < all.len and all[it.index].box != fragments.box) it.index += 1;
-        if (it.blocks) |*blocks| if (blocks.next(it.index)) |rect| return it.pieceOf(rect, blocks.is_alone, blocks.is_alone);
-        if (it.index == all.len) return null;
-        const fragment = &all[it.index];
-        const shown = it.rectOf(it.index);
-        it.index += 1;
-        return it.pieceOf(shown, fragment.has_left, fragment.has_right);
+        while (true) {
+            while (it.index < all.len and all[it.index].box != fragments.box) it.index += 1;
+            if (it.blocks) |*blocks| if (blocks.next(it.index)) |rect| return it.pieceOf(rect, blocks.is_alone, blocks.is_alone);
+            if (it.index == all.len) return null;
+            const fragment = &all[it.index];
+            const rect = it.rectOf(it.index);
+            it.index += 1;
+            const shown = if (it.cut) |cut| cut.rectOf(fragment.*) else rect;
+            if (shown) |found| return it.pieceOf(found, fragment.has_left, fragment.has_right);
+            it.passed += it.lines.fromTape(rect).w;
+        }
     }
 
     /// The part of the box that shows at `shown`, and passes it.
@@ -108,6 +115,27 @@ pub const Iterator = struct {
 
     fn rectOf(it: *const Iterator, index: usize) Rect {
         return inline_layout.Fragments.rectIn(it.lines, it.fragments.all[index], it.origin, it.fragments.at, it.scale);
+    }
+};
+
+/// A box whose lines columns took.
+const Cut = struct {
+    tape: *const Tape,
+    node: u32,
+    /// The paragraph, as an index into those the tape declares.
+    paragraph: u32,
+    scale: f32,
+
+    fn of(tape: *const Tape, n: u32, paragraph: u32, scale: f32) ?Cut {
+        const columns = tape.columnScratch() orelse return null;
+        if (columns.cut.piecesOf(paragraph).len == 0) return null;
+        return .{ .tape = tape, .node = n, .paragraph = tape.paragraphScratch().?.paragraphOfNode(paragraph).?, .scale = scale };
+    }
+
+    /// Where paint shows `fragment` of the box, or null in a column that it
+    /// leaves out.
+    noinline fn rectOf(cut: Cut, fragment: inline_layout.Fragment) ?Rect {
+        return scene_fragments.LineMover.of(cut.tape, cut.paragraph, cut.scale).?.rectOf(cut.tape, cut.node, fragment);
     }
 };
 
@@ -174,18 +202,19 @@ pub noinline fn iterateMask(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     var parts: usize = 0;
     var walk = it;
     while (walk.next()) |_| parts += 1;
-    if (parts == 1 and count == 1 and !fragments.is_open) return null;
+    if (parts == 1 and count == 1 and !fragments.is_open and it.cut == null) return null;
     it.length = walk.passed;
     return it;
 }
 
 /// The fragments of element `n` of `tape`, at `scale`, or null when it is no
-/// inline box or stands whole on one line. One that holds only blocks has none.
+/// inline box or stands whole on one line that no column took. One that holds
+/// only blocks has none.
 pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     const scratch = tape.paragraphScratch() orelse return null;
     if (tape.nodes.items(.kind)[n] != .box) return null;
     const fragments = scratch.fragmentsOf(tape, n) orelse return null;
-    if (fragments.count() == 1 and !fragments.is_open) return null;
+    if (fragments.count() == 1 and !fragments.is_open and Cut.of(tape, n, fragments.paragraph, scale) == null) return null;
     return iteratorOf(tape, n, fragments, scale);
 }
 
@@ -198,6 +227,7 @@ fn iteratorOf(tape: *const Tape, n: u32, fragments: inline_layout.Fragments, sca
         .length = 0,
         .hidden = 0,
         .is_cloned = fragments.lines.isCloned(fragments.box),
+        .cut = .of(tape, n, fragments.paragraph, scale),
     };
     for (fragments.all, 0..) |fragment, i| {
         if (fragment.box == fragments.box) it.length += it.lines.fromTape(it.rectOf(i)).w;

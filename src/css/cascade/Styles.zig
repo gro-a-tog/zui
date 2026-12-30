@@ -4001,7 +4001,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // gives it its `display`. An opacity flattens what a transform holds.
     var is_records_restyled = false;
     var has_new_records = false;
-    var has_new_visibility = false;
+    // Whether a new visibility or transform shows as a paint alone puts it.
+    var is_shown_anew = false;
     const is_unrecorded = styles.unrecorded.items.len != 0 and std.sort.binarySearch(tree.Element, styles.unrecorded.items, element, compareElement) != null;
     const is_flattened = styles.rules.sets.contains(.opacity) and tape.transformOf(node) != null;
     if (generated != null or is_unrecorded or is_flattened or styles.setsRecords(element)) {
@@ -4015,7 +4016,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         if (!next_records.eql(&current)) {
             // A hidden element keeps its place, so a paint alone shows it. One
             // that collapses may be a row or hold one, which gives its place up.
-            has_new_visibility = next_records.handed.visibility != current.handed.visibility;
+            const has_new_visibility = next_records.handed.visibility != current.handed.visibility;
+            is_shown_anew = has_new_visibility;
             var shown = current;
             if (has_new_visibility) {
                 const collapsed: @FieldType(@TypeOf(current.handed), "visibility") = .fromOptional(.collapse);
@@ -4029,6 +4031,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             shown.handed.pointer_events = next_records.handed.pointer_events;
             if (styles.rules.features.contains(.value_motions)) try notePath(core, row, &next_records, &current, &shown);
             has_new_records = !next_records.eql(&shown);
+            if (has_new_records and styles.rules.has_transforms and styles.isMovedAlone(tape, &next_records, &shown)) {
+                has_new_records = false;
+                is_shown_anew = true;
+            }
             // A new direction reaches what is inside the element, views
             // mounted there among them. The whole restyle takes the records
             // for what the element declared, so they are not written here.
@@ -4050,7 +4056,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (has_new_shadows) try styles.noteHanded(core, element);
 
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
-    if (has_new_shadows or has_new_visibility) change = change.max(.paint);
+    if (has_new_shadows or is_shown_anew) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
     if (has_new_container or has_new_records) change = .layout;
     if (styles.rules.has_anchors and try styles.noteAnchors(core, element, applicable, &declared_style, outer, own_customs, fields, &styled.computed)) change = .layout;
@@ -5500,6 +5506,25 @@ fn putAlone(
 fn isPlacedAnew(rules: *const Rules, tape: *const Tape, paint: *const Tape.Paint, next_paint: *const Tape.Paint, decor: ?*const Tape.Decor, next_decor: ?*const Tape.Decor) bool {
     if (!std.meta.eql(paint.border_widths, next_paint.border_widths)) return true;
     return rules.has_filters and isFilter(decor) != isFilter(next_decor) and tape.isPlacedByFilters();
+}
+
+/// Whether the records `next` of an element of `tape` differ from `shown`, those
+/// it shows, in its transform or in how it draws one alone, which a paint puts
+/// where it stands. Out of line, as few changes are of a transform.
+noinline fn isMovedAlone(styles: *const Styles, tape: *const Tape, next: *const Style.Records, shown: *const Style.Records) bool {
+    const none: Tape.Transform = comptime .init(0, .{});
+    const a = next.transform orelse &none;
+    const b = shown.transform orelse &none;
+    if (a.transition != b.transition or a.animation != b.animation or styles.isPlacedByTransforms(tape)) return false;
+    var moved = shown.*;
+    moved.transform = next.transform;
+    return next.eql(&moved);
+}
+
+/// Whether layout may read the transforms of `tape`, or what follows it does: an
+/// anchor in another view, or a timeline of what a container scrolls.
+fn isPlacedByTransforms(styles: *const Styles, tape: *const Tape) bool {
+    return styles.rules.has_anchors or styles.rules.features.contains(.timelines) or tape.isPlacedByTransforms();
 }
 
 /// Whether `decor` filters its element or what is behind it.

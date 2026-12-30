@@ -703,7 +703,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // A virtual list that paint found taller, or scrolled while it
     // rendered, declares the rows it shows now. Should it still lack rows,
     // the next frame tries again.
-    if (@as(u8, @bitCast(core.after_paint)) != 0) {
+    if (@as(u16, @bitCast(core.after_paint)) != 0) {
         try core.finishPaint(system, stages);
     } else if (core.columns.items(.dirty)[root].render) {
         try core.paintAgain(system, stages);
@@ -769,7 +769,7 @@ noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     }
     if (!has_learned) return;
     core.relayoutText();
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
 }
 
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
@@ -780,7 +780,7 @@ inline fn markStage(stages: anytype, stage: hud.Stages.Stage) void {
 /// What `update` does after paint for a window that asks for more than a
 /// frame, each bit for one feature, so that a window that asks for none
 /// pays one test for all of them.
-pub const AfterPaint = bitpack struct(u8) {
+pub const AfterPaint = bitpack struct(u16) {
     /// A body read where an element stands, which `element_rect.check`
     /// finds again.
     has_rects: bool = false,
@@ -805,6 +805,10 @@ pub const AfterPaint = bitpack struct(u8) {
     /// A body asked for the focus to go to an element that the last render
     /// did not have, which `focus.finishRequest` finds.
     has_focus_request: bool = false,
+    /// A container moved its content after the frame placed the open elements,
+    /// which then hang on elements that stand elsewhere.
+    has_moved: bool = false,
+    _: u7 = 0,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -824,6 +828,13 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
         try view_transition.attach(core);
     }
     if (core.after_paint.has_snaps) scroll.resnap(core, core.stats.layouts != 0);
+    if (core.after_paint.has_moved) {
+        core.after_paint.has_moved = false;
+        if (core.overlays.is_active) {
+            try Layer.sync(core);
+            if (core.repaint.items.len != 0) try core.paint(system);
+        }
+    }
     if (core.after_paint.has_bars) try scrollbar.place(core);
     if (core.after_paint.has_selection) try text_selection.finish(core, system);
     if (core.after_paint.has_focus_request) focus.finishRequest(core);
@@ -834,7 +845,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
 fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!void {
     try core.render();
     markStage(stages, .declare);
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
     if (core.overlays.is_active) try Layer.sync(core);
     markStage(stages, .layout);
     try core.paint(system);
@@ -852,7 +863,7 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     }
     core.is_stale = true;
     if (core.views.items(.dirty)[root].render) try core.render();
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
@@ -870,10 +881,18 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const height = core.scene.viewport.h;
     if (core.isLaidOut(&core.columns, root, width, height)) return;
     const views = core.columns;
+    core.scene.layouts +%= 1;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
     if (core.lists.states.count() != 0) measured_list.followScrolls(core);
+}
+
+/// Lays out the root view in the window where a view waits for it, after the
+/// layout of the frame or outside of one. Inlined, as each caller is rare.
+inline fn layoutAgain(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    core.scene.layouts +%= 1;
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Moves the animations whose timelines the layout placed, and lays out again,
@@ -883,7 +902,7 @@ noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     const is_measured = try animation.measure(core);
     const is_followed = if (core.styles) |styles| try styles.followTimelines(core) else false;
     if (!is_measured and !is_followed) return;
-    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutAgain(system);
 }
 
 /// Measures the fonts that a restyle met where `cap` or `lh` measure them,
@@ -897,11 +916,11 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     // frame lays out again with the element's own.
     if (styles.fonts.is_wanting) {
         try core.measureFonts(system);
-        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        try core.layoutAgain(system);
     }
     for (0..3) |_| {
         if (!try styles.requery(core)) break;
-        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        try core.layoutAgain(system);
     }
 }
 

@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const input = @import("../input.zig");
+const Layer = @import("Layer.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const theme = @import("../theme.zig");
@@ -574,4 +575,47 @@ test "a key press with the pointer resting on an element starts no wait for its 
     try window.moveTo(.{ .x = save.rect.x + 10, .y = save.rect.y + 10 });
     try harness.advance(.fromMilliseconds(500));
     try window.expectText("Save the file");
+}
+
+/// A list 120 high of 30 rows, the first 24 of them 10 high and the others 40, that
+/// shows its end. Each row has a button with a tooltip.
+const Tall = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Tall, ui: *Ui, _: Props) !void {
+        const list = ui.measuredList(.named("log"), .{
+            .count = 30,
+            .estimate = 40,
+            .overscan = 2,
+            .follow = .end,
+            .box = .{ .width = .fill, .height = .fill },
+        });
+        defer ui.close(list.node);
+        for (list.first..list.end) |i| {
+            const row = ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = if (i < 24) 10 else 40 } });
+            defer ui.close(row);
+            const save = ui.open(.{ .id = .named("save"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .clickable = true });
+            ui.close(save);
+            ui.tooltip(save, "Save the file", .{});
+        }
+    }
+};
+
+test "a tooltip whose render has a list take in the height of a row above stands at its element, and stays" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const log = try harness.openWindow(Tall, .{}, .{ .size = .{ .w = 200, .h = 120 } });
+    const save: Harness.Target = .{ .id = .named("save"), .in = .index(27) };
+    // Up by less than the rows declared, so that no body runs until the
+    // tooltip shows, which has the list declare row 23.
+    try log.scroll(.{ .id = .named("log") }, .{ .y = -30 });
+    const before = (try log.find(save)).rect;
+    try log.hover(save);
+    try harness.advance(.fromMilliseconds(500));
+    try log.expectText("Save the file");
+    const core = &log.window.core;
+    const rect = (try log.find(save)).rect;
+    try testing.expectEqual(before, rect);
+    try testing.expectEqual(1, core.overlays.open.items.len);
+    try testing.expect(Layer.placedAt(core, core.overlays.open.items[0]).y >= rect.y + rect.h);
 }

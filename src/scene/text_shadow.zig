@@ -85,6 +85,24 @@ pub const Declared = struct {
         /// The shadow's color, or null for `currentcolor`, which takes the
         /// color of its text.
         color: ?Color,
+        /// How far the shadow stands from its text, and how far its blur
+        /// spreads past it, or null for a shadow that none blurs.
+        offset: geometry.Point,
+        spread: ?f32,
+
+        /// Has the group of a blurred shadow hold the glyphs and the lines in
+        /// it, once columns moved them. Returns the rectangle it shows in.
+        pub fn regroup(shadow: *const Drawn, segment: *scene.Segment) ?Rect {
+            const spread = shadow.spread orelse return null;
+            const records = segment.records.items[shadow.first..shadow.end];
+            var bounds: ?Rect = null;
+            for (records[1 .. records.len - 1]) |record| {
+                if (record.rect.w == 0) continue;
+                bounds = if (bounds) |inside| hull(inside, record.rect) else record.rect;
+            }
+            records[0].rect = if (bounds) |rect| grown(rect, spread) else .{};
+            return records[0].rect;
+        }
     };
 
     pub fn deinit(declared: *Declared, gpa: Allocator) void {
@@ -308,21 +326,25 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
             bounds = if (bounds) |inside| hull(inside, copy.rect) else copy.rect;
         }
         var reach = bounds.?;
+        const spread = 3 * (shadow.blur / 2);
         if (group) |made| {
-            const grow = 3 * (shadow.blur / 2);
-            reach = .{ .x = reach.x - grow, .y = reach.y - grow, .w = reach.w + 2 * grow, .h = reach.h + 2 * grow };
+            reach = grown(reach, spread);
             records.items[start].rect = reach;
             records.items[at] = .group(made, text_rect, .close);
             at += 1;
         }
         drawn = if (drawn) |inside| hull(inside, reach) else reach;
-        try declared.drawn.append(gpa, .{ .text = n, .first = start, .end = at, .color = shadow.color });
+        try declared.drawn.append(gpa, .{ .text = n, .first = start, .end = at, .color = shadow.color, .offset = shadow.offset, .spread = if (group == null) null else spread });
     }
     std.safety.assert(at == first + room);
     run.first_record += room;
     run.end_record += room;
     try scene.reserveAll(gpa, tape, segment);
     return .{ .rect = drawn.?, .room = room };
+}
+
+fn grown(rect: Rect, by: f32) Rect {
+    return .{ .x = rect.x - by, .y = rect.y - by, .w = rect.w + 2 * by, .h = rect.h + 2 * by };
 }
 
 /// Whether a shadow copies `record`, one that paint appended for a text or
