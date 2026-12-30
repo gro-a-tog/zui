@@ -9078,10 +9078,12 @@ fn paintPlanes(
                 try paintContent(scene, gpa, system, frame, tape, &nodes, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .group => {
-                if (try paintFade(scene, gpa, tape, index, out, if (is_held) spatial.segment else index, run.decor, run.has_look, &runs.alpha)) {
+                var alpha = runs.alpha;
+                if (try paintFade(scene, gpa, tape, index, out, if (is_held) spatial.segment else index, run.decor, run.has_look, &alpha)) {
                     @branchHint(.cold);
                     return true;
                 }
+                runs.alpha = alpha;
                 continue :paint .decor;
             },
             .decor => {
@@ -9708,7 +9710,7 @@ const PlaneRuns = struct {
 
     /// Whether the innermost clip or plane that is open is inside the
     /// innermost group, which one is.
-    fn isGroupHolding(runs: *const PlaneRuns) bool {
+    inline fn isGroupHolding(runs: *const PlaneRuns) bool {
         const group = runs.decors[runs.group].node;
         if (runs.innermost != Tape.Clip.none and runs.clips[runs.innermost].node >= group) return true;
         return runs.inner_plane != Tape.Transform.none and runs.transforms[runs.inner_plane].node > group;
@@ -9756,7 +9758,11 @@ const PlaneRuns = struct {
         }
         if (runs.hidden.len != 0 and runs.hidden[0] == start) {
             const first_clip = runs.next_clip;
-            runs.skipHidden();
+            // A copy, so that the walk's own is in no other function's hands and
+            // LLVM keeps it out of memory.
+            var passed = runs.*;
+            passed.skipHidden();
+            runs.* = passed;
             return .{ .kind = .hidden, .start = first_clip, .end = runs.next_clip };
         }
         if (plane_open == start) {
