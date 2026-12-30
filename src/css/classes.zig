@@ -11840,7 +11840,7 @@ test "a container of grid-lanes takes its direction, packing and tolerance (css-
     // The size of a font that the class does not know is the cascade's.
     try expectReasons(app, &.{ .context, .context });
     const plain = app.class("plain").box.grid.?.?;
-    try std.testing.expectEqualDeep(grid.Lanes{ .tolerance = .{ .fixed = 20 } }, plain.lanes.?);
+    try std.testing.expectEqualDeep(grid.Lanes{ .tolerance = .{ .fixed = 20 }, .is_tolerance_normal = true }, plain.lanes.?);
     try std.testing.expectEqual(grid.Axis.horizontal, plain.stackingAxis(.{}).?);
     try std.testing.expectEqual(grid.Axis.vertical, plain.stackingAxis(.{ .columns = true }).?);
     const turned = plain.turned(.{}, false);
