@@ -32,8 +32,8 @@ pub fn System(comptime Stack: type) type {
     text.check(Stack);
     return struct {
         stack: Stack,
-        /// The face the stack matched for each font that was asked for.
-        fonts: std.hash_map.Custom(text.Font, text.FontId, FontContext, std.hash_map.default_max_load_percentage) = .empty,
+        /// What the stack matched for each font that was asked for.
+        fonts: std.hash_map.Custom(text.Font, Matched, FontContext, std.hash_map.default_max_load_percentage) = .empty,
         lines: LineCache,
         /// One atlas feeds one renderer: see `Atlas`.
         atlas: Atlas = .empty,
@@ -105,6 +105,14 @@ pub fn System(comptime Stack: type) type {
         key_scale: f32 = 64,
 
         const Self = @This();
+
+        const Matched = struct {
+            face: text.FontId,
+            /// Whether a font asked for before has the same face, `first`, which
+            /// is the font itself otherwise.
+            is_shared: bool,
+            first: text.Font,
+        };
 
         const EllipsisKey = struct { font: text.Font, size: u32 };
         /// `letter` is the bits of the letter spacing.
@@ -203,14 +211,16 @@ pub fn System(comptime Stack: type) type {
             const size = system.keySize(px);
             const row_distance = system.rowDistance(line_height);
             if (system.lines.touch(ref)) {
-                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance, @as(u8, @bitCast(properties))));
+                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, if (system.fonts.get(font)) |matched| matched.first else font, size, row_distance, @as(u8, @bitCast(properties))));
                 return ref;
             }
             const reading: u64 = @as(u8, @bitCast(properties));
-            const key: LineCache.Key = .init(bytes, font, size, row_distance, reading);
+            var key: LineCache.Key = .init(bytes, font, size, row_distance, reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
-            const face = try system.matchFont(gpa, font);
+            const matched = try system.matchKept(gpa, font);
+            if (matched.is_shared) if (system.findShared(&key, bytes, matched.first)) |found| return found;
+            const face = matched.face;
             // Two sizes that share a key must shape alike.
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const fallbacks_before = system.fallbacks();
@@ -239,7 +249,7 @@ pub fn System(comptime Stack: type) type {
             system: *Self,
             gpa: Allocator,
             bytes: []const u8,
-            font: text.Font,
+            asked: text.Font,
             px: f32,
             line_height: ?f32,
             properties: bidi.Properties,
@@ -247,10 +257,12 @@ pub fn System(comptime Stack: type) type {
         ) Error!text.LineRef {
             const size = system.keySize(px);
             const reading: u64 = @as(u8, @bitCast(properties)) | (device.hash() << 8);
-            const key: LineCache.Key = .init(bytes, font, size, system.rowDistance(line_height), reading);
+            var key: LineCache.Key = .init(bytes, asked, size, system.rowDistance(line_height), reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
-            const face = try system.matchVariant(gpa, font, &device.variant);
+            const face = try system.matchVariant(gpa, asked, &device.variant);
+            const font = try system.firstFont(gpa, asked, face, &device.variant);
+            if (!std.meta.eql(font, asked)) if (system.findShared(&key, bytes, font)) |found| return found;
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const space: spacing.Space = if (spacing.needsSpace(bytes)) try system.spaceOf(gpa, face, shaped_px) else .{};
             const rooms = if (device.autospace != autospace.Autospace.none)
@@ -460,7 +472,7 @@ pub fn System(comptime Stack: type) type {
             system: *Self,
             gpa: Allocator,
             bytes: []const u8,
-            font: text.Font,
+            asked: text.Font,
             px: f32,
             opportunities: []const line_break.Break,
             start: u32,
@@ -470,15 +482,21 @@ pub fn System(comptime Stack: type) type {
             const size = system.keySize(px);
             const levels_hash: u64 = if (levels.len == 0) 0 else std.hash.Wyhash.hash(1, levels);
             const reading = if (device) |found| levels_hash ^ found.hash() else levels_hash;
-            const key: LineCache.Key = .init(bytes, font, size, LineCache.paragraph_item, reading);
+            var key: LineCache.Key = .init(bytes, asked, size, LineCache.paragraph_item, reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
-            const face = if (device) |found| try system.matchVariant(gpa, font, &found.variant) else try system.matchFont(gpa, font);
+            const matched: Matched = if (device) |found| spaced: {
+                const face = try system.matchVariant(gpa, asked, &found.variant);
+                const first = try system.firstFont(gpa, asked, face, &found.variant);
+                break :spaced .{ .face = face, .is_shared = !std.meta.eql(first, asked), .first = first };
+            } else try system.matchKept(gpa, asked);
+            if (matched.is_shared) if (system.findShared(&key, bytes, matched.first)) |found| return found;
+            const face = matched.face;
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             const spaced: ?Spaced = if (device) |found| .{
                 .device = found,
                 .space = if (spacing.needsSpace(bytes)) try system.spaceOf(gpa, face, shaped_px) else .{},
-                .font = font,
+                .font = matched.first,
             } else null;
             system.opportunities.clearRetainingCapacity();
             const end = start + @as(u32, @intCast(bytes.len));
@@ -900,11 +918,41 @@ pub fn System(comptime Stack: type) type {
 
         /// The face for `font`, which the system keeps once the stack found it.
         pub fn matchFont(system: *Self, gpa: Allocator, font: text.Font) Error!text.FontId {
-            if (system.fonts.get(font)) |face| return face;
+            return (try system.matchKept(gpa, font)).face;
+        }
+
+        /// What `matchFont` keeps of `font`.
+        fn matchKept(system: *Self, gpa: Allocator, font: text.Font) Error!Matched {
+            if (system.fonts.get(font)) |matched| return matched;
             try system.fonts.ensureUnusedCapacity(gpa, 1);
             const face = try system.stack.matchFont(font);
-            system.fonts.putAssumeCapacity(font, face);
-            return face;
+            var others = system.fonts.valueIterator();
+            const matched: Matched = while (others.next()) |other| {
+                if (other.face == face) break .{ .face = face, .is_shared = true, .first = other.first };
+            } else .{ .face = face, .is_shared = false, .first = font };
+            system.fonts.putAssumeCapacity(font, matched);
+            return matched;
+        }
+
+        /// The font that keeps the lines of `font` under `variant`, which gave it
+        /// `face`: the first of those with one face, where the variant gives that
+        /// one `face` too.
+        noinline fn firstFont(system: *Self, gpa: Allocator, font: text.Font, face: text.FontId, variant: *const text.Variant) Error!text.Font {
+            if (!variant.choosesFace()) return (try system.matchKept(gpa, font)).first;
+            if (comptime !@hasDecl(Stack, "matched")) return font;
+            // The marks of a line are in the face that its font has with no
+            // variant, which the stack may never have opened.
+            if (system.stack.matched(font, &.{}) == null) return font;
+            const first = (try system.matchKept(gpa, font)).first;
+            return if (system.stack.matched(first, variant) == face) first else font;
+        }
+
+        /// Moves `key` to `first`, whose face its font shares, and finds the line
+        /// that `first` or another font of the face shaped. Out of line, as few
+        /// fonts share a face.
+        noinline fn findShared(system: *Self, key: *LineCache.Key, bytes: []const u8, first: text.Font) ?text.LineRef {
+            key.* = .init(bytes, first, key.size, key.line_height, key.reading);
+            return system.lines.find(key.*, bytes);
         }
 
         /// The face for `font` and a variant, which a stack that declares
@@ -989,7 +1037,7 @@ pub fn System(comptime Stack: type) type {
             const len = system.fonts.count();
             var fonts = system.fonts.iterator();
             while (fonts.next()) |entry| {
-                if (!faces.isSet(@backingInt(entry.value_ptr.*))) system.fonts.removeByPtr(entry.key_ptr);
+                if (!faces.isSet(@backingInt(entry.value_ptr.face))) system.fonts.removeByPtr(entry.key_ptr);
             }
             if (system.fonts.count() != len) system.fonts.rehash();
         }
