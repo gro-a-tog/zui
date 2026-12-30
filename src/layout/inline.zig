@@ -1864,14 +1864,24 @@ pub const Lines = struct {
             const box = content.boxes[b];
             if (box.first < line.first and box.end <= line.end) taken[box.end - 1 - line.first] += endEdgeOf(box);
         }
-        // A box starts no earlier than the one before it.
-        const boxes = content.boxes[1..];
+        // A box starts no earlier than the one before it, but for that of a
+        // `::first-letter`, which comes last.
+        const last = content.boxes.len - 1;
+        const boxes = content.boxes[1..@max(last, 1)];
         for (boxes[std.sort.partitionPoint(Box, boxes, line.first, isBoxBefore)..]) |box| {
             if (box.first >= line.end) break;
-            taken[box.first - line.first] += startEdgeOf(box);
-            if (box.end <= line.end) taken[@max(box.end, box.first + 1) - 1 - line.first] += endEdgeOf(box);
+            addEdges(taken, line, box);
         }
+        if (last != 0) addEdges(taken, line, content.boxes[last]);
         return taken;
+    }
+
+    /// Adds the edges of `box`, where it starts on `line`, to the room that the
+    /// glyphs of the line take.
+    fn addEdges(taken: []f32, line: Line, box: Box) void {
+        if (box.first < line.first or box.first >= line.end) return;
+        taken[box.first - line.first] += startEdgeOf(box);
+        if (box.end <= line.end) taken[@max(box.end, box.first + 1) - 1 - line.first] += endEdgeOf(box);
     }
 
     fn isBoxBefore(glyph: u32, box: Box) bool {
@@ -4655,6 +4665,12 @@ pub const Kept = struct {
     /// paragraph's segment, which paint notes and that order moves.
     line_paint: LinePaint = .none,
     fragment_records: std.ArrayList(u32) = .empty,
+    /// For each box, where its fragments start and end among those of the
+    /// lines, as `fragmentsOf` found them for the layout it names.
+    fragment_ranges: std.ArrayList([2]u32) = .empty,
+    ranges_layouts: u32 = 0,
+    /// The box that `boxOf` found last.
+    found_box: u32 = 0,
     /// The run before whose glyphs paint draws the marks of the lines again,
     /// as an element of the tape, or `Typographic.none`. Once it has, where the
     /// records after the marks as they were first drawn start.
@@ -4984,6 +5000,40 @@ pub const Kept = struct {
         return null;
     }
 
+    /// The inline box of element `element` of the paragraph. Paint takes the
+    /// boxes in the order of the elements, so it looks first after the one it
+    /// found last.
+    pub fn boxOf(kept: *Kept, element: u32) ?u32 {
+        const boxes = kept.shaped.boxes.items;
+        const next = @min(kept.found_box + 1, boxes.len);
+        const found: usize = for (boxes[next..], next..) |box, b| {
+            if (box.element == element) break b;
+        } else for (boxes[1..next], 1..) |box, b| {
+            if (box.element == element) break b;
+        } else return null;
+        kept.found_box = @intCast(found);
+        return kept.found_box;
+    }
+
+    /// Where the fragments of box `b` start and end among those of the lines.
+    /// Between them stand those of other boxes on the same lines.
+    pub fn fragmentsOf(kept: *Kept, gpa: Allocator, b: u32) Allocator.Error![2]u32 {
+        if (kept.ranges_layouts != kept.layouts) try kept.indexFragments(gpa);
+        return kept.fragment_ranges.items[b];
+    }
+
+    noinline fn indexFragments(kept: *Kept, gpa: Allocator) Allocator.Error!void {
+        try kept.fragment_ranges.resize(gpa, kept.shaped.boxes.items.len);
+        const ranges = kept.fragment_ranges.items;
+        @memset(ranges, .{ 0, 0 });
+        for (kept.lines.fragments.items, 0..) |fragment, f| {
+            const range = &ranges[fragment.box];
+            if (range[1] == 0) range[0] = @intCast(f);
+            range[1] = @intCast(f + 1);
+        }
+        kept.ranges_layouts = kept.layouts;
+    }
+
     /// Whether `box` holds more than white space past the end of the last line.
     pub fn isOpen(kept: *const Kept, box: Box) bool {
         const last = kept.lines.lines.getLastOrNull() orelse return false;
@@ -5012,6 +5062,7 @@ pub const Kept = struct {
         kept.atomic_extremes.deinit(gpa);
         kept.outs.deinit(gpa);
         kept.fragment_records.deinit(gpa);
+        kept.fragment_ranges.deinit(gpa);
         kept.float_rects.deinit(gpa);
         kept.exact_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
