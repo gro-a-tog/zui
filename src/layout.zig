@@ -6379,6 +6379,21 @@ fn Pass(
                     .vertical => sizes.pass.sharedEdge(.vertical, c, rect.h, is_first),
                 };
             }
+
+            /// How `baseline` follows the size of the item, as it is at the one
+            /// its content gave it and at one a pixel larger.
+            pub noinline fn baselineShift(sizes: GridSizes, item: usize, axis: css_grid.Axis, is_first: bool) css_grid.Shift {
+                const rect = &sizes.pass.columns.rect[sizes.nodes[item]];
+                const extent = switch (axis) {
+                    .horizontal => &rect.w,
+                    .vertical => &rect.h,
+                };
+                const size = extent.*;
+                const reach = sizes.baseline(item, axis, is_first).reach;
+                extent.* = size + 1;
+                defer extent.* = size;
+                return .{ .size = size, .slope = sizes.baseline(item, axis, is_first).reach - reach };
+            }
         };
 
         /// The grid of element `n`: its layout, template, items and the
@@ -6530,7 +6545,7 @@ fn Pass(
             const padding = columns.layout[n].padding;
             const start = columns.rect[n].x + padding.left;
             const inner = @max(columns.rect[n].w - padding.left - padding.right, 0);
-            _ = try parts.layout.sizeTracks(gpa, .horizontal, parts.template, parts.items, .definite(inner));
+            _ = try parts.layout.sizeTracks(gpa, .horizontal, parts.template, parts.items, pass.columnSpace(n, inner));
             try parts.layout.arrange(gpa, .horizontal, parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {
                 const rect = parts.layout.itemRect(index);
@@ -6581,7 +6596,7 @@ fn Pass(
                 @branchHint(.unlikely);
                 try pass.recountRows(n, parts, inner);
             }
-            const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else .definite(inner);
+            const space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else pass.columnSpace(n, inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
             if (axis == .vertical and parts.layout.stack.is_recounted) {
                 @branchHint(.unlikely);
@@ -6626,6 +6641,14 @@ fn Pass(
             }
         }
 
+        /// The space for the columns of the grid of element `n` in its content
+        /// box, `inner` wide, which its content gives a root of width `fit`.
+        inline fn columnSpace(pass: *const Self, n: usize, inner: f32) css_grid.Space {
+            var space: css_grid.Space = .definite(inner);
+            if (n == 0) space.is_open = pass.columns.layout[0].width == .fit;
+            return space;
+        }
+
         /// The space for the rows of the grid of element `n`, which `layout`
         /// lays out, in its content box, `inner` high.
         inline fn rowSpace(pass: *const Self, n: usize, layout: *const css_grid.Layout, inner: f32) css_grid.Space {
@@ -6633,7 +6656,7 @@ fn Pass(
             var space: css_grid.Space = .definite(inner);
             if (columns.rareLayoutOf(n).max_height != .auto)
                 space.is_cut = columns.layout[n].height == .fit and !columns.isDefinite(pass.scratch, n);
-            if (layout.stack.has_share) {
+            if (layout.stack.has_share or layout.sharers[1].items.len != 0) {
                 @branchHint(.unlikely);
                 space.is_open = !columns.isDefinite(pass.scratch, n);
             }

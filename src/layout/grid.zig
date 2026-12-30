@@ -8,11 +8,13 @@
 //!     fn height(context, item: usize, width: f32) !f32
 //!     fn leastHeight(context, item: usize) ?f32
 //!     fn baseline(context, item: usize, axis: Axis, is_first: bool) Baseline
+//!     fn baselineShift(context, item: usize, axis: Axis, is_first: bool) Shift
 //!
 //! `width` is the border box's width, given its height when known, and
 //! `height` its height at a border-box width. `leastHeight` is optional: the
 //! min-content height of an item whose own lines make it shorter. `baseline` is optional, and
-//! without it both baselines lie at the end edge (css-align-3 §9.1).
+//! without it both baselines lie at the end edge (css-align-3 §9.1). So is `baselineShift`, which
+//! says how `baseline` follows the size of an item, and without it none does.
 
 const std = @import("std");
 const style = @import("../style.zig");
@@ -387,6 +389,16 @@ pub const Baseline = struct {
     is_high: bool,
     /// How far the baseline lies inside the edge of its border box there.
     reach: f32,
+};
+
+/// How a `Baseline` follows the size of its item, which its area may give
+/// another one than its content did.
+pub const Shift = struct {
+    /// The size that `Baseline.reach` is for.
+    size: f32,
+    /// What each pixel of size past that adds to it: none for a line of text
+    /// that stands at the edge, and one for a bottom edge seen from the top.
+    slope: f32,
 };
 
 /// Where the tracks go when they do not fill the container along one axis:
@@ -885,8 +897,8 @@ pub const Space = struct {
     /// Whether the tracks made the content box, which a maximum then cut:
     /// they grow to their limits past it.
     is_cut: bool = false,
-    /// Whether the content gives the content box its height, of which an item
-    /// of lanes then takes no share (CSS 2.2 §10.5), and only the gap does.
+    /// Whether the content gives the content box its size, of which an item of
+    /// lanes then takes no share (CSS 2.2 §10.5), and only the gap does.
     is_open: bool = false,
 
     /// A content box of a known size.
@@ -1207,17 +1219,22 @@ pub const Sharer = struct {
     /// Its number among the items of its layout.
     number: u32,
     baseline: Baseline,
+    /// Null where its size is its content's or its own, whatever its area.
+    shift: ?Shift = null,
+    /// What its size in its area adds to the reach of its baseline.
+    grown: f32 = 0,
     /// The space that lines its baseline up with those of its group, or null
     /// where it shares none after all.
     shim: ?f32 = null,
 
     /// Whether its size along `axis` is a share of the `run` of `tracks` that
-    /// their content sizes, which leaves the item its fallback alignment
-    /// (§row-align).
-    pub fn isCyclic(axis: Axis, item: *const Item, run: Run, tracks: []const Track) bool {
+    /// their content sizes, as it does flexible ones where it gives the
+    /// container its size, `is_open`. That leaves the item its fallback
+    /// alignment (§row-align).
+    pub fn isCyclic(axis: Axis, item: *const Item, run: Run, tracks: []const Track, is_open: bool) bool {
         return switch (item.size(axis)) {
             .percent, .mixed => for (tracks[run.start..run.end]) |track| {
-                if (track.max.isIntrinsic() or (track.min.isIntrinsic() and track.max != .fr)) break true;
+                if (if (track.max == .fr) is_open else track.max.isIntrinsic() or track.min.isIntrinsic()) break true;
             } else false,
             else => false,
         };
@@ -1229,7 +1246,7 @@ pub const Sharer = struct {
         const width = placed.area[0];
         const margin = if (sharer.baseline.is_high) item.margin.end(axis) else item.margin.start(axis);
         const extra = placed.extra[@backingInt(axis)][@intFromBool(sharer.baseline.is_high)];
-        return (margin.resolve(if (axis == .horizontal) null else width) orelse 0) + extra + sharer.baseline.reach;
+        return (margin.resolve(if (axis == .horizontal) null else width) orelse 0) + extra + sharer.baseline.reach + sharer.grown;
     }
 };
 
@@ -1295,6 +1312,11 @@ pub const Layout = struct {
     /// The items of this layout's own that align by a baseline along each axis,
     /// as its tracks there were last measured.
     sharers: [2]std.ArrayList(Sharer) = .{ .empty, .empty },
+    /// Whether the content gives the container its size along each axis, as the
+    /// tracks of those items were last sized.
+    is_open: [2]bool = @splat(false),
+    /// Whether one of them has a size that only sized tracks give it.
+    has_late_sharer: bool = false,
     /// Whether an item of this layout's own `isHeightDependent`, as
     /// its columns were last measured.
     has_height_dependent: bool = false,
@@ -2645,8 +2667,14 @@ pub const Layout = struct {
         };
         const index = @backingInt(axis);
         placed.sharer[index] = @intCast(layout.sharers[index].items.len);
+        const content = placed.content[index];
+        const is_sized_late = content[0] != content[1] or item.size(axis).isShare() or item.minimum(axis).isShare() or item.maximum(axis).isShare();
         try layout.sharers[index].append(gpa, .{
             .number = @intCast(number - layout.base),
+            .shift = if (comptime std.meta.hasMethod(@TypeOf(context), "baselineShift"))
+                (if (is_sized_late) context.baselineShift(number, axis, is_first) else null)
+            else
+                null,
             .baseline = if (comptime std.meta.hasMethod(@TypeOf(context), "baseline"))
                 context.baseline(number, axis, is_first)
             else
@@ -2764,11 +2792,20 @@ pub const Layout = struct {
         }
         layout.initTracks(axis, template, space);
         try layout.prepareContributions(gpa, axis, template, items);
+        if (layout.sharers[@backingInt(axis)].items.len != 0) {
+            @branchHint(.unlikely);
+            layout.is_open[@backingInt(axis)] = space.is_open or space.size() == null;
+            try layout.shimBaselines(gpa, axis, template, items, false);
+        }
         if (layout.has_bare_edges) layout.holdBareEdges(axis, items);
         layout.resolveIntrinsic(axis, space);
         layout.maximize(axis, space);
         layout.expandFlexible(axis, space);
         layout.stretchAuto(axis, template.content(axis), space);
+        if (layout.has_late_sharer) {
+            @branchHint(.unlikely);
+            try layout.shimBaselines(gpa, axis, template, items, true);
+        }
         return layout.sum(axis);
     }
 
@@ -2936,16 +2973,18 @@ pub const Layout = struct {
                 .max_content = placed.content[index][1] + extra,
             } else contributions(axis, item, placed, automatic);
         }
-        if (layout.sharers[index].items.len != 0) try layout.shimBaselines(gpa, axis, items);
     }
 
     /// §algo-baseline-shims: gives each item that aligns by a baseline along
     /// `axis` the space that lines that baseline up with the rest of its
     /// baseline-sharing group, and counts it in what the item contributes to the
     /// tracks. An item in several tracks shares the baseline of the one at the
-    /// end that its group stands at (css-align-3 §9.2).
-    pub fn shimBaselines(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item) Allocator.Error!void {
+    /// end that its group stands at (css-align-3 §9.2). Its baseline is where
+    /// its size in its area puts it, once its tracks have theirs, as all do when
+    /// they are `are_sized`.
+    pub fn shimBaselines(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, are_sized: bool) Allocator.Error!void {
         const index = @backingInt(axis);
+        layout.has_late_sharer = false;
         const tracks = layout.tracks[index].items;
         const reaches = &layout.baseline_reaches;
         try reaches.resize(gpa, tracks.len);
@@ -2954,7 +2993,12 @@ pub const Layout = struct {
             const item = &items[sharer.number];
             const placed = &layout.view[sharer.number];
             sharer.shim = null;
-            if (Sharer.isCyclic(axis, item, placed.outer[index], tracks)) continue;
+            if (Sharer.isCyclic(axis, item, placed.outer[index], tracks, layout.is_open[index])) continue;
+            if (sharer.shift) |shift| {
+                const size = layout.sizeInTracks(axis, layout.ownerTemplate(template, items, placed), item, placed, are_sized);
+                sharer.grown = ((size orelse shift.size) - shift.size) * shift.slope;
+                layout.has_late_sharer = layout.has_late_sharer or size == null;
+            }
             const reach = &reaches.items[layout.sharedTrack(axis, sharer)][@intFromBool(sharer.baseline.is_high)];
             reach.* = @max(reach.*, sharer.reach(axis, item, placed));
             sharer.shim = 0;
@@ -2976,6 +3020,23 @@ pub const Layout = struct {
             contribution.min_content += shim;
             contribution.max_content += shim;
         }
+    }
+
+    /// The size along `axis` that `item` takes in its tracks where they
+    /// `are_sized` or each is of one fixed size, or null.
+    noinline fn sizeInTracks(layout: *const Layout, axis: Axis, template: *const Template, item: *const Item, placed: *const Placed, are_sized: bool) ?f32 {
+        const index = @backingInt(axis);
+        const run = placed.outer[index];
+        var area = layout.gap[index] * @as(f32, @floatFromInt(layout.gutters(axis, run))) - placed.extra[index][0] - placed.extra[index][1];
+        for (layout.tracks[index].items[run.start..run.end]) |*track| {
+            if (!are_sized and !(track.min == .fixed and track.base == track.limit)) return null;
+            area += track.base;
+        }
+        area = @max(area, 0);
+        var taken = placed.*;
+        if (axis == .horizontal) taken.area[0] = area;
+        layout.alignItem(axis, template, item, &taken, 0, area);
+        return taken.size[index];
     }
 
     /// The track along `axis` whose baseline `sharer` shares.
@@ -3687,7 +3748,7 @@ pub const Layout = struct {
 
     fn arrangeAgain(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, size: f32) Allocator.Error!void {
         layout.lift(items);
-        if (layout.sharers[@backingInt(axis)].items.len != 0) try layout.shimBaselines(gpa, axis, items);
+        if (layout.sharers[@backingInt(axis)].items.len != 0) try layout.shimBaselines(gpa, axis, template, items, true);
         layout.arrangeOwn(axis, template, items, size, 0);
         try layout.arrangeSubgrids(gpa, axis, items, 0, items.len);
     }
