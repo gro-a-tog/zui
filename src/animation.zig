@@ -227,7 +227,11 @@ pub const Running = struct {
 
     /// The matrix at `now`.
     pub fn at(running: *const Running, now: Io.Timestamp) Mat4 {
-        const fraction = running.run.output(now);
+        return running.along(running.run.output(now));
+    }
+
+    /// The matrix where the run has the output `fraction`.
+    fn along(running: *const Running, fraction: f32) Mat4 {
         return switch (running.way) {
             inline else => |*way| way.at(fraction),
         };
@@ -4037,10 +4041,11 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: *const Tape.Tra
 
 /// Whether an animation or a transition moves the plane of the element whose
 /// 3D record of `tape` is `declared`, shown by `matrix`, at the table's clock, and
-/// does no more than move it. Letters under any other matrix are off the device
-/// pixels whether it moves or not.
+/// has it away from its place, but does no more than move it. Letters under any
+/// other matrix are off the device pixels whether it moves or not.
 pub inline fn isGliding(table: *const Table, tape: *const Tape, declared: *const Tape.Transform, matrix: Mat4) bool {
-    return matrix.r0.x == 1 and matrix.r1.y == 1 and table.entries.count() != 0 and isMoving(table, tape, declared);
+    if (matrix.r0.x != 1 or matrix.r1.y != 1) return false;
+    return (matrix.r0.w != 0 or matrix.r1.w != 0) and table.entries.count() != 0 and isMoving(table, tape, declared);
 }
 
 /// `isGliding` for any matrix. A motion that waits in its delay, is paused,
@@ -4048,16 +4053,16 @@ pub inline fn isGliding(table: *const Table, tape: *const Tape, declared: *const
 noinline fn isMoving(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) bool {
     const key = tape.nodes.items(.key)[declared.node];
     if (declared.transition) |transition| {
-        var planes = comptime Property.planes.iterator();
-        while (planes.next()) |property| {
-            if (!transition.moves(property)) continue;
-            const entry = table.entries.getPtr(.{ .element = key, .property = property }) orelse continue;
-            const run = switch (entry.value) {
-                .transform => |transform| if (transform.running) |*running| &running.run else continue,
-                .property => |moving| if (moving.running) |*running| &running.run else continue,
-                .keyframes, .unmoved => continue,
-            };
-            if (run.isMoving(table.now)) return true;
+        if (transition.moves(.transform)) if (table.entries.getPtr(.{ .element = key, .property = .transform })) |entry| {
+            if (entry.value.transform.running) |*running| if (running.run.isMoving(table.now)) return true;
+        };
+        if (declared.individual.isSet()) {
+            var planes = comptime Property.planes.differenceWith(.initOne(.transform)).iterator();
+            while (planes.next()) |property| {
+                if (!transition.moves(property)) continue;
+                const entry = table.entries.getPtr(.{ .element = key, .property = property }) orelse continue;
+                if (entry.value.property.running) |*running| if (running.run.isMoving(table.now)) return true;
+            }
         }
     }
     if (declared.animation == null) return false;
@@ -4136,6 +4141,14 @@ fn shareSize(tape: *const Tape, declared: *const Tape.Transform) geometry.Size {
     return .{ .w = @max(size.w - padding.left - padding.right, 0), .h = @max(size.h - padding.top - padding.bottom, 0) };
 }
 
+/// The size to resolve a list of functions for: `shareSize` where one of them
+/// `has_share`, and else that of `referenceBox`, which takes less to find.
+inline fn listSizeOf(tape: *const Tape, declared: *const Tape.Transform, has_share: bool) geometry.Size {
+    if (has_share) return shareSize(tape, declared);
+    const box = referenceBox(tape, declared);
+    return .{ .w = box.w, .h = box.h };
+}
+
 /// The matrix of the `transform` alone that the element whose 3D record of
 /// `tape` is `declared` shows, as `shownOf` says.
 fn transformShown(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) Mat4 {
@@ -4187,8 +4200,9 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
         transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
         // A list whose matrix is not the one declared, as when the body sets
         // the transform over the sheet's, says nothing of it.
-        const functions = if (transform.declared) |functions| (if (isListOf(functions, target, shareSize(tape, declared))) functions else null) else null;
         const was_sized = transform.sized;
+        const has_share = was_sized != null or declared.sized != null;
+        const functions = if (transform.declared) |functions| (if (isListOf(functions, target, listSizeOf(tape, declared, has_share))) functions else null) else null;
         transform.sized = declared.sized;
         if ((was_sized != null and was_sized == declared.sized) or !isChanged(transform, target, functions)) {
             transform.functions = functions;
@@ -4200,7 +4214,7 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
             }
             continue;
         }
-        change(table, transform, target, functions, declared_transition.*, shareSize(tape, declared));
+        change(table, transform, target, functions, declared_transition.*, listSizeOf(tape, declared, has_share));
         table.follow(found.index);
         // A change that starts no transition jumps, and the paint drew the
         // plane where it was. An animation's value wins over both.
@@ -4479,7 +4493,8 @@ pub fn step(core: *Core) Allocator.Error!void {
             .transform => |transform| {
                 const running = if (transform.running) |*running| running else continue;
                 const is_done = running.isDone(now);
-                const value = if (is_done) transform.target else running.at(now);
+                const fraction = if (is_done) 0 else running.run.output(now);
+                const value = if (is_done) transform.target else running.along(fraction);
                 if (is_done) {
                     transform.running = null;
                     table.settle(at);
@@ -4490,7 +4505,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                 };
                 // A paint that failed may have left the plane out, and the next
                 // paint draws it where it shows.
-                if (!scene.setPlane(&core.scene, entry.segment, transform.plane, transform.pre.times(value), !is_done and running.run.isMoving(now))) continue;
+                if (!scene.setPlane(&core.scene, entry.segment, transform.plane, transform.pre.times(value), fraction != 0)) continue;
                 if (moved != entry.segment) {
                     if (moved != none) try scene.sortPlanes(&core.scene, moved);
                     moved = entry.segment;

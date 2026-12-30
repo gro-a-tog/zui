@@ -101,7 +101,7 @@ pub const Run = struct {
 
     /// Whether it moves at `now`: past its delay and before its end.
     pub fn isMoving(run: *const Run, now: Timestamp) bool {
-        return run.start.durationTo(now).nanoseconds >= 0 and !run.isDone(now);
+        return now.nanoseconds > run.start.nanoseconds and !run.isDone(now);
     }
 
     /// The run of a transition that reverses this one at `now`, with `timing`
