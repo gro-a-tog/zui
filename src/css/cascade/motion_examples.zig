@@ -1072,7 +1072,7 @@ test "a color on its way shows over a look in the texts of a plane or of a clip 
     var window = try Linked.open(
         \\.page { width: 80px; overflow: hidden; transform: rotate(3deg) }
         \\.box { width: 50px; height: 20px }
-        \\.link { width: 40px; height: 20px; color: #ff0000; transition: color 1s linear }
+        \\.link { width: 40px; height: 20px; color: #ff0000; text-decoration: underline; transition: color 1s linear }
         \\.link:hover { color: #0000ff }
     );
     defer window.deinit();
@@ -1085,13 +1085,15 @@ test "a color on its way shows over a look in the texts of a plane or of a clip 
             errdefer std.debug.print("turn {d} at {d} ms\n", .{ turn, ms });
             try stepTo(&window, @as(i96, @intCast(turn)) * 1000 + ms);
             try testing.expectEqual(0, glyphsOf(&window, Core.root));
-            var glyphs: usize = 0;
+            var seen: std.EnumSet(scene.Record.Kind) = .empty;
             for (window.core.scene.segments.items) |segment| for (segment.records.items) |record| {
-                if (record.kind != .glyph) continue;
+                // The mark of a stacking context draws nothing.
+                if (record.color.a == 0) continue;
                 try testing.expectEqual(color, record.color);
-                glyphs += 1;
+                seen.insert(record.kind);
             };
-            try testing.expect(glyphs != 0);
+            // The letters and the line under them.
+            try testing.expect(seen.eql(.initMany(&.{ .glyph, .quad })));
         }
     }
 }

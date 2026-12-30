@@ -39,6 +39,14 @@ pub fn movedOf(table: *const animation.Table, tape: *const Tape, key: Tape.Key) 
     return if (moving.running == null) null else colorIn(moving.at(table.now));
 }
 
+/// The color that a transition or keyframes show on element `key` of `tape`, at
+/// rest too, or null where neither has its color.
+pub noinline fn shownOf(table: *const animation.Table, tape: *const Tape, key: Tape.Key) ?Color {
+    if (animation.isHeld(table, key, .initOne(.color))) return colorIn(animation.heldColor(table, tape, key));
+    const entry = table.entries.getPtr(.{ .element = key, .property = .color }) orelse return null;
+    return colorIn(entry.value.property.at(table.now));
+}
+
 /// The color `shown` holds, or null for the value of an element that has no
 /// text to color.
 pub fn colorIn(shown: animation.Shown) ?Color {
