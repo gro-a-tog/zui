@@ -169,7 +169,8 @@ const Notes = struct {
     fn element(notes: *Notes, n: u32, from: f32) Allocator.Error!void {
         const nodes = notes.tape.nodes.slice();
         // One out of flow, or one that sticks, does not stand for the content.
-        if (notes.tape.positionScratch()) |positions| switch (positions.positionOf(n)) {
+        // A view that declares no position is laid out without notes of any.
+        if (notes.tape.declaredPositions().len != 0) switch (notes.tape.positionScratch().?.positionOf(n)) {
             .static, .relative => {},
             .absolute, .fixed, .sticky, .anchored => return,
         };

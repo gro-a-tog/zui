@@ -253,3 +253,38 @@ test "what a list at its start does not take goes to the container around it" {
     try testing.expectEqual(Point{ .y = 470 }, try driver.scrollOffset(target));
     try testing.expectEqual(Point{ .y = 30 }, try driver.scrollOffset(outer));
 }
+
+test "a list that starts at its bottom keeps its place as a view in it grows that positions nothing any more" {
+    const Grown = struct {
+        pub const Props = struct { held: *const Held };
+
+        const Held = struct { len: usize = 4, is_positioned: bool = true };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const list = ui.open(.{ .id = .named("list"), .direction = .column, .reverse = true, .scroll = .vertical, .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 } });
+            defer ui.close(list);
+            _ = ui.mount(Inside, props.held.*, .{});
+        }
+
+        const Inside = struct {
+            pub const Props = Held;
+
+            pub fn render(_: *Inside, ui: *Ui, held: Held) !void {
+                const column = ui.open(.{ .direction = .column });
+                defer ui.close(column);
+                for (0..held.len) |i| ui.close(ui.open(.{ .id = .index(i), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .position = if (held.is_positioned) .relative else .static }));
+            }
+        };
+    };
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var held: Grown.Held = .{};
+    const driver = try harness.openWindow(Grown, .{ .held = &held }, .{});
+    try testing.expectEqual(Point{ .y = 140 }, try driver.scrollOffset(target));
+    for ([_]Grown.Held{ .{ .is_positioned = false }, .{ .len = 5, .is_positioned = false }, .{ .len = 9, .is_positioned = false } }) |next| {
+        held = next;
+        driver.window.invalidate();
+        try driver.settle();
+        try testing.expectEqual(Point{ .y = @as(f32, @floatFromInt(next.len)) * 60 - 100 }, try driver.scrollOffset(target));
+    }
+}
