@@ -331,6 +331,23 @@ pub const Slant = extern struct {
     oblique: i8 = 0,
 
     pub const normal: Slant = .{};
+
+    /// The slant of `oblique` at `degrees`, to the nearest whole one within the
+    /// 90 either way that CSS allows. That of 0 is upright.
+    pub fn ofAngle(degrees: f32) Slant {
+        const oblique: i8 = @intFromFloat(@round(std.math.clamp(degrees, -90, 90)));
+        return .{ .italic = oblique != 0, .oblique = oblique };
+    }
+
+    /// Whether it is `italic`, which has no angle.
+    pub fn isItalic(slant: Slant) bool {
+        return slant.italic and slant.oblique == 0;
+    }
+
+    /// The angle of any other in degrees, 0 when upright.
+    pub fn angle(slant: Slant) f32 {
+        return @floatFromInt(slant.oblique);
+    }
 };
 
 /// The angle `oblique` takes when it names none, as css-fonts-4 §2.3 says.
@@ -341,11 +358,7 @@ pub fn readStyle(r: *Reader) ?Slant {
     if (r.isKeyword("italic")) return .{ .italic = true };
     if (!r.isKeyword("oblique")) return null;
     const degrees = r.slant() orelse return if (r.waits) null else .{ .italic = true, .oblique = default_oblique };
-    // An angle of 0 is upright, which an oblique of 0 cannot say, so it reads
-    // as normal.
-    const rounded: i8 = @intFromFloat(@round(degrees));
-    if (rounded == 0) return .normal;
-    return .{ .italic = true, .oblique = rounded };
+    return .ofAngle(@floatCast(degrees));
 }
 
 /// Reads the descriptor `font-style` of `@font-face` (css-fonts-4

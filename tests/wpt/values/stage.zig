@@ -423,6 +423,9 @@ pub fn Stage(comptime Backend: type) type {
                 if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 const spacing = core.groups.spacingOf(copy.handed.spacing);
+                try copy.shown.set(arena, .font_weight, .{ .weight = copy.handed.font.weight });
+                try copy.shown.set(arena, .font_style, .{ .font_style = .{ .italic = copy.handed.font.italic, .oblique = spacing.variant.oblique } });
+                try copy.shown.set(arena, .font_stretch, .{ .font_stretch = spacing.variant.stretch });
                 try copy.shown.set(arena, .font_size_adjust, .{ .font_size_adjust = spacing.variant.size_adjust });
                 try copy.shown.set(arena, .letter_spacing, .{ .word_spacing = spacing.letterSpacing() });
                 try copy.shown.set(arena, .word_spacing, .{ .word_spacing = spacing.word_spacing });
