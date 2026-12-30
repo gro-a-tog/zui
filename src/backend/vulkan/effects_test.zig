@@ -1100,7 +1100,8 @@ const Deep = struct {
         const box = ui.open(.{ .id = .index(left), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .background = blue, .opacity = props.opacity });
         defer ui.close(box);
         hold(ui, props, left - 1);
-        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
+        // A positioned box draws after the box that fades before it.
+        ui.close(ui.open(.{ .position = .relative, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
     }
 };
 
