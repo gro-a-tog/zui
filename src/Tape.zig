@@ -30,7 +30,7 @@ const scroll_origin = @import("layout/scroll_origin.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
-const TextShadows = @import("scene/text_shadow.zig").Declared;
+pub const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
 const position = @import("layout/position.zig");
 const css_anchor = @import("layout/anchor.zig");
@@ -2421,6 +2421,10 @@ pub const LayoutScratch = struct {
     /// the height it declares, which paints over the background of a block after
     /// it, or for the first element, over what comes after the view.
     has_spill: bool = false,
+    /// Written by paint: whether an element or a text of the tape shows past the
+    /// box around it, as `scene/covering.zig` finds when it first asks. Unknown
+    /// since the last layout.
+    spills: enum(u8) { unknown, none, some } = .unknown,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,
