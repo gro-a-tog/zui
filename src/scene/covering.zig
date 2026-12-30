@@ -42,8 +42,8 @@ pub noinline fn coversLater(target: *scene.Scene, gpa: Allocator, tape: *Tape, i
     if (contexts == 0) return false;
     try tape.ensureLayoutScratch(gpa);
     const scratch = tape.layout_scratch.?;
-    awaitViews(target, scratch);
     var view: View = .init(tape, target.layouts);
+    if (scratch.has_slots) awaitViews(target, scratch);
     var buffer: [4]Ink = undefined;
     const strays = view.findStrays(&buffer);
     if (moved == 0) if (strays) |found| if (found.len == 0) return false;
@@ -63,7 +63,7 @@ pub noinline fn coversLater(target: *scene.Scene, gpa: Allocator, tape: *Tape, i
 /// which have yet to paint.
 fn awaitViews(target: *scene.Scene, scratch: *Tape.LayoutScratch) void {
     scratch.awaits_views = true;
-    if (target.mounted.use == .none) target.mounted.use = .maybe;
+    target.mounted.is_used = true;
 }
 
 /// Whether the element whose 3D record is `declared` makes a stacking context
@@ -80,10 +80,12 @@ pub noinline fn groupsCoverLater(target: *scene.Scene, gpa: Allocator, tape: *Ta
     try tape.ensureLayoutScratch(gpa);
     const scratch = tape.layout_scratch.?;
     var view: View = .init(tape, target.layouts);
-    for (tape.decors.items[first..]) |*decor| {
-        if (decor.isShownInGroup() and view.ends[decor.node] != view.ends.len) break;
-    } else return false;
-    awaitViews(target, scratch);
+    if (scratch.has_slots) {
+        for (tape.decors.items[first..]) |*decor| {
+            if (decor.isShownInGroup() and view.ends[decor.node] != view.ends.len) break;
+        } else return false;
+        awaitViews(target, scratch);
+    }
     if (view.isApart()) return false;
     noteContexts(tape);
     if (!Walk.findsMeeting(&view)) return false;
@@ -253,7 +255,7 @@ const View = struct {
                 if (castsInk(decor)) break true;
             } else false,
             .has_text_shadows = if (tape.text_shadows) |declared| declared.entries.items.len != 0 else false,
-            .slots = keptSlots(tape),
+            .slots = &.{},
             .overlaps = undefined,
             .left = 8 * (nodes.len + 16),
         };
@@ -261,20 +263,21 @@ const View = struct {
             if (scratch.overlaps == .unknown or scratch.overlaps_layout != layouts) {
                 scratch.overlaps = view.findOverlaps();
                 scratch.overlaps_layout = layouts;
+                scratch.has_slots = std.mem.findScalar(Tape.Kind, nodes.items(.kind), .slot) != null;
             }
+            if (scratch.passed_slots.items.len != 0) view.slots = keptSlots(tape, scratch.passed_slots.items);
             break :kept scratch.overlaps;
         } else view.findOverlaps();
         return view;
     }
 
-    /// The slots kept for `tape`, or none where its body has run since and they name
+    /// The `slots` kept for `tape`, or none where its body has run since and they name
     /// other elements.
-    fn keptSlots(tape: *const Tape) []const Slot {
-        const scratch = tape.layout_scratch orelse return &.{};
-        if (scratch.passed_slots.items.len == 0) return &.{};
+    noinline fn keptSlots(tape: *const Tape, slots: []const Slot) []const Slot {
+        @branchHint(.unlikely);
         const kinds = tape.nodes.items(.kind);
-        for (scratch.passed_slots.items) |*slot| if (slot.node >= kinds.len or kinds[slot.node] != .slot) return &.{};
-        return scratch.passed_slots.items;
+        for (slots) |*slot| if (slot.node >= kinds.len or kinds[slot.node] != .slot) return &.{};
+        return slots;
     }
 
     noinline fn findOverlaps(view: *const View) Tape.Overlaps {

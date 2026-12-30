@@ -2102,7 +2102,7 @@ pub const Scene = struct {
     /// Whether something goes by where the records of segment `index` draw: a group
     /// in it or around it, a plane that draws it, or the view around it.
     pub inline fn holdsBounds(scene: *const Scene, index: u32) bool {
-        return index < scene.effects.items.len or scene.has_view_groups or scene.mounted.use == .always or scene.isMounted(index);
+        return index < scene.effects.items.len or scene.has_view_groups or scene.mounted.is_used or scene.isMounted(index);
     }
 
     /// Adds to the damage what segment `index` covers when a plane draws it,

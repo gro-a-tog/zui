@@ -2033,7 +2033,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         core.checkLists(index, tape);
     }
     if (core.scene.has_view_groups) try view_groups.notePaints(&core.scene, core.gpa, core.repaint.items, segments);
-    if (core.scene.mounted.use != .none) try mounted_reach.settle(core, if (core.scene.has_damage) system.overhang else 0);
+    if (core.scene.mounted.is_used) try mounted_reach.settle(core, if (core.scene.has_damage) system.overhang else 0);
     core.repaint.clearRetainingCapacity();
     if (core.scene.hiding.changed.items.len != 0) return core.paintInherited(system);
     if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
@@ -2074,7 +2074,7 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         }
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, parent);
         core.askForGroups();
-        if (core.scene.mounted.use != .none) try mounted_reach.ask(core, parent);
+        if (core.scene.mounted.is_used) try mounted_reach.ask(core, parent);
         views.items(.dirty)[parent].paint = false;
         core.stats.segments_painted += 1;
         core.checkLists(parent, tape);

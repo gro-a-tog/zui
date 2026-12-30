@@ -14,15 +14,12 @@ const Tape = @import("../Tape.zig");
 
 /// What `settle` keeps from one frame to the next.
 pub const Kept = struct {
-    use: Use = .none,
+    /// Whether the order of some view ever went by what the views in it draw.
+    is_used: bool = false,
     /// By the index of its segment.
     views: std.ArrayList(View) = .empty,
     /// The rows of the views to look at again.
     asked: std.ArrayList(u32) = .empty,
-
-    /// Whether some view goes by what the views in it draw. `covering` says `maybe`
-    /// of one that has an element for it, and `settle` finds whether it has a view.
-    const Use = enum { none, maybe, always };
 
     const View = struct {
         /// What it draws, where that is `past` its slot.
@@ -70,13 +67,6 @@ const Wanted = union(enum) {
 /// text draws `overhang` past its box at most, which the bounds of its view hold.
 pub noinline fn settle(core: *Core, overhang: f32) Allocator.Error!void {
     const kept = &core.scene.mounted;
-    if (kept.use == .maybe) {
-        const views = core.columns;
-        kept.use = for (core.repaint.items) |row| {
-            if (views.items(.children)[row].items.len != 0 and goesByViews(&views.items(.tape)[row])) break .always;
-        } else if (kept.asked.items.len != 0) .always else .none;
-        if (kept.use == .none) return;
-    }
     for (core.repaint.items) |row| try ask(core, row);
     while (kept.asked.pop()) |row| {
         const segment = core.columns.items(.segment)[row];
@@ -126,17 +116,23 @@ fn goesByViews(tape: *const Tape) bool {
     return scratch.awaits_views or scratch.passed_slots.items.len != 0;
 }
 
-/// `covering.mayReorder` for element `node` of view `row`, which has views in it.
+/// `covering.mayReorder` for element `node` of view `row`, also over what the views
+/// in it draw.
 pub noinline fn mayReorder(core: *Core, row: u32, node: u32) bool {
     const views = core.columns;
     const tape = &views.items(.tape)[row];
     const segment = views.items(.segment)[row];
+    if (views.items(.children)[row].items.len != 0) return mayReorderAmong(core, row, tape, segment, node);
+    return covering.mayReorder(&core.scene, tape, segment, node);
+}
+
+noinline fn mayReorderAmong(core: *Core, row: u32, tape: *Tape, segment: u32, node: u32) bool {
     // A paint asks again, so one is right where memory ran out.
     ready(core) catch return true;
     tape.ensureLayoutScratch(core.gpa) catch return true;
     noteSlots(core, row, .{ .with = node }, 0) catch return true;
     if (covering.mayReorder(&core.scene, tape, segment, node)) return true;
-    core.scene.mounted.use = .always;
+    core.scene.mounted.is_used = true;
     tape.layout_scratch.?.awaits_views = true;
     return false;
 }

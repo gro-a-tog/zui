@@ -4958,10 +4958,7 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
         const decor = &tape.decors.items[faded];
         if (decor.opened == Tape.Decor.none or decor.opened == Tape.Decor.apart) {
             // It is a stacking context from the first step on to the last.
-            if ((decor.opened == Tape.Decor.none) != (decor.opacity == 1)) {
-                const is_leaf = views.items(.children)[element.view].items.len == 0;
-                if (if (is_leaf) scene.covering.mayReorder(&core.scene, tape, index, element.node) else scene.mounted_reach.mayReorder(core, element.view, element.node)) return false;
-            }
+            if ((decor.opened == Tape.Decor.none) != (decor.opacity == 1) and scene.mounted_reach.mayReorder(core, element.view, element.node)) return false;
             apart = faded;
         } else {
             // An opaque element needs no group, which a paint takes away.
