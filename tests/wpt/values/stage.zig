@@ -440,6 +440,7 @@ pub fn Stage(comptime Backend: type) type {
                 try copy.shown.set(arena, .text_indent, .{ .text_indent = spacing.text_indent });
                 try copy.shown.set(arena, .tab_size, .{ .tab_size = spacing.tab_size });
                 try showLines(arena, &copy.shown, tape, node);
+                try showColumns(arena, &copy.shown, tape, node);
                 // What `currentcolor` is.
                 copy.computed.color = copy.computed.color orelse copy.handed.color;
                 copy.visibility = zui.visibility.visibilityUnder(tape, node, .visible);
@@ -491,8 +492,32 @@ pub fn Stage(comptime Backend: type) type {
             try shown.set(arena, .text_underline_offset, .{ .underline_offset = offset orelse .auto });
         }
 
-        /// Has `shown` say where the background layers and the picture that
-        /// `decor` holds stand, which a style read from it keeps in the layers.
+        /// Has `shown` say how the content of the element at `node` breaks, by
+        /// what its lengths hold, and by those of the nearest element around it
+        /// where it inherits.
+        fn showColumns(arena: Allocator, shown: *Style, tape: *const zui.Tape, node: u32) Allocator.Error!void {
+            const parents = tape.nodes.items(.parent);
+            var columns: zui.style.columns.Columns = .{};
+            var at = node;
+            while (true) : (at = parents[at]) {
+                const lengths = tape.lengthsOf(&(Style.Records.of(tape, at).flexbox orelse zui.Tape.RareLayout{ .node = at }));
+                if (lengths) |found| {
+                    if (at == node) columns = found.columns;
+                    columns.orphans = columns.orphans orelse found.columns.orphans;
+                    columns.widows = columns.widows orelse found.columns.widows;
+                }
+                if (parents[at] == at) break;
+            }
+            try shown.set(arena, .column_width, .{ .distance = columns.column_width });
+            try shown.set(arena, .column_count, .{ .integer = columns.column_count });
+            try shown.set(arena, .column_height, .{ .distance = columns.column_height });
+            try shown.set(arena, .orphans, .{ .level = columns.orphans orelse 2 });
+            try shown.set(arena, .widows, .{ .level = columns.widows orelse 2 });
+        }
+
+        /// Has `shown` say where the layers of the background and of the mask and
+        /// the picture that `decor` holds stand, and what `clip` cuts away, which a
+        /// style read from it keeps elsewhere.
         fn showPlaces(arena: Allocator, shown: *Style, decor: *const zui.Tape.Decor) Allocator.Error!void {
             const layers = decor.effect.backgrounds;
             const positions = try arena.alloc(paint.AnyPosition, layers.len);
@@ -509,6 +534,12 @@ pub fn Stage(comptime Backend: type) type {
             try shown.set(arena, .background_position_x, .{ .layer_offsets = across });
             try shown.set(arena, .background_position_y, .{ .layer_offsets = down });
             try shown.set(arena, .background_size, .{ .layer_sizes = sizes });
+            if (decor.effect.clip_path) |clip| if (clip.is_clip) try shown.set(arena, .clip, .{ .clip_path = clip });
+            if (decor.effect.images) |images| if (images.mask.len != 0) {
+                const places = try arena.alloc(paint.AnyPosition, images.mask.len);
+                for (places, images.mask) |*place, *layer| place.* = layer.place();
+                try shown.set(arena, .mask_position, .{ .positions = places });
+            };
             const picture = decor.image orelse return;
             const at: paint.Position = .{
                 .x = .{ .px = picture.position.x.fixed, .percent = picture.position.x.percent },

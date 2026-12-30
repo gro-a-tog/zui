@@ -512,10 +512,11 @@ fn decideRule(arena: Allocator, check: *const Check) Allocator.Error!Result {
 }
 
 /// What an element must declare for a motion of each property to show: a layer
-/// to stand somewhere, a path to go along, a shape for lines to wrap around,
-/// and a place to be moved from. The path starts aslant, which tells `auto` from
-/// an angle, and is closed, which tells a distance below zero from zero. A share
-/// moves an element with an absolute position whatever the height around it.
+/// to stand somewhere, one of a mask for each place of a list, a path to go along,
+/// a shape for lines to wrap around, and a place to be moved from. The path starts
+/// aslant, which tells `auto` from an angle, and is closed, which tells a distance
+/// below zero from zero. A share moves an element with an absolute position
+/// whatever the height around it.
 const surroundings = std.StaticStringMap([]const u8).initComptime(.{
     .{ "background-position", a_layer },
     .{ "background-position-x", a_layer },
@@ -546,8 +547,11 @@ const surroundings = std.StaticStringMap([]const u8).initComptime(.{
     .{ "grid-auto-rows", "display: grid" },
     .{ "grid-auto-flow", "display: grid" },
     .{ "fit-tolerance", "display: grid-lanes" },
+    .{ "mask-position", "mask-image: " ++ a_gradient ++ (", " ++ a_gradient) ++ (", " ++ a_gradient) ++ (", " ++ a_gradient) ++ (", " ++ a_gradient) ++ (", " ++ a_gradient) },
+    .{ "clip", "position: absolute" },
 });
 const a_border = "border-image-source: linear-gradient(red, red); mask-border-source: linear-gradient(red, red)";
+const a_gradient = "linear-gradient(red, blue)";
 const a_layer = "background-image: linear-gradient(red, red)";
 const a_path = "offset-path: path('M 0 0 L 300 400 L 600 0 Z')";
 const a_place = "position: absolute";

@@ -1375,7 +1375,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         try styles.walkCounters(core);
         return if (styles.rules.has_control_colors) text_field.blinkCaret(core);
     }
-    if (isCrowded(&styles.rules)) styles.sweep(core);
+    if (styles.isCrowded()) styles.sweep(core);
     if (motions.running.items.len != 0) try styles.followRunning(core);
     if (motions.animated.items.len != 0) try styles.followAnimated(core);
     if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
@@ -1391,31 +1391,34 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 }
 
 /// Whether values that moved left so many lists of layers, grid templates,
-/// shapes of floats, motion paths or radii that a sweep may find some that no
-/// element has.
-fn isCrowded(rules: *const Rules) bool {
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
+/// shapes of floats, motion paths, clips or radii that a sweep may find some that
+/// no element has.
+fn isCrowded(styles: *const Styles) bool {
+    const rules = &styles.rules;
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull() or styles.custom_motions.clips.isFull();
 }
 
 /// Lets go of the lists of layers, the grid templates, the shapes of floats,
-/// the motion paths and the radii that no element of the window has: those
-/// that an element had before its values moved on, before its body ran, or
+/// the motion paths, the clips and the radii that no element of the window has:
+/// those that an element had before its values moved on, before its body ran, or
 /// before it went.
 noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
+    const clips = &styles.custom_motions.clips;
     rules.moving.beginSweep(rules);
     rules.templates.beginSweep();
     rules.float_shapes.beginSweep();
     rules.gap_rules.beginSweep();
     rules.offsets.beginSweep();
+    clips.beginSweep();
     const has_radii = rules.corner_radii.hasComputed();
     if (has_radii) {
         styles.resolver.forgetNumbers();
         rules.corner_radii.beginSweep();
     }
-    for (core.views.items(.tape)) |*tape| nameHeld(rules, tape, has_radii);
+    for (core.views.items(.tape)) |*tape| styles.nameHeld(tape, has_radii);
     for (core.spares.items) |spare| {
-        if (spare.tape) |tape| nameHeld(rules, tape, has_radii);
+        if (spare.tape) |tape| styles.nameHeld(tape, has_radii);
     }
     core.scene.animations.nameHeld(rules);
     rules.moving.forgetUnnamed(core.gpa, rules);
@@ -1423,12 +1426,17 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.float_shapes.forgetUnnamed(core.gpa);
     rules.gap_rules.forgetUnnamed(core.gpa);
     rules.offsets.forgetUnnamed(core.gpa);
+    clips.forgetUnnamed(core.gpa);
     if (has_radii) rules.corner_radii.forgetUnnamed(core.gpa);
 }
 
 /// Names for the sweep under way what the elements of `tape` have.
-fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
-    for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
+fn nameHeld(styles: *Styles, tape: *const Tape, has_radii: bool) void {
+    const rules = &styles.rules;
+    for (tape.decors.items) |*decor| {
+        rules.moving.name(rules, &decor.effect);
+        if (decor.effect.clip_path) |clip| if (clip.is_clip) styles.custom_motions.clips.name(clip);
+    }
     if (tape.paragraphScratch()) |paragraphs| for (paragraphs.firsts.items) |*firsts| {
         if (firsts.line) |*line| rules.moving.name(rules, &.{ .backgrounds = line.backgrounds });
         if (firsts.letter) |*letter| rules.moving.name(rules, &.{ .backgrounds = letter.backgrounds });
@@ -1647,7 +1655,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
 /// the gates moved a layer, every entry ranks anew, and each such view is
 /// restyled whole.
 fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
-    if (isCrowded(&styles.rules)) styles.sweep(core);
+    if (styles.isCrowded()) styles.sweep(core);
     if (styles.is_reordered) {
         styles.is_reordered = false;
         styles.flipped = 0;
@@ -1749,7 +1757,7 @@ pub fn noteScrollEnd(styles: *Styles, core: *Core) void {
 /// in container query units, whose open entries or units changed since it
 /// was last restyled. Returns whether it restyled any.
 fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
-    if (isCrowded(&styles.rules)) styles.sweep(core);
+    if (styles.isCrowded()) styles.sweep(core);
     const views = core.views.slice();
     styles.pass +%= 1;
     styles.customs.flushLive();

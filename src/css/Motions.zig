@@ -367,13 +367,16 @@ pub const Stepped = struct {
     pub const plain: Set = of_plain: {
         @setEvalBranchQuota(20_000);
         var set: Set = .initMany(&.{
-            .line_height,         .font_size_adjust,      .flex_grow,                 .flex_shrink,         .order,               .z_index,
-            .border_image_source, .border_image_slice,    .border_image_width,        .border_image_outset, .border_image_repeat, .mask_border_source,
-            .mask_border_slice,   .mask_border_width,     .mask_border_outset,        .mask_border_repeat,  .mask_border_mode,    .grid_template_columns,
-            .grid_template_rows,  .grid_template_areas,   .grid_auto_columns,         .grid_auto_rows,      .grid_auto_flow,      .grid_lanes_direction,
-            .grid_lanes_pack,     .fit_tolerance,         .grid_column_start,         .grid_column_end,     .grid_row_start,      .grid_row_end,
-            .offset_path,         .offset_anchor,         .offset_position,           .letter_spacing,      .word_spacing,        .text_indent,
-            .tab_size,            .text_underline_offset, .text_decoration_thickness, .font_weight,         .font_style,          .font_stretch,
+            .line_height,         .font_size_adjust,        .flex_grow,                 .flex_shrink,         .order,               .z_index,
+            .border_image_source, .border_image_slice,      .border_image_width,        .border_image_outset, .border_image_repeat, .mask_border_source,
+            .mask_border_slice,   .mask_border_width,       .mask_border_outset,        .mask_border_repeat,  .mask_border_mode,    .grid_template_columns,
+            .grid_template_rows,  .grid_template_areas,     .grid_auto_columns,         .grid_auto_rows,      .grid_auto_flow,      .grid_lanes_direction,
+            .grid_lanes_pack,     .fit_tolerance,           .grid_column_start,         .grid_column_end,     .grid_row_start,      .grid_row_end,
+            .offset_path,         .offset_anchor,           .offset_position,           .letter_spacing,      .word_spacing,        .text_indent,
+            .tab_size,            .text_underline_offset,   .text_decoration_thickness, .font_weight,         .font_style,          .font_stretch,
+            .aspect_ratio,        .contain_intrinsic_width, .contain_intrinsic_height,  .column_width,        .column_count,        .orphans,
+            .widows,              .border_spacing,          .vertical_align,            .perspective,         .clip,                .mask_position,
+            .column_height,
         });
         for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Style.Property, name));
         break :of_plain set;

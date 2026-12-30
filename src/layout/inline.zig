@@ -105,6 +105,20 @@ pub const VerticalAlign = bitpack struct(u32) {
         return result;
     }
 
+    /// Whether a motion between `a` and `b` goes through raises of their kind:
+    /// lengths, or shares of the line height.
+    pub fn isMovable(a: VerticalAlign, b: VerticalAlign) bool {
+        return a.shift == b.shift and (a.shift == .length or a.shift == .percent) and a.alignment == b.alignment and a.source == b.source;
+    }
+
+    /// `a` and `b`, which `isMovable` says move into each other, each times its
+    /// weight, together.
+    pub fn sum(a: VerticalAlign, a_weight: f32, b: VerticalAlign, b_weight: f32) VerticalAlign {
+        var result = a;
+        result.amount = amountOf(a.raise() * a_weight + b.raise() * b_weight);
+        return result;
+    }
+
     /// `vertical_align` with `part` of `over`.
     pub fn with(vertical_align: VerticalAlign, part: Part, over: VerticalAlign) VerticalAlign {
         var result = vertical_align;

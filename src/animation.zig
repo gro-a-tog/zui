@@ -6306,7 +6306,10 @@ fn composeFilters(under: Shown, value: Shown, composition: style.Animation.Compo
 /// each distance by its pixels and its share, in the border box. `none` moves
 /// to no other. Any other moves whole.
 fn clipShown(clip: ?*const style.ClipPath) Shown {
-    const found = clip orelse return .{ .is_none = true, .class = .discrete, .held = .{ .clip = null } };
+    const none: Shown = .{ .is_none = true, .class = .discrete, .held = .{ .clip = null } };
+    const found = clip orelse return none;
+    // The motions of `clip` are the cascade's.
+    if (found.is_clip) return none;
     const whole: Shown = .{ .class = .shape, .held = .{ .clip = found } };
     if (found.box != .border_box) return whole;
     var shown = whole;

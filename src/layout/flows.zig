@@ -413,6 +413,7 @@ pub fn turnInside(record: *Tape.RareLayout, lengths: ?*style.Lengths, from: Writ
         swapAxes(&held.calculations);
         std.mem.swap(?f32, &held.contained.w, &held.contained.h);
         std.mem.swap(bool, &held.is_width_calc_size, &held.is_height_calc_size);
+        std.mem.swap(bool, &held.is_contained_width_auto, &held.is_contained_height_auto);
     }
 }
 

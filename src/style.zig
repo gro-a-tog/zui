@@ -723,6 +723,9 @@ pub const Lengths = struct {
     /// `interpolate-size` says (css-sizing-4 §7.2).
     is_width_calc_size: bool = false,
     is_height_calc_size: bool = false,
+    /// Whether the width and the height of `contained` came with `auto`.
+    is_contained_width_auto: bool = false,
+    is_contained_height_auto: bool = false,
     /// What gives a size or a side in place of its percentage and what that
     /// adds.
     calculations: Calculations = .{},
@@ -825,6 +828,27 @@ pub const Lengths = struct {
 pub const IntrinsicSize = struct {
     w: ?f32 = null,
     h: ?f32 = null,
+
+    /// One of the two, as one declaration gives it.
+    pub const Extent = union(enum) {
+        none,
+        length: f32,
+        /// A length after `auto`, for the size remembered from when the content
+        /// was not skipped, which zui never skips.
+        auto: f32,
+
+        pub fn of(length: ?f32, is_auto: bool) Extent {
+            const given = length orelse return .none;
+            return if (is_auto) .{ .auto = given } else .{ .length = given };
+        }
+
+        pub fn asLength(extent: Extent) ?f32 {
+            return switch (extent) {
+                .none => null,
+                .length, .auto => |length| length,
+            };
+        }
+    };
 };
 
 /// Where each side of a box that clips and does not scroll cuts what is
