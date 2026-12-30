@@ -20,6 +20,7 @@ const layers = @import("../scene/layers.zig");
 const text_decoration = @import("../scene/text_decoration.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
+const baselines_of = @import("baselines.zig");
 const element = @import("element.zig");
 const emphasis = @import("emphasis.zig");
 const style = @import("../style.zig");
@@ -167,6 +168,9 @@ fn lineSpacing(look: inline_layout.FirstLook, anchor: style.TextSpacing, run: st
     }
     if (look.ruby_position) |position| {
         if (run.ruby.position == anchor.ruby.position) made.ruby.position = position;
+    }
+    if (look.dominant_baseline) |baseline| {
+        if (run.dominant_baseline == anchor.dominant_baseline) made.dominant_baseline = baseline;
     }
     return made;
 }
@@ -387,7 +391,7 @@ pub noinline fn splitUnits(
     const letter = letterIn(element.writingOf(tape, anchor).mode, firsts.letter.?);
     if (letter.float != .none) {
         try floatLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
-    } else if (letter.hasBox() or hasFrame(letter) or letter.vertical_align.kind != .baseline) {
+    } else if (letter.hasBox() or hasFrame(letter) or letter.vertical_align.isMoving() or baselines_of.isShown(system, tape, paragraphs, anchor)) {
         try boxLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
     }
 }
@@ -470,22 +474,13 @@ fn sizeBoxesIn(
     const declared = paragraphs.declared.items[p];
     const anchor = tape.texts.items[declared.anchor];
     const anchor_spacing = spacingOfRun(tape, anchor);
+    const is_aligning = baselines_of.isShown(system, tape, paragraphs, anchor);
     for (boxes, 0..) |*box, b| {
         const n = declared.node + box.element;
         // The box of the first letter has the letter's own look.
         if (b != 0 and tape.nodes.items(.kind)[n] != .box) continue;
         const before = box.*;
-        const run = if (b == 0) anchor else element.boxRun(tape, n) orelse {
-            // It has the metrics of the box around it.
-            const outer = boxes[box.parent];
-            box.ascent = outer.ascent;
-            box.descent = outer.descent;
-            box.line_height = outer.line_height;
-            box.is_normal = outer.is_normal;
-            box.x_height = outer.x_height;
-            box.size = outer.size;
-            continue;
-        };
+        const run = baselines_of.runOf(tape, declared, boxes, @intCast(b));
         const shown = scaledRun(lineRun(look, anchor, declared.node, run), factor, scale);
         const face = try system.matchVariant(gpa, shown.font, &lineSpacing(look, anchor_spacing, spacingOfRun(tape, run)).variant);
         const metrics = element.metricsIn(system, tape, face, shown, scale);
@@ -495,8 +490,63 @@ fn sizeBoxesIn(
         box.is_normal = metrics.is_normal;
         box.x_height = metrics.x_height;
         box.size = metrics.size;
-        if (b != 0 and run.spacing != .none) try element.refitBox(system, gpa, tape, paragraphs, declared.node, .{ .run = run, .shown = shown }, n, scale, before, boxes, box);
+        if (b == 0) continue;
+        if (run.spacing != .none and element.boxRun(tape, n) != null) try element.retrimBox(system, gpa, tape, .{ .run = run, .shown = shown }, n, scale, before, box);
+        if (!is_aligning or !baselines_of.isPlaced(tape, declared, boxes, @intCast(b))) continue;
+        box.vertical_align = baselines_of.settled(
+            system,
+            paragraphs.alignmentOf(n),
+            .{ .font = .of(tape, face, shown, scale) },
+            try fittedIn(system, gpa, tape, declared, look, factor, baselines_of.runOf(tape, declared, boxes, box.parent), scale),
+            boxes[box.parent],
+            box.line_height,
+            scale,
+        );
     }
+}
+
+/// `run`, one of the paragraph `declared` or its anchor, on a line of `look` that
+/// `text-fit` scales by `factor`.
+fn fittedIn(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    declared: Tape.Paragraph,
+    look: inline_layout.FirstLook,
+    factor: f32,
+    run: Tape.Text,
+    scale: f32,
+) @TypeOf(system.*).Error!baselines_of.Fitted {
+    const anchor = tape.texts.items[declared.anchor];
+    const shown = scaledRun(lineRun(look, anchor, declared.node, run), factor, scale);
+    const spacing = lineSpacing(look, spacingOfRun(tape, anchor), spacingOfRun(tape, run));
+    var fitted: baselines_of.Fitted = .of(tape, try system.matchVariant(gpa, shown.font, &spacing.variant), shown, scale);
+    fitted.dominant = spacing.dominant_baseline;
+    return fitted;
+}
+
+/// `run`, one of the paragraph `declared` or its anchor, on the line of byte
+/// `offset` of the paragraph's text, whose first line and first letter are
+/// `firsts`.
+pub fn fittedAt(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    declared: Tape.Paragraph,
+    firsts: ?Firsts,
+    run: Tape.Text,
+    offset: u32,
+    scale: f32,
+) @TypeOf(system.*).Error!baselines_of.Fitted {
+    var look: inline_layout.FirstLook = .{};
+    var factor: f32 = 1;
+    if (firsts) |found| if (keptOfNode(tape, declared.node)) |kept| {
+        if (found.line) |line| {
+            if (line.look.isSized() and offset < lineEnd(kept, found)) look = line.look;
+        }
+        factor = kept.lines.fitsOf().factorAt(offset);
+    };
+    return fittedIn(system, gpa, tape, declared, look, factor, run, scale);
 }
 
 /// The run of a paragraph's root inline box as the edges of its lines have it.
@@ -563,12 +613,21 @@ fn boxLetter(
     const shaped = &paragraphs.kept.items[p].shaped;
     const u = paragraphs.kept.items[p].typographic.letter_unit;
     const unit = shaped.units.items[u];
-    var made = element.metricsIn(system, tape, try faceOf(system, gpa, tape, declared, firsts, unit), runOf(tape, declared, firsts, unit), scale);
+    const run = runOf(tape, declared, firsts, unit);
+    const face = try faceOf(system, gpa, tape, declared, firsts, unit);
+    var made = element.metricsIn(system, tape, face, run, scale);
     const border = letter.border_widths;
     const padding = letter.padding;
     made.element = unit.element;
     made.parent = unit.box;
     made.vertical_align = letter.vertical_align;
+    if (baselines_of.isShown(system, tape, paragraphs, tape.texts.items[declared.anchor])) {
+        const boxes = shaped.boxes.items;
+        const outer = try fittedAt(system, gpa, tape, declared, firsts, baselines_of.runOf(tape, declared, boxes, unit.box), unit.text_start, scale);
+        var parent = boxes[unit.box];
+        parent.size = outer.px;
+        made.vertical_align = baselines_of.settled(system, letter.vertical_align, .{ .font = .of(tape, face, run, scale) }, outer, parent, made.line_height, scale);
+    }
     made.direction = shaped.boxes.items[unit.box].direction;
     made.padding = .{
         .top = (border.top + padding.top) * scale,
@@ -935,7 +994,7 @@ pub fn visitInputs(paragraphs: *const inline_layout.Scratch, p: u32, sink: anyty
         @bitCast(letter.look.line_height orelse no_size),
         @backingInt(letter.float),
         @intFromBool(letter.hasBox()),
-        @as(u16, @bitCast(letter.vertical_align)),
+        @bitCast(letter.vertical_align),
     });
     try visitSpacing(letter.look, sink);
     const frame = [3]geometry.Edges{ letter.margin, letter.border_widths, letter.padding };
@@ -963,10 +1022,11 @@ fn visitSpacing(look: inline_layout.FirstLook, sink: anytype) @TypeOf(sink.*).Er
     });
     for ([_]?*const style.Calculation{ letter.calculation, word.calculation }) |any| if (any) |calculation| try visitCalculation(calculation, sink);
     try sinkValue(sink, look.variant orelse text.Variant.none);
-    try sinkValue(sink, [3]u8{
+    try sinkValue(sink, [4]u8{
         @intFromBool(look.variant != null),
         if (look.italic) |italic| @intFromBool(italic) else 2,
         if (look.ruby_position) |position| @backingInt(position) else 2,
+        if (look.dominant_baseline) |baseline| @backingInt(baseline) else std.math.maxInt(u8),
     });
 }
 

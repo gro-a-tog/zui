@@ -580,7 +580,7 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
     const declaration = sheet.declarations[contextual.declaration];
     try writer.writeAll(".d { ");
     if (contextual.property == .column_em or contextual.property == .lanes_em) try writer.print("font-size: {d}px; ", .{context.font.size});
-    if (contextual.property == .vertical_align) if (context.font.line_height) |line_height| {
+    if (contextual.property == .vertical_align or contextual.property == .baseline_shift) if (context.font.line_height) |line_height| {
         try writer.print("font-size: {d}px; line-height: {d}px; ", .{ context.font.size, line_height });
     };
     // A `drop-shadow()` of no color takes the element's.

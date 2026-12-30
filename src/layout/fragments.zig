@@ -4465,9 +4465,10 @@ fn baselinesIn(walk: *const Walk, container: *Container) ?[2]f32 {
     const places = walk.cutOf().places.items;
     const around = places[container.node].flow;
     for (container.columns.items) |*column| column.baselines = @splat(.{});
-    var n = container.node + 1;
+    // A paragraph may hold its lines in columns of its own.
+    var n = container.node;
     while (n < walk.ends[container.node]) : (n += 1) {
-        if (walk.isOut(n) or walk.floatOf(n) != .none) {
+        if (n != container.node and (walk.isOut(n) or walk.floatOf(n) != .none)) {
             n = walk.ends[n] - 1;
             continue;
         }

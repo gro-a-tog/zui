@@ -170,6 +170,7 @@ pub fn styleElement(
     const list = &paragraphs.?.firsts;
     try list.append(paragraphs.?.gpa, .{ .node = node, .line = line, .letter = letter });
     if (!is_plain) paragraphs.?.paints_anchors = true;
+    if (list.items[list.items.len - 1].isAligning()) paragraphs.?.has_baselines = true;
     return own.follows;
 }
 
@@ -402,6 +403,7 @@ fn lookOf(core: *const Core, element: tree.Element, computed: *const Style, vari
         .word_spacing = text_group.word_spacing,
         .text_transform = transform,
         .ruby_position = text_group.ruby_position,
+        .dominant_baseline = text_group.dominant_baseline,
     };
 }
 

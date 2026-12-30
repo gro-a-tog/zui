@@ -1099,6 +1099,36 @@ pub const Metrics = struct {
     line_gap: f32,
 };
 
+/// A line across a text by which a box and its glyphs stand with others, as
+/// css-inline-3's `alignment-baseline` and `dominant-baseline` name them (§4).
+pub const Baseline = enum(u4) {
+    /// The dominant baseline of the parent, `alignment-baseline: baseline`, or
+    /// that of the writing mode, `dominant-baseline: auto`.
+    auto,
+    alphabetic,
+    /// The under edge of the square of an ideograph.
+    ideographic,
+    /// The middle between that edge and the one over it.
+    central,
+    mathematical,
+    hanging,
+    /// Halfway up the lowercase letters.
+    middle,
+    text_top,
+    text_bottom,
+};
+
+/// How far the baselines of a face stand above the zero of its glyphs at one
+/// size, in device pixels (css-inline-3 §3.2).
+pub const Baselines = struct {
+    alphabetic: f32 = 0,
+    mathematical: f32,
+    hanging: f32,
+    /// The under and the over edge of the square of an ideograph, or null for a
+    /// face that gives neither.
+    ideographic: ?[2]f32 = null,
+};
+
 /// What a face says, at one size in device pixels, of the lines CSS Text
 /// Decoration draws with its text, as OpenType's `post` and `OS/2` tables
 /// give them and Skia reads them for WebKit. A thickness of 0 is one the

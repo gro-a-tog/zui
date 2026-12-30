@@ -14185,6 +14185,17 @@ css/css-images/repeating-conic-gradient.html
 css/css-images/tiled-conic-gradients.html
 css/css-images/tiled-gradients.html
 css/css-images/tiled-radial-gradients.html
+css/css-inline/alignment-baseline/alignment-baseline-atomic-inline-001.html
+css/css-inline/alignment-baseline/alignment-baseline-inline-box-001.html
+css/css-inline/alignment-baseline/alignment-baseline-inline-box-002.html
+css/css-inline/alignment-baseline/alignment-baseline-inline-box-003.html
+css/css-inline/alignment-baseline/alignment-baseline-inline-box-dynamic-001.html
+css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
+css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
+css/css-inline/baseline-shift/baseline-shift-bottom.html
+css/css-inline/baseline-shift/baseline-shift-center.html
+css/css-inline/baseline-shift/baseline-shift-length-percentage.html
+css/css-inline/baseline-shift/baseline-shift-top.html
 css/css-inline/baseline-source/baseline-source-inline-box.html
 css/css-inline/baseline-source/baseline-source-last-004.html
 css/css-inline/br-font-size.html
