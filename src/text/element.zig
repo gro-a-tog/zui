@@ -3380,7 +3380,15 @@ pub fn paintRun(
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target, mode, is_vertical);
         if (target.has_damage) noteOverhang(system, kept, mode);
     }
-    if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, .{ .target = target, .atlas = &system.atlas }, out);
+    if (paragraphs.paints_anchors) {
+        // A shadow counts the records of a text from before them.
+        if (n == kept.raising_run and tape.text_shadows == null) {
+            try raiseMarks(gpa, tape, p, out);
+            run.first_record = @intCast(out.items.len);
+            run.end_record = run.first_record;
+        }
+        if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, .{ .target = target, .atlas = &system.atlas }, out);
+    }
     const element = n - paragraphs.declared.items[p].node;
     const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];
@@ -3596,9 +3604,76 @@ pub noinline fn paintMarks(
         text_system.placeRecords(out.addManyAsSliceAssumeCapacity(in_first), made.items[0..in_first], origin, first_color);
         text_system.placeRecords(out.addManyAsSliceAssumeCapacity(made.items.len - in_first), made.items[in_first..], origin, color);
         anchor.end_record = @intCast(out.items.len);
+        if (made.items.len != 0) kept.raising_run = raisingRun(tape, paragraphs, p);
         return;
     }
     return error.AtlasFull;
+}
+
+/// Draws the marks that `paintMarks` drew for paragraph `p` of `tape` again,
+/// and no more where they were, since a mark stands above the boxes of its line.
+/// `raisingRun` says before which run.
+pub noinline fn raiseMarks(gpa: Allocator, tape: *Tape, p: u32, out: *std.ArrayList(scene.Record)) Allocator.Error!void {
+    const paragraphs = tape.paragraphScratch().?;
+    const anchor = &tape.texts.items[paragraphs.declared.items[p].anchor];
+    const held = anchor.first_record & Tape.Text.held_flag;
+    const first = anchor.first_record & ~Tape.Text.held_flag;
+    const end = anchor.end_record & ~Tape.Text.held_flag;
+    // A mark that nothing covers stays where it is. A box with no look yet has a
+    // quad where a hover may give it one.
+    for (out.items[end..]) |record| {
+        if (record.kind != .glyph and record.rect.w > 0) break;
+    } else return;
+    try out.ensureUnusedCapacity(gpa, end - first);
+    anchor.first_record = @as(u32, @intCast(out.items.len)) | held;
+    out.appendSliceAssumeCapacity(out.items[first..end]);
+    anchor.end_record = @as(u32, @intCast(out.items.len)) | held;
+    for (out.items[first..end]) |*record| record.* = .quad(.{ .rect = .{} });
+    paragraphs.kept.items[p].raised_from = end;
+}
+
+/// The last run of paragraph `p` of `tape` in an inline box that goes on past the
+/// mark of its line, or `none`. A box that is painted in a layer of its own
+/// stays above the marks (CSS 2.2 Appendix E).
+fn raisingRun(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32) u32 {
+    const kept = &paragraphs.kept.items[p];
+    const node = paragraphs.declared.items[p].node;
+    const boxes = kept.shaped.boxes.items;
+    var asked: u32 = 0;
+    var is_past = false;
+    var units = std.mem.reverseIterator(kept.shaped.units.items);
+    while (units.next()) |unit| {
+        if (unit.box == 0 or unit.is_atomic) continue;
+        var outermost = unit.box;
+        while (boxes[outermost].parent != 0) outermost = boxes[outermost].parent;
+        if (outermost != asked) is_past = goesPastMark(&kept.lines, boxes[outermost]);
+        asked = outermost;
+        if (is_past and !isInLayer(tape, node + unit.element, node)) return node + unit.element;
+    }
+    return inline_layout.Typographic.none;
+}
+
+/// Whether element `n`, inside the paragraph at `node`, is in an inline box that
+/// is painted in a layer of its own.
+fn isInLayer(tape: *const Tape, n: u32, node: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var around = parents[n];
+    while (around != node) : (around = parents[around]) {
+        if (position.isLayer(tape, around)) return true;
+    }
+    return false;
+}
+
+/// Whether `box`, which holds a glyph, goes on under the mark of one of `lines`,
+/// as `Lines.placeCut` has it.
+fn goesPastMark(lines: *const inline_layout.Lines, box: inline_layout.Box) bool {
+    const all = lines.lines.items;
+    const next = std.sort.partitionPoint(inline_layout.Line, all, box.first + 1, inline_layout.startsBefore);
+    for (all[next -| 1..]) |line| {
+        if (line.first >= box.end) return false;
+        if (lines.isCut(line) and (line.hides_glyphs or box.end > line.end)) return true;
+    }
+    return false;
 }
 
 /// Appends the records of the glyphs of `line` that its mark did not take the

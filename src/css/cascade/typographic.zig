@@ -169,7 +169,7 @@ pub fn styleElement(
     if (is_plain and core.groups.spacingOf(around.spacing).fit.kind == .none) return own.follows;
     const list = &paragraphs.?.firsts;
     try list.append(paragraphs.?.gpa, .{ .node = node, .line = line, .letter = letter });
-    if (!is_plain) paragraphs.?.paints_anchors = true;
+    paragraphs.?.paints_anchors = true;
     if (list.items[list.items.len - 1].isAligning()) paragraphs.?.has_baselines = true;
     return own.follows;
 }
