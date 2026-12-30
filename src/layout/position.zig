@@ -1326,11 +1326,13 @@ pub fn run(
             try placeInAreas(Error, scratch, tape, space, context, leafSize);
         } else {
             const outs = scratch.outs.items;
-            var at = placeLeaves(scratch, tape, outs, space);
+            // `placeLeaf` rounds as lines that go down or to the right do.
+            const is_vertical = can_turn and tape.layout_scratch.?.apart.has_modes;
+            var at = if (is_vertical) 0 else placeLeaves(scratch, tape, outs, space);
             while (at < outs.len) {
                 try placeOut(.boxes, Error, scratch, tape, nodes, outs[at], space, context, leafSize, if (can_turn) null else {});
                 at += 1;
-                at += placeLeaves(scratch, tape, outs[at..], space);
+                if (!is_vertical) at += placeLeaves(scratch, tape, outs[at..], space);
             }
         }
         try hideCutAway(scratch, tape);
@@ -1838,6 +1840,13 @@ fn leadingOff(at: f32, leading: ?f32, trailing: ?f32, margins: [2]?f32, scale: f
     return offPixel(at + lead, scale);
 }
 
+/// What to take from a place down the flow of `tape` before it goes to the
+/// nearest device pixel at `scale`, so that one halfway between two goes where
+/// `layout.halfOf` puts an edge in flow.
+fn leanOf(tape: *const Tape, scale: f32) f32 {
+    return if (frameOf(tape)) |frame| (0.5 - layout.halfOf(frame)) / scale else 0;
+}
+
 /// How far `x` stands from the device pixel nearest it at `scale`.
 fn offPixel(x: f32, scale: f32) f32 {
     const off = x - @floor(x * scale + 0.5) / scale;
@@ -2086,6 +2095,7 @@ noinline fn placeInAreas(
 ) Error!void {
     const nodes = tape.nodes.slice();
     const can_turn = comptime leaf_callback.isNested(@TypeOf(context));
+    const is_vertical = can_turn and tape.layout_scratch.?.apart.has_modes;
     const turned = if (can_turn) turnedFlows(tape) else null;
     const base: Home = if (turned) |found| .of(found, scratch, tape, space) else undefined;
     defer if (turned != null) base.turnBack(scratch, tape);
@@ -2103,7 +2113,7 @@ noinline fn placeInAreas(
         }
         // A call of `placeOut` costs a box with nothing inside more than its
         // place does.
-        if (turned == null and isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
+        if (!is_vertical and isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
             placeLeaf(.grids, scratch, tape, nodes, n, space)
         else
             try placeOut(.grids, Error, scratch, tape, nodes, n, own_space, context, leafSize, home);
@@ -2243,6 +2253,7 @@ fn placeOut(
         else => {},
     };
     try gather(scratch, tape, n);
+    const lean = if (comptime leaf_callback.isNested(@TypeOf(context))) leanOf(tape, space.scale) else 0;
     const cb = switch (against) {
         .boxes, .grids => containingBlock(against, scratch, tape, nodes, n, record.position, space),
         .columns => if (heldOf(scratch)) |taken| taken.block else blockPastSpans(scratch, tape, n, record.position, space),
@@ -2346,7 +2357,7 @@ fn placeOut(
     var from = room;
     from.corner = .{
         .x = leadingOff(cb.x, left, right, .{ margin_left, margin_right }, space.scale),
-        .y = leadingOff(cb.y, top, bottom, .{ margin_top, margin_bottom }, space.scale),
+        .y = leadingOff(cb.y - lean, top, bottom, .{ margin_top, margin_bottom }, space.scale),
     };
     _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
     // A width that shrinks to fit is the content's, bounded by the room the
@@ -2391,7 +2402,7 @@ fn placeOut(
         alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, self_across, containerAround(scratch, tape, n, record.position), true, record.position, n)
     else
         placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, !is_swapped[0], left != null and right != null and isContainerReversed(scratch, tape, n, record.position, comptime leaf_callback.isNested(@TypeOf(context))));
-    const y = cb.y + if (anchored[1]) |down_by|
+    const y = cb.y - lean + if (anchored[1]) |down_by|
         down_by
     else if (!fills[1] and top != null and bottom != null)
         alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), containerAround(scratch, tape, n, record.position), false, record.position, n)
@@ -2474,7 +2485,8 @@ fn placeAnchored(
     const placed = scratch.part.nodes.items(.rect)[0];
     const target = rects[anchorOf(tape, n, anchored)];
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
-    copyBack(scratch, tape, wayTo(.{ .x = at.x, .y = at.y }, .{ .x = placed.x, .y = placed.y }, space.scale));
+    const lean = if (comptime leaf_callback.isNested(@TypeOf(context))) leanOf(tape, space.scale) else 0;
+    copyBack(scratch, tape, wayTo(.{ .x = at.x, .y = at.y - lean }, .{ .x = placed.x, .y = placed.y }, space.scale));
     if (!scratch.is_cut) try moveRelative(comptime leaf_callback.isNested(@TypeOf(context)), scratch, tape, n, nodes.items(.end)[n], space);
 }
 

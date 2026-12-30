@@ -681,7 +681,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                     else => {},
                 }
             },
-            .percentage => if (property == .font_size or property == .line_height or property == .vertical_align) needs.insert(.font),
+            .percentage => if (property == .font_size or property == .line_height or property == .vertical_align or property == .baseline_shift) needs.insert(.font),
             .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
                 needs.insert(.color);
             } else if (property == .font_size and (tokenizer.eqlKeyword(raw, "smaller") or tokenizer.eqlKeyword(raw, "larger"))) {
@@ -3889,6 +3889,7 @@ pub fn valueOf(property: Style.Property, named: *const classes.Compiled.Named) ?
         .aspect_ratio => .{ .ratio = .{ .ratio = box.aspect_ratio orelse return null, .is_auto = classes.lengthsOf(box).is_ratio_auto } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
+        inline .alignment_baseline, .baseline_shift, .baseline_source => |tag| .ofAlign(tag, named.class.line.vertical_align orelse return null),
         .text_direction => .{ .text_direction = named.class.line.direction orelse return null },
         // A class that sets one sets it to a side, and null is inherit.
         .border_collapse => if (box.border_collapse orelse return null) |model| .{ .border_collapse = model } else .inherit,

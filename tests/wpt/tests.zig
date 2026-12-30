@@ -27,6 +27,7 @@ test {
     _ = @import("inline_style.zig");
     _ = @import("script_examples.zig");
     _ = @import("manifest.zig");
+    _ = @import("builtins.zig");
     _ = @import("query.zig");
     _ = @import("rewrite.zig");
     _ = @import("shadow.zig");

@@ -432,7 +432,7 @@ test "a grid lays out along and across the lines of each mode (css-grid-2 §1.1)
         \\.a { grid-column: mark; grid-row: 1 / span 2; justify-self: end; inline-size: 50px; block-size: 70px }
         \\.b { align-self: center; block-size: 10px; margin-inline-start: 5px }
         \\.c { grid-row: 2; padding-block: 3px 9px }
-        \\.d { justify-self: center; align-self: end; inline-size: 20px; block-size: 25% }
+        \\.d { justify-self: center; align-self: end; inline-size: 20px; block-size: 20% }
         \\.sub { grid-column: 1 / -1; grid-row: 3; display: grid; grid-template-columns: subgrid; padding-inline: 6px 2px }
         \\.e { grid-column: 2 / 4; block-size: 22px }
         \\.f { grid-column: 1; grid-row: 1; block-size: 11px }
@@ -461,7 +461,7 @@ test "a table lays out along and across the lines of each mode (css-writing-mode
     );
     try expectTurned(&page, css ++
         \\.table { display: table; border-collapse: collapse; border-block-start: 4px solid; border-inline-end: 8px solid }
-        \\.b { border-inline-start: 6px solid; border-block-end: 2px solid }
+        \\.b { border-inline-start: 6px solid; border-block-end: 4px solid }
     );
 }
 

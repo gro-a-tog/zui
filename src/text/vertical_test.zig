@@ -497,13 +497,16 @@ test "text-box-trim cuts a vertical line at the block's start, which is line-und
     }
 }
 
-test "an inline block whose lines are horizontal stands in the middle of a vertical line (css-writing-modes-4 4.3)" {
+test "an inline block whose lines are horizontal stands with its middle on the central baseline of a vertical line (css-inline-3 4.1)" {
+    // The font has that baseline 5.25 over the alphabetic one, and the middle of
+    // its ascent and descent 3.5 over it, so that the letter stands 1.75 further
+    // left than one centered on the box, 2 in whole pixels.
     var window = try openStyled(.inline_block, ".line { font-size: 14px; writing-mode: vertical-rl } .box { writing-mode: horizontal-tb; width: 30px; height: 15px; background: #ff0000 }");
     defer window.deinit();
     try window.frame();
     try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 27, .w = 30, .h = 15 }});
     try expectGlyphs(&window, &.{
-        .{ .x = 22, .y = 20, .w = 11, .h = 7 },
+        .{ .x = 20, .y = 20, .w = 11, .h = 7 },
         .{ .x = 10, .y = 27, .w = 7, .h = 11 },
     });
 }

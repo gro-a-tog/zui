@@ -112,12 +112,8 @@ const Member = enum {
     all,
     @"catch",
     finally,
-    for_each,
-    from,
-    item,
     load,
     onload,
-    push,
     resolve,
     scroll,
     scroll_by,
@@ -125,13 +121,18 @@ const Member = enum {
     then,
 };
 
-const by_name = std.StaticStringMap(Member).initComptime(names: {
-    const tags = std.enums.values(Member);
-    var pairs: [tags.len]struct { []const u8, Member } = undefined;
-    @setEvalBranchQuota(20_000);
-    for (tags, &pairs) |tag, *pair| pair.* = .{ camelCase(@tagName(tag)), tag };
-    break :names pairs;
-});
+const by_name = mapOf(Member);
+
+/// The tags of `E`, each by its name as JavaScript writes it.
+pub fn mapOf(comptime E: type) std.StaticStringMap(E) {
+    return .initComptime(names: {
+        const tags = std.enums.values(E);
+        var pairs: [tags.len]struct { []const u8, E } = undefined;
+        @setEvalBranchQuota(20_000);
+        for (tags, &pairs) |tag, *pair| pair.* = .{ camelCase(@tagName(tag)), tag };
+        break :names pairs;
+    });
+}
 
 /// `words`, which underscores part, as JavaScript writes them.
 fn camelCase(comptime words: []const u8) []const u8 {
@@ -139,7 +140,8 @@ fn camelCase(comptime words: []const u8) []const u8 {
         var out: []const u8 = "";
         var it = std.mem.splitScalar(u8, words, '_');
         while (it.next()) |word| {
-            out = out ++ if (std.mem.eql(u8, word, "html")) "HTML" else if (out.len == 0) word else .{std.ascii.toUpper(word[0])} ++ word[1..];
+            const spelled = std.StaticStringMap([]const u8).initComptime(.{ .{ "html", "HTML" }, .{ "nan", "NaN" } }).get(word);
+            out = out ++ if (spelled) |own| own else if (out.len == 0) word else .{std.ascii.toUpper(word[0])} ++ word[1..];
         }
         return out;
     }
@@ -309,18 +311,16 @@ pub fn get(script: *Script, object: Value, name: []const u8) Error!Value {
                 .interactive => "interactive",
                 .complete, .frames => "complete",
             } },
+            // A page of another age asks whether there is one.
+            .create_element, .get_element_by_id, .query_selector => return .{ .native = .method },
             else => {},
         },
         .fonts => if (maybe_member == .ready) return .{ .promise = script.fonts_ready },
-        .computed => {
+        .computed => |node| {
             try script.endStage();
-            return .unknown;
+            return makeOwn(script, node, try inline_style.propertyOf(script.arena, name));
         },
         .nodes => |nodes| if (maybe_member == .length) return .{ .number = @floatFromInt((try nodes.list(script)).len) },
-        .string => |string| if (maybe_member == .length) {
-            for (string) |c| if (!std.ascii.isAscii(c)) return script.fail("the length of a text", .{});
-            return .{ .number = @floatFromInt(string.len) };
-        },
         .node => |node| {
             const is_element = dom.kindOf(node) == .element;
             if (is_element) if (reflections.get(name)) |reflection| if (hasReflection(dom, node, reflection)) return reflected(script, node, reflection);
@@ -459,8 +459,37 @@ fn setAttribute(script: *Script, node: Index, name: []const u8, value: []const u
     if (std.mem.eql(u8, name, "src") and script.dom.isHtml(node, "img")) try script.startLoading(node);
 }
 
+/// The name of a CSS property that `value` gives, whose case counts only in a
+/// custom one.
+fn cssName(script: *Script, value: Value) Error![]const u8 {
+    const name = try script.textOf(value);
+    return if (std.mem.startsWith(u8, name, "--")) name else std.ascii.allocLowerString(script.arena, name);
+}
+
+fn makeOwn(script: *Script, node: Index, property: []const u8) Allocator.Error!Value {
+    const own = try script.arena.create(Value.Own);
+    own.* = .{ .node = node, .property = property };
+    return .{ .own = own };
+}
+
+/// The text that gives `node` for `property` what it computes there without
+/// one of its own, which is `revert-layer` (css-cascade-5 §revert-layer). Only
+/// while the page is as it was when a script asked for the value.
+fn ownText(script: *Script, own: *const Value.Own, node: Index, property: []const u8) Error![]const u8 {
+    var declarations = std.mem.tokenizeScalar(u8, script.dom.attribute(node, "style") orelse "", ';');
+    const has_other = while (declarations.next()) |declaration| {
+        if (!std.mem.endsWith(u8, std.mem.trim(u8, declaration, whitespace), ": revert-layer")) break true;
+    } else false;
+    if (own.node != node or has_other or script.is_changed or !std.mem.eql(u8, own.property, property)) return script.fail("a text of a layout", .{});
+    return "revert-layer";
+}
+
 fn setProperty(script: *Script, node: Index, property: []const u8, value: Value, is_important: bool) Error!void {
-    const text = if (value == .null) "" else try script.textOf(value);
+    const text = switch (value) {
+        .null => "",
+        .own => |own| try ownText(script, own, node, property),
+        else => try script.textOf(value),
+    };
     const before = script.dom.attribute(node, "style") orelse "";
     const after = inline_style.set(script.arena, before, property, text, is_important) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -612,18 +641,17 @@ pub fn call(script: *Script, object: Value, name: []const u8, arguments: []const
     switch (object) {
         .document => return callDocument(script, member, arguments),
         .fonts => if (member == .load) return .{ .promise = script.fonts_ready },
-        .computed => if (member == .get_property_value) {
+        .computed => |node| if (member == .get_property_value) {
             try script.endStage();
-            return .unknown;
+            return makeOwn(script, node, try cssName(script, argument));
         },
         .style => |node| switch (member) {
             .set_property => {
-                const property = try script.textOf(argument);
+                const property = try cssName(script, argument);
                 const priority = Script.argumentAt(arguments, 2);
                 const is_important = priority == .string and std.ascii.eqlIgnoreCase(priority.string, "important");
                 if (!is_important and !(priority == .undefined or (priority == .string and priority.string.len == 0))) return script.fail("setProperty with a priority", .{});
-                const is_custom = std.mem.startsWith(u8, property, "--");
-                try setProperty(script, node, if (is_custom) property else try std.ascii.allocLowerString(script.arena, property), Script.argumentAt(arguments, 1), is_important);
+                try setProperty(script, node, property, Script.argumentAt(arguments, 1), is_important);
                 return .undefined;
             },
             .remove_property => {
@@ -658,6 +686,15 @@ fn callDocument(script: *Script, member: Member, arguments: []const Value) Error
         .add_event_listener => return script.listen(arguments),
         else => return script.fail("document.{t}", .{member}),
     }
+}
+
+/// The picture that `new Image` makes (HTML §4.8.3).
+pub fn makePicture(script: *Script, arguments: []const Value) Error!Value {
+    const node = try script.dom.createElement("img");
+    for ([_][]const u8{ "width", "height" }, 0..) |name, i| if (i < arguments.len) {
+        try setAttribute(script, node, name, try script.textOf(arguments[i]));
+    };
+    return .{ .node = node };
 }
 
 fn callClasses(script: *Script, node: Index, member: Member, arguments: []const Value) Error!Value {

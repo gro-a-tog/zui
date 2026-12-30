@@ -55,7 +55,7 @@ pub fn moves(table: *const animation.Table, key: Tape.Key) bool {
 
 /// Whether element `node` of the view at row `row` has a text color that it
 /// does not inherit, by its body or by a rule that applies to it.
-fn setsColor(core: *const Core, row: u32, node: u32) bool {
+pub fn setsColor(core: *const Core, row: u32, node: u32) bool {
     if (core.views.items(.tape)[row].inheritedOf(node)) |declared| {
         if (declared.color != null) return true;
     }

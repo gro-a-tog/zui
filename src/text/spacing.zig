@@ -63,6 +63,8 @@ pub const Device = struct {
     emphasis: ?*const style.Emphasis = null,
     /// How a vertical text sets, and nothing for a horizontal one.
     writing: style.writing_mode.Writing = .{},
+    /// The baseline that glyphs of another font than the text's stand on.
+    dominant_baseline: text.Baseline = .auto,
 
     /// What `spacing` gives a text of `size` logical pixels at `scale`
     /// device pixels to the logical pixel.
@@ -81,6 +83,7 @@ pub const Device = struct {
             .overflow = if (spacing.wrapping.overflow == .strings) spacing.overflow_strings else null,
             .emphasis = if (spacing.emphasis) |emphasis| (if (emphasis.mark.len != 0) emphasis else null) else null,
             .writing = if (spacing.writing.mode.isVertical()) spacing.writing else .{},
+            .dominant_baseline = spacing.dominant_baseline,
         };
     }
 
@@ -119,8 +122,8 @@ pub const Device = struct {
             hasher.update(std.mem.asBytes(&emphasis.mark));
             hasher.update(std.mem.asBytes(&emphasis.position));
         }
-        const writing: u8 = @bitCast(device.writing);
-        if (writing != 0) hasher.update(&.{writing});
+        const stands = [2]u8{ @bitCast(device.writing), @backingInt(device.dominant_baseline) };
+        if (@as(u16, @bitCast(stands)) != 0) hasher.update(&stands);
         return hasher.final();
     }
 

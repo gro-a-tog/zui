@@ -14,6 +14,7 @@ const scene = @import("scene.zig");
 const scene_fragments = @import("scene/fragments.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const text_color = @import("animation/text_color.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const typographic = @import("text/typographic.zig");
@@ -54,7 +55,8 @@ pub fn refresh(core: *Core, ref: Pointer.Ref, near: u32) void {
     if (!target.flags.hasAny(.looks)) return;
     // Inlined by force, as std/hash/cityhash.zig inlines its mixing: LLVM does
     // not inline it on its own, and each hover would pay for the call.
-    if (@call(.always_inline, apply, .{ core, at, stateOf(core, ref.element) })) {
+    const state = stateOf(core, ref.element);
+    if (if (target.flags.tints) applyTinted(core, at, state) else @call(.always_inline, apply, .{ core, at, state })) {
         core.pending.records_patched += 1;
         core.relit.add(ref, target.record);
     }
@@ -142,6 +144,26 @@ pub inline fn resolveDeclared(box: style.Box) style.Box {
     return resolved;
 }
 
+/// `apply` for an element whose looks color what is inside it too, which it
+/// colors first. The damage takes that here, each text and each view where it
+/// shows, so that the segment's generation counts the element's own record alone,
+/// as `Window.damageLooks` reads it. Out of line, as few looks set a color.
+noinline fn applyTinted(core: *Core, at: hit.Hit, state: State) bool {
+    const views = core.views.slice();
+    const index = views.items(.segment)[at.view];
+    const node = views.items(.tape)[at.view].targets.items[at.target].node;
+    const was = core.scene.segments.items[index].generation;
+    const is_tinted = tintInside(core, at.view, node, state);
+    const moves = core.scene.segments.items[index].generation -% was;
+    const is_changed = apply(core, at, state);
+    if (index < core.scene.drawn.items.len) {
+        const drawn = &core.scene.drawn.items[index];
+        // The caller counts one change, though only what is inside changed.
+        if (drawn.state != .held) drawn.generation +%= moves -% @intFromBool(is_tinted and !is_changed);
+    }
+    return is_tinted or is_changed;
+}
+
 /// Rewrites the record of the element `at` names to what the element paints
 /// in `state`, and returns whether that changed the record. An element that
 /// paint has not reached since its view last rendered has no record yet, and
@@ -162,13 +184,15 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
         return target.record == Tape.Target.no_record and applyHeld(core, at, state);
     }
 
-    const tinted = target.flags.tints and tintInside(core, at.view, target.node, state);
-    if (target.flags.animates or animation.movesLook(&core.scene.animations, tape.nodes.items(.key)[target.node])) return animation.restate(core, at, state) or tinted;
+    if (target.flags.animates or animation.movesLook(&core.scene.animations, tape.nodes.items(.key)[target.node])) return animation.restate(core, at, state);
     const nodes = tape.nodes.slice();
     const paint = resolve(nodes.items(.paint)[target.node], target.*, state);
     const decor = resolveDecor(.of(tape, target.node), target.*, state);
-    if (repaintParts(tape, segment, target, target.record, paint, &decor)) |changed| return changed or tinted;
-    return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
+    if (repaintParts(tape, segment, target, target.record, paint, &decor)) |changed| {
+        core.relit.has_parts = true;
+        return changed;
+    }
+    return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
 }
 
 /// `apply` for an element whose record a plane of CSS's 3D space holds, or
@@ -184,8 +208,7 @@ noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     const index = views.items(.segment)[at.view];
     const tape = &views.items(.tape)[at.view];
     const target = tape.targets.items[at.target];
-    const held, const record = scene.heldLook(&core.scene, index, at.target) orelse
-        return target.flags.tints and tintInside(core, at.view, target.node, state);
+    const held, const record = scene.heldLook(&core.scene, index, at.target) orelse return false;
     const nodes = tape.nodes.slice();
     if (target.flags.animates or animation.movesLook(&core.scene.animations, nodes.items(.key)[target.node])) return animation.restate(core, at, state);
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
@@ -299,45 +322,90 @@ fn recolorFragments(segment: *scene.Segment, first: u32, count: usize, look: Tap
 /// Rewrites the glyph records of the texts and icons inside element `node`
 /// of view `index` that take their color from the element or from one
 /// around it, each to the color it shows now, those of the views mounted
-/// inside it among them. `state` is what the pointer and the keyboard are
-/// doing to element `node`. Returns whether a record changed.
+/// inside it among them, and adds where they show to the damage. `state` is what
+/// the pointer and the keyboard are doing to element `node`. Returns whether a
+/// record changed.
 fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[index];
-    const segment = &core.scene.segments.items[views.items(.segment)[index]];
+    const own = views.items(.segment)[index];
+    const segment = &core.scene.segments.items[own];
     const nodes = tape.nodes.slice();
     var changed = false;
+    // Whether a record outside the view's segment changed.
+    var elsewhere = false;
     for (node + 1..nodes.items(.end)[node]) |n| {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
             .box => {},
-            .slot => if (tintSlot(core, index, @intCast(n), node, state)) {
-                changed = true;
-                core.relit.elements_len = null;
-            },
+            .slot => elsewhere = tintSlot(core, index, @intCast(n), node, state) or elsewhere,
             .text => {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
                 const color = lookColor(core, tape, n, run.color_source, node, state) orelse run.color;
+                if (run.end_record & Tape.Text.held_flag != 0) {
+                    elsewhere = tintHeld(core, index, @intCast(n), color) or elsewhere;
+                    continue;
+                }
                 changed = recolorText(tape, segment.records.items, n, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
                 if (drawn.color_source > node or drawn.record == Tape.Target.no_record) continue;
                 const color = lookColor(core, tape, n, drawn.color_source, node, state) orelse drawn.color;
+                if (drawn.record & Tape.Text.held_flag != 0) {
+                    elsewhere = tintHeld(core, index, @intCast(n), color) or elsewhere;
+                    continue;
+                }
                 changed = recolor(segment.records.items, drawn.record, drawn.record + 1, color, alphaOf(tape, n)) or changed;
             },
         }
     }
-    if (tape.decorations != null) changed = tintLines(core, tape, segment, node, node, state) or changed;
+    if (tape.decorations != null) tintLines(core, index, node, node, state, null).addTo(&changed, &elsewhere);
     if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, node, node, state, null, .tint) or changed;
-    if (!changed) return false;
+    if (!changed) return elsewhere;
     segment.generation +%= 1;
     const drawn = core.scene.drawn.items;
-    const of = views.items(.segment)[index];
     // `Window.damageLooks` damages the element, outside which a text may stand,
     // and `compose` compares a painted segment with what was drawn.
-    if (core.scene.has_damage and of < drawn.len and drawn[of].state == .composed) animation.damageInside(core, index, node + 1, node, false);
+    if (core.scene.has_damage and own < drawn.len and drawn[own].state == .composed) animation.damageInside(core, index, node + 1, node, false);
+    return true;
+}
+
+/// `recolorText` or `recolor` for text or icon `n` of view `index`, whose records
+/// are in the segment of a plane or of what the view hands to the view around it.
+/// Colors the shadows of the text with it, and adds where they show to the damage.
+/// Out of line, as few texts stand there.
+noinline fn tintHeld(core: *Core, index: u32, n: u32, color: Color) bool {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[index];
+    const own = views.items(.segment)[index];
+    const held = scene.heldSegment(&core.scene, tape, own, n) orelse return false;
+    const segment = &core.scene.segments.items[held];
+    const records = segment.records.items;
+    const alpha = alphaOf(tape, n);
+    const payload = tape.nodes.items(.payload)[n];
+    var first: u32 = undefined;
+    switch (tape.nodes.items(.kind)[n]) {
+        .text => {
+            // `recolorText` reads where the records are from the text.
+            const run = &tape.texts.items[payload];
+            const kept = .{ run.first_record, run.end_record };
+            defer run.first_record, run.end_record = kept;
+            run.first_record &= ~Tape.Text.held_flag;
+            run.end_record &= ~Tape.Text.held_flag;
+            first = run.first_record;
+            const is_changed = recolorText(tape, records, n, color, alpha);
+            if (!text_shadow.recolor(tape, records, n, color, alpha) and !is_changed) return false;
+        },
+        .icon => {
+            first = tape.icons.items[payload].record & ~Tape.Text.held_flag;
+            if (!recolor(records, first, first + 1, color, alpha)) return false;
+        },
+        .box, .slot => unreachable,
+    }
+    segment.generation +%= 1;
+    scene.damageHeld(&core.scene, own, held, first);
     return true;
 }
 
@@ -348,11 +416,16 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
 /// element out to where it takes its color from that sets one and
 /// applies, or its color at rest. A look of an element between it and its
 /// text colors the text and not the lines (css-text-decor-3 §2.3).
-/// Element `looked` is in `state`. Out of line, as few tapes decorate a
-/// text. Returns whether a record changed.
-noinline fn tintLines(core: *const Core, tape: *const Tape, segment: *scene.Segment, node: u32, looked: u32, state: State) bool {
+/// Element `looked` is in `state`, and `around` is the color that the slot of the
+/// view hands it where a look sets one. The damage takes the lines that changed
+/// outside the view's segment. Out of line, as few tapes decorate a text.
+noinline fn tintLines(core: *Core, index: u32, node: u32, looked: u32, state: State, around: ?Color) Changed {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[index];
+    const own = views.items(.segment)[index];
+    const segment = &core.scene.segments.items[own];
     const end = tape.nodes.items(.end)[node];
-    var changed = false;
+    var changed: Changed = .{};
     for (text_decoration.drawnOf(tape)) |*drawn| {
         // `recolorText` recolors those of a first line and a first letter.
         const decor = switch (drawn.by) {
@@ -363,11 +436,32 @@ noinline fn tintLines(core: *const Core, tape: *const Tape, segment: *scene.Segm
         if (element < node or element >= end) continue;
         const source = colorSource(tape, element);
         if (source > node) continue;
-        const color = lookColorFrom(core, tape, element, source, looked, state) orelse text_decoration.restColor(tape, decor, drawn.text);
-        changed = drawn.recolor(segment.records.items, color, alphaOf(tape, drawn.text)) or changed;
+        const color = lookColorFrom(core, tape, element, source, looked, state) orelse around orelse text_decoration.restColor(tape, decor, drawn.text);
+        const alpha = alphaOf(tape, drawn.text);
+        if (!scene.isHeld(tape, drawn.text)) {
+            changed.own = drawn.recolor(segment.records.items, color, alpha) or changed.own;
+            continue;
+        }
+        const held = scene.heldSegment(&core.scene, tape, own, drawn.text) orelse continue;
+        if (!drawn.recolor(core.scene.segments.items[held].records.items, color, alpha)) continue;
+        core.scene.segments.items[held].generation +%= 1;
+        scene.damageHeld(&core.scene, own, held, drawn.first);
+        changed.elsewhere = true;
     }
     return changed;
 }
+
+/// Where `tintLines` changed a record: in the view's own segment, or in one that
+/// holds a text of the view elsewhere.
+const Changed = struct {
+    own: bool = false,
+    elsewhere: bool = false,
+
+    fn addTo(changed: Changed, own: *bool, elsewhere: *bool) void {
+        own.* = own.* or changed.own;
+        elsewhere.* = elsewhere.* or changed.elsewhere;
+    }
+};
 
 /// What `tintShadows` rewrites the shadows for: a look's color, which
 /// reaches the texts that take their color from the element whose look
@@ -379,7 +473,8 @@ const Reach = enum { tint, fade };
 /// those texts: each in its own color or, for `currentcolor`, in the color
 /// its text shows now, faded by the opacity around its text. With `reach` at
 /// `tint`, it passes over a text that takes its color from an element inside
-/// `node`. Out of line, so a tape whose texts cast no shadow pays one test.
+/// `node`, and it leaves those of a text held elsewhere to `tintHeld`. Out of
+/// line, so a tape whose texts cast no shadow pays one test.
 /// Returns whether a record changed, after it moved the segment's generation.
 noinline fn tintShadows(core: *const Core, tape: *const Tape, segment: *scene.Segment, node: u32, looked: u32, state: State, around: ?Color, comptime reach: Reach) bool {
     const nodes = tape.nodes.slice();
@@ -389,6 +484,7 @@ noinline fn tintShadows(core: *const Core, tape: *const Tape, segment: *scene.Se
         if (drawn.text <= node or drawn.text >= end) continue;
         const run = tape.texts.items[nodes.items(.payload)[drawn.text]];
         if (reach == .tint and run.color_source > node) continue;
+        if (run.end_record & Tape.Text.held_flag != 0) continue;
         const color = lookColor(core, tape, drawn.text, run.color_source, looked, state) orelse around orelse run.color;
         changed = text_shadow.recolorRange(segment.records.items, drawn.first, drawn.end, drawn.color orelse color, alphaOf(tape, drawn.text)) or changed;
     }
@@ -461,38 +557,64 @@ fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
     const tape = &views.items(.tape)[row];
     // A root that set a text color itself keeps every look around the slot
     // from what is inside it.
-    if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, @as(u32, 0), orderRecord)) |i| {
-        if (tape.inherited.items[i].declared.color != null) return false;
-    }
-    const segment = &core.scene.segments.items[views.items(.segment)[row]];
+    if (text_color.setsColor(core, row, 0)) return false;
+    const own = views.items(.segment)[row];
+    const segment = &core.scene.segments.items[own];
+    const was = segment.generation;
     const nodes = tape.nodes.slice();
+    const state = stateOf(core, nodes.items(.key)[0]);
     var changed = false;
+    // Whether a record outside the view's segment changed.
+    var elsewhere = false;
     for (0..nodes.len) |n| {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
             .box => {},
             .slot => {
                 if (slotSource(tape, @intCast(n)) != 0) continue;
-                const color = slotLookColor(core, tape, @intCast(n), 0, stateOf(core, nodes.items(.key)[0])) orelse around;
-                changed = tintMounted(core, payload, color) or changed;
+                const color = slotLookColor(core, tape, @intCast(n), 0, state) orelse around;
+                elsewhere = tintMounted(core, payload, color) or elsewhere;
             },
             .text => {
                 const run = tape.texts.items[payload];
                 if (run.color_source != 0) continue;
-                const color = lookColor(core, tape, n, 0, 0, stateOf(core, nodes.items(.key)[0])) orelse around orelse run.color;
+                const color = lookColor(core, tape, n, 0, 0, state) orelse around orelse run.color;
+                if (run.end_record & Tape.Text.held_flag != 0) {
+                    elsewhere = tintHeld(core, row, @intCast(n), color) or elsewhere;
+                    continue;
+                }
                 changed = recolorText(tape, segment.records.items, n, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
                 if (drawn.color_source != 0 or drawn.record == Tape.Target.no_record) continue;
-                const color = lookColor(core, tape, n, 0, 0, stateOf(core, nodes.items(.key)[0])) orelse around orelse drawn.color;
+                const color = lookColor(core, tape, n, 0, 0, state) orelse around orelse drawn.color;
+                if (drawn.record & Tape.Text.held_flag != 0) {
+                    elsewhere = tintHeld(core, row, @intCast(n), color) or elsewhere;
+                    continue;
+                }
                 changed = recolor(segment.records.items, drawn.record, drawn.record + 1, color, alphaOf(tape, n)) or changed;
             },
         }
     }
-    if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, 0, 0, stateOf(core, nodes.items(.key)[0]), around, .tint) or changed;
-    if (changed) segment.generation +%= 1;
-    return changed;
+    if (tape.decorations != null) tintLines(core, row, 0, 0, state, around).addTo(&changed, &elsewhere);
+    if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, 0, 0, state, around, .tint) or changed;
+    if (!changed) return elsewhere;
+    segment.generation +%= 1;
+    if (!core.scene.has_damage or own >= core.scene.drawn.items.len) return true;
+    const drawn = &core.scene.drawn.items[own];
+    switch (drawn.state) {
+        .composed => animation.damageInside(core, row, 0, 0, false),
+        // `compose` compares it with what was drawn.
+        .painted => {},
+        .held => {
+            core.scene.damageMounted(own);
+            return true;
+        },
+    }
+    // The damage has these, and the caller counts none of them.
+    drawn.generation +%= segment.generation -% was;
+    return true;
 }
 
 /// Rewrites the records of what is inside element `node` of view `index`
@@ -564,7 +686,7 @@ pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
             },
         }
     }
-    if (tape.decorations != null) changed = tintLines(core, tape, segment, node, none, .{}) or changed;
+    if (tape.decorations != null) changed = tintLines(core, index, node, none, .{}, null).own or changed;
     if (tape.text_shadows != null) changed = tintShadows(core, tape, segment, node, none, .{}, null, .fade) or changed;
     if (changed) segment.generation +%= 1;
     return true;
