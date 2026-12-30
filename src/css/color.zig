@@ -161,8 +161,9 @@ pub const Absolute = struct {
     }
 
     /// The same color in another space (§color-conversion). A conversion
-    /// into a polar space makes a powerless hue missing (§powerless); a
-    /// color already in `space` is returned as it is.
+    /// into a polar space makes a powerless hue missing (§powerless), and one
+    /// out of it starts from a gray where the hue was; a color already in
+    /// `space` is returned as it is.
     pub fn convert(color: Absolute, space: Space) Absolute {
         if (color.space == space) return color;
         const xyz = toXyz(color.space, color.present());
@@ -257,6 +258,30 @@ pub const Parsed = union(enum) {
     /// the context did not resolve.
     context,
 };
+
+/// Whether the value `tokens` holds a color for which `isModern` is true.
+pub fn holdsModern(tokens: []const tokenizer.Token, source: []const u8) bool {
+    return for (0..tokens.len) |i| {
+        if (isModern(tokens[i..], source)) break true;
+    } else false;
+}
+
+/// Whether `tokens` begins with a color in a syntax past the legacy ones of
+/// sRGB: hex, a name, `rgb()`, `hsl()` and `hwb()`, none of them relative to
+/// another color (css-color-4 §12.1). It mixes with any other in Oklab where
+/// nothing names a space.
+pub fn isModern(tokens: []const tokenizer.Token, source: []const u8) bool {
+    if (tokens.len == 0 or tokens[0].tag != .function) return false;
+    const name = tokens[0].loc.slice(source);
+    switch (colorFunction(name[0 .. name.len - 1]) orelse return false) {
+        .lab, .lch, .oklab, .oklch, .color, .color_mix => return true,
+        else => {},
+    }
+    const first = for (tokens[1..]) |token| {
+        if (token.tag != .whitespace) break token;
+    } else return false;
+    return first.tag == .ident and tokenizer.eqlKeyword(first.loc.slice(source), "from");
+}
 
 /// Reads one `<color>`. Returns null when the tokens are not one, having
 /// read what it looked at.
@@ -1357,7 +1382,8 @@ fn encodeHlg(v: f64) f64 {
     return std.math.copysign(if (linear <= 1.0 / 12.0) @sqrt(3 * linear) else hlg.a * @log(12 * linear - hlg.b) + hlg.c, v);
 }
 
-/// A color's components in CIE XYZ with the D65 white point.
+/// A color's components in CIE XYZ with the D65 white point. One whose hue is
+/// powerless is a gray, with the epsilons that `markPowerless` has.
 fn toXyz(space: Space, c: [3]f64) [3]f64 {
     return switch (space) {
         .srgb => multiply(linear_srgb_to_xyz, map3(c, srgbDecode)),
@@ -1373,9 +1399,9 @@ fn toXyz(space: Space, c: [3]f64) [3]f64 {
         .xyz_d50 => multiply(d50_to_d65, c),
         .xyz_d65 => c,
         .lab => multiply(d50_to_d65, labToXyz(c)),
-        .lch => multiply(d50_to_d65, labToXyz(polarToRectangular(c))),
+        .lch => multiply(d50_to_d65, labToXyz(polarToRectangular(c, 0.0015))),
         .oklab => oklabToXyz(c),
-        .oklch => oklabToXyz(polarToRectangular(c)),
+        .oklch => oklabToXyz(polarToRectangular(c, 0.000004)),
         .hsl => multiply(linear_srgb_to_xyz, map3(hslToRgb(c), srgbDecode)),
         .hwb => multiply(linear_srgb_to_xyz, map3(hwbToRgb(c), srgbDecode)),
     };
@@ -1460,14 +1486,15 @@ fn rectangularToPolar(lab: [3]f64, epsilon: f64) [3]f64 {
 }
 
 /// L, a and b from L, C and H (§lch-to-lab).
-fn polarToRectangular(lch: [3]f64) [3]f64 {
+fn polarToRectangular(lch: [3]f64, epsilon: f64) [3]f64 {
+    if (@abs(lch[1]) <= epsilon) return .{ lch[0], 0, 0 };
     const radians = std.math.degreesToRadians(lch[2]);
     return .{ lch[0], lch[1] * @cos(radians), lch[1] * @sin(radians) };
 }
 
 /// §hsl-to-rgb, with saturation and lightness from 0 to 100.
 fn hslToRgb(c: [3]f64) [3]f64 {
-    const s = c[1] / 100;
+    const s = if (@abs(c[1]) <= 0.001) 0 else c[1] / 100;
     const l = c[2] / 100;
     var result: [3]f64 = undefined;
     for (&result, [3]f64{ 0, 8, 4 }) |*channel, n| {
@@ -1514,7 +1541,7 @@ fn rgbToHue(c: [3]f64) f64 {
 fn hwbToRgb(c: [3]f64) [3]f64 {
     const w = c[1] / 100;
     const b = c[2] / 100;
-    if (w + b >= 1) {
+    if (c[1] + c[2] >= 99.999) {
         const gray = w / (w + b);
         return .{ gray, gray, gray };
     }
@@ -1769,6 +1796,13 @@ test "missing components carry forward and take the other color's value" {
     // White's hue is powerless in hsl, so a mix with green keeps green's hue.
     const pale = testParse("color-mix(in hsl, white 30%, green 70%)", .{}).?.absolute;
     try std.testing.expectApproxEqAbs(120, pale.components[0], 1e-6);
+    // One that was powerless where it was written stays so, and one past the
+    // epsilon of its space does not.
+    for ([_]struct { []const u8, f64 }{ .{ "hwb(180 49.999% 50%)", 11 }, .{ "lch(20 0.0015 180)", 11 }, .{ "lch(20 0.00151 180)", 87.836 }, .{ "oklch(0.2 0.000004 180)", 11 }, .{ "oklch(0.2 0.0000041 180)", 88.062 } }) |case| {
+        const gray = try std.testing.allocator.printSentinel("color-mix(in hsl, {s}, hsl(11 33 44))", .{case[0]}, 0);
+        defer std.testing.allocator.free(gray);
+        try std.testing.expectApproxEqAbs(case[1], testParse(gray, .{}).?.absolute.components[0], 0.01);
+    }
     // A missing alpha takes the other's, before premultiplying.
     const alpha = testParse("color-mix(in oklch, oklch(0.783 0.108 326.5 / 0.5), oklch(0.392 0.4 0 / none))", .{}).?.absolute;
     try std.testing.expectApproxEqAbs(0.5, alpha.alpha, 1e-9);
@@ -1889,6 +1923,34 @@ test "contrast-color() gives white or black, whichever contrasts more" {
     try std.testing.expectEqual(Parsed.context, testParse("contrast-color(currentcolor)", .{}).?);
     try std.testing.expectEqual(Parsed.context, testParse("contrast-color(light-dark(white, black))", .{}).?);
     try expectInvalid("contrast-color(white, black)");
+}
+
+test "a color is modern past the legacy syntaxes of sRGB (css-color-4 §12.1)" {
+    const Case = struct { [:0]const u8, bool };
+    for ([_]Case{
+        .{ "#f00", false },
+        .{ "red", false },
+        .{ "rgb(255 0 0 / 50%)", false },
+        .{ "HSL(0 100% 50%)", false },
+        .{ "var(from, red)", false },
+        .{ "oklch(0.7 0.1 30)", true },
+        .{ "Color(srgb 1 0 0)", true },
+        .{ "color-mix(in srgb, red, blue)", true },
+        .{ "rgb( from red r g b)", true },
+        .{ "0 1px 2px oklab(0.5 0 0), 0 0 red", true },
+        .{ "0 1px 2px #0003, 0 0 red", false },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var tokens: std.ArrayList(tokenizer.Token) = .empty;
+        defer tokens.deinit(std.testing.allocator);
+        var it: tokenizer.Tokenizer = .init(case[0]);
+        while (true) {
+            const token = it.next();
+            if (token.tag == .eof) break;
+            try tokens.append(std.testing.allocator, token);
+        }
+        try std.testing.expectEqual(case[1], holdsModern(tokens.items, case[0]));
+    }
 }
 
 test "a color parses alike at run time and in the compiler" {

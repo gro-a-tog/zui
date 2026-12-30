@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const animation = @import("../animation.zig");
+const color_math = @import("../color.zig");
 const geometry = @import("../geometry.zig");
 const motion = @import("../motion.zig");
 const style = @import("../style.zig");
@@ -26,6 +27,8 @@ pub const Item = struct {
     /// from it has a color of its own (css-color-4
     /// §interpolating-with-currentcolor).
     is_current: bool = false,
+    /// Whether its color mixes with that of any other in Oklab.
+    is_oklab: bool = false,
 
     pub fn of(shadow: style.Shadow) Item {
         var numbers: Vector = .{ shadow.offset.x, shadow.offset.y, @max(shadow.blur, 0), shadow.spread, 0, 0, 0, 0 };
@@ -61,6 +64,14 @@ pub const Item = struct {
     /// where the other list is shorter.
     fn padding(item: Item) Item {
         return .{ .numbers = @splat(0), .is_inset = item.is_inset };
+    }
+
+    /// The shadow `fraction` of the way from `from` to `to`.
+    fn between(from: Item, to: Item, fraction: f32) Item {
+        const is_oklab = from.is_oklab or to.is_oklab;
+        var numbers = css.lerp(from.numbers, to.numbers, fraction);
+        if (is_oklab) animation.writeColor(&numbers, 4, color_math.extrapolate(animation.colorOf(from.numbers, 4), animation.colorOf(to.numbers, 4), fraction));
+        return .{ .numbers = numbers, .is_inset = to.is_inset, .is_current = from.is_current and to.is_current, .is_oklab = is_oklab };
     }
 };
 
@@ -104,9 +115,7 @@ fn padded(a: []const Item, b: []const Item, i: usize) Item {
 pub fn interpolate(out: *List, a: []const Item, b: []const Item, fraction: f32) void {
     out.clearRetainingCapacity();
     for (0..@max(a.len, b.len)) |i| {
-        const from = padded(a, b, i);
-        const to = padded(b, a, i);
-        out.appendAssumeCapacity(.{ .numbers = css.lerp(from.numbers, to.numbers, fraction), .is_inset = to.is_inset, .is_current = from.is_current and to.is_current });
+        out.appendAssumeCapacity(padded(a, b, i).between(padded(b, a, i), fraction));
     }
 }
 

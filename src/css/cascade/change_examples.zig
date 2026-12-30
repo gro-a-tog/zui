@@ -663,6 +663,26 @@ test "the columns of a cell with a height take what their content needs, whateve
     }.declare);
 }
 
+test "the gap of columns that an element inherits follows its font size (css-align-3 §8.1)" {
+    try expectRenewed(
+        \\.around { display: block; width: 300px; columns: 1; font-size: 10px }
+        \\.larger { font-size: 20px }
+        \\.inside { display: block; columns: 50px 2; font-size: 2em }
+        \\.two { display: block; columns: inherit; width: 300px }
+        \\.content { display: block; height: 20px; background-color: green }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .classes = if (is_changed) classesOf(&.{ "around", "larger" }) else classesOf(&.{"around"}) });
+            defer ui.close(around);
+            const inside = ui.open(.{ .classes = classesOf(&.{"inside"}) });
+            defer ui.close(inside);
+            const two = ui.open(.{ .classes = classesOf(&.{"two"}) });
+            defer ui.close(two);
+            for (0..2) |_| ui.close(ui.open(.{ .classes = classesOf(&.{"content"}) }));
+        }
+    }.declare);
+}
+
 test "columns inside columns take what their content needs, whatever they held before (css-multicol-1 §7)" {
     try expectRenewed(
         \\.around { display: block; width: 200px; height: 200px; columns: 2; column-gap: 0; column-fill: auto }
@@ -865,6 +885,44 @@ test "a part of a line as high as its item takes the height that the item has af
             defer testing.allocator.free(sheet);
             try expectRenewed(sheet, partInRoom);
         }
+    }
+}
+
+test "an animation that a hover gives with a transform lays out what its keyframes move" {
+    const declare = struct {
+        fn declare(ui: *Ui, _: bool) void {
+            const port = ui.open(.{ .classes = classesOf(&.{"port"}) });
+            defer ui.close(port);
+            const box = ui.open(.{ .classes = classesOf(&.{"box"}) });
+            defer ui.close(box);
+            ui.write("in it", .{});
+            ui.close(ui.open(.{ .classes = classesOf(&.{"inside"}) }));
+        }
+    }.declare;
+    const is_changed = false;
+    const props: Page.Props = .{ .declare = declare, .is_changed = &is_changed };
+    for ([_][]const u8{
+        "width: 10px",
+        "padding: 3px",
+        "margin-left: 10%",
+        "font-size: 30px",
+        "border-left: 4px solid green",
+        "transform: translateX(9px)",
+        "opacity: 0.5",
+    }) |moved| {
+        errdefer std.debug.print("{s}\n", .{moved});
+        const base = ".port { width: 90px; height: 60px; flex-direction: row } .box { width: 40px; height: 40px; background: red } .inside { width: 5px; height: 5px; background: blue } ";
+        var sheets: [2][512]u8 = undefined;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, props, .{ .sheet = try std.mem.print(&sheets[0], "{s} @keyframes moved {{ from, to {{ {s} }} }} .box:hover {{ transform: translate(4px, 4px); animation: moved 1s paused }}", .{ base, moved }) });
+        defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .pointer_move = .{ .x = 12, .y = 12 } });
+        try window.frame();
+        var still: TestWindow = try .init(testing.allocator, testing.io, Page, props, .{ .sheet = try std.mem.print(&sheets[1], "{s} .box {{ transform: translate(4px, 4px); {s} }}", .{ base, moved }) });
+        defer still.deinit();
+        try still.frame();
+        const rects = [_][]const geometry.Rect{ still.core.views.items(.tape)[0].nodes.items(.rect), window.core.views.items(.tape)[0].nodes.items(.rect) };
+        for (rects[0], rects[1]) |a, b| try testing.expectEqual(a, b);
     }
 }
 

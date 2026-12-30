@@ -625,3 +625,36 @@ test "each collapsing table of a page paints its borders, whichever modes the ta
     try testing.expect(each[0] != 0 and each[1] != 0);
     try testing.expectEqual(2 * each[0] + 3 * each[1], try count(&.{ turned, down, turned, down, turned }));
 }
+
+test "a cell that runs against its table stands where one does whose row and row group are declared (CSS 2.2 §17.2.1)" {
+    const cells: []const Element = comptime &.{
+        .{ .box = .{ .classes = classes(&.{"cell"}) }, .children = &.{plain_box} },
+        .{ .box = .{ .classes = classes(&.{"cell"}) }, .is_paragraph = true, .text = "a" },
+    };
+    const row: Element = comptime .{ .box = .{ .classes = classes(&.{"row"}) }, .children = cells };
+    const group: Element = comptime .{ .box = .{ .classes = classes(&.{"group"}) }, .children = &.{row} };
+    const pages = [_]Element{
+        framed(&.{.{ .box = .{ .classes = classes(&.{"table"}) }, .children = &.{group} }}),
+        framed(&.{.{ .box = .{ .classes = classes(&.{"table"}) }, .children = &.{row} }}),
+        framed(&.{.{ .box = .{ .classes = classes(&.{"table"}) }, .children = cells }}),
+        framed(cells),
+    };
+    const sheet = ".root, .around, .box { display: block } .table { display: table } .group { display: table-row-group } .row { display: table-row } .cell { display: table-cell; padding: 1.3px; border: 1px solid #f00 } .box { background: #f00; inline-size: 20px; block-size: 10px }";
+    for ([_][2][]const u8{ .{ "vertical-rl", "vertical-lr" }, .{ "vertical-lr", "vertical-rl" }, .{ "sideways-lr", "vertical-rl" } }) |modes| {
+        const css = try testing.allocator.print("{s} .around {{ writing-mode: {s} }} .cell {{ writing-mode: {s} }}", .{ sheet, modes[0], modes[1] });
+        defer testing.allocator.free(css);
+        var declared = try open(&pages[0], css);
+        defer declared.deinit();
+        const expected = try declared.renderer.records(testing.allocator);
+        defer testing.allocator.free(expected);
+        try testing.expect(expected.len >= 3);
+        for (pages[1..], 1..) |*page, left_out| {
+            errdefer std.debug.print("{s} in {s}, {d} parts left out\n", .{ modes[1], modes[0], left_out });
+            var window = try open(page, css);
+            defer window.deinit();
+            const found = try window.renderer.records(testing.allocator);
+            defer testing.allocator.free(found);
+            try testing.expectEqualDeep(expected, found);
+        }
+    }
+}

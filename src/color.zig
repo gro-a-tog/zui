@@ -245,10 +245,18 @@ pub const Oklch = struct {
 pub fn mix(a: Color, b: Color, t: f32) Color {
     if (!(t > 0)) return a;
     if (t >= 1) return b;
+    return extrapolate(a, b, t);
+}
+
+/// `mix` for a `t` that may lie outside 0 to 1, as an easing that overshoots
+/// gives one.
+pub fn extrapolate(a: Color, b: Color, t: f32) Color {
+    if (t == 0) return a;
+    if (t == 1) return b;
     const from: Oklab = .fromColor(a);
     const to: Oklab = .fromColor(b);
     const alpha = std.math.lerp(from.alpha, to.alpha, t);
-    if (alpha == 0) return .transparent;
+    if (!(alpha > 0)) return .transparent;
     const from_weight = from.alpha * (1 - t) / alpha;
     const to_weight = to.alpha * t / alpha;
     const mixed: Oklab = .{
@@ -503,6 +511,17 @@ test mix {
 
     try std.testing.expectEqual(Color.rgba(0xff000080), mix(.rgb(0xff0000), .rgba(0x00ff0000), 0.5));
     try std.testing.expectEqual(Color.transparent, mix(.rgba(0xff000000), .rgba(0x00ff0000), 0.5));
+}
+
+test extrapolate {
+    const dark: Color = .rgb(0x636363);
+    try std.testing.expectEqual(dark, extrapolate(dark, white, 0));
+    try std.testing.expectEqual(mix(dark, white, 0.5), extrapolate(dark, white, 0.5));
+    // Half the way again to black, and no further than white.
+    try std.testing.expectEqual(mix(black, dark, 0.5), extrapolate(dark, black, 0.5));
+    try std.testing.expectEqual(mix(black, white, 0.75), extrapolate(black, dark, 1.5));
+    try std.testing.expectEqual(white, extrapolate(black, white, 1.5));
+    try std.testing.expectEqual(Color.transparent, extrapolate(.transparent, white, -0.5));
 }
 
 test "mix moves steadily from one end to the other" {

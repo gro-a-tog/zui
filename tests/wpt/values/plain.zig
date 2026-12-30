@@ -219,6 +219,7 @@ fn functionOf(filter: style.Filter) ?style.Filter {
             return if (held == 1) null else @unionInit(style.Filter, @tagName(tag), held);
         },
         inline .blur, .hue_rotate => |amount| return if (amount == 0) null else filter,
+        .drop_shadow => |cast| return if (cast.color.a == 0) null else filter,
         else => return filter,
     }
 }
@@ -240,6 +241,6 @@ test plainOf {
     try std.testing.expectEqualStrings("a b .", (try plainOf(arena, &a, .grid_template_areas)).areas[0]);
     try a.set(arena, .rotate, .{ .rotate = .{ .axis = .{ .x = -0.5, .y = 0, .z = 0 }, .angle = 90 } });
     try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 1, .y = 0, .z = 0 }, .angle = -90 }, (try plainOf(arena, &a, .rotate)).rotate.?);
-    try a.set(arena, .filter, .{ .filters = &.{ .{ .sepia = 0 }, .{ .grayscale = 3 }, .{ .brightness = 1.5 } } });
+    try a.set(arena, .filter, .{ .filters = &.{ .{ .sepia = 0 }, .{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 }, .color = .transparent } }, .{ .grayscale = 3 }, .{ .brightness = 1.5 } } });
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .grayscale = 1 }, .{ .brightness = 1.5 } }, (try plainOf(arena, &a, .filter)).filters);
 }
