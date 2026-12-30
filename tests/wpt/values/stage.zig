@@ -241,10 +241,11 @@ pub fn Stage(comptime Backend: type) type {
         /// The copy of the page's `#target-template` whose `.target` declares
         /// `first`, and then `then` where it is given, as
         /// `createTargetContainer` of `interpolation-testcommon.js` has it. A page
-        /// without a template has an element named `name`.
-        pub fn movingOf(stage: *Self, name: []const u8, first: []const u8, then: ?[]const u8) CopyError!u32 {
+        /// without a template has an element named `name`. `needs_text` gives an
+        /// element with nothing inside it a text, since a color shows only there.
+        pub fn movingOf(stage: *Self, name: []const u8, needs_text: bool, first: []const u8, then: ?[]const u8) CopyError!u32 {
             const arena = stage.arena;
-            const key = try arena.print("\x02{s}\x00{s}\x00{s}", .{ name, first, then orelse "\x01" });
+            const key = try arena.print("\x02{s}\x00{}\x00{s}\x00{s}", .{ name, needs_text, first, then orelse "\x01" });
             const entry = try stage.by_key.getOrPut(arena, key);
             if (entry.found_existing) return @intCast(entry.index);
             errdefer _ = stage.by_key.pop();
@@ -266,6 +267,7 @@ pub fn Stage(comptime Backend: type) type {
                 target = node;
                 break;
             };
+            if (needs_text and dom.firstChild(target) == null) dom.insert(try dom.createText("T"), target, null) catch return error.NoCopy;
             // The page's own `actual` and `expected` only tell the two apart to
             // a person.
             try addClass(dom, arena, target, "target actual");
