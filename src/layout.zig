@@ -242,8 +242,17 @@ fn heldEdgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_fir
     if (nodes.items(.kind)[n] != .box or nodes.items(.end)[n] == n + 1) return leafEdgeBaseline(tape, context, n, is_first);
     if (laidOutRecord(tape, n).contain.layout or runsAcross(tape, n)) return null;
     if (isLaidOutBlock(tape, n)) return blockEdgeBaseline(tape, context, n, is_first);
+    if (laidOutRecord(tape, n).display.isTable()) if (tableEdgeBaseline(tape, context, n, is_first)) |baseline| return baseline;
     const item = css_baseline.edgeItem(tape, nodes.items(.rect), 0, n, is_first) orelse return null;
     return heldInside(tape, n, if (item.takes_first) edgeBaseline(tape, context, item.node, true) else edgeBaseline(tape, context, item.node, false));
+}
+
+/// The baseline of the first row of laid-out table `n` of `tape`, or of its last,
+/// as `Pass.tableBaseline` finds it, or null where it has no cell.
+noinline fn tableEdgeBaseline(tape: *const Tape, context: anytype, n: u32, comptime is_first: bool) ?f32 {
+    var cells: css_baseline.EdgeRow = .init(tape, tape.nodes.items(.rect), &.{}, 0, n, is_first);
+    while (cells.nextAligned()) |cell| return heldEdgeBaseline(tape, context, cell, true) orelse cells.contentBottom(cell) orelse continue;
+    return cells.contentEdge();
 }
 
 /// How far below the top of a box `height` high the baseline lies that its
@@ -8610,7 +8619,23 @@ fn sizeFloat(
         held.* = rect;
         kept.is_shaped = false;
     }
+    if (tape.layout_scratch.?.has_tables) keepCellInsets(kept, &paragraphs.float_part, n - @intFromBool(is_block) - paragraph);
     if (is_block) try block_item.keepPlace(kept, paragraphs.gpa, n - paragraph, &paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+}
+
+/// Keeps in `kept` what each table cell in `part` takes below its content, half
+/// of a collapsed border included, by which a line places the table. `offset` is
+/// that of the root of the part from the paragraph.
+noinline fn keepCellInsets(kept: *inline_layout.Kept, part: *const Tape, offset: u32) void {
+    const layouts = part.nodes.items(.layout);
+    for (part.rare_layouts.items) |*record| {
+        if (record.display != .table_cell or record.node == 0) continue;
+        const inset = layouts[record.node].padding.bottom;
+        const held = &kept.float_extents.items[offset + record.node - 1].h;
+        if (held.* == inset) continue;
+        held.* = inset;
+        kept.is_shaped = false;
+    }
 }
 
 /// The least and the most width that atomic inline or float `n` of a paragraph takes,
@@ -13054,6 +13079,43 @@ test "last_baseline lines up the last baselines at the end of the line" {
         .{ .x = 30, .y = 85, .w = 10, .h = 15 },
         .{ .x = 30, .y = 85, .w = 10, .h = 10 },
     }, tape);
+}
+
+test "a table gives the view it is the root of the baselines that it gives a row (CSS 2.2 §17.5.3)" {
+    const Case = struct { cells: [2]style.Box, collapse: ?style.BorderCollapse = null, first: f32, last: f32 };
+    const low: style.Box = .{ .display = .table_cell, .vertical_align = .middle, .height = .{ .fixed = 40 }, .padding = .{ .bottom = 5 } };
+    var bordered = low;
+    bordered.border = .{ .widths = .all(8) };
+    var aligned = low;
+    aligned.vertical_align = .baseline;
+    var top = low;
+    top.vertical_align = .top;
+    top.padding.bottom = 12;
+    for ([_]Case{
+        .{ .cells = .{ low, top }, .first = 35, .last = 75 },
+        .{ .cells = .{ top, aligned }, .first = 10, .last = 50 },
+        // Half of a collapsed border is the cell's. The other half of one at the edge
+        // is the table's.
+        .{ .cells = .{ bordered, bordered }, .collapse = .collapse, .first = 35, .last = 75 },
+    }) |case| {
+        for ([_]bool{ false, true }) |is_root| {
+            var tape: Tape = .empty;
+            defer tape.deinit(std.testing.allocator);
+            const around: ?Tape.Node = if (is_root) null else try append(&tape, .box, null, .{ .direction = .row, .align_cross = .baseline });
+            if (around) |row| _ = try append(&tape, .box, row, fixed(10, 100));
+            const table = try append(&tape, .box, around, .{ .display = .table, .border_collapse = case.collapse });
+            for (0..2) |_| {
+                const row = try append(&tape, .box, table, .{ .display = .table_row });
+                for (case.cells) |cell| _ = try append(&tape, .box, try append(&tape, .box, row, cell), fixed(10, 10));
+            }
+            _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+            if (!is_root) {
+                try std.testing.expectEqual(100 - case.first, tape.nodes.items(.rect)[@backingInt(table)].y);
+                continue;
+            }
+            try std.testing.expectEqual(Baselines{ .first = case.first, .last = case.last }, laidOutBaselines(&tape, {}));
+        }
+    }
 }
 
 test "a flex container takes its baselines from the items of its top and bottom line that share one, or from the items at either end (css-flexbox-1 §8.5)" {

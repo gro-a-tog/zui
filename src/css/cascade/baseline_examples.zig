@@ -458,3 +458,43 @@ test "an inline block has the first baseline of a flex or a grid container in it
     try expectOnLine(&.{held}, ".held { display: grid }", .{ 10, 20 });
     try expectOnLine(&.{held}, ".held { display: grid } .subject { baseline-source: last }", .{ 20, 20 });
 }
+
+test "a table on a line has the baseline of the cells in its first row that align by theirs, and else its lowest content edge (CSS 2.2 §17.5.3)" {
+    const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{ "cell", "text" }) }, .is_paragraph = true, .text = "a" };
+    const low: Element = comptime .{ .box = .{ .classes = examples.classes(&.{ "cell", "low" }) }, .children = &.{box("ten", &.{})} };
+    const row = comptime box("row", &.{ text, low });
+    const rows = comptime [_]Element{ row, row };
+    const sheet =
+        \\.row { display: table-row }
+        \\.cell { display: table-cell; vertical-align: middle; padding: 10px 0 5px; font-size: 10px; line-height: 10px }
+        \\.low { height: 50px; padding-bottom: 2px; box-sizing: border-box }
+        \\
+    ;
+    const on_line = sheet ++ ".subject { display: inline-table; border-spacing: 0 }";
+    try expectOnLine(&rows, on_line, .{ 48, 100 });
+    try expectOnLine(&rows, on_line ++ ".subject { baseline-source: last }", .{ 98, 100 });
+    try expectOnLine(&rows, on_line ++ ".text { vertical-align: baseline }", .{ 17, 100 });
+    // A cell without a line has the bottom of what it holds.
+    try expectOnLine(&rows, on_line ++ ".low { vertical-align: baseline }", .{ 20, 100 });
+    // Half of a collapsed border is the cell's.
+    const collapsed = on_line ++ ".subject { border-collapse: collapse } .cell { border: 4px solid }";
+    try expectOnLine(&rows, collapsed, .{ 48, 104 });
+    try expectOnLine(&rows, collapsed ++ ".line { position: absolute }", .{ 48, 104 });
+    // A table inside a flex or a grid container of the line is no other.
+    const held = comptime box("held", &rows);
+    const inside = sheet ++ ".held { display: table; border-spacing: 0 }";
+    try expectOnLine(&.{held}, inside ++ ".subject { display: inline-flex }", .{ 48, 100 });
+    try expectOnLine(&.{held}, inside ++ ".subject { display: inline-grid; baseline-source: last }", .{ 98, 100 });
+}
+
+test "a table without a cell has the baseline of the text in it" {
+    const text: Element = comptime .{ .box = .{ .classes = examples.classes(&.{"text"}) }, .is_paragraph = true, .text = "a" };
+    const sheet = ".text { font-size: 16px; line-height: 16px; padding-bottom: 5px } ";
+    try expectOnLine(&.{text}, sheet ++ ".subject { display: inline-table }", .{ 12, 21 });
+    try expectOnLine(&.{ text, text }, sheet ++ ".subject { display: inline-table; baseline-source: last }", .{ 33, 42 });
+    const held = comptime box("held", &.{text});
+    try expectOnLine(&.{held}, sheet ++ ".subject { display: inline-flex } .held { display: table }", .{ 12, 21 });
+    try expectOnLine(&.{held}, sheet ++ ".subject { display: inline-flex; baseline-source: last } .held { display: table }", .{ 12, 21 });
+    // A caption is no row, and gives the table box under it no baseline.
+    try expectOnLine(&.{text}, sheet ++ ".subject { display: inline-table } .text { display: table-caption }", .{ 0, 0 });
+}

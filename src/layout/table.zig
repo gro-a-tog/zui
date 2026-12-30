@@ -3562,7 +3562,8 @@ fn contentAlign(alignment: style.AlignContent) VerticalAlign {
     return if (share == 0) .top else if (share == 1) .bottom else .middle;
 }
 
-fn alignOf(cell: *const Tape.RareLayout) VerticalAlign {
+/// Where a cell that declares `cell` puts its content.
+pub fn alignOf(cell: *const Tape.RareLayout) VerticalAlign {
     return if (cell.align_content == .stretch) cell.vertical_align else contentAlign(cell.align_content);
 }
 

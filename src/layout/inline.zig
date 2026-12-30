@@ -4560,7 +4560,8 @@ pub const Kept = struct {
     /// an element inside a float or a box that is an atomic inline, the
     /// rectangle layout gave it from the corner of that box's margin box,
     /// that of the box itself from its exact left margin, and for such a
-    /// box, the size of its margin box. Zero elsewhere.
+    /// box, the size of its margin box. The height of a table cell inside one is
+    /// what its padding and its border take below its content. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
     /// The floats that each block-level box among the runs was laid out around,
@@ -5648,7 +5649,7 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     // §containment-paint).
     const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
     if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
-    if (rare_layouts[found].display == .inline_table and !hasNoBaseline(tape, paragraph, n)) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, .first, scale);
+    if (rare_layouts[found].display == .inline_table and !hasNoBaseline(tape, paragraph, n)) if (try tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, .first, scale)) |baseline| return baseline;
     return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, if (takes_last) .auto else .first, takes_last and hasTables(tape), scale);
 }
 
@@ -5659,10 +5660,8 @@ noinline fn sourcedBaseline(system: anytype, gpa: Allocator, tape: *const Tape, 
     const source = scratch.alignmentOf(n).source;
     if (source == .auto) return null;
     const is_table = css_position.rareLayoutOf(tape, n).display == .inline_table and !hasNoBaseline(tape, paragraph, n);
-    var stand = (if (is_table)
-        try tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, source, scale)
-    else
-        try baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, isInlineBlock(tape, n) and hasTables(tape), scale)) orelse return null;
+    var stand = (if (is_table) try tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, source, scale) else null) orelse
+        (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, isInlineBlock(tape, n) and hasTables(tape), scale)) orelse return null;
     if (css_baseline.isScroller(tape, n)) stand.y = heldInside(kept.float_rects.items[n - paragraph - 1], scale, stand.y);
     return stand;
 }
@@ -5677,21 +5676,16 @@ pub fn takesLastLine(tape: *const Tape, scratch: *const Scratch, n: u32) bool {
     };
 }
 
-/// The baseline of table `n`, as `atomicBaseline` measures it: that of a line
-/// in its first row, or in its last where `source` is not `first`, or the bottom
-/// of the row where it holds none (CSS 2.2 §17.5.1, css-align-3 §9.1).
+/// The baseline of table `n`, as `atomicBaseline` measures it: that of its first
+/// row, or of its last where `source` is not `first` (CSS 2.2 §17.5.1,
+/// css-align-3 §9.1), or null where it has no cell.
 noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, source: VerticalAlign.Source, scale: f32) @TypeOf(system.*).Error!?Stand {
-    const rects = kept.float_rects.items;
-    var cells: css_baseline.EdgeRow = .init(tape, rects, paragraph + 1, n, source == .first);
-    var edge: ?Stand = null;
-    while (cells.next()) |cell| {
+    var cells: css_baseline.EdgeRow = .init(tape, kept.float_rects.items, kept.float_extents.items, paragraph + 1, n, source == .first);
+    while (cells.nextAligned()) |cell| {
         if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, .first, false, scale)) |line| return line;
-        const rect = rects[cell - paragraph - 1];
-        const y = (rect.y + rect.h) * scale;
-        if (edge == null or y < edge.?.y) edge = .{ .y = y, .node = cell, .is_box = true };
+        if (cells.contentBottom(cell)) |bottom| return .{ .y = bottom * scale, .node = cell, .is_box = true };
     }
-    // What stands in a table without a cell is in none of its rows.
-    return edge orelse baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, false, scale);
+    return .{ .y = (cells.contentEdge() orelse return null) * scale, .node = cells.shortest.?, .is_box = true };
 }
 
 fn hasTables(tape: *const Tape) bool {
@@ -5709,6 +5703,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
     const layouts = nodes.items(.layout);
+    const has_tables = hasTables(tape);
     var stand: ?Stand = null;
     var c = n;
     while (c < ends[n]) {
@@ -5726,9 +5721,13 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     c = ends[c];
                     continue;
                 }
-                if (skips_tables and c != n and css_position.rareLayoutOf(tape, c).display.isTableKind()) {
-                    c = ends[c];
-                    continue;
+                if (has_tables and c != n) {
+                    // A table has its baseline from a row, never from a caption.
+                    const display = css_position.rareLayoutOf(tape, c).display;
+                    if (display == .table_caption or (skips_tables and display.isTableKind())) {
+                        c = ends[c];
+                        continue;
+                    }
                 }
                 // A block container in flow that scrolls or clips has its
                 // last baseline on its bottom margin edge, whatever lines
@@ -5755,10 +5754,13 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     c = ends[c];
                     continue;
                 }
-                if (source == .last and css_position.rareLayoutOf(tape, c).display == .table) {
-                    stand = try tableBaseline(system, gpa, tape, scratch, kept, paragraph, c, source, scale) orelse stand;
-                    c = ends[c];
-                    continue;
+                if (has_tables and css_position.rareLayoutOf(tape, c).display == .table) {
+                    if (try tableBaseline(system, gpa, tape, scratch, kept, paragraph, c, source, scale)) |held| {
+                        stand = held;
+                        if (!takes_last) break;
+                        c = ends[c];
+                        continue;
+                    }
                 }
                 const q = scratch.paragraphOfNode(c) orelse {
                     if (!css_baseline.hasItems(tape, c)) {
