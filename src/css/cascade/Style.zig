@@ -2061,7 +2061,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         .backdrop_filter = l.backdrop_filter,
         .images = l.images,
         .blend = classes.isolated(l.blend, l.isolation),
-        .text_decoration = try decorationIndex(gpa, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
+        .text_decoration = try decorationIndex(gpa, rules, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
     var placed: [layers.len]style.paint.ComposedImage = undefined;
@@ -2223,10 +2223,12 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
 /// layers are `computed` and declared ones `declared_layers`: the body's
 /// when no sheet set any part of it, and else the sheet's. A null color is
 /// `currentcolor`, with `current`, the element's color, beside it.
-fn decorationIndex(gpa: Allocator, tape: *Tape, node: u32, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
+fn decorationIndex(gpa: Allocator, rules: *const Rules, tape: *Tape, node: u32, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
     if (computed.isDecoratedAs(declared_layers)) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = computed.decoration() orelse return 0;
-    return text_decoration.Declared.intern(gpa, &tape.decorations, node, .{ .declared = made, .color = made.color orelse current });
+    const entry: text_decoration.Declared.Entry = .{ .declared = made, .color = made.color orelse current };
+    if (rules.moving_lines == node) return text_decoration.Declared.internMoving(gpa, tape, node, entry);
+    return text_decoration.Declared.intern(gpa, &tape.decorations, node, entry);
 }
 
 /// `shape`, which `clip` gives, where the element is absolutely positioned,

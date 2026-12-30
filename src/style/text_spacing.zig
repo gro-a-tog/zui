@@ -239,6 +239,20 @@ pub const Indent = struct {
         return indent.length.isNothing();
     }
 
+    /// Whether a motion between `a` and `b` goes through lengths, and not from
+    /// one to the other half way.
+    pub fn isMovable(a: Indent, b: Indent) bool {
+        return a.hanging == b.hanging and a.each_line == b.each_line and a.length.isMovable() and b.length.isMovable();
+    }
+
+    /// `a` and `b`, which `isMovable` says move into each other, each times its
+    /// weight, together. What it adds lies in `arena`.
+    pub fn sum(arena: Allocator, a: Indent, a_weight: f32, b: Indent, b_weight: f32) Allocator.Error!Indent {
+        var result = a;
+        result.length = try Calculation.sum(arena, &.{ .{ .of = a.length, .weight = a_weight }, .{ .of = b.length, .weight = b_weight } });
+        return result;
+    }
+
     /// How far it moves the line that `is_first` says is first, or follows
     /// a forced break, which `is_after_break` says, in a paragraph `width`
     /// wide, in the unit of `width`.
@@ -325,7 +339,8 @@ pub const Id = enum(u16) {
 /// keeps it across frames and two texts with equal spacing hold equal ids.
 /// While more values than an id counts are in use, each new one is `none`.
 pub const Table = struct {
-    values: std.array_hash_map.Auto(Key, void) = .empty,
+    /// Each with whether a text came to it from a value that shapes alike.
+    values: std.array_hash_map.Auto(Key, bool) = .empty,
     /// The strings of the values that have some, each pair kept once.
     strings: std.array_hash_map.Auto(text_overflow.Sides, void) = .empty,
     /// The emphasis marks of the values that have some, each kept once.
@@ -408,6 +423,23 @@ pub const Table = struct {
         return result;
     }
 
+    /// Notes that a text goes from the value `from` to the value `to`. Out of
+    /// line, as few texts change their spacing.
+    pub noinline fn noteRespaced(table: *Table, from: Id, to: Id) void {
+        if (to != .none and std.meta.eql(table.variantOf(from), table.variantOf(to))) table.values.values()[@backingInt(to) - 1] = true;
+    }
+
+    /// Whether a text came to the value `id` from another that asks the same of
+    /// a font, so that it shaped alike in both but for the ligatures, and may
+    /// go on to a next.
+    pub fn isRespaced(table: *const Table, id: Id) bool {
+        return id != .none and table.values.values()[@backingInt(id) - 1];
+    }
+
+    fn variantOf(table: *const Table, id: Id) text.Variant {
+        return if (id == .none) .none else table.values.keys()[@backingInt(id) - 1].variant;
+    }
+
     /// The writing of the value that `id` names.
     pub fn writingOf(table: *const Table, id: Id) Writing {
         return if (id == .none) .{} else @bitCast(table.values.keys()[@backingInt(id) - 1].writing);
@@ -417,12 +449,12 @@ pub const Table = struct {
     pub fn intern(table: *Table, gpa: Allocator, value: TextSpacing) Allocator.Error!Id {
         var key: Key = .of(value);
         if (value.wrapping.overflow == .strings or value.blockString() != null) {
-            const strings = try keep(gpa, &table.strings, &table.vacancies.strings, value.overflow_strings.?.*) + 1;
+            const strings = try keep(gpa, &table.strings, &table.vacancies.strings, value.overflow_strings.?.*, {}) + 1;
             // Past as many pairs as an id counts, a text shows an ellipsis.
             if (std.math.cast(u16, strings)) |index| key.strings = index else key.wrapping = @bitCast(asEllipsis(value.wrapping));
         }
         if (value.emphasis) |emphasis| {
-            const index = try keep(gpa, &table.emphases, &table.vacancies.emphases, emphasis.*) + 1;
+            const index = try keep(gpa, &table.emphases, &table.vacancies.emphases, emphasis.*, {}) + 1;
             // Past as many as an id counts, a text shows no marks.
             key.emphasis = std.math.cast(u16, index) orelse 0;
         }
@@ -441,21 +473,22 @@ pub const Table = struct {
             @branchHint(.unlikely);
             return .none;
         }
-        return @fromBackingInt(@as(u16, @intCast(try keep(gpa, &table.values, &table.vacancies.values, key) + 1)));
+        return @fromBackingInt(@as(u16, @intCast(try keep(gpa, &table.values, &table.vacancies.values, key, false) + 1)));
     }
 
     /// The index of `key` in `entries`, which takes the place of a vacant one
-    /// when it is new.
-    fn keep(gpa: Allocator, entries: anytype, vacancies: *Vacancies, key: anytype) Allocator.Error!usize {
+    /// when it is new, with the value `initial`.
+    fn keep(gpa: Allocator, entries: anytype, vacancies: *Vacancies, key: anytype, initial: anytype) Allocator.Error!usize {
         if (entries.getIndex(key)) |index| {
             vacancies.restore(index);
             return index;
         }
         if (vacancies.take()) |index| {
             entries.setKey(index, key);
+            entries.values()[index] = initial;
             return index;
         }
-        try entries.put(gpa, key, {});
+        try entries.put(gpa, key, initial);
         return entries.count() - 1;
     }
 

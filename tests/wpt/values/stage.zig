@@ -422,7 +422,13 @@ pub fn Stage(comptime Backend: type) type {
                 }
                 if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
-                try copy.shown.set(arena, .font_size_adjust, .{ .font_size_adjust = core.groups.spacingOf(copy.handed.spacing).variant.size_adjust });
+                const spacing = core.groups.spacingOf(copy.handed.spacing);
+                try copy.shown.set(arena, .font_size_adjust, .{ .font_size_adjust = spacing.variant.size_adjust });
+                try copy.shown.set(arena, .letter_spacing, .{ .word_spacing = spacing.letterSpacing() });
+                try copy.shown.set(arena, .word_spacing, .{ .word_spacing = spacing.word_spacing });
+                try copy.shown.set(arena, .text_indent, .{ .text_indent = spacing.text_indent });
+                try copy.shown.set(arena, .tab_size, .{ .tab_size = spacing.tab_size });
+                try showLines(arena, &copy.shown, tape, node);
                 // What `currentcolor` is.
                 copy.computed.color = copy.computed.color orelse copy.handed.color;
                 copy.visibility = zui.visibility.visibilityUnder(tape, node, .visible);
@@ -449,6 +455,28 @@ pub fn Stage(comptime Backend: type) type {
                     .font_size = copy.handed.size,
                 };
             }
+        }
+
+        /// Has `shown` say how thick the lines of the element at `node` are and
+        /// how far its underline moves, by what it declares or by what the
+        /// nearest element around it does.
+        fn showLines(arena: Allocator, shown: *Style, tape: *const zui.Tape, node: u32) Allocator.Error!void {
+            const parents = tape.nodes.items(.parent);
+            const declared = tape.decorations orelse return;
+            var at = node;
+            var offset: ?zui.style.text_decoration.Offset = null;
+            while (true) : (at = parents[at]) {
+                if (tape.decorOf(at)) |decor| {
+                    const index = tape.decors.items[decor].effect.text_decoration;
+                    if (index != 0) {
+                        const own = declared.entries.items[index - 1].declared;
+                        if (at == node) try shown.set(arena, .text_decoration_thickness, .{ .decoration_thickness = own.thickness });
+                        offset = own.underline_offset;
+                    }
+                }
+                if (offset != null or parents[at] == at) break;
+            }
+            try shown.set(arena, .text_underline_offset, .{ .underline_offset = offset orelse .auto });
         }
 
         /// Has `shown` say where the background layers and the picture that

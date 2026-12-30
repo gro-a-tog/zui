@@ -25,8 +25,8 @@
             .hash = "xkbcommon-0.4.0-dev-VDqIe0LJAQBTA3CDit2OyPrJtR2pMhHo2qcMYKZTFY1A",
         },
         .zigimg = .{
-            .url = "git+https://github.com/gro-a-tog/zigimg#7c6ed9d65bc7523a2aa5750abfccfb0887cb265e",
-            .hash = "zigimg-0.1.0-8_eo2h2AQgAEo7ls5GGooMI0WPkfCkEHjU5S0xLnjmQO",
+            .url = "git+https://github.com/gro-a-tog/zigimg#7a320421f889e200263bf9d5936d524f3afb3f40",
+            .hash = "zigimg-0.1.0-8_eo2pmQQgDm33dmcoKQn3GllELGrXmb_rbKLhXYvk2C",
         },
         // Tracy's profiler client, built in with `-Dtracy` and fetched only
         // then. The owner's engine takes the same release, so that one
