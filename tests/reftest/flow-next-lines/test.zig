@@ -18,7 +18,7 @@ pub fn declare(ui: *zui.Ui) void {
         const row = ui.open(.{ .direction = .row, .gap = 8 });
         defer ui.close(row);
         wrapped(ui, "Wraps after a ", " space");
-        wrapped(ui, "Wraps after a ", "space");
+        wrapped(ui, "Wraps after one-", "hyphen");
     }
     const row = ui.open(.{ .direction = .row, .gap = 8 });
     defer ui.close(row);

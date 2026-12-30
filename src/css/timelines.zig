@@ -455,8 +455,9 @@ pub const Declarations = struct {
     /// computed-value time (css-variables-1 §invalid-at-computed-value-time).
     fn readOwn(declarations: *Declarations, gpa: Allocator, rules: *const Rules, core: *const Core, element: tree.Element, read: u32) Allocator.Error!u32 {
         const waiting = declarations.reads.items[read];
-        var counts_siblings = false;
-        const source = try OwnMotions.writtenFor(gpa, core, element, try OwnMotions.readsOf(gpa, core.styles.?, core.styles.?.customsOf(element), waiting.needs), waiting.declaration, waiting.needs, &counts_siblings);
+        // `readValue` keeps the lengths, which the scroller may measure anew.
+        var reads_element = false;
+        const source = try OwnMotions.writtenFor(gpa, core, element, try OwnMotions.readsOf(gpa, core.styles.?, core.styles.?.customsOf(element), waiting.needs), waiting.declaration, waiting.needs, .keeps, &reads_element);
         const key: OwnKey = .{ .read = read, .digest = std.hash.Wyhash.hash(0, source orelse "") };
         if (declarations.own.get(key)) |found| return found;
         try declarations.own.ensureUnusedCapacity(gpa, 1);

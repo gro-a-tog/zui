@@ -17,6 +17,7 @@ const Generated = @import("Generated.zig");
 const Index = @import("../match/Index.zig");
 const Input = @import("../match/Input.zig");
 const Look = @import("Look.zig");
+const Measured = @import("Measured.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
 const Motions = @import("../Motions.zig");
@@ -150,6 +151,9 @@ has_environment: bool = false,
 keyframe_needs: Needs = .empty,
 /// What the declarations inside `@starting-style` need of an element.
 starting_needs: Needs = .empty,
+/// What the values of `content`, the counters and the times of motions measure
+/// of an element, a `var()` in them with all it may bring.
+measured: Needs = .empty,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view, and whether there is
@@ -248,6 +252,8 @@ may_state_unlooked: bool = false,
 /// where a box may draw in the color of an element around it, which no look
 /// of that element reaches.
 states_ink: bool = false,
+/// Whether a declaration sets how an element stands or shows in 3D space.
+has_transforms: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -1046,6 +1052,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_color_scheme = builder.has_color_scheme;
     rules.keyframe_needs = builder.keyframe_needs;
     rules.starting_needs = builder.starting_needs;
+    rules.measured = builder.measured;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
     rules.environment_rules = try rules.viewport_rules.clone(gpa);
@@ -1089,6 +1096,10 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.has_filters = rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter);
+    rules.has_transforms = rules.sets.intersectWith(comptime .initMany(&.{
+        .transform,       .translate,   .rotate,             .scale,               .transform_origin,
+        .transform_style, .perspective, .perspective_origin, .backface_visibility,
+    })).count() != 0;
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.hands_look = rules.sets.contains(.image_rendering) or rules.sets.contains(.image_orientation);
     rules.hands_legacy = setsLegacyItems(rules);
@@ -1332,6 +1343,9 @@ pub const Feature = enum {
     /// may move, one of `animation.handed_down`. `Styles` adds it, as it adds
     /// `font_sizes`.
     moved_inherited,
+    /// A `content`, a counter or a time of a motion holds a length that its
+    /// element decides, as `Rules.measured` says.
+    measures,
     /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
     /// their elements' color.
     text_fill,
@@ -1426,6 +1440,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
         .font_sizes, .float_shape_motions, .gap_rule_motions, .moved_inherited, .waiting_motions => false,
+        .measures => rules.measured.intersectWith(Measured.sizes).count() != 0,
         .timelines => for (rules.sheet.declarations) |declaration| {
             if (timelines.isNaming(declaration.property)) break true;
         } else false,
@@ -1662,6 +1677,9 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
         // `from-font`, which a `var()` may hold, takes any metric.
         if (contextual.property == .font_size_adjust) units.setUnion(.full);
     }
+    if (rules.measured.contains(.glyph_metrics)) for (sheet.declarations) |d| {
+        if (Measured.isReading(d.property)) noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
+    };
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
     for (sheet.rules, 0..) |rule, r| {
         if (rule.kind != .keyframe and !rules.starting_rules.isSet(r)) continue;
@@ -2478,6 +2496,9 @@ const Builder = struct {
     /// Whether one counts the element's siblings.
     has_sibling_customs: bool = false,
     has_container_units: bool = false,
+    /// What `Rules.measured` is, and what finds it.
+    measured: Needs = .empty,
+    measuring: Measured.Finder = .{},
     /// Whether a declaration names a trim of `white-space-trim`. Where none
     /// does, the `none` that `white-space` resets it to applies nothing.
     is_trimming: bool = false,
@@ -2522,6 +2543,7 @@ const Builder = struct {
         b.layer_parents.deinit(b.gpa);
         b.namings.deinit(b.gpa);
         b.gates.deinit();
+        b.measuring.deinit(b.gpa);
     }
 
     fn deinitOutput(b: *Builder) void {
@@ -2965,6 +2987,10 @@ const Builder = struct {
                     if (needs.contains(.viewport)) b.viewport_rules.set(r);
                     if (needs.contains(.scheme)) b.scheme_rules.set(r);
                 }
+                const measured = try b.measuredBy(@intCast(r));
+                if (measured.contains(.viewport)) b.viewport_rules.set(r);
+                if (measured.contains(.container)) b.scaled_rules.set(r);
+                b.measured.setUnion(measured);
                 if (b.keyframe_needs.count() != 0 and b.runsKeyframes(@intCast(r))) {
                     if (b.keyframe_needs.contains(.viewport)) b.viewport_rules.set(r);
                     if (b.keyframe_needs.contains(.scheme)) b.scheme_rules.set(r);
@@ -3496,6 +3522,18 @@ const Builder = struct {
             if (d.property == .custom or properties.mapping(d.property) != null) continue;
             const value = sheet.tokens[d.value.start..d.value.end];
             if (css_values.hasVar(value, sheet.source)) needs.setUnion(needsOf(value, sheet.source, .color));
+        }
+        return needs;
+    }
+
+    /// What the values of rule `r` that the cascade does not compute measure of
+    /// its elements.
+    fn measuredBy(b: *Builder, r: u32) Allocator.Error!Needs {
+        const sheet = b.sheet;
+        var needs = try b.measuring.find(b.gpa, sheet, sheet.rules[r].declarations);
+        var inside = sheet.children(r);
+        while (inside.next()) |child| {
+            if (sheet.rules[child].kind == .nested_declarations) needs.setUnion(try b.measuring.find(b.gpa, sheet, sheet.rules[child].declarations));
         }
         return needs;
     }

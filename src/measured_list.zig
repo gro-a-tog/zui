@@ -774,10 +774,11 @@ fn settle(core: *Core, index: u32, at: u32) void {
     const stood = clip.offset.y;
     if (offset == clip.offset.y or !core.scrollTo(index, at, .{ .x = clip.offset.x, .y = offset })) {
         if (!list.covers(clip.offset.y, clip.rect.h)) core.invalidate(index);
-    } else if (scroll.isMoving(core)) {
+    } else {
+        if (core.overlays.is_active) core.after_paint.has_moved = true;
         // A list that coasts or glides goes on from where its rows now
         // stand.
-        scroll.shift(core, clip.key, .{ .y = clip.offset.y - stood });
+        if (scroll.isMoving(core)) scroll.shift(core, clip.key, .{ .y = clip.offset.y - stood });
     }
     state.anchored_at = clip.offset.y;
     if (glide_to) |y| _ = scroll.to(core, index, at, .{ .x = clip.offset.x, .y = y }, .smooth);

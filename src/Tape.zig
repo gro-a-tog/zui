@@ -30,7 +30,7 @@ const scroll_origin = @import("layout/scroll_origin.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
-const TextShadows = @import("scene/text_shadow.zig").Declared;
+pub const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
 const position = @import("layout/position.zig");
 const css_anchor = @import("layout/anchor.zig");
@@ -1164,6 +1164,10 @@ pub const Decor = struct {
     }
 };
 
+/// What lies over what comes before it in a tape, by its last layout: nothing,
+/// boxes alone, or what an element or a text shows past the box around it.
+pub const Overlaps = enum(u8) { unknown, none, boxes, spills };
+
 /// What an element paints of `style/paint.zig`, its fields as `style.Box`
 /// names them.
 pub const Effect = struct {
@@ -1307,6 +1311,9 @@ pub const Transform = struct {
     /// Written by paint: whether the element draws in the plane around it only
     /// while it rests, and has a plane of its own while it moves.
     rests: bool = false,
+    /// Written by `scene.covering`: whether the element is a stacking context by
+    /// what it declares of 3D space.
+    makes_context: bool = false,
     /// Written by paint, for an element with a plane: the record of the
     /// innermost element around it with a plane, as an index into
     /// `transforms`, or `none`.
@@ -2100,7 +2107,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
         Icon => &.{"record"},
         Target => &.{ "record", "alpha" },
         Decor => &.{ "alpha", "parent" },
-        Transform => &.{ "role", "outer", "plane" },
+        Transform => &.{ "role", "makes_context", "outer", "plane" },
         Grid => &.{ "role", "layout", "first", "last" },
         RareLayout => &.{"padding_added"},
         Clip => &.{ "rect", "content", "is_round" },
@@ -2421,6 +2428,10 @@ pub const LayoutScratch = struct {
     /// the height it declares, which paints over the background of a block after
     /// it, or for the first element, over what comes after the view.
     has_spill: bool = false,
+    /// Written by paint: what of the tape lies over what comes before it, as
+    /// `scene/covering.zig` finds when it first asks, and `Scene.layouts` then.
+    overlaps: Overlaps = .unknown,
+    overlaps_layout: u32 = 0,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,
@@ -2601,7 +2612,7 @@ pub fn bulletsOf(tape: *Tape, gpa: Allocator) Allocator.Error!*std.ArrayList(Bul
 
 /// Makes the tape's `layout_scratch` with `gpa` when it has none. Inlined, as
 /// every rare layout record asks.
-inline fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+pub inline fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     if (tape.layout_scratch == null) try tape.makeLayoutScratch(gpa);
 }
 
@@ -2875,6 +2886,14 @@ pub fn hasFilter(tape: *const Tape) bool {
 /// what is positioned inside stands and which no column reaches into.
 pub fn isPlacedByFilters(tape: *const Tape) bool {
     return tape.positionScratch() != null or tape.columnScratch() != null;
+}
+
+/// Whether a layout of the tape reads its transforms: it places elements in the
+/// containing blocks they make, or measures a scroll container that starts
+/// elsewhere than at the left and the top. Paint measures every other one.
+pub fn isPlacedByTransforms(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return tape.isPlacedByFilters() or scratch.apart.has_origins or scratch.apart.has_modes;
 }
 
 /// Whether an element of the tape ever declared `pointer-events`.

@@ -4773,6 +4773,17 @@ pub const Kept = struct {
         return next - 1;
     }
 
+    /// Whether box `b`, which `lineEndedBy` found at a line's end, stands
+    /// between the space the line wraps at and the word after it. In flow, its
+    /// content and that word would have gone to the next line as one, since
+    /// the space holds the soft wrap opportunity (css-text-3 §5.1).
+    fn goesOn(kept: *const Kept, b: u32) bool {
+        const content = kept.shaped.content();
+        const glyph = content.boxes[b].first;
+        if (content.units[content.owners[glyph]].has_lost_space) return false;
+        return white_space.isHanging(content.text, content.glyphs[glyph - 1].cluster);
+    }
+
     /// The pen at the end of line `index`, in device pixels from the corner of
     /// the content box: where its content ends, on the left for a paragraph
     /// that reads right to left where `is_reversed`.
@@ -5214,6 +5225,10 @@ pub const Scratch = struct {
         }
         if (rect.w < 0) return null;
         if (!is_block) if (kept.lineEndedBy(standing.box)) |index| {
+            if (kept.goesOn(standing.box)) {
+                const line = lines.lines.items[index + 1];
+                return .{ .x = line.offset + if (is_reversed) line.width else 0, .y = line.top, .height = line.height };
+            }
             const line = lines.lines.items[index];
             return .{ .x = kept.penAtEnd(index, is_reversed), .y = line.top, .height = line.height };
         };

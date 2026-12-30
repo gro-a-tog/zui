@@ -279,6 +279,7 @@ test "a shadow that a sheet changes under the pointer damages where it was" {
         .{ "box-shadow: inset 4px 4px teal", "box-shadow: 4px 4px teal" },
         .{ "box-shadow: 4px 4px teal, 8px 8px red", "box-shadow: 2px 2px teal" },
         .{ "box-shadow: 4px 4px teal; transition: background-color 1s", "box-shadow: none" },
+        .{ "box-shadow: 0 0 2px teal, 1px 1px red", "box-shadow: 0 0 10px teal, 2px 2px red" },
     }) |shadows| {
         const state, const place = placed;
         errdefer std.debug.print("{s} to {s} {s} {s}\n", .{ shadows[0], shadows[1], state[0], place });

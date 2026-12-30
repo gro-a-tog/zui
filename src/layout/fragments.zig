@@ -4501,7 +4501,11 @@ fn baselinesIn(walk: *const Walk, container: *Container) ?[2]f32 {
                 k = piece.column;
                 y += piece.by.y;
                 break;
-            } else y += places[n].top - walk.rects[n].y + walk.fallOf(n);
+            } else {
+                // One in no columns stands where the layout put it.
+                if (places[n].isSet()) y += places[n].top - walk.rects[n].y;
+                y += walk.fallOf(n);
+            }
             // Out of the columns that hold the line to those around these.
             var own = k;
             while (flow != around and flow != none) {
@@ -7677,4 +7681,30 @@ test "columns laid out again as they were allocate nothing" {
     defer scratch.gpa = gpa;
     try layOut(&tape);
     try testing.expectEqual(0, failing.allocated_bytes);
+}
+
+/// Columns on a line, which hold a line of their own and a float under it.
+const FloatUnderLine = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FloatUnderLine, ui: *Ui, _: Props) !void {
+        const line = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(line);
+        const inside = ui.open(.{ .display = .inline_block, .classes = &.{.named("inside")} });
+        defer ui.close(inside);
+        const columns = ui.openParagraph(.{ .classes = &.{.named("columns")} }, .{});
+        defer ui.closeParagraph(columns);
+        ui.write("A", .{ .size = 13.25, .line_height = 20 });
+        ui.close(ui.open(.{ .id = .named("float"), .classes = &.{.named("float")} }));
+    }
+};
+
+test "columns on a line whose own line stays in the first one stand on the baseline of that line, css-align-3 §9.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(FloatUnderLine, .{}, .{
+        .size = .{ .w = 400, .h = 200 },
+        .sheet = ".inside { width: 100px; height: 100px } .columns { display: block; columns: 2; column-gap: 0; orphans: 1; widows: 1 } .float { display: block; float: left; width: 100%; height: 20px; margin: 40px 0; contain: size }",
+    });
+    try testing.expectEqual(Rect{ .x = 50, .y = 0, .w = 50, .h = 20 }, (try driver.find(.{ .id = .named("float") })).rect);
 }

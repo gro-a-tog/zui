@@ -417,6 +417,8 @@ const Cards = struct {
         width: f32 = 200,
         jump: ?f32 = null,
         click_to: ?f32 = null,
+        /// Whether a box hangs under the third card.
+        has_label: bool = false,
     };
 
     pub fn render(_: *Cards, ui: *Ui, props: Props) !void {
@@ -428,7 +430,9 @@ const Cards = struct {
         if (state.jump) |x| ui.scrollTo(row, .{ .x = x });
         for (0..10) |i| {
             const classes: []const Tape.Class = if (i == 4) &.{ .named("card"), .named("marked") } else &.{.named("card")};
-            ui.close(ui.open(.{ .id = .index(i), .classes = classes, .width = .{ .fixed = state.width }, .height = .fill, .background = .rgb(0x336699) }));
+            const card = ui.open(.{ .id = .index(i), .classes = classes, .width = .{ .fixed = state.width }, .height = .fill, .background = .rgb(0x336699) });
+            ui.close(card);
+            if (i == 2 and state.has_label) ui.close(ui.open(.{ .id = .named("label"), .position = .{ .anchored = .{ .to = card } }, .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 } }));
         }
         ui.close(row);
         const button = ui.open(.{ .id = .named("pad"), .width = .fill, .height = .{ .fixed = 40 }, .clickable = true });
@@ -592,6 +596,22 @@ test "a container that snaps keeps to its card when a layout moves the card, and
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(Point{ .x = 750 }, try driver.scrollOffset(cards));
+}
+
+test "what hangs on a card goes with it where a layout moves the card and the container keeps to it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Cards.State = .{ .click_to = 450, .has_label = true };
+    const driver = try openCards(&harness, &state, snapping);
+    try driver.click(.{ .id = .named("pad") });
+    const label: Harness.Target = .{ .id = .named("label") };
+    const before = (try driver.find(label)).rect;
+    // The third card moves from 400 to 500, and so does what shows.
+    state.width = 250;
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqual(Point{ .x = 500 }, try driver.scrollOffset(cards));
+    try testing.expectEqual(before, (try driver.find(label)).rect);
 }
 
 test "a list that scrolls up and down snaps to its rows" {
