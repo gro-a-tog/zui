@@ -1164,6 +1164,10 @@ pub const Decor = struct {
     }
 };
 
+/// What lies over what comes before it in a tape, by its last layout: nothing,
+/// boxes alone, or what an element or a text shows past the box around it.
+pub const Overlaps = enum(u8) { unknown, none, boxes, spills };
+
 /// What an element paints of `style/paint.zig`, its fields as `style.Box`
 /// names them.
 pub const Effect = struct {
@@ -2421,10 +2425,10 @@ pub const LayoutScratch = struct {
     /// the height it declares, which paints over the background of a block after
     /// it, or for the first element, over what comes after the view.
     has_spill: bool = false,
-    /// Written by paint: whether an element or a text of the tape shows past the
-    /// box around it, as `scene/covering.zig` finds when it first asks. Unknown
-    /// since the last layout.
-    spills: enum(u8) { unknown, none, some } = .unknown,
+    /// Written by paint: what of the tape lies over what comes before it, as
+    /// `scene/covering.zig` finds when it first asks. Unknown since the last
+    /// layout.
+    overlaps: Overlaps = .unknown,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,

@@ -25,12 +25,13 @@ pub noinline fn coversLater(target: *const scene.Scene, tape: *const Tape, index
     // An origin on its way may take what turns or is seen about it anywhere,
     // and a shadow or an outline on its way may grow.
     if (animation.movesOrigins(&target.animations, index) or animation.movesInk(&target.animations, index)) return true;
-    const view: View = .init(tape);
+    var view: View = .init(tape);
     for (tape.declaredTransforms(), 0..) |*declared, i| {
         if (view.ends[declared.node] == view.ends.len or declared.role == .participant or !isContext(tape, declared)) continue;
         // Keyframes may take it anywhere.
         if (declared.animation) |list| if (list.setsPlane()) return true;
-        if (view.isReached(@intCast(i))) return true;
+        const reach = Reach.of(tape, @intCast(i), view.inkOf(declared.node)) orelse return true;
+        if (view.isReached(declared.node, reach)) return true;
     }
     return false;
 }
@@ -51,8 +52,10 @@ const View = struct {
     has_decors: bool,
     /// Whether an element gives the texts in it a shadow.
     has_text_shadows: bool,
-    /// Whether an element stands or a text shows past the box around it.
-    has_spills: bool,
+    overlaps: Tape.Overlaps,
+    /// How many more elements it looks at before it takes one to be reached,
+    /// which is right in any view and spares a long one the square of its length.
+    left: usize,
 
     fn init(tape: *const Tape) View {
         const nodes = tape.nodes.slice();
@@ -65,31 +68,57 @@ const View = struct {
                 if (decor.shadow != null or decor.effect.outline != null) break true;
             } else false,
             .has_text_shadows = if (tape.text_shadows) |declared| declared.entries.items.len != 0 else false,
-            .has_spills = undefined,
+            .overlaps = undefined,
+            .left = 32 * (nodes.len + 16),
         };
-        view.has_spills = view.findSpills();
+        view.overlaps = if (tape.layout_scratch) |scratch| kept: {
+            if (scratch.overlaps == .unknown) scratch.overlaps = view.findOverlaps();
+            break :kept scratch.overlaps;
+        } else view.findOverlaps();
         return view;
     }
 
-    /// Whether the tape has a spill, which its scratch keeps until the next
-    /// layout.
-    fn findSpills(view: *const View) bool {
-        const scratch = view.tape.layout_scratch orelse return view.hasSpill();
-        if (scratch.spills == .unknown) scratch.spills = if (view.hasSpill()) .some else .none;
-        return scratch.spills == .some;
-    }
-
-    noinline fn hasSpill(view: *const View) bool {
+    noinline fn findOverlaps(view: *const View) Tape.Overlaps {
         var spills: Spills = .init(view, 1, @intCast(view.ends.len));
-        return spills.next() != null;
+        if (spills.next() != null) return .spills;
+        for (view.ends, 0..) |end, n| if (end - n > 2 and view.hasMeeting(@intCast(n))) return .boxes;
+        return .none;
     }
 
-    /// Whether something after the element of 3D record `index`, in no stacking
-    /// context of its own, draws where the element does.
-    fn isReached(view: *const View, index: u32) bool {
+    /// Whether a box in element `n` may lie over one before it: each is right of
+    /// the line so far or below it, as in rows and in lines of them, unless one is.
+    fn hasMeeting(view: *const View, n: u32) bool {
+        const nowhere: @Vector(4, f32) = @splat(-std.math.inf(f32));
+        var above = nowhere;
+        var line = nowhere;
+        var next = n + 1;
+        while (next < view.ends[n]) : (next = view.ends[next]) {
+            const rect = view.rects[next];
+            const edges = edgesOf(rect);
+            // Below the line it starts one.
+            if (rect.y >= line[1]) {
+                above = @max(above, line);
+                line = edges;
+            } else {
+                if (Reach.ofEdges(line).isOver(rect)) return true;
+                line = @max(line, edges);
+            }
+            if (Reach.ofEdges(above).isOver(rect)) return true;
+        }
+        return false;
+    }
+
+    /// Whether no element draws where another one outside of it does.
+    fn isApart(view: *const View) bool {
+        return view.overlaps == .none and !view.has_decors and !view.has_text_shadows;
+    }
+
+    /// Whether something after `node`, in no stacking context of its own, draws
+    /// in `first_reach`, where the element draws, or may in a view too long to say.
+    fn isReached(view: *View, node: u32, first_reach: Reach) bool {
+        if (view.isApart() and first_reach.isInside(view.rects[node])) return false;
         const tape = view.tape;
-        const node = tape.declaredTransforms()[index].node;
-        var reach = Reach.of(tape, index, view.inkOf(node)) orelse return true;
+        var reach = first_reach;
         var at = node;
         while (view.parents[at] != at) {
             const first = view.ends[at];
@@ -97,10 +126,12 @@ const View = struct {
             const end = view.ends[at];
             var next = first;
             while (next < end) : (next = view.ends[next]) {
+                if (view.isSpent(1)) return true;
                 if (reach.isOver(view.rects[next]) and !view.isStacked(next, node)) return true;
             }
             if (first != end) {
                 var inks: Inks = .init(view, first, end);
+                if (view.isSpent(inks.length(first))) return true;
                 while (inks.next()) |ink| if (reach.isOver(ink.rect) and !view.isStacked(ink.node, node)) return true;
             }
             // Past a clip it shows nowhere else, wherever a scroll moves it.
@@ -109,6 +140,12 @@ const View = struct {
             };
         }
         return false;
+    }
+
+    /// Counts `len` more, and returns whether it has looked at as many as it may.
+    fn isSpent(view: *View, len: usize) bool {
+        view.left -|= len;
+        return view.left == 0;
     }
 
     /// Whether `node`, which comes after `earlier` and is outside of it, is in a
@@ -158,8 +195,13 @@ const Inks = struct {
             .end = end,
             .decors = if (view.has_decors) decors[std.sort.lowerBound(Tape.Decor, decors, first, orderNode(Tape.Decor))..] else &.{},
             .shadows = shadows[std.sort.lowerBound(Tape.TextShadows.Entry, shadows, first, orderNode(Tape.TextShadows.Entry))..],
-            .spills = if (view.has_spills) .init(view, @max(first, 1), end) else null,
+            .spills = if (view.overlaps == .spills) .init(view, @max(first, 1), end) else null,
         };
+    }
+
+    /// How many elements it looks at, the first of which is `first`.
+    fn length(inks: *const Inks, first: u32) usize {
+        return inks.decors.len + inks.shadows.len + if (inks.spills != null) inks.end - first else 0;
     }
 
     fn next(inks: *Inks) ?Ink {
@@ -339,6 +381,11 @@ const Reach = struct {
         // More than a rounding of an edge lies over a box.
         const slack: @Vector(4, f32) = @splat(0.01);
         return .{ .edges = edges - slack };
+    }
+
+    /// Whether it reaches no further than `rect`.
+    fn isInside(reach: Reach, rect: Rect) bool {
+        return @reduce(.And, reach.edges <= edgesOf(rect));
     }
 
     /// Whether some of `rect` is in it.

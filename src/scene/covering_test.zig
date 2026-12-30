@@ -74,6 +74,7 @@ const reaching = [_][]const u8{
     ".X { box-shadow: 0 0 12px black }",
     ".X { box-shadow: 0 0 0 1px yellow, 0 0 0 6px green }",
     ".X { outline: 6px solid green }",
+    ".X { margin: 0 -6px }",
     ".X .inner { box-shadow: 0 0 0 6px green }",
     ".X .inner { width: 32px; margin-left: -6px; background: green }",
     ".X .words { overflow: visible; color: black; margin-left: -8px }",
@@ -143,6 +144,41 @@ test "a view walks its elements in tree order while nothing after a transform re
     var window = try open(base ++ placed ++ ".around { flex-direction: column; height: 20px; overflow: visible } .box { flex-shrink: 0 } .foot { width: 20px; height: 20px }");
     defer window.deinit();
     try testing.expect(window.core.scene.spatial.items[0].is_covering);
+}
+
+/// Whether the last paint of the root of `window` followed its stacking contexts.
+fn isPlanned(window: *const Window) bool {
+    const positions = window.core.views.items(.tape)[0].positionScratch() orelse return false;
+    return positions.is_planned;
+}
+
+/// A column of `len` boxes and one after them.
+const Column = struct {
+    pub const Props = struct { len: usize };
+
+    pub fn render(_: *Column, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .direction = .column });
+        defer ui.close(root);
+        for (0..props.len) |_| ui.close(ui.open(.{ .classes = named("box") }));
+        ui.close(ui.open(.{ .classes = named("after") }));
+    }
+};
+
+test "a long view asks once where nothing lies over anything, and else no more than its length says" {
+    const sheet = ".box, .after { width: 20px; height: 2px; flex-shrink: 0 } .box { transform: translateX(0) } .after { margin-top: 20px }";
+    const Case = struct { usize, []const u8, bool };
+    for ([_]Case{
+        .{ 20, sheet, false },
+        .{ 400, sheet, false },
+        .{ 20, sheet ++ ".after { box-shadow: 0 0 2px black }", false },
+        .{ 400, sheet ++ ".after { box-shadow: 0 0 2px black }", true },
+    }) |case| {
+        var window: Window = try .init(testing.allocator, testing.io, Column, .{ .len = case[0] }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = case[1] });
+        defer window.deinit();
+        try window.frame();
+        errdefer std.log.err("{d} boxes, {s}", .{ case[0], case[1] });
+        try testing.expectEqual(case[2], isPlanned(&window));
+    }
 }
 
 /// A box with a transform under the shadow of the box after it, and a view that
