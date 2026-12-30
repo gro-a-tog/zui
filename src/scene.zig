@@ -9382,7 +9382,8 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         },
         .participant => {
             context = spatial.planes.items[outer].context;
-            spatial.contexts.items[context].is_lone = false;
+            // The planes of a context drawn flat into a plane have none.
+            if (context != Plane.none) spatial.contexts.items[context].is_lone = false;
         },
         .flattened => {
             spatial.may_reach_out = true;

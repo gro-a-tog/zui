@@ -79,6 +79,32 @@ test "an element that an effect draws as a group flattens what is inside it, wha
     }
 }
 
+/// A blue box in a 3D space, which stands in a box that a transform moves.
+const Spaced = struct {
+    pub const Props = struct { around: *const style.Box, inner: *const style.Box };
+
+    pub fn render(_: *Spaced, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20) });
+        defer ui.close(root);
+        const around = ui.open(props.around.*);
+        defer ui.close(around);
+        const space = ui.open(.{ .transform = .rotationX(std.math.pi / 2.0), .transform_style = .preserve_3d });
+        defer ui.close(space);
+        ui.close(ui.open(props.inner.*));
+    }
+};
+
+test "a plane turns in the 3D space around it where that space is drawn flat into another plane" {
+    // The turn of the box undoes that of its space, which alone is seen from
+    // its edge.
+    const inner = sized(.{ .transform = .rotationX(-std.math.pi / 2.0) });
+    for ([_]style.Box{ .{}, .{ .transform = .rotationZ(std.math.pi) } }) |around| {
+        var window = try open(Spaced, .{ .around = &around, .inner = &inner });
+        defer window.deinit();
+        try testing.expectEqual(blue, at(&window, 30, 30));
+    }
+}
+
 test "a transform turns about an origin of a share of the box and a length" {
     // A half turn about (40, 20), which is 50% and 10px across the box and
     // its top edge.
