@@ -207,8 +207,8 @@ custom_entries: usize = 0,
 /// `Ui.setCustom`. Set for each view, so that an element of a view with
 /// neither pays one test.
 steps_customs: bool = false,
-/// What the sheet does with custom properties.
-customs_use: CustomsUse = .none,
+/// Whether a rule or a keyframe of the sheet declares a custom property.
+declares_customs: bool = false,
 /// The transitions of custom properties, and whether the sheet's
 /// transitions may move any: an item names one or allows discrete motion,
 /// or the sheet registers properties, which `all` moves.
@@ -227,14 +227,6 @@ rare: std.heap.ArenaAllocator,
 /// What restyling keeps for the first lines and the first letters of the
 /// view being restyled.
 firsts: firsts_cascade.Scratch = .{},
-
-const CustomsUse = enum {
-    none,
-    /// A rule or a keyframe declares one.
-    declared,
-    /// A transition may move one, which starts from what the element had.
-    moved,
-};
 
 /// An element whose `::after` box `Ui` declares once the element has
 /// closed, at the next append of its body or at the end of the body.
@@ -1235,9 +1227,9 @@ fn registerControls(styles: *Styles, gpa: Allocator) Allocator.Error!void {
 /// Notes what the rules and the motions of a sheet that was just read ask of a
 /// restyle.
 fn noteMotions(styles: *Styles) void {
-    styles.custom_motions.maps_before = &.{};
     styles.moves_customs = styles.movesCustoms();
-    styles.customs_use = if (styles.moves_customs and styles.motions.has_transitions) .moved else if (styles.declaresCustoms()) .declared else .none;
+    styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
+    if (styles.moves_customs and styles.motions.has_transitions) styles.rules.features.insert(.moved_customs);
     if (styles.motions.stepping.len != 0) styles.noteStepping();
     if (styles.motions.mayMove(styles.handedDown())) styles.rules.features.insert(.moved_inherited);
     if (styles.motions.follows_flow) styles.rules.features.insert(.flow);
@@ -2365,10 +2357,19 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
     const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
     if (!is_plain_forced and styles.isExtended(core, row))
-        try @call(.never_inline, restyleViewIn, .{ styles, core, row, true })
+        try styles.restyleExtended(core, row)
     else
         try @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
     if (styles.rules.hands_to_views) try styles.handToViews(core, row);
+}
+
+/// `restyleViewIn` for a view that `isExtended` names. Out of line, so that what a
+/// sheet needs around the restyle moves no value of either copy to the stack.
+noinline fn restyleExtended(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    if (!styles.rules.features.contains(.moved_customs)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
+    try styles.keepMaps(core.gpa, row);
+    defer styles.custom_motions.maps_before = null;
+    try @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
 }
 
 /// Whether view `row` needs the work that few views need in the loop over
@@ -2431,7 +2432,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     const kinds = nodes.items(.kind);
     const parents = nodes.items(.parent);
     const payloads = nodes.items(.payload);
-    styles.steps_customs = try styles.stepsCustoms(gpa, view, tape, .whole);
+    styles.steps_customs = styles.stepsCustoms(tape);
     try core.restyles.reserve(gpa, nodes.len);
     try view.customs.resize(gpa, nodes.len);
     view.handed_customs = styles.handedCustoms(core, row);
@@ -3960,7 +3961,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     view.reach |= opened.reach;
     try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
     const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
-    styles.steps_customs = try styles.stepsCustoms(gpa, view, tape, .element);
+    styles.steps_customs = styles.stepsCustoms(tape);
     const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
     // A custom property inherits, so a change of the element's reaches
     // every element inside it.
@@ -5328,40 +5329,25 @@ fn rebase(own: []Customs.Own, before: []const Token, after: []const Token) void 
     }
 }
 
-/// Whether the elements of `tape`, that of `view`, may declare custom
-/// properties, before a restyle of the view or of one element.
-inline fn stepsCustoms(styles: *Styles, gpa: Allocator, view: *const View, tape: *const Tape, reach: Reach) Allocator.Error!bool {
-    return switch (styles.customs_use) {
-        .none => Tape.CustomValues.entriesOf(tape.customs).len != 0,
-        .declared => true,
-        .moved => styles.keepMaps(gpa, view, tape, reach),
-    };
+/// Whether the elements of `tape` may declare custom properties.
+fn stepsCustoms(styles: *const Styles, tape: *const Tape) bool {
+    return styles.declares_customs or Tape.CustomValues.entriesOf(tape.customs).len != 0;
 }
 
-const Reach = enum { whole, element };
-
-/// `stepsCustoms` in a sheet that moves some, which keeps the maps that the
-/// restyle writes over. Out of line, as few sheets move one.
-noinline fn keepMaps(styles: *Styles, gpa: Allocator, view: *const View, tape: *const Tape, reach: Reach) Allocator.Error!bool {
+/// Keeps the maps of the elements of view `row`, which a restyle of the whole view
+/// writes over, for the transitions that it starts.
+fn keepMaps(styles: *Styles, gpa: Allocator, row: u32) Allocator.Error!void {
     const motions = &styles.custom_motions;
-    motions.maps_before = view.customs.items;
-    if (reach == .whole) {
-        motions.kept_maps.clearRetainingCapacity();
-        try motions.kept_maps.appendSlice(gpa, view.customs.items);
-        motions.maps_before = motions.kept_maps.items;
-    }
-    return styles.declaresCustoms() or Tape.CustomValues.entriesOf(tape.customs).len != 0;
-}
-
-/// Whether a rule or a keyframe of the sheet declares a custom property.
-fn declaresCustoms(styles: *const Styles) bool {
-    return styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
+    motions.kept_maps.clearRetainingCapacity();
+    try motions.kept_maps.appendSlice(gpa, styles.views.items[row].customs.items);
+    motions.maps_before = motions.kept_maps.items;
 }
 
 /// The map that `element`, whose key is `key`, had before the restyle under
 /// way, or null where it made no box (css-transitions-1 §3).
 fn mapBefore(styles: *const Styles, core: *const Core, element: tree.Element, key: Tape.Key) ?Customs.Map {
-    const maps = styles.custom_motions.maps_before;
+    // A restyle of the element alone has yet to write over its map.
+    const maps = styles.custom_motions.maps_before orelse styles.views.items[element.view].customs.items;
     const kept = animation.keptTape(core, element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     if (maps.len != tape.nodes.len) return null;
