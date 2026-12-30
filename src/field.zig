@@ -674,7 +674,9 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
     // Under a sheet the text takes what the box hands down: the sheet's
     // look, the program's rules over it, and over both what the field's
     // `Look` sets apart from zui's own.
-    if (!is_plain) if (ownText(look)) |own| ui.styleText(own);
+    if (!is_plain) {
+        if (ownText(look)) |own| ui.styleText(own);
+    } else if (shape != null and ui.inherited().spacing == .none) ui.styleText(.{ .spacing = &area_spacing });
     // A tool reads the area as a text input and its text as the label
     // inside it. `accessibility.Description` has no caret, no selection and
     // no word for several lines, so the area says none of them.
@@ -791,7 +793,12 @@ fn declareWith(ui: *Ui, id: Tape.Id, model: *Model, options: Options, shape: ?Sh
 pub const sheet_look: SheetLook = .{ .css =
     \\input, textarea { padding: 6px 8px; border: 1px solid #a1a1aa; border-radius: 4px; background-color: #ffffff; color: #18181b; font-family: sans-serif; font-size: 14px; font-weight: normal; font-style: normal }
     \\input:focus, textarea:focus { border-color: #2563eb }
+    \\textarea { overflow-wrap: break-word }
 };
+
+/// What an area without a sheet hands to its text: a word wider than the
+/// area breaks, as `sheet_look` has it.
+const area_spacing: style.TextSpacing = .{ .wrapping = .{ .overflow_wrap = .break_word } };
 
 /// The element types of a field and an area, which a field declares only
 /// under a sheet, where selectors read them.
@@ -4089,6 +4096,29 @@ test "an area wraps its text to its width, and the caret follows the rows" {
     try window.key("shift+home");
     try testing.expectEqual(25, log.model.caret);
     try testing.expectEqual(29, log.model.anchor);
+}
+
+test "a word wider than an area breaks where its row ends, unless the sheet says otherwise" {
+    const Case = struct { sheet: ?[:0]const u8, rows: f32 };
+    for ([_]Case{
+        .{ .sheet = null, .rows = 2 },
+        .{ .sheet = "", .rows = 2 },
+        .{ .sheet = "textarea { overflow-wrap: normal }", .rows = 1 },
+    }) |case| {
+        var log: Log = .{ .gpa = testing.allocator };
+        defer log.deinit();
+        var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+        defer harness.deinit();
+        const window = try openChat(&harness, &log);
+        if (case.sheet) |sheet| try window.window.setSheet(sheet, null);
+
+        try window.click(message);
+        const least = (try window.find(message)).rect.h;
+        try window.typeText("abcdefghijklmnopqrstabcdefghijklmnopqrst");
+        try testing.expectEqual(40, log.model.caret);
+        try testing.expectEqual(least + ((case.rows - 1) * row_height), (try window.find(message)).rect.h);
+        try testing.expectEqual(case.rows - 1, (try caretCell(window))[1]);
+    }
 }
 
 test "up and down move the caret by drawn rows and keep its column across a short row" {
