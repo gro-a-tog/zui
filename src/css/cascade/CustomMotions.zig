@@ -158,11 +158,40 @@ pub const Animated = struct {
     /// How far through its keyframes the last step without a restyle found it,
     /// while it applied.
     progress: f32 = undefined,
+    /// How far it may go and still show what the last step gave.
+    still: Still = .none,
     /// When a step last gave its values or ended them, if one did.
     moved: ?Io.Timestamp = null,
     /// The timeline it follows in place of the clock, which holds it as a
     /// pause does.
     timeline: ?Follower = null,
+
+    /// The progresses, from one on and before another, over which an animation
+    /// shows the same.
+    pub const Still = struct {
+        from: f32,
+        to: f32,
+
+        pub const none: Still = .{ .from = 0, .to = 0 };
+        /// Of one that applies nothing.
+        pub const all: Still = .{ .from = -std.math.inf(f32), .to = std.math.inf(f32) };
+
+        pub fn both(a: Still, b: Still) Still {
+            return .{ .from = @max(a.from, b.from), .to = @min(a.to, b.to) };
+        }
+    };
+
+    /// Whether it shows at `now` what the last step gave, which leaves it to the
+    /// frames after.
+    pub fn isStill(animated: *Animated, now: Io.Timestamp) bool {
+        const still = animated.still;
+        if (still.from >= still.to) return false;
+        if (animated.progressAt(now)) |at| {
+            if (!animated.applied or at < still.from or at >= still.to) return false;
+        } else if (animated.applied or animated.isPast(now)) return false;
+        if (animated.timeline) |*timeline| timeline.has_moved = false;
+        return true;
+    }
 
     /// How an animation follows its timeline: by the one of zui's own
     /// properties that the same item of the element's list makes, which reads
@@ -1049,6 +1078,7 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, customs: *Customs
         animated.view = place.view;
         animated.node = place.node;
         animated.stamp = place.stamp;
+        animated.still = .none;
         animated.moves_customs = item.frames.len != 0;
         animated.moves_size = for (item.steps) |frame| {
             if (frame.property == .font_size) break true;
@@ -1107,7 +1137,7 @@ pub fn progressOf(motions: *const CustomMotions, element: Tape.Key, item: *const
 }
 
 /// The animation of `animated` that runs `item` for element `element`.
-fn animatedOf(motions: *const CustomMotions, element: Tape.Key, item: *const Motions.CustomAnimation) ?*Animated {
+pub fn animatedOf(motions: *const CustomMotions, element: Tape.Key, item: *const Motions.CustomAnimation) ?*Animated {
     var own = motions.animationsOf(element);
     return while (own.next()) |animated| {
         if (animated.isOf(item)) break animated;
@@ -1178,6 +1208,14 @@ pub fn Stops(comptime T: type) type {
             if (s.len == 1) return .{ .from = s.values[0], .to = s.values[0], .fraction = 0 };
             const interval = motion.css.between(s.stops[0..s.len], at);
             return .{ .from = s.values[interval.first], .to = s.values[interval.second], .fraction = interval.fraction };
+        }
+
+        /// The stop before the progress `at`, which `between` found an interval
+        /// for, and the offset of the one after it.
+        pub fn around(s: *const Self, at: f32) struct { motion.css.Stop, f32 } {
+            if (s.len == 1) return .{ s.stops[0], s.stops[0].offset };
+            const interval = motion.css.between(s.stops[0..s.len], at);
+            return .{ s.stops[interval.first], s.stops[interval.second].offset };
         }
 
         fn append(s: *Self, offset: f32, easing: ?motion.Easing, value: T) void {

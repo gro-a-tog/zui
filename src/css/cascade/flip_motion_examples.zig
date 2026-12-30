@@ -7,9 +7,13 @@ const style = @import("../../style.zig");
 const deep = @import("../../style/deep.zig");
 const Core = @import("../../Window.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const Harness = @import("../../testing.zig").Harness;
+const Tape = @import("../../Tape.zig");
+const Ui = @import("../../Ui.zig");
 const classes = @import("../classes.zig");
 const Motions = @import("../Motions.zig");
 const examples = @import("examples.zig");
+const Style = @import("Style.zig");
 const Dial = @import("font_size_examples.zig").Dial;
 
 /// What the card shows of the properties that flip.
@@ -152,6 +156,38 @@ test "a sheet whose transitions allow no flip keeps none of an element" {
     try testing.expectEqual(0, styles.custom_motions.values.count());
 }
 
+test "keyframes that flip restyle their element where one turns and where they end, and in no frame between" {
+    for ([_][]const u8{ "linear", "ease-in-out", "steps(4)" }) |easing| {
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer,
+            \\@keyframes go {{ from {{ display: flex; background-image: none }} 50% {{ background-image: conic-gradient(red, blue) }} to {{ display: grid; background-image: none }} }}
+            \\.card {{ display: flex }} .on {{ animation: go 1s {s} 100ms }}
+        , .{easing}));
+        defer dial.window.deinit();
+        const styles = dial.window.core.styles.?;
+        try dial.turn(true);
+        const alone = styles.stats.alone;
+        var turns: u64 = 0;
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var last: Shown = try .of(&dial.window, arena.allocator());
+        for (1..121) |frame| {
+            try dial.step(@as(i96, @intCast(frame)) * 10);
+            const shown: Shown = try .of(&dial.window, arena.allocator());
+            if (!Style.eqlDeep(last, shown)) turns += 1;
+            last = shown;
+        }
+        // The image comes and goes and the display turns once, and at the end the
+        // element has its own again.
+        try testing.expectEqual(4, turns);
+        errdefer std.debug.print("{s}: {d} turns, {d} restyles\n", .{ easing, turns, styles.stats.alone - alone });
+        // The start and each keyframe take a restyle too.
+        try testing.expect(styles.stats.alone - alone <= turns + 3);
+        try testing.expect(!dial.window.hasFrameTimers());
+    }
+}
+
 test "a flip restyles its element where it turns and where it ends, and in no frame between" {
     var dial: Dial = .{};
     try dial.init(".card { background-image: radial-gradient(red, blue); transition: background-image 1s linear allow-discrete } .on { background-image: conic-gradient(red, blue) }");
@@ -166,4 +202,175 @@ test "a flip restyles its element where it turns and where it ends, and in no fr
         try testing.expectEqual(0, dial.window.core.stats.views_rendered);
     }
     try testing.expectEqual(0, styles.custom_motions.under_way);
+}
+
+/// A panel that a sheet takes away, with a button and a view with a timer inside,
+/// after a button that stays.
+const Panel = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        leaves: bool = false,
+        is_declared: bool = true,
+        is_dialog: bool = false,
+        clicks: u32 = 0,
+        mounts: u32 = 0,
+        ticks: u32 = 0,
+    };
+
+    const sheet =
+        \\.panel { width: 100px; height: 60px; transition: opacity 1s linear, display 1s allow-discrete }
+        \\.gone { opacity: 0; display: none }
+        \\@media (prefers-reduced-motion) { .panel { transition-duration: 0s } }
+    ;
+
+    pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        if (ui.wasClicked(button(ui, .named("outside")))) log.clicks += 1;
+        if (!log.is_declared) return;
+        const names = if (log.leaves) examples.classes(&.{ "panel", "gone" }) else examples.classes(&.{"panel"});
+        const panel = if (log.is_dialog) ui.openModal(.{ .id = .named("panel"), .classes = names }, .{}).node else ui.open(.{ .id = .named("panel"), .classes = names });
+        defer ui.close(panel);
+        _ = button(ui, .named("inside"));
+        _ = ui.mount(Clock, .{ .log = log }, .{ .id = .named("clock") });
+    }
+
+    fn button(ui: *Ui, id: Tape.Id) Tape.Node {
+        const node = ui.open(.{ .id = id, .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true });
+        ui.close(node);
+        return node;
+    }
+
+    const Clock = struct {
+        is_mounted: bool = false,
+
+        pub const Props = struct { log: *Log };
+
+        pub fn render(clock: *Clock, ui: *Ui, props: Clock.Props) !void {
+            const tick: Tape.Id = .named("tick");
+            if (!clock.is_mounted) props.log.mounts += 1;
+            clock.is_mounted = true;
+            if (ui.isDue(tick)) props.log.ticks += 1;
+            ui.runEvery(tick, .fromMilliseconds(100));
+        }
+    };
+
+    fn open(harness: *Harness, log: *Log) !*Harness.Driver {
+        return harness.openWindow(Panel, .{ .log = log }, .{ .size = .{ .w = 300, .h = 200 }, .sheet = sheet });
+    }
+
+    fn change(driver: *Harness.Driver) !void {
+        driver.window.invalidate();
+        try driver.settle();
+    }
+
+    fn isShown(driver: *const Harness.Driver) bool {
+        const found = driver.find(.{ .id = .named("panel") }) catch return false;
+        return found.rect.w > 0;
+    }
+};
+
+test "a view and the focus inside an element on its way out stay until it goes" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Panel.Log = .{};
+    const driver = try Panel.open(&harness, &log);
+    try driver.key("tab");
+    try driver.key("tab");
+    try testing.expect(try driver.isFocused(.{ .id = .named("inside") }));
+    log.leaves = true;
+    try Panel.change(driver);
+    for (1..10) |tick| {
+        try harness.advance(.fromMilliseconds(100));
+        try testing.expect(Panel.isShown(driver));
+        try testing.expect(try driver.isFocused(.{ .id = .named("inside") }));
+        try testing.expectEqual(tick, log.ticks);
+    }
+    try harness.advance(.fromMilliseconds(101));
+    try testing.expect(!Panel.isShown(driver));
+    // As any element without a box, it keeps no focus.
+    try testing.expectEqual(null, driver.window.core.focused);
+    try testing.expectEqual(1, log.mounts);
+}
+
+test "an element that its body leaves out on its way goes at once, with what moves it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    for ([_]bool{ false, true }) |is_dialog| {
+        var log: Panel.Log = .{ .is_dialog = is_dialog };
+        const driver = try Panel.open(&harness, &log);
+        log.leaves = true;
+        try Panel.change(driver);
+        try harness.advance(.fromMilliseconds(500));
+        try testing.expect(Panel.isShown(driver));
+        const motions = &driver.window.core.styles.?.custom_motions;
+        try testing.expectEqual(1, motions.under_way);
+        log.is_declared = false;
+        try Panel.change(driver);
+        try testing.expect(!Panel.isShown(driver));
+        try testing.expectEqual(0, motions.under_way);
+        try testing.expectEqual(0, motions.values.count());
+        try testing.expectEqual(null, driver.window.nextDeadline());
+    }
+}
+
+test "a dialog on its way out keeps the input until its body leaves it out" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Panel.Log = .{ .is_dialog = true };
+    const driver = try Panel.open(&harness, &log);
+    log.leaves = true;
+    try Panel.change(driver);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expect(Panel.isShown(driver));
+    try driver.clickAt(.{ .id = .named("outside") }, .{ .x = 10, .y = 10 });
+    try testing.expectEqual(0, log.clicks);
+    log.is_declared = false;
+    try Panel.change(driver);
+    try driver.click(.{ .id = .named("outside") });
+    try testing.expectEqual(1, log.clicks);
+}
+
+test "an element goes at once where the sheet takes the time from its way out for reduced motion" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Panel.Log = .{};
+    const driver = try Panel.open(&harness, &log);
+    driver.window.setPreferences(.{ .is_motion_reduced = true });
+    try driver.settle();
+    log.leaves = true;
+    try Panel.change(driver);
+    try testing.expect(!Panel.isShown(driver));
+    try testing.expectEqual(0, driver.window.core.styles.?.custom_motions.under_way);
+}
+
+test "an element comes from its @starting-style at once and leaves with its display last (css-transitions-2 §defining-before-change-style)" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { display: flex; width: 100px; opacity: 1; transition: opacity 1s linear, width 1s linear, display 1s allow-discrete }
+        \\.on { display: none; width: 0; opacity: 0 }
+        \\@starting-style { .card { width: 0; opacity: 0 } }
+    );
+    defer dial.window.deinit();
+    // It comes, leaves, and comes again, a second each and one between them.
+    for ([_]bool{ false, true, false }, [_]i96{ 0, 2000, 4000 }) |leaves, start| {
+        errdefer std.debug.print("from {d}\n", .{start});
+        if (start != 0) {
+            try dial.step(start);
+            try dial.turn(leaves);
+        }
+        for ([_]i96{ 1, 250, 500, 750 }) |time| {
+            try dial.step(start + time);
+            const gone = @as(f32, @floatFromInt(time)) / 1000;
+            const share = if (leaves) 1 - gone else gone;
+            const card = examples.computed(&dial.window, .named("card"));
+            try testing.expectEqual(.flex, card.display);
+            try testing.expectApproxEqAbs(share, card.opacity, 0.01);
+            try testing.expectApproxEqAbs(share * 100, examples.rect(&dial.window, .named("card")).w, 1);
+        }
+        try dial.step(start + 1001);
+        try testing.expectEqual(if (leaves) .none else .flex, examples.computed(&dial.window, .named("card")).display);
+    }
 }

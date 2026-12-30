@@ -1525,6 +1525,7 @@ noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
         if (styles.live_readers.find(key)) |at| {
             if (try styles.followLive(core, &core.views.slice(), element, at, motions.firstOf(key), i) != null) continue;
         }
+        if (animated.isStill(core.scene.animations.now)) continue;
         const chain = motions.chains.getPtr(key).?;
         if (chain.noted == styles.pass) continue;
         chain.noted = styles.pass;

@@ -577,6 +577,9 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     var held: Stepped.Set = .empty;
     if (step.animations.len != 0) {
         const framed = framedBy(step.animations);
+        for (step.animations) |*item| if (flipsAlone(item)) {
+            styles.custom_motions.animatedOf(step.place.element, item).?.still = .all;
+        };
         var each = properties.iterator();
         for (own, shown) |value, *moved| {
             const property = each.next().?;
@@ -710,11 +713,50 @@ fn animate(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles
         applies = true;
         const from = interval.from;
         const to = interval.to;
-        shown.* = if (isMovable(property, from, to))
-            try between(up.arena, property, ink, from, to, interval.fraction)
-        else if (isFlippedAt(property, from, to, interval.fraction)) to else from;
+        if (isMovable(property, from, to)) {
+            shown.* = try between(up.arena, property, ink, from, to, interval.fraction);
+            continue;
+        }
+        const is_flipped = isFlippedAt(property, from, to, interval.fraction);
+        shown.* = if (is_flipped) to else from;
+        if (!Stepped.flips.contains(property)) continue;
+        const first, const end = stops.around(at);
+        const animated = styles.custom_motions.animatedOf(step.place.element, item).?;
+        animated.still = animated.still.both(stillAt(property, from, to, is_flipped, first, end, at));
     }
     return applies;
+}
+
+/// Whether every property that the keyframes of `item` declare is one that flips.
+fn flipsAlone(item: *const Motions.CustomAnimation) bool {
+    if (item.frames.len != 0 or item.steps.len == 0) return false;
+    return for (item.steps) |frame| {
+        if (!Stepped.flips.contains(frame.property)) break false;
+    } else true;
+}
+
+/// The progresses around `at` over which a flip of `property` from `from` at the
+/// stop `first` to `to` at `end` stays as `is_flipped` says, or none where its
+/// easing may turn back.
+fn stillAt(property: Property, from: Value, to: Value, is_flipped: bool, first: css.Stop, end: f32, at: f32) CustomMotions.Animated.Still {
+    const start = first.offset;
+    if (at < start or at >= end) return .none;
+    if (eql(from, to)) return .{ .from = start, .to = end };
+    switch (first.easing) {
+        .linear, .steps => {},
+        .bezier => |curve| if (@min(curve.y1, curve.y2) < 0 or @max(curve.y1, curve.y2) > 1) return .none,
+        .linear_points, .spring => return .none,
+    }
+    // Such an easing never falls, so the flip turns once.
+    var before: f32 = if (is_flipped) start else at;
+    var after: f32 = if (is_flipped) at else end;
+    if (is_flipped and isFlippedAt(property, from, to, first.easing.at(0))) return .{ .from = start, .to = end };
+    for (0..20) |_| {
+        const middle = std.math.lerp(before, after, 0.5);
+        const turned = isFlippedAt(property, from, to, first.easing.at((middle - start) / (end - start)));
+        if (turned) after = middle else before = middle;
+    }
+    return if (is_flipped) .{ .from = after, .to = end } else .{ .from = start, .to = before };
 }
 
 /// What `value`, which a keyframe declares, gives `property` of the element of
