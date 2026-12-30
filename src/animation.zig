@@ -5016,7 +5016,7 @@ noinline fn recolorsPast(core: *Core, view: u32, node: u32) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[view];
     const effect = &tape.decors.items[tape.decorOf(node) orelse return false].effect;
-    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0) return false;
+    if (effect.backgrounds.len == 0) return false;
     const target = tape.targets.items[tape.targetOf(node).?];
     const shown = paintOf(core, tape, node, target, looks.stateOf(core, tape.nodes.items(.key)[node]));
     const segment = &core.scene.segments.items[views.items(.segment)[view]];

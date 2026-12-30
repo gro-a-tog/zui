@@ -5,7 +5,9 @@
 
 const std = @import("std");
 const animation = @import("animation.zig");
-const Color = @import("geometry.zig").Color;
+const geometry = @import("geometry.zig");
+const Color = geometry.Color;
+const css_table = @import("layout/table.zig");
 const field = @import("field.zig");
 const hit = @import("hit.zig");
 const inline_layout = @import("layout/inline.zig");
@@ -238,7 +240,10 @@ pub inline fn repaintParts(tape: *const Tape, segment: *scene.Segment, target: *
 
 noinline fn rewriteParts(tape: *const Tape, segment: *scene.Segment, target: *const Tape.Target, record: u32, paint: Tape.Paint, decor: *const DecorLook) ?bool {
     if (recolorInlineBox(tape, segment, target, record, paint)) |changed| return changed;
-    if (scene.tablePieces(tape, target.node)) |count| return recolorTablePart(segment, record, paint, count, target.alpha);
+    if (scene.tablePieces(tape, target.node)) |count| {
+        if (scene_fragments.substituteOf(tape, target.node)) |own| return repaintCollapsed(tape, segment, own, own.rect, record, paint, decor.*, target.alpha);
+        return recolorTablePart(segment, record, paint, decor.shadow, count, target.alpha);
+    }
     return scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha);
 }
 
@@ -277,10 +282,19 @@ fn recolorLineFragments(segment: *scene.Segment, fragments: inline_layout.Fragme
     return changed;
 }
 
-/// `recolorFragments` for a table or a part of one, which paint drew from
-/// record `record` on, and whose background is in `count` records after its
-/// shadow, such as one under each cell it holds.
-pub fn recolorTablePart(segment: *scene.Segment, record: u32, look: Tape.Paint, count: u32, alpha: f32) bool {
+/// `scene.repaint` for a table or a cell whose borders collapse, which paints
+/// `substitute` at `rect` in place of its own box, with its border left to the table.
+pub fn repaintCollapsed(tape: *const Tape, segment: *scene.Segment, substitute: *const css_table.Substitute, rect: geometry.Rect, record: u32, look: Tape.Paint, decor: DecorLook, alpha: f32) bool {
+    var background = look;
+    background.border_color = .transparent;
+    background.border_widths = if (tape.decorOf(substitute.node) == null) .{} else substitute.halves;
+    return scene.repaint(segment, record, rect, background, decor.shadow, decor.gradient, alpha);
+}
+
+/// `recolorFragments` for a part of a table, which paint drew from record
+/// `record` on, whose shadow is `shadow` and whose background is in `count`
+/// records after it, one under each cell it holds.
+fn recolorTablePart(segment: *scene.Segment, record: u32, look: Tape.Paint, shadow: ?style.Shadow, count: u32, alpha: f32) bool {
     var left = count;
     const records = segment.records.items;
     var first = record + @intFromBool(record < records.len and records[record].kind == .shadow);
@@ -288,6 +302,16 @@ pub fn recolorTablePart(segment: *scene.Segment, record: u32, look: Tape.Paint, 
     var background = look;
     background.border_color = .transparent;
     var changed = false;
+    if (first != record) if (shadow) |cast| {
+        var painted = records[record];
+        painted.color = cast.color;
+        painted = painted.faded(alpha);
+        if (!std.meta.eql(records[record], painted)) {
+            records[record] = painted;
+            segment.generation +%= 1;
+            changed = true;
+        }
+    };
     while (left != 0 and first < records.len and records[first].kind == .quad) : (first += 1) {
         // The curve that cuts the background under one cell.
         if (records[first].isCurve()) continue;

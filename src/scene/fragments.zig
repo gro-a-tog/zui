@@ -459,12 +459,7 @@ fn paintBroken(
             continue;
         }
         rect.* = paintedRect(fragment.*, mode, is_clone);
-        if (substitute) |own| {
-            const box = mode.flowRect(rect.*, .{});
-            const natural = mode.flowRect(whole, .{});
-            const shown = mode.flowRect(background, .{});
-            own.rect = mode.rectOf(.{ .x = box.x + shown.x - natural.x, .y = box.y, .w = box.w + shown.w - natural.w, .h = box.h }, .{});
-        }
+        if (substitute) |own| own.rect = substitutedRect(background, whole, rect.*, mode);
         const run = if (is_clone) undefined else try into.openCut(gpa, tape, bandOf(fragment.*, mode));
         // Each fragment takes a record, and the walk made room for one.
         try scene.reserveAll(gpa, tape, segment);
@@ -478,9 +473,18 @@ fn paintBroken(
     return drawn;
 }
 
+/// Where the background `substitute` of an element, whose box is `whole`, goes in a
+/// fragment that paints `rect`. `mode` is that of its columns.
+fn substitutedRect(substitute: Rect, whole: Rect, rect: Rect, mode: style.WritingMode) Rect {
+    const box = mode.flowRect(rect, .{});
+    const natural = mode.flowRect(whole, .{});
+    const shown = mode.flowRect(substitute, .{});
+    return mode.rectOf(.{ .x = box.x + shown.x - natural.x, .y = box.y, .w = box.w + shown.w - natural.w, .h = box.h }, .{});
+}
+
 /// The background that a table or a cell whose borders collapse paints in
 /// place of its own box, or null for any other element.
-fn substituteOf(tape: *const Tape, n: u32) ?*css_table.Substitute {
+pub fn substituteOf(tape: *const Tape, n: u32) ?*css_table.Substitute {
     const tables = tape.layout_scratch.?.tables orelse return null;
     const own = tables.substituteOf(n) orelse return null;
     return if (own.kind == .background) own else null;
@@ -533,12 +537,13 @@ pub noinline fn repaint(
     var is_changed = false;
     for (fragments) |fragment| {
         if (fragment.record >= segment.records.items.len) continue;
-        if (substitute != null) {
-            is_changed = looks.recolorTablePart(segment, fragment.record, look, 1, alpha) or is_changed;
-            continue;
-        }
         if (!fragment.is_slice) {
-            is_changed = scene.repaint(segment, fragment.record, paintedRect(fragment, css_fragments.flowMode(columns, fragment.flow), is_clone), look, shadow, gradient, alpha) or is_changed;
+            const mode = css_fragments.flowMode(columns, fragment.flow);
+            const rect = paintedRect(fragment, mode, is_clone);
+            is_changed = (if (substitute) |own|
+                looks.repaintCollapsed(tape, segment, own, substitutedRect(own.rect, tape.nodes.items(.rect)[n], rect, mode), fragment.record, look, .{ .shadow = shadow, .gradient = gradient }, alpha)
+            else
+                scene.repaint(segment, fragment.record, rect, look, shadow, gradient, alpha)) or is_changed;
             continue;
         }
         const record = &segment.records.items[fragment.record];

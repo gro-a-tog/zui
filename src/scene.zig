@@ -231,6 +231,17 @@ pub const Record = extern struct {
         return result;
     }
 
+    /// The outer shadow `record` with no box to cut it, as `shadow` makes one.
+    pub fn uncut(record: Record) Record {
+        var result = record;
+        result.padding &= ~outside_flag;
+        result.b = .{ record.b[0], 0, 0, 0 };
+        result.page = 0;
+        result.border_color = .transparent;
+        result.end_color = .transparent;
+        return result;
+    }
+
     /// The box that cuts an outer shadow, or null when none does.
     pub fn casterOf(record: Record) ?Caster {
         if (record.kind != .shadow or record.padding & outside_flag == 0) return null;
@@ -2936,7 +2947,7 @@ noinline fn paintSubstituteDecor(
         bare.effect.more_shadows_len = 0;
     }
     if (substitute.part == .column) bare.effect.outline = null;
-    if (has_look and bare.effect.more_shadows_len != 0) passLaterShadows(tape, n, bare.effect);
+    const is_shadowed = has_look and bare.effect.more_shadows_len != 0;
     look.border_color = .transparent;
     var drawn: ?Rect = null;
     if (substitute.kind == .background) {
@@ -2946,6 +2957,7 @@ noinline fn paintSubstituteDecor(
             try appendEffect(scene, gpa, system, frame, tape, segment, index, n, substitute.rect, look, tape.nodes.items(.layout)[n].padding, &bare, has_look)
         else
             appendDecorated(&segment.records, substitute.rect, look, bare.shadow, bare.gradient, has_look);
+        if (is_shadowed) try keepShadowed(gpa, segment, tape, n, &bare, scene.scale);
         const borders = tables.bordersAfter(substitute);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + borders.len + room);
         for (borders) |border| {
@@ -2954,6 +2966,7 @@ noinline fn paintSubstituteDecor(
         }
         return drawn;
     }
+    if (is_shadowed) passLaterShadows(tape, n, bare.effect);
     look.border_widths = .{};
     const rect = substitute.rect;
     const more = bare.effect.moreShadows();
@@ -4878,8 +4891,7 @@ fn keepLook(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, deco
 
 /// `passLaterShadows` and `keepLook` for element `n`, which has `decor`, casts more
 /// than one shadow and was just painted by `appendEffect`, unless that kept a look:
-/// the colors of one say how its shadows are cut. Out of line, as few elements cast
-/// two.
+/// `repaintEffect` cuts its later shadows anew. Out of line, as few elements cast two.
 noinline fn keepShadowed(gpa: Allocator, segment: *Segment, tape: *Tape, n: usize, decor: *const Tape.Decor, scale: f32) Allocator.Error!void {
     @branchHint(.cold);
     passLaterShadows(tape, n, decor.effect);
@@ -5781,26 +5793,13 @@ pub inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
     return linear.from.a == 255 and linear.to.a == 255;
 }
 
-/// The colors of the box of an element, its background color under `gradient`.
-pub const BoxColors = struct {
-    background: Color,
-    border: Color,
-    gradient: ?style.Gradient,
+/// The colors of the box of an element.
+pub const BoxColors = struct { background: Color, border: Color };
 
-    /// `scene.isOpaque` for the background of these.
-    fn isOpaque(colors: *const BoxColors) bool {
-        if (colors.background.a == 255) return true;
-        const linear = colors.gradient orelse return false;
-        return linear.from.a == 255 and linear.to.a == 255;
-    }
-};
-
-/// Whether an element of the layers `backgrounds` and of `later` shadows past
-/// its first shows the change of its colors from `from` to `to` in more than the
-/// records of its box and its first shadow.
-pub noinline fn recolorsMore(backgrounds: []const style.Background, later: usize, from: *const BoxColors, to: *const BoxColors) bool {
-    // An opaque background hides the shadows, which are cut under any other.
-    if (backgrounds.len == 0) return later != 0 and from.isOpaque() != to.isOpaque();
+/// Whether an element of the layers `backgrounds` shows the change of its colors
+/// from `from` to `to` in more than the records that `repaint` rewrites.
+pub noinline fn recolorsMore(backgrounds: []const style.Background, from: BoxColors, to: BoxColors) bool {
+    if (backgrounds.len == 0) return false;
     // Layers keep inside an opaque border, as `bleedInset` says.
     if ((from.border.a == 255) != (to.border.a == 255)) return true;
     return switch (LayerPaint.of(backgrounds)) {
@@ -6283,6 +6282,29 @@ pub fn laterShadows(records: []const Record) usize {
     return count;
 }
 
+/// Cuts the outer shadows after the first of an element, whose own records start
+/// at `first` in `segment`, where its background does not hide them, as
+/// `appendShadow` cuts them, and leaves them whole where it does. Its border box is
+/// `rect` with corners of `radii`. Returns whether that changed one.
+noinline fn recutLaterShadows(segment: *Segment, first: u32, rect: Rect, radii: geometry.Corners, is_opaque: bool) bool {
+    @branchHint(.cold);
+    const records = segment.records.items;
+    const corners = fitCorners(radii, .{ .w = rect.w, .h = rect.h });
+    var is_changed = false;
+    var at = first;
+    while (at > 0) {
+        at -= 1;
+        const record = &records[at];
+        if (record.kind != .shadow or record.isInset() or record.padding & Record.later_flag == 0) break;
+        if ((record.padding & Record.outside_flag == 0) == is_opaque) continue;
+        const spread = (record.rect.w - rect.w) / 2;
+        const offset: Point = .{ .x = record.rect.x - rect.x + spread, .y = record.rect.y - rect.y + spread };
+        record.* = if (is_opaque) record.uncut() else record.cutByCaster(offset, spread, corners);
+        is_changed = true;
+    }
+    return is_changed;
+}
+
 /// The first record that a look rewrites of contoured element `n`, which
 /// `paintContoured` just painted into `segment`, or null for any other
 /// element: the one before its quad where it casts a shadow, as `repaint`
@@ -6406,17 +6428,16 @@ inline fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shado
     return found;
 }
 
-/// Whether element `n` of `tape`, whose records start at `first` in `segment`,
-/// shows the colors of `look` in more than its box and its first shadow, which
-/// is `shadow` and which `repaint` rewrites with the box.
+/// Whether element `n` of `tape`, whose records start at `first` in `segment` and
+/// whose first shadow is `shadow`, shows the colors of `look` in more than the
+/// records that `repaint` rewrites.
 pub noinline fn recolorsPast(segment: *const Segment, first: u32, tape: *const Tape, n: u32, look: *const Tape.Paint, shadow: ?style.Shadow) bool {
     const held = &segment.effect_looks.items[effectLookOf(segment, first, shadow) orelse return false];
     const decor = &tape.decors.items[tape.decorOf(n) orelse return false];
     return recolorsMore(
         decor.effect.backgrounds,
-        decor.effect.more_shadows_len,
-        &.{ .background = held.background, .border = held.border, .gradient = decor.gradient },
-        &.{ .background = look.background, .border = look.border_color, .gradient = decor.gradient },
+        .{ .background = held.background, .border = held.border },
+        .{ .background = look.background, .border = look.border_color },
     );
 }
 
@@ -6461,6 +6482,12 @@ noinline fn repaintEffect(
         if (is_changed) segment.generation +%= 1;
     }
     found.painted = segment.records.items[found.quad];
+    // The generation moves on once more, as for the border's sides below, since the
+    // later shadows lie before the element's first record.
+    if (first != 0 and segment.records.items[first - 1].kind == .shadow and recutLaterShadows(segment, first, rect, look.radius, found.geometry.clip == null and isOpaque(look, gradient))) {
+        segment.generation +%= if (is_changed) 1 else 2;
+        is_changed = true;
+    }
     if (found.sides == EffectLook.none) return is_changed;
     var sides_buffer: [4]Record = undefined;
     var sides: std.ArrayList(Record) = .initBuffer(&sides_buffer);
