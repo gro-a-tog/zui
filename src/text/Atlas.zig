@@ -585,8 +585,8 @@ pub const ImageCell = struct {
 };
 
 /// A rectangle of a picture's texels: `height` rows of `width` texels, four
-/// bytes each, RGBA8 with straight alpha. Each row starts `stride` bytes
-/// after the one above.
+/// bytes each, RGBA8 with its alpha multiplied in. Each row starts `stride`
+/// bytes after the one above.
 pub const Texels = struct {
     width: u16,
     height: u16,

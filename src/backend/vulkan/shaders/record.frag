@@ -899,8 +899,9 @@ void main() {
             pixel = fill * covered;
         } else {
             vec3 uv = vec3(at / vec2(textureSize(rgba8, 0).xy), layer);
-            vec4 straight = textureLod(rgba8, uv, 0.0);
-            pixel = fill * vec4(straight.rgb * straight.a, straight.a);
+            // The atlas holds a picture with its alpha multiplied in, so the
+            // lookup mixes no color of a clear texel.
+            pixel = fill * textureLod(rgba8, uv, 0.0);
             // `record.vert` gives an image cut by rounded corners their
             // radii and the box they round, and the rest none.
             if (radii != vec4(0.0)) {

@@ -425,8 +425,8 @@ pub const Table = struct {
     border_spacing: ?style.BorderSpacing = null,
     caption_side: ?style.CaptionSide = null,
     empty_cells: ?style.EmptyCells = null,
-    contain_intrinsic_width: ?f32 = null,
-    contain_intrinsic_height: ?f32 = null,
+    contain_intrinsic_width: style.IntrinsicSize.Extent = .none,
+    contain_intrinsic_height: style.IntrinsicSize.Extent = .none,
     /// The columns and the breaks, which few elements set, out of line. A
     /// style that has them has `lengths` too, which every element looks for.
     columns: ?*const Columns = null,
@@ -1497,6 +1497,7 @@ pub const Value = union(enum) {
     pivot: style.Pivot,
     transform_style: style.TransformStyle,
     distance: ?f32,
+    contained_extent: style.IntrinsicSize.Extent,
     backface: style.BackfaceVisibility,
     overflow: classes.Overflow,
     position: style.Position,
@@ -1777,100 +1778,100 @@ pub const Value = union(enum) {
     /// The kind of value that a field of type `T` takes.
     fn kindOf(comptime T: type) std.meta.Tag(Value) {
         const kinds = .{
-            .{ style.Direction, .direction },                                   .{ style.AlignMain, .align_main },
-            .{ style.AlignCross, .align_cross },                                .{ style.Sizing, .sizing },
-            .{ geometry.Edges, .edges },                                        .{ f32, .length },
-            .{ Color, .color },                                                 .{ ?style.Gradient, .gradient },
-            .{ geometry.Corners, .corners },                                    .{ ?style.Shadow, .shadow },
-            .{ classes.Display, .display },                                     .{ bool, .flag },
-            .{ style.FlexWrap, .wrap },                                         .{ style.AlignContent, .align_content },
-            .{ style.AlignSelf, .align_self },                                  .{ style.Basis, .basis },
-            .{ i32, .integer },                                                 .{ style.Length, .size },
-            .{ style.BoxSizing, .box_sizing },                                  .{ classes.Tracks, .tracks },
-            .{ []const []const u8, .areas },                                    .{ []const grid.TrackSize, .track_sizes },
-            .{ classes.AutoFlow, .auto_flow },                                  .{ grid.SelfAlignment, .self_alignment },
-            .{ classes.LanesDirection, .lanes_direction },                      .{ classes.LanesPack, .lanes_pack },
-            .{ grid.ContentAlignment, .content_alignment },                     .{ grid.Line, .line },
-            .{ ?space.Mat4, .matrix },                                          .{ style.Pivot, .pivot },
-            .{ style.TransformStyle, .transform_style },                        .{ ?f32, .distance },
-            .{ style.BackfaceVisibility, .backface },                           .{ classes.Overflow, .overflow },
-            .{ style.Position, .position },                                     .{ ?i32, .level },
-            .{ style.BorderStyle, .border_style },                              .{ ?Color, .side_color },
-            .{ []const style.Background, .layers },                             .{ []const style.paint.Image, .images },
-            .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.AnyPosition, .positions },
-            .{ []const classes.Repeats, .repeats },                             .{ []const style.paint.BoxEdge, .box_edges },
-            .{ ?*const style.ClipPath, .clip_path },                            .{ []const style.Filter, .filters },
-            .{ ?*const style.Images, .image_group },                            .{ style.Blend, .blend },
-            .{ []const style.paint.Attachment, .attachments },                  .{ []const style.Blend, .blends },
-            .{ []const style.paint.AnyDistance, .layer_offsets },               .{ []const style.paint.MaskMode, .mask_modes },
-            .{ []const style.paint.Composite, .composites },                    .{ style.paint.Image, .image },
-            .{ classes.Slice, .slice },                                         .{ classes.ImageWidths, .image_widths },
-            .{ classes.ImageRepeats, .image_repeats },                          .{ style.paint.MaskMode, .mask_mode },
-            .{ ?pictures.Fit, .fit },                                           .{ ?style.paint.AnyPosition, .place },
-            .{ ?style.paint.Rendering, .rendering },                            .{ style.Float, .float },
-            .{ ?pictures.Store.Turn, .turn },                                   .{ style.Clear, .clear },
-            .{ style.Cursor, .cursor },                                         .{ inline_layout.TextAlign, .text_align },
-            .{ inline_layout.VerticalAlign, .vertical_align },                  .{ Size, .extent },
-            .{ style.TableLayout, .table_layout },                              .{ style.BorderCollapse, .border_collapse },
-            .{ style.BorderSpacing, .spacing },                                 .{ style.CaptionSide, .caption_side },
-            .{ style.EmptyCells, .empty_cells },                                .{ text.bidi.UnicodeBidi, .unicode_bidi },
-            .{ style.Distance, .gap },                                          .{ []const style.Shadow, .shadows },
-            .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
-            .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
-            .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
-            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.paint.AnyDistance, .word_spacing },
-            .{ ?style.text_spacing.Indent, .text_indent },                      .{ ?style.text_spacing.TabSize, .tab_size },
-            .{ ?style.text_spacing.Transform, .text_transform },                .{ ?text.Family, .font_family },
-            .{ ?fonts.Slant, .font_style },                                     .{ ?text.Stretch, .font_stretch },
-            .{ ?fonts.Settings, .font_feature_settings },                       .{ ?fonts.Ligatures, .font_variant_ligatures },
-            .{ ?text.Features.Caps, .font_variant_caps },                       .{ ?fonts.Numeric, .font_variant_numeric },
-            .{ ?fonts.EastAsian, .font_variant_east_asian },                    .{ ?text.Features.Position, .font_variant_position },
-            .{ ?text.Features.Kerning, .font_kerning },                         .{ ?fonts.Synthesis, .font_synthesis },
-            .{ ?fonts.Alternates, .font_variant_alternates },                   .{ ?text.Features.Emoji, .font_variant_emoji },
-            .{ ?style.Translate, .translate },                                  .{ ?text_wrap.Collapse, .white_space_collapse },
-            .{ ?text_wrap.Mode, .text_wrap_mode },                              .{ ?text_wrap.Style, .text_wrap_style },
-            .{ ?text_wrap.OverflowWrap, .overflow_wrap },                       .{ ?text_wrap.WordBreak, .word_break },
-            .{ ?text_wrap.LineBreak, .line_break },                             .{ ?text_wrap.Hyphens, .hyphens },
-            .{ ?text_wrap.AlignLast, .text_align_last },                        .{ ?text_wrap.Justify, .text_justify },
-            .{ ?text_wrap.Overflow, .text_overflow },                           .{ ?text_wrap.Clamp, .line_clamp },
-            .{ ?style.Rotate, .rotate },                                        .{ ?style.Scale, .scale },
-            .{ style.TransformBox, .transform_box },                            .{ ?*const style.Offset.Path, .offset_path },
-            .{ style.Offset.Rotation, .offset_rotate },                         .{ style.paint.AnyDistance, .any_distance },
-            .{ style.Offset.Start, .offset_position },                          .{ ?style.Visibility, .visibility },
-            .{ style.Mixed(style.Length), .mixed },                             .{ style.Mixed(style.Basis), .mixed_basis },
-            .{ Padding, .padding },                                             .{ Ratio, .ratio },
-            .{ scrollbar.Width, .scrollbar_width },                             .{ ?scrollbar.Colors, .scrollbar_colors },
-            .{ scrollbar.Gutter, .scrollbar_gutter },                           .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },
-            .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },              .{ scroll.Behavior, .scroll_behavior },
-            .{ scroll.Overscroll, .overscroll },                                .{ scroll.SnapType, .snap_type },
-            .{ scroll.SnapAlign, .snap_align },                                 .{ scroll.snap.Stop, .snap_stop },
-            .{ ?text.LanguageSystem, .font_language_override },                 .{ ?*const style.paint.BorderShape, .border_shape },
-            .{ ?classes.BoxOrient, .box_orient },                               .{ style.ClipMargin.Side, .clip_margin },
-            .{ ?text.white_space_trim.Trim, .white_space_trim },                .{ style.text_decoration.Inset, .decoration_inset },
-            .{ ?*const OverflowSides, .text_overflow_strings },                 .{ ?*const text.emphasis.Mark, .text_emphasis_style },
-            .{ ?Emphasis.Tint, .text_emphasis_color },                          .{ ?text.autospace.Autospace, .text_autospace },
-            .{ ?text.emphasis.Position, .text_emphasis_position },              .{ style.columns.Fill, .column_fill },
-            .{ style.columns.Wrap, .column_wrap },                              .{ style.columns.Span, .column_span },
-            .{ style.columns.Break, .@"break" },                                .{ style.columns.Inside, .break_inside },
-            .{ style.columns.Decoration, .decoration_break },                   .{ ?text.emphasis.Skip, .text_emphasis_skip },
-            .{ ?text_wrap.Inside, .wrap_inside },                               .{ ?text_wrap.Continue, .continues },
-            .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },         .{ ?style.text_spacing.Hanging, .hanging_punctuation },
-            .{ ?style.text_spacing.Ruby.Position, .ruby_position },             .{ ?style.text_spacing.Ruby.Align, .ruby_align },
-            .{ style.WillChange, .will_change },                                .{ ?*const style.Shape, .basic_shape },
-            .{ ?fonts.Variations, .font_variation_settings },                   .{ ?*const style.FloatShape.Outside, .shape_outside },
-            .{ style.anchor.Scope, .anchor_scope },                             .{ style.anchor.Default, .position_anchor },
-            .{ ?style.anchor.Area, .position_area },                            .{ style.anchor.Alignment, .anchored_alignment },
-            .{ []const style.anchor.Fallback, .position_try_fallbacks },        .{ style.anchor.Order, .position_try_order },
-            .{ style.anchor.Visibility, .position_visibility },                 .{ ?style.PointerEvents, .pointer_events },
-            .{ ?text.SizeAdjust, .font_size_adjust },                           .{ ?text.Palette, .font_palette },
-            .{ ?style.text_spacing.Ruby.Overhang, .ruby_overhang },             .{ ?style.WritingMode, .writing_mode },
-            .{ ?style.writing_mode.TextOrientation, .text_orientation },        .{ ?style.writing_mode.TextCombine, .text_combine_upright },
-            .{ style.gap_rules.List(f32), .rule_widths },                       .{ style.gap_rules.List(style.BorderStyle), .rule_styles },
-            .{ style.gap_rules.List(?Color), .rule_colors },                    .{ style.gap_rules.Break, .rule_break },
-            .{ style.gap_rules.Visibility, .rule_visibility },                  .{ style.gap_rules.Inset, .rule_inset },
-            .{ style.gap_rules.Overlap, .rule_overlap },                        .{ classes.FitTolerance, .fit_tolerance },
-            .{ ?style.text_spacing.Fit, .text_fit },                            .{ ?text.Baseline, .dominant_baseline },
-            .{ classes.JustifyItems, .justify_items },
+            .{ style.Direction, .direction },                            .{ style.AlignMain, .align_main },
+            .{ style.AlignCross, .align_cross },                         .{ style.Sizing, .sizing },
+            .{ geometry.Edges, .edges },                                 .{ f32, .length },
+            .{ Color, .color },                                          .{ ?style.Gradient, .gradient },
+            .{ geometry.Corners, .corners },                             .{ ?style.Shadow, .shadow },
+            .{ classes.Display, .display },                              .{ bool, .flag },
+            .{ style.FlexWrap, .wrap },                                  .{ style.AlignContent, .align_content },
+            .{ style.AlignSelf, .align_self },                           .{ style.Basis, .basis },
+            .{ i32, .integer },                                          .{ style.Length, .size },
+            .{ style.BoxSizing, .box_sizing },                           .{ classes.Tracks, .tracks },
+            .{ []const []const u8, .areas },                             .{ []const grid.TrackSize, .track_sizes },
+            .{ classes.AutoFlow, .auto_flow },                           .{ grid.SelfAlignment, .self_alignment },
+            .{ classes.LanesDirection, .lanes_direction },               .{ classes.LanesPack, .lanes_pack },
+            .{ grid.ContentAlignment, .content_alignment },              .{ grid.Line, .line },
+            .{ ?space.Mat4, .matrix },                                   .{ style.Pivot, .pivot },
+            .{ style.TransformStyle, .transform_style },                 .{ ?f32, .distance },
+            .{ style.IntrinsicSize.Extent, .contained_extent },          .{ style.BackfaceVisibility, .backface },
+            .{ classes.Overflow, .overflow },                            .{ style.Position, .position },
+            .{ ?i32, .level },                                           .{ style.BorderStyle, .border_style },
+            .{ ?Color, .side_color },                                    .{ []const style.Background, .layers },
+            .{ []const style.paint.Image, .images },                     .{ []const style.paint.LayerSize, .layer_sizes },
+            .{ []const style.paint.AnyPosition, .positions },            .{ []const classes.Repeats, .repeats },
+            .{ []const style.paint.BoxEdge, .box_edges },                .{ ?*const style.ClipPath, .clip_path },
+            .{ []const style.Filter, .filters },                         .{ ?*const style.Images, .image_group },
+            .{ style.Blend, .blend },                                    .{ []const style.paint.Attachment, .attachments },
+            .{ []const style.Blend, .blends },                           .{ []const style.paint.AnyDistance, .layer_offsets },
+            .{ []const style.paint.MaskMode, .mask_modes },              .{ []const style.paint.Composite, .composites },
+            .{ style.paint.Image, .image },                              .{ classes.Slice, .slice },
+            .{ classes.ImageWidths, .image_widths },                     .{ classes.ImageRepeats, .image_repeats },
+            .{ style.paint.MaskMode, .mask_mode },                       .{ ?pictures.Fit, .fit },
+            .{ ?style.paint.AnyPosition, .place },                       .{ ?style.paint.Rendering, .rendering },
+            .{ style.Float, .float },                                    .{ ?pictures.Store.Turn, .turn },
+            .{ style.Clear, .clear },                                    .{ style.Cursor, .cursor },
+            .{ inline_layout.TextAlign, .text_align },                   .{ inline_layout.VerticalAlign, .vertical_align },
+            .{ Size, .extent },                                          .{ style.TableLayout, .table_layout },
+            .{ style.BorderCollapse, .border_collapse },                 .{ style.BorderSpacing, .spacing },
+            .{ style.CaptionSide, .caption_side },                       .{ style.EmptyCells, .empty_cells },
+            .{ text.bidi.UnicodeBidi, .unicode_bidi },                   .{ style.Distance, .gap },
+            .{ []const style.Shadow, .shadows },                         .{ style.text_decoration.Lines, .decoration_lines },
+            .{ style.text_decoration.LineStyle, .decoration_style },     .{ style.text_decoration.Thickness, .decoration_thickness },
+            .{ ?style.text_decoration.Offset, .underline_offset },       .{ ?style.text_decoration.UnderlinePosition, .underline_position },
+            .{ ?style.text_decoration.SkipInk, .skip_ink },              .{ ?[]const text_shadow.Shadow, .text_shadows },
+            .{ ?style.paint.AnyDistance, .word_spacing },                .{ ?style.text_spacing.Indent, .text_indent },
+            .{ ?style.text_spacing.TabSize, .tab_size },                 .{ ?style.text_spacing.Transform, .text_transform },
+            .{ ?text.Family, .font_family },                             .{ ?fonts.Slant, .font_style },
+            .{ ?text.Stretch, .font_stretch },                           .{ ?fonts.Settings, .font_feature_settings },
+            .{ ?fonts.Ligatures, .font_variant_ligatures },              .{ ?text.Features.Caps, .font_variant_caps },
+            .{ ?fonts.Numeric, .font_variant_numeric },                  .{ ?fonts.EastAsian, .font_variant_east_asian },
+            .{ ?text.Features.Position, .font_variant_position },        .{ ?text.Features.Kerning, .font_kerning },
+            .{ ?fonts.Synthesis, .font_synthesis },                      .{ ?fonts.Alternates, .font_variant_alternates },
+            .{ ?text.Features.Emoji, .font_variant_emoji },              .{ ?style.Translate, .translate },
+            .{ ?text_wrap.Collapse, .white_space_collapse },             .{ ?text_wrap.Mode, .text_wrap_mode },
+            .{ ?text_wrap.Style, .text_wrap_style },                     .{ ?text_wrap.OverflowWrap, .overflow_wrap },
+            .{ ?text_wrap.WordBreak, .word_break },                      .{ ?text_wrap.LineBreak, .line_break },
+            .{ ?text_wrap.Hyphens, .hyphens },                           .{ ?text_wrap.AlignLast, .text_align_last },
+            .{ ?text_wrap.Justify, .text_justify },                      .{ ?text_wrap.Overflow, .text_overflow },
+            .{ ?text_wrap.Clamp, .line_clamp },                          .{ ?style.Rotate, .rotate },
+            .{ ?style.Scale, .scale },                                   .{ style.TransformBox, .transform_box },
+            .{ ?*const style.Offset.Path, .offset_path },                .{ style.Offset.Rotation, .offset_rotate },
+            .{ style.paint.AnyDistance, .any_distance },                 .{ style.Offset.Start, .offset_position },
+            .{ ?style.Visibility, .visibility },                         .{ style.Mixed(style.Length), .mixed },
+            .{ style.Mixed(style.Basis), .mixed_basis },                 .{ Padding, .padding },
+            .{ Ratio, .ratio },                                          .{ scrollbar.Width, .scrollbar_width },
+            .{ ?scrollbar.Colors, .scrollbar_colors },                   .{ scrollbar.Gutter, .scrollbar_gutter },
+            .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },       .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
+            .{ scroll.Behavior, .scroll_behavior },                      .{ scroll.Overscroll, .overscroll },
+            .{ scroll.SnapType, .snap_type },                            .{ scroll.SnapAlign, .snap_align },
+            .{ scroll.snap.Stop, .snap_stop },                           .{ ?text.LanguageSystem, .font_language_override },
+            .{ ?*const style.paint.BorderShape, .border_shape },         .{ ?classes.BoxOrient, .box_orient },
+            .{ style.ClipMargin.Side, .clip_margin },                    .{ ?text.white_space_trim.Trim, .white_space_trim },
+            .{ style.text_decoration.Inset, .decoration_inset },         .{ ?*const OverflowSides, .text_overflow_strings },
+            .{ ?*const text.emphasis.Mark, .text_emphasis_style },       .{ ?Emphasis.Tint, .text_emphasis_color },
+            .{ ?text.autospace.Autospace, .text_autospace },             .{ ?text.emphasis.Position, .text_emphasis_position },
+            .{ style.columns.Fill, .column_fill },                       .{ style.columns.Wrap, .column_wrap },
+            .{ style.columns.Span, .column_span },                       .{ style.columns.Break, .@"break" },
+            .{ style.columns.Inside, .break_inside },                    .{ style.columns.Decoration, .decoration_break },
+            .{ ?text.emphasis.Skip, .text_emphasis_skip },               .{ ?text_wrap.Inside, .wrap_inside },
+            .{ ?text_wrap.Continue, .continues },                        .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },
+            .{ ?style.text_spacing.Hanging, .hanging_punctuation },      .{ ?style.text_spacing.Ruby.Position, .ruby_position },
+            .{ ?style.text_spacing.Ruby.Align, .ruby_align },            .{ style.WillChange, .will_change },
+            .{ ?*const style.Shape, .basic_shape },                      .{ ?fonts.Variations, .font_variation_settings },
+            .{ ?*const style.FloatShape.Outside, .shape_outside },       .{ style.anchor.Scope, .anchor_scope },
+            .{ style.anchor.Default, .position_anchor },                 .{ ?style.anchor.Area, .position_area },
+            .{ style.anchor.Alignment, .anchored_alignment },            .{ []const style.anchor.Fallback, .position_try_fallbacks },
+            .{ style.anchor.Order, .position_try_order },                .{ style.anchor.Visibility, .position_visibility },
+            .{ ?style.PointerEvents, .pointer_events },                  .{ ?text.SizeAdjust, .font_size_adjust },
+            .{ ?text.Palette, .font_palette },                           .{ ?style.text_spacing.Ruby.Overhang, .ruby_overhang },
+            .{ ?style.WritingMode, .writing_mode },                      .{ ?style.writing_mode.TextOrientation, .text_orientation },
+            .{ ?style.writing_mode.TextCombine, .text_combine_upright }, .{ style.gap_rules.List(f32), .rule_widths },
+            .{ style.gap_rules.List(style.BorderStyle), .rule_styles },  .{ style.gap_rules.List(?Color), .rule_colors },
+            .{ style.gap_rules.Break, .rule_break },                     .{ style.gap_rules.Visibility, .rule_visibility },
+            .{ style.gap_rules.Inset, .rule_inset },                     .{ style.gap_rules.Overlap, .rule_overlap },
+            .{ classes.FitTolerance, .fit_tolerance },                   .{ ?style.text_spacing.Fit, .text_fit },
+            .{ ?text.Baseline, .dominant_baseline },                     .{ classes.JustifyItems, .justify_items },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -2642,12 +2643,15 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
         // Layout puts the shares of the padding into the column, which the
         // body declared without them.
         result.padding = inside(result.padding, flexbox.padding_added);
-        const contained: style.IntrinsicSize = if (records.lengths) |found| found.contained else .{};
+        var contained: [2]style.IntrinsicSize.Extent = @splat(.none);
         if (records.lengths) |found| {
+            contained = .{ .of(found.contained.w, found.is_contained_width_auto), .of(found.contained.h, found.is_contained_height_auto) };
             var lengths = found.*;
             lengths.inset = .{};
             lengths.calculations.inset = .{};
             lengths.contained = .{};
+            lengths.is_contained_width_auto = false;
+            lengths.is_contained_height_auto = false;
             lengths.clip_margin = .{};
             lengths.float_shape = null;
             lengths.gap_rules = null;
@@ -2661,8 +2665,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
             .border_spacing = if (own.has_border_spacing) flexbox.border_spacing else null,
             .caption_side = if (own.has_caption_side) own.caption_side else null,
             .empty_cells = if (own.has_empty_cells) own.empty_cells else null,
-            .contain_intrinsic_width = contained.w,
-            .contain_intrinsic_height = contained.h,
+            .contain_intrinsic_width = contained[0],
+            .contain_intrinsic_height = contained[1],
         });
         if (records.lengths) |found| if (found.float_shape) |shape| {
             try result.setRare(arena, .float_shape, .{ .shape_outside = &shape.outside, .shape_margin = shape.margin, .shape_image_threshold = shape.threshold });
@@ -3458,7 +3462,11 @@ pub noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *con
     result.inset = inset;
     result.calculations.inset = placement.calculations();
     if (s.table) |table| {
-        if (!result.is_replaced) result.contained = s.containedSize();
+        if (!result.is_replaced) {
+            result.contained = s.containedSize();
+            result.is_contained_width_auto = table.contain_intrinsic_width.isAuto();
+            result.is_contained_height_auto = table.contain_intrinsic_height.isAuto();
+        }
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
     }
     return result;
@@ -3494,7 +3502,7 @@ fn hasFallbacks(s: *const Style) bool {
 /// line, as few elements declare one.
 noinline fn containedSize(s: *const Style) style.IntrinsicSize {
     const table = s.table orelse return .{};
-    return .{ .w = table.contain_intrinsic_width, .h = table.contain_intrinsic_height };
+    return .{ .w = table.contain_intrinsic_width.asLength(), .h = table.contain_intrinsic_height.asLength() };
 }
 
 /// The motion path that the longhands of `transforms` give, `own` when that

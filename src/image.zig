@@ -805,6 +805,7 @@ const fixtures = struct {
 };
 
 test {
+    _ = @import("image/alpha.zig");
     _ = @import("image/animated_test.zig");
     _ = @import("image/element.zig");
     _ = @import("image/held_test.zig");

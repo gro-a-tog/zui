@@ -539,7 +539,7 @@ test "an image record shows the texels that were uploaded, tinted" {
     const source: scene.AtlasRect = .{ .x = 3, .y = 5, .w = 2, .h = 2 };
     try stage.upload(.rgba8, 3, source, &.{
         255, 0, 0,   255, 0,   255, 0,   255,
-        0,   0, 255, 255, 255, 255, 255, 128,
+        0,   0, 255, 255, 128, 128, 128, 128,
     });
     try stage.add(.{ .clip = everything }, &.{
         .image(.{ .x = 4, .y = 4, .w = 2, .h = 2 }, source, 3, white),
@@ -552,7 +552,7 @@ test "an image record shows the texels that were uploaded, tinted" {
     try picture.expect(4, 4, red);
     try picture.expect(5, 4, green);
     try picture.expect(4, 5, blue);
-    // The texel's alpha is straight, so half-covered white over black is gray.
+    // Half-covered white over black is gray.
     try picture.expectNear(5, 5, .{ .r = 128, .g = 128, .b = 128, .a = 255 }, 1);
     try picture.expectNear(12, 4, .{ .r = 128, .g = 0, .b = 0, .a = 255 }, 1);
     try picture.expect(13, 4, green);

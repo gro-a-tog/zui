@@ -609,8 +609,7 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             if (in.kind.* == kind_corrected) covered = correctedCoverage(covered, fill);
             pixel.* = fill * vec4(covered);
         } else {
-            const straight = sample(rgba8, texel, in.layer.*);
-            var image = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
+            var image = fill * sample(rgba8, texel, in.layer.*);
             const radii = in.radii.*;
             if (radii[0] != 0.0 or radii[1] != 0.0 or radii[2] != 0.0 or radii[3] != 0.0) {
                 const outer = in.outer.*;

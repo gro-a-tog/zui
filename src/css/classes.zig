@@ -285,7 +285,7 @@ fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName
         .text_decoration_style => .solid,
         .text_decoration_color => @as(?Color, null),
         .text_decoration_thickness => .auto,
-        .contain_intrinsic_width, .contain_intrinsic_height => @as(?f32, null),
+        .contain_intrinsic_width, .contain_intrinsic_height => @as(style.IntrinsicSize.Extent, .none),
         .text_decoration_inset => .zero,
         else => null,
     };
@@ -873,8 +873,8 @@ pub const Longhands = struct {
     /// `contain-intrinsic-width` and `contain-intrinsic-height`, each null
     /// in it for `none`, which layout reads where `contain` leaves the
     /// content out.
-    contain_intrinsic_width: ??f32 = null,
-    contain_intrinsic_height: ??f32 = null,
+    contain_intrinsic_width: ?style.IntrinsicSize.Extent = null,
+    contain_intrinsic_height: ?style.IntrinsicSize.Extent = null,
     /// css-overflow-4's `overflow-clip-margin` (§3.2), by side. No field of
     /// the box holds it: the cascade writes it beside the element's clip.
     overflow_clip_margin_top: ?style.ClipMargin.Side = null,
@@ -8352,13 +8352,15 @@ const Values = struct {
         const token = v.next() orelse return null;
         if (token.tag != .function or !tokenizer.eqlKeyword(v.textOf(token), "rect(")) return null;
         var edges: [4]?f32 = undefined;
+        var autos: [4]bool = undefined;
         var has_commas = false;
-        for (&edges, 0..) |*edge, i| {
+        for (&edges, &autos, 0..) |*edge, *is_auto, i| {
             if (i != 0) {
                 const has_comma = v.isComma();
                 if (i == 1) has_commas = has_comma else if (has_comma != has_commas) return null;
             }
-            edge.* = if (v.isKeyword("auto")) null else v.signedLength() orelse return null;
+            is_auto.* = v.isKeyword("auto");
+            edge.* = if (is_auto.*) null else v.signedLength() orelse return null;
         }
         if (!v.isClose()) return null;
         return v.builder.keepOne(style.ClipPath, .{ .shape = .{ .inset = .{
@@ -8366,7 +8368,7 @@ const Values = struct {
             .right = if (edges[1]) |right| .{ .px = -right, .percent = 1 } else .{},
             .bottom = if (edges[2]) |bottom| .{ .px = -bottom, .percent = 1 } else .{},
             .left = .pixels(edges[3] orelse 0),
-        } }, .is_clip = true }) orelse null;
+        } }, .is_clip = true, .autos = autos }) orelse null;
     }
 
     /// A value of `clip-path`, kept: `none`, or one basic shape, one box or
@@ -9676,14 +9678,13 @@ const Values = struct {
         return if (parts == 0) null else .{ .ratio = ratio, .is_auto = is_auto };
     }
 
-    /// A value of `contain-intrinsic-width`: a length, or null in it for
-    /// `none`, after an `auto` that adds the size remembered from when the
-    /// content was not skipped (css-sizing-4 §5), which zui never skips.
-    fn containIntrinsic(v: *Values) ??f32 {
-        _ = v.isKeyword("auto");
-        if (v.isKeyword("none")) return @as(?f32, null);
-        const extent = v.length() orelse return null;
-        return if (extent < 0) null else extent;
+    /// A value of `contain-intrinsic-width`: `none` or a length, after an
+    /// `auto` or alone (css-sizing-4 §5).
+    fn containIntrinsic(v: *Values) ?style.IntrinsicSize.Extent {
+        const is_auto = v.isKeyword("auto");
+        if (v.isKeyword("none")) return .of(null, is_auto);
+        const length_given = v.length() orelse return null;
+        return if (length_given < 0) null else .of(length_given, is_auto);
     }
 
     fn overflow(v: *Values) ?Overflow {
@@ -10151,12 +10152,11 @@ const Values = struct {
         }
     }
 
-    /// A value of `perspective`: `none`, or a length that is not negative,
-    /// held at 1px at least, as css-transforms-2 draws one.
+    /// A value of `perspective`: `none`, or a length that is not negative. One
+    /// under 1px draws as 1px (css-transforms-2 §perspective-property).
     fn perspective(v: *Values) ??f32 {
         if (v.isKeyword("none")) return @as(?f32, null);
-        const distance = v.length() orelse return null;
-        return @max(distance, 1);
+        return v.length() orelse return null;
     }
 
     /// A value of `transform-origin`: one or two parts of a position, and a
@@ -11977,8 +11977,7 @@ test "the origins, the perspective, the transform style and the back face" {
     try expectSome(style.Origin, .{ .x = 0.5, .y = 0 }, b.perspective_origin);
     try expectSome(?f32, null, b.perspective);
     try expectSome(style.Origin, .{ .x = 0.3, .y = 0.5, .z = 2 }, app.class("c").box.transform_origin);
-    // A perspective is 1px at least.
-    try expectSome(?f32, 1, app.class("c").box.perspective);
+    try expectSome(?f32, 0, app.class("c").box.perspective);
     // Lengths go beside the shares of the box, and a value that does not
     // read, as a length on the axis of `top`, leaves the one before it.
     const d = app.class("d").box;

@@ -314,6 +314,22 @@ test "an animation of a registered custom property that is over shows the end of
     }
 }
 
+test "a step that finds a property of no animation restyles the element" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet = keyframes_sheet });
+    defer window.deinit();
+    try window.frame();
+    // Every animation of the dots runs from 30 to 50 seconds.
+    try frameAt(&window, 31);
+    const styles = window.core.styles.?;
+    const alone = styles.stats.alone;
+    try frameAt(&window, 32);
+    try testing.expectEqual(alone, styles.stats.alone);
+    styles.custom_motions.animating.items[0].place = 9;
+    try frameAt(&window, 33);
+    try testing.expect(styles.stats.alone > alone);
+}
+
 test "keyframes move a custom property that no rule declares" {
     var is_on = false;
     var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet =
