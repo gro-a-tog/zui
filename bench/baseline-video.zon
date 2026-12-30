@@ -37,7 +37,7 @@
         .{ .name = "messages hover", .instructions_per_frame = 175224 },
         .{ .name = "variables hover", .instructions_per_frame = 187981 },
         .{ .name = "variables accent", .instructions_per_frame = 3841114 },
-        .{ .name = "variables typing", .instructions_per_frame = 142227 },
+        .{ .name = "variables typing", .instructions_per_frame = 142127 },
         .{ .name = "sizes width", .instructions_per_frame = 120243 },
         .{ .name = "sizes font", .instructions_per_frame = 639119 },
         .{ .name = "hovers rest", .instructions_per_frame = 35660 },
