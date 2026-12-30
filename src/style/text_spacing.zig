@@ -422,6 +422,17 @@ pub const Table = struct {
         return result;
     }
 
+    /// Whether the values that `a` and `b` name ask the same of a font, so that
+    /// a text shapes alike in both but for the ligatures. Out of line, as few
+    /// texts change their spacing.
+    pub noinline fn hasSameVariant(table: *const Table, a: Id, b: Id) bool {
+        return std.meta.eql(table.variantOf(a), table.variantOf(b));
+    }
+
+    fn variantOf(table: *const Table, id: Id) text.Variant {
+        return if (id == .none) .none else table.values.keys()[@backingInt(id) - 1].variant;
+    }
+
     /// The writing of the value that `id` names.
     pub fn writingOf(table: *const Table, id: Id) Writing {
         return if (id == .none) .{} else @bitCast(table.values.keys()[@backingInt(id) - 1].writing);

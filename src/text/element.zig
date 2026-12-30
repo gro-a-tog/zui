@@ -791,7 +791,8 @@ noinline fn findStyled(
         const is_nowrap = value.wrapping.mode == .nowrap and (is_anchor or !run.wrap.isWrapping());
         if (!system.lines.touch(run.line) or system.lines.at(run.line).is_own != is_clamped or system.lines.at(run.line).is_nowrap != is_nowrap) {
             const bytes = try shownBytes(system, gpa, tape.textBytes(run.*), value);
-            var device: spacing.Device = .of(value, run.size, scale);
+            var device = spacing.Device.of(value, run.size, scale).over(bytes);
+            device.is_respaced = run.is_respaced;
             device.breaks.is_nowrap = is_nowrap;
             device.autospace = value.autospaceIn();
             device.autospace_size = value.autospace_size;
@@ -2188,11 +2189,12 @@ noinline fn shapeSpaced(
     levels: []const bidi.Level,
 ) @TypeOf(system.*).Error!text.LineRef {
     const value = if (unit.pseudo != .none) typographic.spacingOf(tape, declared, firsts.?, unit) else tape.spacings.?.get(run.spacing);
-    var device: spacing.Device = .of(value, run.size, scale);
+    var device = spacing.Device.of(value, run.size, scale).over(bytes);
     device.is_spread = value.wrapping.justify == .inter_character and (declared.text_align == .justify or value.wrapping.align_last == .justify);
     // A run whose wrapping keeps its tabs advances them to the stops of
     // its tab size, which only a spaced item does.
     if (device.isNone() and value.wrapping.isNone()) return system.item(gpa, bytes, run.font, run.size * scale, opportunities, unit.text_start, levels);
+    device.is_respaced = run.is_respaced;
     return system.spacedItem(gpa, bytes, run.font, run.size * scale, opportunities, unit.text_start, levels, device);
 }
 

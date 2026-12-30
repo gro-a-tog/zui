@@ -742,6 +742,9 @@ pub const Text = struct {
     /// What the text declared of `wrap`, `overflow` and `max_lines`, kept while
     /// the wrapping of its spacing puts its own over them. It fits in padding.
     declared: DeclaredCut = .{},
+    /// Whether the elements around it last changed its spacing and left it its
+    /// font, its size and its variant. It fits in padding.
+    is_respaced: bool = false,
 
     /// Puts what `wrapping`, the wrapping of the text's spacing, says of how its
     /// rows are cut over what the text declared, which stays in `declared`. An

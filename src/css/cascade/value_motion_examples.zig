@@ -264,6 +264,56 @@ test "a length that moves draws the line anew, that of an element inside too, wh
     }
 }
 
+test "a text whose spacing moves is shaped for its first step, and a tab size leaves one with no tab its line" {
+    const Texts = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .classes = examples.classes(&.{"moves"}), .width = .fill });
+            defer ui.close(outer);
+            ui.write("one two three", .{ .wrap = .words });
+            const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("four ", .{ .wrap = .words });
+            const inner = ui.open(.{ .classes = examples.classes(&.{"inner"}) });
+            defer ui.close(inner);
+            ui.write("five", .{});
+        }
+    };
+    for ([_]struct { []const u8, []const u8, bool }{
+        .{ "letter-spacing: 1px", "letter-spacing: 5px", true },
+        .{ "word-spacing: 1px", "word-spacing: 9px", true },
+        .{ "text-indent: 1px", "text-indent: 9px", true },
+        .{ "tab-size: 9", "tab-size: 14", false },
+    }) |case| {
+        var buffer: [256]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".moves {{ {s}; transition: all 1s linear }} .moves:hover {{ {s} }} .inner {{ font-weight: 700 }}", .{ case[0], case[1] });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Texts, .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+        try stepTo(&window, 100);
+        const stack = &window.text.stack;
+        const lines = window.text.lines.count();
+        const calls = stack.shape_calls;
+        for (2..9) |i| {
+            try stepTo(&window, @as(i96, i) * 100);
+            try testing.expect(window.core.stats.layouts != 0);
+        }
+        try testing.expectEqual(calls, stack.shape_calls);
+        try testing.expectEqual(case[2], window.text.lines.count() != lines);
+    }
+    // A step of an axis shapes, and keeps nothing beside its line.
+    const sheet = "@property --a { syntax: '<number>'; inherits: true; initial-value: 100 } @keyframes a { to { --a: 900 } } .moves { font-variation-settings: 'wght' var(--a); animation: a 1s linear infinite }";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Texts, .{}, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    try stepTo(&window, 100);
+    const lines = window.text.lines.count();
+    try stepTo(&window, 200);
+    try testing.expectEqual(lines + 3, window.text.lines.count());
+}
+
 test "a line that moves for many frames keeps two decorations, with what a math function made of each" {
     for ([_]struct { []const u8, []const u8 }{ .{ "2px", "10px" }, .{ "min(2px, 90%)", "max(10px, 1%)" } }) |ends| {
         var buffer: [512]u8 = undefined;
@@ -878,7 +928,14 @@ const still_sheet =
     \\.page { flex-shrink: 1 }
     \\.bar { width: 10px; height: 10px; background: #ff0000 }
     \\.bar:hover { background: #0000ff }
-    \\.other { order: 3; z-index: 2; flex-grow: 1 }
+    \\.other { order: 3; z-index: 2; flex-grow: 1; text-decoration: underline 2px }
+    \\
+;
+
+/// `still_sheet` with values that the bars inherit.
+const inheriting_sheet = still_sheet ++
+    \\.page { letter-spacing: 1px; text-indent: 2px; text-underline-offset: 3px }
+    \\.other { word-spacing: 4px; tab-size: 2 }
     \\
 ;
 
@@ -900,8 +957,12 @@ fn sharedIn(name: []const u8, sheet: []const u8) ![2]u64 {
 }
 
 test "`transition: all` that changes no value shares styles as a sheet without it does, and keeps nothing of an element that sets none" {
-    const moving = still_sheet ++ ".bar { transition: all 1s linear }";
-    for ([_][]const u8{ "bar", "bar other" }) |name| try testing.expectEqual(try sharedIn(name, still_sheet), try sharedIn(name, moving));
+    const moves = ".bar { transition: all 1s linear }";
+    const moving = still_sheet ++ moves;
+    for ([_][]const u8{ "bar", "bar other" }) |name| {
+        try testing.expectEqual(try sharedIn(name, still_sheet), try sharedIn(name, moving));
+        try testing.expectEqual(try sharedIn(name, inheriting_sheet), try sharedIn(name, inheriting_sheet ++ moves));
+    }
     var names: []const []const u8 = &.{ "bar", "bar other", "bar" };
     var window = try Bars.open(&names, moving);
     defer window.deinit();
@@ -911,9 +972,15 @@ test "`transition: all` that changes no value shares styles as a sheet without i
 }
 
 test "a warm frame of `transition: all` that changes no value lays out, restyles and allocates nothing" {
+    inline for (.{ still_sheet, inheriting_sheet }) |sheet| try expectWarm(sheet);
+}
+
+/// Checks that frames in which only a color of a sheet with `transition: all`
+/// moves cost no more than the color.
+fn expectWarm(comptime sheet: []const u8) !void {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var names: []const []const u8 = &.{ "bar", "bar other", "bar" };
-    var window: TestWindow = try .init(failing.allocator(), testing.io, Bars, .{ .names = &names }, .{ .sheet = still_sheet ++ ".bar { transition: all 1s linear }" });
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Bars, .{ .names = &names }, .{ .sheet = sheet ++ ".bar { transition: all 1s linear }" });
     defer window.deinit();
     const core = &window.core;
     const styles = core.styles.?;
