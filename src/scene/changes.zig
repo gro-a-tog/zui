@@ -120,9 +120,56 @@ pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
             if (!std.meta.eql(run.origin, origin)) scene.damageRect(scenes.shownClip(scene, index, @intCast(at)));
         }
     }
+    if (index < scene.effects.items.len) damageRegrouped(scene, index, covered, splice, changed);
     scenes.keepOrigins(segment, drawn);
     if (drawn.has_order) damageReordered(scene, index, .{ .splice = splice, .runs = runs });
     return true;
+}
+
+/// Adds to the damage what stands in each effect group of painted segment `index`
+/// that came or went around records that stay: a clip path or a mask of the group
+/// leaves out of the group's own rectangle what it cuts. `changed` are the records
+/// that differ though they stay, as `damage` counts them. Out of line, as a
+/// segment whose elements never opened a group pays one comparison.
+pub noinline fn damageRegrouped(scene: *Scene, index: u32, covered: Rect, splice: Splice, changed: []const u32) void {
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    const records = segment.records.items;
+    const before = drawn.records.items;
+    damageMarked(scene, index, covered, records, before, splice, changed);
+    swapLists(segment, drawn);
+    defer swapLists(segment, drawn);
+    damageMarked(scene, index, drawn.covered, before, records, .{ .start = splice.start, .was = splice.now, .now = splice.was }, changed);
+}
+
+/// `damageRegrouped` for the groups that `records` mark, those of segment `index`,
+/// where `splice` brought their marks or `others` have no such mark in the place.
+fn damageMarked(scene: *Scene, index: u32, covered: Rect, records: []const Record, others: []const Record, splice: Splice, changed: []const u32) void {
+    for (records[splice.start..][0..splice.now], splice.start..) |record, at| {
+        if (record.groupOf()) |mark| damageGroup(scene, index, covered, records, mark, at);
+    }
+    for (changed) |record| {
+        const is_before = record < splice.start;
+        const at = if (is_before) record else record + splice.now;
+        const mark = records[at].groupOf() orelse continue;
+        if (others[if (is_before) record else record + splice.was].groupOf()) |other| if (other.part == mark.part) continue;
+        damageGroup(scene, index, covered, records, mark, at);
+    }
+}
+
+/// Adds to the damage what stands between the records that open and close the
+/// group of `mark`, which is record `at` of `records`, without what cuts it.
+fn damageGroup(scene: *Scene, index: u32, covered: Rect, records: []const Record, mark: Record.GroupMark, at: usize) void {
+    var first = at;
+    while (!isMark(records[first], mark.index, .open)) : (first -= 1) if (first == 0) return;
+    var end = at;
+    while (!isMark(records[end], mark.index, .close)) : (end += 1) if (end + 1 == records.len) return;
+    scene.damageRect(scenes.intersect(covered, scenes.shownRecords(scene, index, @intCast(first + 1), @intCast(end))));
+}
+
+fn isMark(record: Record, group: u32, part: @FieldType(Record.GroupMark, "part")) bool {
+    const mark = record.groupOf() orelse return false;
+    return mark.index == group and mark.part == part;
 }
 
 fn swapLists(segment: *Segment, drawn: *scenes.Drawn) void {
@@ -140,10 +187,14 @@ fn isMostDamaged(scene: *const Scene, covered: Rect) bool {
     var rest = covered.w * scale * covered.h * scale / 2;
     // The rectangles share no pixel.
     for (scene.damage.rects()) |rect| {
-        const x: f32 = @floatFromInt(rect.x);
-        const y: f32 = @floatFromInt(rect.y);
-        const w = @min(right, x + @as(f32, @floatFromInt(rect.w))) - @max(left, x);
-        const h = @min(bottom, y + @as(f32, @floatFromInt(rect.h))) - @max(top, y);
+        // An `i32` turns into a float in one instruction, a `u32` in several,
+        // and a comparison is one where `@min` asks for a NaN as well.
+        const x: f32 = @floatFromInt(@as(i32, @bitCast(rect.x)));
+        const y: f32 = @floatFromInt(@as(i32, @bitCast(rect.y)));
+        const x_end = x + @as(f32, @floatFromInt(@as(i32, @bitCast(rect.w))));
+        const y_end = y + @as(f32, @floatFromInt(@as(i32, @bitCast(rect.h))));
+        const w = (if (right < x_end) right else x_end) - (if (left > x) left else x);
+        const h = (if (bottom < y_end) bottom else y_end) - (if (top > y) top else y);
         if (w <= 0 or h <= 0) continue;
         rest -= w * h;
         if (rest <= 0) return true;

@@ -7927,12 +7927,18 @@ pub fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
 /// returns true. Returns false and adds nothing when the two cannot be
 /// compared one by one, when too many differ, or when `changes.damage` does. The
 /// segment shows the part `covered` of the window.
-fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
+noinline fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
+    if (segment.records.items.len != drawn.records.items.len) return changes.damage(scene, index, covered);
+    return damageEachRecord(scene, index, covered, segment, drawn);
+}
+
+/// `damageRecords` for `segment`, which has as many records as `drawn`. Out of
+/// line, so that a segment with more or fewer saves no register for it.
+noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect, segment: *const Segment, drawn: *const Drawn) bool {
     const records = segment.records.items;
     const before = drawn.records.items;
-    if (records.len != before.len) return changes.damage(scene, index, covered);
     if (segment.clips.items.len != drawn.clips.items.len or !std.meta.eql(covered, drawn.covered)) return false;
     for (segment.clips.items, drawn.clips.items) |a, b| {
         if (!std.meta.eql(a, b)) return false;
@@ -7953,6 +7959,7 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
         scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(records[record]))));
         scene.damageRect(intersect(drawn.covered, placeComposed(scene, index, record, drawnRect(before[record]))));
     }
+    if (count != 0 and index < scene.effects.items.len) changes.damageRegrouped(scene, index, covered, .{}, changed[0..count]);
     return true;
 }
 
