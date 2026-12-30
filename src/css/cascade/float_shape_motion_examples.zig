@@ -154,6 +154,25 @@ test "a transition moves the margin of a shape and the threshold of an image" {
     try testing.expect(!isMoving(&dial));
 }
 
+test "a margin of a shape is never below zero, however far an easing overshoots (css-values-4 §combining-range)" {
+    for ([_][]const u8{
+        ".card { transition: shape-margin 1s cubic-bezier(0.5, -2, 0.5, 1) } .on { shape-margin: 20px }",
+        "@keyframes grow { to { shape-margin: 20px } } .on { animation: grow 1s cubic-bezier(0.5, -2, 0.5, 1) infinite }",
+    }) |motion| {
+        errdefer std.debug.print("in {s}\n", .{motion});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ float: left; shape-outside: circle(10px) }} {s}", .{motion}));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        try dial.step(200);
+        try testing.expect(isMoving(&dial));
+        try testing.expectEqual(Distance{}, shapeOf(&dial.window, "card").?.margin.distance);
+        try dial.step(900);
+        try testing.expect(shapeOf(&dial.window, "card").?.margin.distance.px > 0);
+    }
+}
+
 test "a margin of a shape moves between functions as between what they come to (css-values-4 §combine-math)" {
     for ([_][]const u8{
         ".card { transition: shape-margin 1s linear } .on { shape-margin: max(10%, 1em) }",

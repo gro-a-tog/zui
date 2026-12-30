@@ -350,7 +350,12 @@ fn isMovable(a: anytype, b: @TypeOf(a)) bool {
 /// `a` and `b`, which `isMovable` says move into each other, each times its
 /// weight, together, with the lists in `arena`.
 fn mix(arena: Allocator, a: anytype, b: @TypeOf(a), weights: [2]f32) Allocator.Error!@TypeOf(a) {
-    if (@TypeOf(a) == AnyDistance) return style.Calculation.sum(arena, &.{ .{ .of = a, .weight = weights[0] }, .{ .of = b, .weight = weights[1] } });
+    if (@TypeOf(a) == AnyDistance) {
+        const margin = try style.Calculation.sum(arena, &.{ .{ .of = a, .weight = weights[0] }, .{ .of = b, .weight = weights[1] } });
+        // An easing may overshoot, and no margin is below zero
+        // (css-values-4 §combining-range).
+        return if (margin.calculation == null and margin.distance.px <= 0 and margin.distance.percent <= 0) .{} else margin;
+    }
     const from = a.?.shape.shape.?;
     const to = b.?.shape.shape.?;
     var lists: Shape.Lists = .{};

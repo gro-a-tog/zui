@@ -125,8 +125,6 @@ pub fn Stage(comptime Backend: type) type {
         /// copies of the page's template.
         loose: ?Dom.Index = null,
         moving: ?Dom.Index = null,
-        /// A rule that every other one goes over.
-        layer_rule: []const u8 = "",
         /// Rules beside the page's own.
         rules_added: std.ArrayList(u8) = .empty,
         /// What `isKnown` found, by the property.
@@ -345,7 +343,7 @@ pub fn Stage(comptime Backend: type) type {
             errdefer window.deinit();
             window.core.scene.images.dir = source.root;
             const agent = if (page.has_namespaces) namespaces.html_ua_sheet else run.ua_sheet;
-            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.layer_rule, stage.rules_added.items }), null);
+            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.rules_added.items }), null);
             try stage.settle();
             if (has_moves) {
                 stage.plan = try .init(arena, page);
@@ -411,6 +409,7 @@ pub fn Stage(comptime Backend: type) type {
                 copy.computed = try compute(arena, styles, core, element);
                 copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
                 if (tape.decorOf(node)) |decor| try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
+                if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 // What `currentcolor` is.
                 copy.computed.color = copy.computed.color orelse copy.handed.color;

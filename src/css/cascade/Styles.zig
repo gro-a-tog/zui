@@ -2562,9 +2562,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 }
             }
             const directions = tape.inherited.items.len;
-            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, has_run, &change, &has_new_direction)) {
                 styles.stats.changed += 1;
-                change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
             }
             if (made == .box and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
@@ -3919,10 +3918,15 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         if (view.flows.items.len > node) noteFlow(&next_records, tape, view, node, &styled.computed.layoutColumn(.gutter, declared.layout), &styled.computed);
         is_records_restyled = !next_records.eql(&declared.records);
         if (!next_records.eql(&current)) {
-            // A hidden element keeps its place, so a paint alone shows it.
+            // A hidden element keeps its place, so a paint alone shows it. One
+            // that collapses may be a row or hold one, which gives its place up.
             has_new_visibility = next_records.handed.visibility != current.handed.visibility;
             var shown = current;
-            shown.handed.visibility = next_records.handed.visibility;
+            if (has_new_visibility) {
+                const collapsed: @FieldType(@TypeOf(current.handed), "visibility") = .fromOptional(.collapse);
+                const is_collapsing = next_records.handed.visibility == collapsed or current.handed.visibility == collapsed;
+                if (!is_collapsing) shown.handed.visibility = next_records.handed.visibility;
+            }
             // `pointer-events` changes nothing that a paint shows, and the
             // frame finds again what the pointer is over.
             const has_new_pointer_events = next_records.handed.pointer_events != current.handed.pointer_events;
@@ -5188,7 +5192,9 @@ fn customBelow(styles: *const Styles, subject: *const Rules.Subject, entries: []
 /// declared `declared`, and keeps what it declared when the two differ.
 /// `is_fresh` says that `declared` was read from the tape in this restyle,
 /// so that the tape holds it still. `shared` holds the element's declared
-/// style and its color. Returns whether the columns or the decor changed.
+/// style and its color. Returns whether the columns, the decor or the records
+/// changed, and has `change` hold it: as `.layout` where layout reads what
+/// changed, and in a view whose body `has_run`, which lays out in any case.
 fn put(
     comptime extended: bool,
     gpa: Allocator,
@@ -5202,6 +5208,8 @@ fn put(
     computed: *const Style,
     found: ?u32,
     contain: Tape.RareLayout.Contain,
+    has_run: bool,
+    change: *inherit.Change,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
     const declared_style = &shared.declared;
@@ -5265,6 +5273,10 @@ fn put(
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
     if (is_restyled) view.insertSavedAssumeCapacity(view.saved.items.len, declared);
     if (!is_changed) return false;
+    if (change.* != .layout) {
+        const is_moved = has_run or !std.meta.eql(next_layout, layout.*) or !next_records.eql(current) or isPlacedAnew(rules, tape, paint, &next_paint, decor, next_decor);
+        change.* = if (is_moved) .layout else .paint;
+    }
     layout.* = next_layout;
     paint.* = next_paint;
     if (next_decor) |record| {
@@ -5327,7 +5339,7 @@ fn putAlone(
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
     var is_moved = !std.meta.eql(next_layout, layout.*);
     if (!is_moved and std.meta.eql(next_paint, paint.*) and Style.eqlDecor(decor, next_decor)) return .none;
-    if (rules.has_filters and isFilter(decor) != isFilter(next_decor) and tape.isPlacedByFilters()) is_moved = true;
+    if (!is_moved) is_moved = isPlacedAnew(rules, tape, paint, &next_paint, decor, next_decor);
     layout.* = next_layout;
     paint.* = next_paint;
     if (next_decor) |record| {
@@ -5341,6 +5353,14 @@ fn putAlone(
         _ = tape.decors.orderedRemove(index);
     }
     return if (is_moved) .layout else .paint;
+}
+
+/// Whether an element that keeps its layout column has new values among those
+/// that layout reads of the others: the width of a border, for which a padding
+/// may make up in the layout column, and a filter that comes or goes.
+fn isPlacedAnew(rules: *const Rules, tape: *const Tape, paint: *const Tape.Paint, next_paint: *const Tape.Paint, decor: ?*const Tape.Decor, next_decor: ?*const Tape.Decor) bool {
+    if (!std.meta.eql(paint.border_widths, next_paint.border_widths)) return true;
+    return rules.has_filters and isFilter(decor) != isFilter(next_decor) and tape.isPlacedByFilters();
 }
 
 /// Whether `decor` filters its element or what is behind it.

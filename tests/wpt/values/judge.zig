@@ -103,6 +103,8 @@ fn Judged(comptime Backend: type) type {
         asks: std.ArrayList(Ask) = .empty,
         /// The names of the rules that `addKeyframes` added.
         keyframes: std.array_hash_map.String(void) = .empty,
+        /// The declarations of `surroundings` that the sheet has.
+        surrounded: std.array_hash_map.String(void) = .empty,
         /// What `isAlive` found, by the view and the name of `keyOf`.
         alive: std.array_hash_map.String(bool) = .empty,
 
@@ -230,8 +232,9 @@ fn Judged(comptime Backend: type) type {
                 if (text.len != 0 and !try stage.supports(name, text)) return .{ .verdict = .refused, .why = text };
             };
             const before = if (hasLines(name) and std.mem.find(u8, name, "style") == null) lines else "";
-            // Only a layer and a picture stand anywhere in a box.
-            if (std.mem.startsWith(u8, measured, "background-position")) stage.layer_rule = ":where(.target) { background-image: linear-gradient(red, red) }\n";
+            if (surroundings.get(measured)) |declarations| if (try judged.surrounded.fetchPut(arena, declarations, {}) == null) {
+                try stage.rules_added.print(arena, ":where(.target) {{ {s} }}\n", .{declarations});
+            };
             const element = if (std.mem.eql(u8, measured, "object-position")) "canvas" else "div";
             const none = try stage.movingOf(element, before, null);
             const right = try stage.movingOf(element, try declarationOf(arena, before, measured, check.expected[0]), null);
@@ -506,6 +509,28 @@ fn decideRule(arena: Allocator, check: *const Check) Allocator.Error!Result {
     for (check.expected) |text| if (try rules.isSameRule(arena, check.value, text)) return .{ .verdict = .pass };
     return .{ .verdict = .unread, .why = "another text of the rule" };
 }
+
+/// What an element must declare for a motion of each property to show: a layer
+/// to stand somewhere, a path to go along, a shape for lines to wrap around,
+/// and a place to be moved from. The path starts aslant, which tells `auto` from
+/// an angle, and is closed, which tells a distance below zero from zero. A share
+/// moves an element with an absolute position whatever the height around it.
+const surroundings = std.StaticStringMap([]const u8).initComptime(.{
+    .{ "background-position", a_layer },
+    .{ "background-position-x", a_layer },
+    .{ "background-position-y", a_layer },
+    .{ "offset-distance", a_path },
+    .{ "offset-rotate", a_path },
+    .{ "shape-margin", "float: left; shape-outside: circle(10px)" },
+    .{ "shape-image-threshold", "float: left; shape-outside: linear-gradient(red, transparent)" },
+    .{ "top", a_place },
+    .{ "right", a_place },
+    .{ "bottom", a_place },
+    .{ "left", a_place },
+});
+const a_layer = "background-image: linear-gradient(red, red)";
+const a_path = "offset-path: path('M 0 0 L 300 400 L 600 0 Z')";
+const a_place = "position: absolute";
 
 /// The styles that lines need, since the width of one with no style is 0.
 const lines = "border-style: solid; outline-style: solid; column-rule-style: solid; row-rule-style: solid";
