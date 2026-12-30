@@ -706,6 +706,9 @@ pub const ClipPath = struct {
     /// Whether `clip` gave it, which cuts an element and makes no stacking
     /// context of it (css-masking-1 §clip-property).
     is_clip: bool = false,
+    /// Which of the edges that `clip` gave, from the top one around, are
+    /// `auto`, which moves to no length.
+    autos: [4]bool = @splat(false),
 
     /// `clip` with the lists of its shape copied into `arena`.
     pub fn dupe(clip: *const ClipPath, arena: Allocator) Allocator.Error!ClipPath {
@@ -715,7 +718,7 @@ pub const ClipPath = struct {
     }
 
     pub fn eql(a: *const ClipPath, b: *const ClipPath) bool {
-        if (a.box != b.box or a.is_clip != b.is_clip) return false;
+        if (a.box != b.box or a.is_clip != b.is_clip or !std.mem.eql(bool, &a.autos, &b.autos)) return false;
         const shape = a.shape orelse return b.shape == null;
         return shape.eql(b.shape orelse return false);
     }
@@ -725,7 +728,7 @@ pub const ClipPath = struct {
     pub fn isMovable(a: *const ClipPath, b: *const ClipPath) bool {
         const from = a.shape orelse return false;
         const to = b.shape orelse return false;
-        return a.box == b.box and a.is_clip == b.is_clip and from.isMovable(to);
+        return a.box == b.box and a.is_clip == b.is_clip and std.mem.eql(bool, &a.autos, &b.autos) and from.isMovable(to);
     }
 
     /// Where it cuts an element of `boxes`.

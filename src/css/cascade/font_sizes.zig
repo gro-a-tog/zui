@@ -174,8 +174,9 @@ pub fn isCarried(core: *const Core, motions: *const CustomMotions, element: tree
     while (at) |carrier| : (at = tree.parent(core, carrier)) {
         const key = core.views.items(.tape)[carrier.view].nodes.items(.key)[carrier.node];
         if (motions.showed.get(key)) |showed| if (isAt(showed.moved, now)) return true;
-        for (motions.animated.items) |animated| {
-            if (animated.element == key and (is_around or animated.moves_customs or (follows_size and animated.moves_size)) and isAt(animated.moved, now)) return true;
+        var own = motions.animationsOf(key);
+        while (own.next()) |animated| {
+            if ((is_around or animated.moves_customs or (follows_size and animated.moves_size)) and isAt(animated.moved, now)) return true;
         }
         if (is_around) {
             if (motions.sizes.get(key)) |size| if (isAt(size.moved, now)) return true;

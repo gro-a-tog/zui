@@ -75,6 +75,21 @@ fn shownOf(window: *const TestWindow, id: Tape.Id, property: Style.Property) Val
             const declared = (lineOf(window, id) orelse return Style.initial.get(property)).declared;
             return if (property == .text_underline_offset) .{ .underline_offset = declared.underline_offset } else .{ .decoration_thickness = declared.thickness };
         },
+        .column_width, .column_count, .column_height, .orphans, .widows => {
+            const columns: style.columns.Columns = if (examples.computed(window, id).lengths) |lengths| lengths.columns else .{};
+            return switch (property) {
+                .column_width => .{ .distance = columns.column_width },
+                .column_count => .{ .integer = columns.column_count },
+                .column_height => .{ .distance = columns.column_height },
+                .orphans => .{ .level = columns.orphans },
+                else => .{ .level = columns.widows },
+            };
+        },
+        .clip => {
+            const tape = &window.core.views.items(.tape)[Core.root];
+            const decor = tape.decorOf(examples.find(window, id)) orelse return .{ .clip_path = null };
+            return .{ .clip_path = tape.decors.items[decor].effect.clip_path };
+        },
         else => {},
     }
     return examples.computed(window, id).get(property);
@@ -88,6 +103,15 @@ fn expectShown(window: *const TestWindow, id: Tape.Id, property: Style.Property,
         .font_size_adjust => |adjust| {
             try testing.expectEqual(adjust.?.metric, shown.font_size_adjust.?.metric);
             try testing.expectApproxEqAbs(adjust.?.aspect(), shown.font_size_adjust.?.aspect(), 0.001);
+        },
+        .ratio => |ratio| {
+            try testing.expectEqual(ratio.is_auto, shown.ratio.is_auto);
+            try testing.expectApproxEqAbs(ratio.ratio, shown.ratio.ratio, 0.001);
+        },
+        .distance => |length| if (length) |px| try testing.expectApproxEqAbs(px, shown.distance.?, 0.001) else try testing.expectEqual(null, shown.distance),
+        .clip_path => |clip| {
+            const expected_clip = clip orelse return testing.expectEqual(null, shown.clip_path);
+            try testing.expectEqualDeep(expected_clip.*, shown.clip_path.?.*);
         },
         else => try testing.expectEqual(expected, shown),
     }
@@ -147,7 +171,32 @@ const ways = [_]Way{
     .{ .css = "text-indent", .property = .text_indent, .from = "-10px hanging", .to = "30px hanging", .quarter = indented(0), .half = indented(10), .end = indented(30) },
     .{ .css = "tab-size", .property = .tab_size, .from = "4", .to = "12", .quarter = tabbed(6, false), .half = tabbed(8, false), .end = tabbed(12, false) },
     .{ .css = "tab-size", .property = .tab_size, .from = "8px", .to = "24px", .quarter = tabbed(12, true), .half = tabbed(16, true), .end = tabbed(24, true) },
+    // The logarithms of two ratios mix (css-values-4 §combine-ratio).
+    .{ .css = "aspect-ratio", .property = .aspect_ratio, .from = "1", .to = "4 / 1", .quarter = shaped(@sqrt(2.0), false), .half = shaped(2, false), .end = shaped(4, false) },
+    .{ .css = "aspect-ratio", .property = .aspect_ratio, .from = "auto 16", .to = "1 auto", .quarter = shaped(8, true), .half = shaped(4, true), .end = shaped(1, true) },
+    .{ .css = "contain-intrinsic-width", .property = .contain_intrinsic_width, .from = "10px", .to = "30px", .quarter = extent(15, false), .half = extent(20, false), .end = extent(30, false) },
+    .{ .css = "contain-intrinsic-height", .property = .contain_intrinsic_height, .from = "auto 30px", .to = "auto 10px", .quarter = extent(25, true), .half = extent(20, true), .end = extent(10, true) },
+    .{ .css = "column-width", .property = .column_width, .from = "20px", .to = "60px", .quarter = .{ .distance = 30 }, .half = .{ .distance = 40 }, .end = .{ .distance = 60 } },
+    .{ .css = "column-height", .property = .column_height, .from = "60px", .to = "20px", .quarter = .{ .distance = 50 }, .half = .{ .distance = 40 }, .end = .{ .distance = 20 } },
+    .{ .css = "column-count", .property = .column_count, .from = "1", .to = "5", .quarter = .{ .integer = 2 }, .half = .{ .integer = 3 }, .end = .{ .integer = 5 } },
+    .{ .css = "orphans", .property = .orphans, .from = "2", .to = "6", .quarter = .{ .level = 3 }, .half = .{ .level = 4 }, .end = .{ .level = 6 } },
+    .{ .css = "widows", .property = .widows, .from = "6", .to = "2", .quarter = .{ .level = 5 }, .half = .{ .level = 4 }, .end = .{ .level = 2 } },
+    .{ .css = "border-spacing", .property = .border_spacing, .from = "0px 10px", .to = "20px 30px", .quarter = apart(5, 15), .half = apart(10, 20), .end = apart(20, 30) },
+    .{ .css = "vertical-align", .property = .vertical_align, .from = "-2px", .to = "6px", .quarter = .{ .vertical_align = .length(0) }, .half = .{ .vertical_align = .length(2) }, .end = .{ .vertical_align = .length(6) } },
+    .{ .css = "vertical-align", .property = .vertical_align, .from = "10%", .to = "50%", .quarter = .{ .vertical_align = .percent(20) }, .half = .{ .vertical_align = .percent(30) }, .end = .{ .vertical_align = .percent(50) } },
 };
+
+fn extent(px: f32, is_auto: bool) Value {
+    return .{ .contained_extent = .of(px, is_auto) };
+}
+
+fn shaped(ratio: f32, is_auto: bool) Value {
+    return .{ .ratio = .{ .ratio = ratio, .is_auto = is_auto } };
+}
+
+fn apart(horizontal: f32, vertical: f32) Value {
+    return .{ .spacing = .{ .horizontal = horizontal, .vertical = vertical } };
+}
 
 fn spaced(px: f32, percent: f32) Value {
     return .{ .word_spacing = .{ .distance = .{ .px = px, .percent = percent } } };
@@ -198,6 +247,89 @@ test "a transition moves each value with no body run, and lays out only in a fra
         try testing.expectEqual(0, core.stats.layouts);
         try testing.expectEqual(restyled, core.styles.?.stats.elements);
     };
+}
+
+/// What `clip` cuts away at each edge, from the top one around, and which
+/// edges are `auto`.
+fn cut(edges: [4]?f32) style.ClipPath {
+    var autos: [4]bool = undefined;
+    for (&autos, edges) |*is_auto, edge| is_auto.* = edge == null;
+    return .{ .is_clip = true, .autos = autos, .shape = .{ .inset = .{
+        .top = .pixels(edges[0] orelse 0),
+        .right = if (edges[1]) |right| .{ .px = -right, .percent = 1 } else .{},
+        .bottom = if (edges[2]) |bottom| .{ .px = -bottom, .percent = 1 } else .{},
+        .left = .pixels(edges[3] orelse 0),
+    } } };
+}
+
+test "a clip, a perspective and the place of a mask move, and lay out nothing (css-masking-1 §clip-property, css-transforms-2 §perspective-property)" {
+    const half_clip = cut(.{ 5, 30, null, 10 });
+    const places = [_]style.paint.AnyPosition{
+        .{ .x = .pixels(20), .y = .pixels(5) }, .{ .x = .{ .distance = .{ .px = 5, .percent = 0.25 } }, .y = .pixels(5) },
+    };
+    for ([_]struct { []const u8, Style.Property, []const u8, []const u8, Value }{
+        .{ "clip", .clip, "rect(0px, 20px, auto, 0px)", "rect(10px, 40px, auto, 20px)", .{ .clip_path = &half_clip } },
+        .{ "perspective", .perspective, "100px", "300px", .{ .distance = 200 } },
+        // The list repeats to the length of the other
+        // (css-values-4 §combine-repeatable-list).
+        .{ "mask-position", .mask_position, "10px 0px", "30px 10px, 50% 10px", .{ .positions = &places } },
+    }) |case| for ([_][]const u8{ case[0], "all" }) |name| {
+        const css, const property, const from, const to, const half = case;
+        errdefer std.debug.print("{s} of {s}\n", .{ name, css });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ {s}mask-image: linear-gradient(red, blue), linear-gradient(blue, red); {s}: {s}; transition: {s} 1s linear }} .on {{ {s}: {s} }}", .{ if (property == .clip) "position: absolute; " else "", css, from, name, css, to }));
+        defer dial.window.deinit();
+        const core = &dial.window.core;
+        try dial.turn(true);
+        try dial.step(500);
+        try testing.expectEqual(0, core.stats.views_rendered);
+        try testing.expectEqual(0, core.stats.layouts);
+        if (property == .mask_position) {
+            for (half.positions, 0..) |place, i| try testing.expectEqualDeep(place, maskOf(&dial.window)[i].place());
+        } else try expectShown(&dial.window, .named("card"), property, half);
+        try dial.step(1500);
+        try testing.expect(!isMoving(&dial.window));
+    };
+}
+
+/// The layers of the mask of the element `card`.
+fn maskOf(window: *const TestWindow) []const style.Background {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    return tape.decors.items[tape.decorOf(examples.find(window, .named("card"))).?].effect.images.?.mask;
+}
+
+test "a clip and a mask that move for many frames keep a bounded number of values" {
+    var dial: Dial = .{};
+    try dial.init("@keyframes go { to { clip: rect(9px, 90px, 90px, 9px); mask-position: 90px 90px } } .card { position: absolute; mask-image: linear-gradient(red, blue); clip: rect(0px, 9px, 9px, 0px); mask-position: 0 0 } .on { animation: go 2s linear }");
+    defer dial.window.deinit();
+    try dial.turn(true);
+    const styles = dial.window.core.styles.?;
+    for (0..1500) |i| {
+        try dial.step(@intCast(i));
+        try testing.expect(styles.custom_motions.clips.held.items.len <= 257);
+        try testing.expect(styles.rules.images.items.len <= 257);
+    }
+    try testing.expect(shownOf(&dial.window, .named("card"), .clip).clip_path.?.shape.?.inset.top.px > 6);
+}
+
+test "a value of another kind takes the place of a ratio, a count, a clip or a raise half way through keyframes and at once in a transition" {
+    const rest = "position: absolute";
+    try expectFlips(&.{
+        .{ .rest = rest, .css = "aspect-ratio", .property = .aspect_ratio, .from = "2", .to = "auto 4" },
+        .{ .rest = rest, .css = "aspect-ratio", .property = .aspect_ratio, .from = "auto", .to = "4" },
+        .{ .rest = rest, .css = "aspect-ratio", .property = .aspect_ratio, .from = "0 / 1", .to = "4" },
+        .{ .rest = rest, .css = "contain-intrinsic-width", .property = .contain_intrinsic_width, .from = "none", .to = "10px" },
+        .{ .rest = rest, .css = "contain-intrinsic-height", .property = .contain_intrinsic_height, .from = "auto 10px", .to = "20px" },
+        .{ .rest = rest, .css = "column-width", .property = .column_width, .from = "auto", .to = "30px" },
+        .{ .rest = rest, .css = "column-height", .property = .column_height, .from = "auto", .to = "30px" },
+        .{ .rest = rest, .css = "column-count", .property = .column_count, .from = "auto", .to = "3" },
+        .{ .rest = rest, .css = "vertical-align", .property = .vertical_align, .from = "4px", .to = "40%" },
+        .{ .rest = rest, .css = "vertical-align", .property = .vertical_align, .from = "middle", .to = "4px" },
+        .{ .rest = rest, .css = "perspective", .property = .perspective, .from = "none", .to = "30px" },
+        .{ .rest = rest, .css = "clip", .property = .clip, .from = "auto", .to = "rect(1px, 9px, 9px, 1px)" },
+        .{ .rest = rest, .css = "clip", .property = .clip, .from = "rect(auto, 9px, 9px, 1px)", .to = "rect(4px, 9px, 9px, 1px)" },
+    });
 }
 
 /// A length of the lines of a text on its way from `from` to `to`.
@@ -522,7 +654,7 @@ test "the tracks of a grid move one by one, and a grid at rest lays out nothing 
 fn cardOf(window: *const TestWindow, arena: std.mem.Allocator, property: Style.Property) !Value {
     return switch (shownOf(window, .named("card"), property)) {
         // The window has what these point at.
-        inline .tracks, .track_sizes, .areas, .line, .offset_path => |held, tag| @unionInit(Value, @tagName(tag), try deep.dupe(arena, held)),
+        inline .tracks, .track_sizes, .areas, .line, .offset_path, .clip_path => |held, tag| @unionInit(Value, @tagName(tag), try deep.dupe(arena, held)),
         else => |value| value,
     };
 }
@@ -719,6 +851,8 @@ test "an easing takes no value past the range of its property (css-values-4 §co
         .{ "line-height", .line_height, .{ .length = 0 } },
         .{ "order", .order, .{ .integer = -1 } },
         .{ "tab-size", .tab_size, tabbed(0, false) },
+        .{ "orphans", .orphans, .{ .level = 1 } },
+        .{ "column-count", .column_count, .{ .integer = 1 } },
     }) |case| {
         const css, const property, const expected = case;
         errdefer std.debug.print("{s}\n", .{css});
@@ -745,6 +879,8 @@ test "`flex` in a transition moves the basis and the two shares (css-transitions
     try expectShown(&dial.window, card, .flex_shrink, .{ .length = 2 });
     try testing.expectEqual(style.Basis{ .fixed = 30 }, shownOf(&dial.window, card, .flex_basis).mixed_basis.length);
 }
+
+const added_clip = cut(.{ 3, 60, 35, null });
 
 test "a number of a keyframe adds to the one under it, and a keyword takes what it names (css-animations-2 §animation-composition, css-cascade-5 §defaulting-keywords)" {
     for ([_]struct { []const u8, []const u8, []const u8, Style.Property, Value }{
@@ -775,6 +911,19 @@ test "a number of a keyframe adds to the one under it, and a keyword takes what 
         .{ "flex-shrink: 4", "flex-shrink: initial", "replace", .flex_shrink, .{ .length = 1 } },
         .{ "order: 4", "order: revert-layer", "replace", .order, .{ .integer = 4 } },
         .{ "order: 4", "order: inherit", "replace", .order, .{ .integer = 9 } },
+        .{ "aspect-ratio: 2", "aspect-ratio: 3", "add", .aspect_ratio, shaped(6, false) },
+        .{ "aspect-ratio: 2", "aspect-ratio: auto 3", "add", .aspect_ratio, shaped(3, true) },
+        .{ "contain-intrinsic-width: 2px", "contain-intrinsic-width: 3px", "add", .contain_intrinsic_width, extent(5, false) },
+        .{ "column-width: 20px", "column-width: 30px", "add", .column_width, .{ .distance = 50 } },
+        .{ "column-count: 2", "column-count: 3", "add", .column_count, .{ .integer = 5 } },
+        .{ "column-count: auto", "column-count: 3", "add", .column_count, .{ .integer = 3 } },
+        .{ "border-spacing: 1px 2px", "border-spacing: 3px 4px", "add", .border_spacing, apart(4, 6) },
+        .{ "border-spacing: 1px", "border-spacing: inherit", "replace", .border_spacing, apart(6, 7) },
+        .{ "widows: 5", "widows: unset", "replace", .widows, .{ .level = 7 } },
+        .{ "orphans: 5", "orphans: inherit", "add", .orphans, .{ .level = 12 } },
+        .{ "vertical-align: 2px", "vertical-align: 3px", "add", .vertical_align, .{ .vertical_align = .length(5) } },
+        .{ "vertical-align: 2px", "vertical-align: 30%", "add", .vertical_align, .{ .vertical_align = .percent(30) } },
+        .{ "clip: rect(1px, 20px, 30px, auto)", "clip: rect(2px, 40px, 5px, auto)", "add", .clip, .{ .clip_path = &added_clip } },
     }) |case| {
         const own, const frame, const composition, const property, const expected = case;
         errdefer std.debug.print("{s} {s}\n", .{ own, frame });
@@ -782,8 +931,8 @@ test "a number of a keyframe adds to the one under it, and a keyword takes what 
         var names: []const []const u8 = &.{"bar"};
         var window = try Bars.open(&names, try std.mem.print(&buffer,
             \\@keyframes go {{ from, to {{ {s} }} }}
-            \\.page {{ line-height: 40px; order: 9; letter-spacing: 7px; word-spacing: 8px; tab-size: 3 }}
-            \\.bar {{ position: relative; {s}; animation: go 1s linear -0.5s paused; animation-composition: {s} }}
+            \\.page {{ line-height: 40px; order: 9; letter-spacing: 7px; word-spacing: 8px; tab-size: 3; border-spacing: 6px 7px; orphans: 7; widows: 7 }}
+            \\.bar {{ position: absolute; {s}; animation: go 1s linear -0.5s paused; animation-composition: {s} }}
         , .{ frame, own, composition }));
         defer window.deinit();
         try expectShown(&window, .index(0), property, expected);
@@ -951,6 +1100,45 @@ test "of elements with the same rules, each shows the value of its own transitio
     try testing.expectEqual(0, motions.values.count());
 }
 
+test "each element goes on with its own animations as those of others start and end, and looks at no other's" {
+    var names: []const []const u8 = &.{ "both", "grow", "order", "both" };
+    var window = try Bars.open(&names,
+        \\.both { animation: grow 1s linear, order 1s linear } .grow { animation: grow 1s linear } .order { animation: none, order 1s linear }
+        \\@keyframes grow { from { flex-grow: 0 } to { flex-grow: 10 } } @keyframes order { from { order: 0 } to { order: 10 } }
+    );
+    defer window.deinit();
+    const motions = &window.core.styles.?.custom_motions;
+    try stepTo(&window, 500);
+    try expectMotions(&window, &.{ .{ 5, 5 }, .{ 5, 0 }, .{ 0, 5 }, .{ 5, 5 } }, &.{ 2, 1, 1, 2 });
+    try Bars.show(&window, &names, &.{ "grow", "none", "both", "order" });
+    try stepTo(&window, 700);
+    try expectMotions(&window, &.{ .{ 7, 0 }, .{ 0, 0 }, .{ 2, 7 }, .{ 0, 7 } }, &.{ 1, 0, 2, 1 });
+    try Bars.show(&window, &names, &.{ "none", "grow", "both" });
+    try stepTo(&window, 800);
+    try expectMotions(&window, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 3, 8 } }, &.{ 0, 1, 2 });
+    try Bars.show(&window, &names, &.{"none"});
+    try testing.expectEqual(0, motions.animated.items.len);
+    try testing.expectEqual(0, motions.chains.count());
+}
+
+/// Expects of each bar the `flex-grow` and the `order` that `shown` gives, and as
+/// many animations as `counts`, all of them its own.
+fn expectMotions(window: *const TestWindow, shown: []const [2]f32, counts: []const u32) !void {
+    const motions = &window.core.styles.?.custom_motions;
+    var total: usize = 0;
+    for (shown, counts, 0..) |values, count, i| {
+        try expectShown(window, .index(i), .flex_grow, .{ .length = values[0] });
+        try expectShown(window, .index(i), .order, .{ .integer = @intFromFloat(values[1]) });
+        const key = window.core.views.items(.tape)[Core.root].nodes.items(.key)[examples.find(window, .index(i))];
+        var own = motions.animationsOf(key);
+        var found: u32 = 0;
+        while (own.next()) |animated| : (found += 1) try testing.expectEqual(key, animated.element);
+        try testing.expectEqual(count, found);
+        total += found;
+    }
+    try testing.expectEqual(total, motions.animated.items.len);
+}
+
 test "a rule that brings a value, or takes it away, starts its transition, and an element that shows first starts none (css-transitions-1 §starting)" {
     var names: []const []const u8 = &.{"bar"};
     var window = try Bars.open(&names, ".bar { transition: all 1s linear } .on { order: 10 } .gone { display: none }");
@@ -973,6 +1161,21 @@ test "a rule that brings a value, or takes it away, starts its transition, and a
     try Bars.show(&window, &names, &.{ "bar", "bar on" });
     try expectShown(&window, .index(1), .order, .{ .integer = 10 });
     try testing.expect(!isMoving(&window));
+}
+
+test "a rule that brings a transition beside a value moves from the value that stood before it (css-transitions-2 §before-change-style)" {
+    for (ways) |way| for ([_][]const u8{ "", "display: inline-block;" }) |display| {
+        errdefer std.debug.print("{s} {s}\n", .{ way.css, display });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ position: relative; {s} {s}: {s} }} .on {{ {s}: {s}; transition: {s} 1s linear }}", .{ display, way.css, way.from, way.css, way.to, way.css }));
+        defer dial.window.deinit();
+        // As an event pass does before a body that it runs.
+        dial.window.core.allowKeep(0);
+        try dial.turn(true);
+        try dial.step(500);
+        try expectShown(&dial.window, .named("card"), way.property, way.half);
+    };
 }
 
 test "a transition that a custom property names moves a value that none named before" {

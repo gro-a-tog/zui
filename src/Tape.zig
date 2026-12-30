@@ -1862,13 +1862,19 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
 
 /// Empties the tape as `clearRetainingCapacity` does, and keeps what it held
 /// in `spare` for `eqlKept` and `restore`, taking the spare's emptied lists.
-/// Returns false when the spare had no room for the positions, which
-/// `reserveSpare` makes, and the render cannot be compared.
+/// Returns false when the spare had no room for the positions or the
+/// paragraphs, which `reserveSpare` makes, and the render cannot be compared.
 pub fn keepInto(tape: *Tape, spare: *Tape) bool {
     const is_whole = swapSpared(tape, spare);
     // Those records stayed, with no room in the spare for them, and go now.
     // The lengths go with the first rare layout record of the render.
-    if (!is_whole) if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
+    if (!is_whole) {
+        if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
+        if (tape.paragraphScratch()) |paragraphs| {
+            paragraphs.declared.clearRetainingCapacity();
+            paragraphs.alignments.clearRetainingCapacity();
+        }
+    }
     tape.clearRetainingCapacity();
     return is_whole;
 }
@@ -1935,13 +1941,18 @@ pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.E
             @compileError("reserveSpare does not know the field " ++ name);
         }
     }
-    // What the rare layout records name of their lengths, and what the elements
-    // declare of positioning, which live with what layout keeps, as
-    // `swapSpared` says.
+    // What the rare layout records name of their lengths, the paragraphs and
+    // what is inside them, and what the elements declare of positioning, which
+    // live with what layout keeps, as `swapSpared` says.
     if (tape.layout_scratch) |scratch| if (scratch.lengths.capacity != 0) {
         try spare.ensureLayoutScratch(gpa);
         try spare.layout_scratch.?.lengths.ensureTotalCapacityPrecise(gpa, scratch.lengths.capacity);
     };
+    if (tape.paragraphScratch()) |paragraphs| {
+        const room = try spare.ensureParagraphScratch(gpa);
+        try room.declared.ensureTotalCapacityPrecise(gpa, paragraphs.declared.capacity);
+        try room.alignments.ensureTotalCapacityPrecise(gpa, paragraphs.alignments.capacity);
+    }
     const positions = tape.positionScratch() orelse return;
     try spare.ensureLayoutScratch(gpa);
     const scratch = spare.layout_scratch.?;
@@ -1995,6 +2006,11 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
         }
     }
     if (!eqlItems(Position, tape.declaredPositions(), spare.declaredPositions())) return false;
+    if (tape.paragraphScratch()) |paragraphs| {
+        const kept_paragraphs = spare.paragraphScratch() orelse return false;
+        if (!eqlItems(Paragraph, paragraphs.declared.items, kept_paragraphs.declared.items)) return false;
+        if (!eqlItems(InlineAlign, paragraphs.alignments.items, kept_paragraphs.alignments.items)) return false;
+    }
     // A render that declares no rare layout record leaves the lengths that an
     // earlier one named.
     if (tape.rare_layouts.items.len != 0 and !eqlItems(style.Lengths, tape.declaredLengths(), spare.declaredLengths())) return false;
@@ -2067,8 +2083,9 @@ fn eqlPaths(a: *const Tape, b: *const Tape) bool {
 const no_dashes: []const f32 = &.{};
 
 /// Swaps every list that `keepInto` keeps in the spare between `a` and `b`.
-/// The positions and the lengths live with what layout keeps and swap on
-/// their own: returns false when `a` holds some and `b` has no room for them.
+/// The positions, the paragraphs and the lengths live with what layout keeps
+/// and swap on their own: returns false when `a` holds some and `b` has no room
+/// for them.
 fn swapSpared(a: *Tape, b: *Tape) bool {
     inline for (@typeInfo(Tape).@"struct".field_names) |name| {
         if (comptime !isSpared(name)) continue;
@@ -2080,6 +2097,11 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
         if (b.layout_scratch) |b_scratch| {
             swapValues(std.ArrayList(style.Lengths), &a_scratch.lengths, &b_scratch.lengths);
         } else if (a_scratch.lengths.items.len != 0) return false;
+        if (a_scratch.paragraphs) |a_paragraphs| {
+            const b_paragraphs = b.paragraphScratch() orelse return false;
+            swapValues(std.ArrayList(Paragraph), &a_paragraphs.declared, &b_paragraphs.declared);
+            swapValues(std.ArrayList(InlineAlign), &a_paragraphs.alignments, &b_paragraphs.alignments);
+        }
     }
     const a_positions = a.positionScratch() orelse return true;
     const b_positions = b.positionScratch() orelse return false;
