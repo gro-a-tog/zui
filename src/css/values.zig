@@ -1574,6 +1574,7 @@ fn isComparable(value: Numeric, info: *const Info) bool {
 /// Whether the math function at `root` can run on its children: values in
 /// canonical units, or values all in one unit for a function that scales
 /// with its arguments, as `min(2em, 3em)` is `2em` whatever an em is.
+/// `sign(2em)` waits, since it is 0 where an em is.
 fn computable(pool: *Pool, root: Index, info: *const Info) bool {
     const node = pool.at(root);
     const first = pool.at(node.first);
@@ -1593,7 +1594,7 @@ fn computable(pool: *Pool, root: Index, info: *const Info) bool {
     }
     if (canonical) return true;
     return one_unit and switch (node.tag) {
-        .min, .max, .clamp, .hypot, .abs, .round, .mod, .rem, .sign, .atan2, .progress, .progress_unclamped => true,
+        .min, .max, .clamp, .hypot, .abs, .round, .mod, .rem, .atan2, .progress, .progress_unclamped => true,
         else => false,
     };
 }
@@ -2916,6 +2917,14 @@ test "abs() and sign() follow §sign-funcs" {
     try expectNumeric(-1, .number, "sign(-5px)", .number);
     try expectNumeric(1, .number, "sign(2s)", .number);
     try expectNumeric(0, .number, "sign(0)", .number);
+}
+
+test "the sign of a length waits for what it is" {
+    for ([_]struct { f32, f64 }{ .{ 16, 1 }, .{ 0, 0 } }) |case| {
+        const context: Context = .{ .font = .fallback(case[0], case[0], case[0]) };
+        try expectResolved(case[1], .number, "sign(2em)", .number, context);
+        try expectResolved(-case[1], .number, "sign(-2em)", .number, context);
+    }
 }
 
 test "a calculation that needs context keeps its tree, simplified" {

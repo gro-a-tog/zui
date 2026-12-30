@@ -5260,6 +5260,14 @@ css/CSS2/tables/table-anonymous-objects-075.xht
 css/CSS2/tables/table-anonymous-objects-076.xht
 css/CSS2/tables/table-anonymous-objects-077.xht
 css/CSS2/tables/table-anonymous-objects-078.xht
+css/CSS2/tables/table-anonymous-objects-079.xht
+css/CSS2/tables/table-anonymous-objects-080.xht
+css/CSS2/tables/table-anonymous-objects-081.xht
+css/CSS2/tables/table-anonymous-objects-082.xht
+css/CSS2/tables/table-anonymous-objects-083.xht
+css/CSS2/tables/table-anonymous-objects-084.xht
+css/CSS2/tables/table-anonymous-objects-085.xht
+css/CSS2/tables/table-anonymous-objects-086.xht
 css/CSS2/tables/table-anonymous-objects-087.xht
 css/CSS2/tables/table-anonymous-objects-088.xht
 css/CSS2/tables/table-anonymous-objects-089.xht
@@ -5326,6 +5334,8 @@ css/CSS2/tables/table-anonymous-objects-151.xht
 css/CSS2/tables/table-anonymous-objects-152.xht
 css/CSS2/tables/table-anonymous-objects-153.xht
 css/CSS2/tables/table-anonymous-objects-154.xht
+css/CSS2/tables/table-anonymous-objects-155.xht
+css/CSS2/tables/table-anonymous-objects-156.xht
 css/CSS2/tables/table-anonymous-objects-161.xht
 css/CSS2/tables/table-anonymous-objects-162.xht
 css/CSS2/tables/table-anonymous-objects-163.xht
@@ -12178,7 +12188,9 @@ css/css-grid/alignment/grid-row-axis-alignment-positioned-items-016.html # posit
 css/css-grid/alignment/grid-row-axis-alignment-positioned-items-017.html # positions
 css/css-grid/alignment/grid-row-axis-alignment-sticky-positioned-items-001.html # positions
 css/css-grid/alignment/grid-row-axis-alignment-sticky-positioned-items-002.html # positions
+css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-001.html # positions
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-002.html # positions
+css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-003.html # positions
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-004.html # positions
 css/css-grid/alignment/grid-row-axis-self-baseline-synthesized-005.html # positions
 css/css-grid/alignment/grid-self-alignment-baseline-gfc-001.html
@@ -12746,6 +12758,7 @@ css/css-grid/grid-lanes/alignment/column-track-reverse-dense-packing-align-items
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-content-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-002.tentative.html
+css/css-grid/grid-lanes/alignment/grid-lanes-align-content-001.html
 css/css-grid/grid-lanes/alignment/grid-lanes-align-content-002.html
 css/css-grid/grid-lanes/alignment/grid-lanes-align-content-003.html
 css/css-grid/grid-lanes/alignment/grid-lanes-align-content-004.html
@@ -15655,6 +15668,7 @@ css/css-overflow/text-overflow-024.html
 css/css-overflow/text-overflow-025.html
 css/css-overflow/text-overflow-026.html
 css/css-overflow/text-overflow-027.html
+css/css-overflow/text-overflow-028.html
 css/css-overflow/text-overflow-029.html
 css/css-overflow/text-overflow-030.html
 css/css-overflow/text-overflow-change-color.html
@@ -18079,6 +18093,7 @@ css/css-text/tab-size/tab-size-integer-005.html
 css/css-text/tab-size/tab-size-length-001.html
 css/css-text/tab-size/tab-size-length-002.html
 css/css-text/tab-size/tab-size-percent-001.html
+css/css-text/tab-size/tab-size-spacing-001.html
 css/css-text/tab-size/tab-size-spacing-002.html
 css/css-text/tab-size/tab-size-spacing-003.html
 css/css-text/text-align/text-align-006.html

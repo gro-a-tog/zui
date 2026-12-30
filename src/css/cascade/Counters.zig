@@ -3,8 +3,8 @@
 //! that gives each counter its value (css-lists-3 §4) and each quote its
 //! depth (css-content-3 §quotes). The walk reads the `Step`s each view's
 //! restyle writes, and runs only when some view's steps changed. A value that
-//! holds a `var()` is read again for each element, once for each value that
-//! its substitution makes.
+//! holds a `var()` or measures its element is read again for each element, once
+//! for each value that this makes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -23,6 +23,7 @@ const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const Customs = @import("Customs.zig");
 const Generated = @import("Generated.zig");
+const Measured = @import("Measured.zig");
 const Rules = @import("Rules.zig");
 const Styles = @import("Styles.zig");
 const Token = tokenizer.Token;
@@ -82,9 +83,9 @@ pub const Declaration = struct {
     /// Its index in `Sheet.declarations`, which ranks it within its layer.
     order: u22,
     is_important: bool,
-    /// Whether it holds a `var()`, an `if()` or an `attr()`, so that `value`
-    /// says only which property it sets and `settle` reads it for the
-    /// element.
+    /// Whether it holds a `var()`, an `if()` or an `attr()` or measures the
+    /// element, so that `value` says only which property it sets and `settle`
+    /// reads it for the element.
     is_substituted: bool = false,
     /// Whether it is a CSS-wide keyword that takes the value of the parent, so
     /// that `value` says only which property it sets. On `counter-reset`,
@@ -123,7 +124,7 @@ pub const Found = struct {
     quotes: ?lists.Quotes = null,
     /// The properties whose winner takes the value of the parent.
     inherits: std.EnumSet(Which) = .empty,
-    /// The properties whose winner holds a `var()`, for `settle`, and the
+    /// The properties whose winner waits for its element, for `settle`, and the
     /// index of the winner in `Sheet.declarations`.
     waiting: std.EnumSet(Which) = .empty,
     orders: std.enums.EnumArray(Which, u22) = .initUndefined(),
@@ -417,10 +418,21 @@ fn readRun(counters: *Counters, gpa: Allocator, rules: *const Rules, registry: *
         for (which) |each| {
             const read_value = if (is_substituted) blank(each) else try counters.read(gpa, registry, each, which.len != 1, sheet.source, tokens, declaration.value.start);
             const is_inherited = read_value == null and tokens.len == 1 and Keyword.of(tokens[0].loc.slice(sheet.source)) != null;
-            const value = read_value orelse if (is_inherited) blank(each) else continue;
-            try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .is_substituted = is_substituted, .is_inherited = is_inherited, .value = value });
+            const is_measured = read_value == null and !is_inherited and Measured.isReading(declaration.property) and try counters.mayMeasure(gpa, registry, each, sheet.source, tokens);
+            const value = read_value orelse if (is_inherited or is_measured) blank(each) else continue;
+            try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .is_substituted = is_substituted or is_measured, .is_inherited = is_inherited, .value = value });
         }
     }
+}
+
+/// Whether the value `tokens` of `source` of the property `which` measures its
+/// element and is valid whatever that gives.
+noinline fn mayMeasure(counters: *Counters, gpa: Allocator, registry: *const lists.Registry, which: Which, source: []const u8, tokens: []const Token) Allocator.Error!bool {
+    var sample = try Measured.Sample.init(gpa, "", source, tokens) orelse return false;
+    defer sample.deinit(gpa);
+    const before = counters.ops.items.len;
+    defer counters.ops.shrinkRetainingCapacity(before);
+    return try counters.read(gpa, registry, which, false, sample.text, sample.tokens.items, 0) != null;
 }
 
 /// What the property `property` sets: one of `Which`, or the longhands of
@@ -492,8 +504,8 @@ fn read(counters: *Counters, gpa: Allocator, registry: *const lists.Registry, wh
     }
 }
 
-/// Reads each winner of `found` among `wanted` that holds a `var()`, an `if()`
-/// or an `attr()`, for `element`, whose custom properties are `customs`. One
+/// Reads each winner of `found` among `wanted` that waits for its element, for
+/// `element`, whose custom properties are `customs`. One
 /// that is invalid at computed-value time acts as `unset`
 /// (css-variables-1 §invalid-at-computed-value-time). An image is not among
 /// them, since its tokens then lie in no sheet. Out of line, as few sheets
@@ -506,7 +518,7 @@ noinline fn settle(counters: *Counters, styles: *Styles, core: *const Core, elem
         found.unset(which);
         const declaration = sheet.declarations[found.orders.get(which)];
         const written = sheet.tokens[declaration.value.start..declaration.value.end];
-        const tokens = css_values.trimmed(try styles.substituteFor(core, element, customs, written) orelse continue);
+        const tokens = css_values.trimmed(try styles.computeFor(core, element, customs, written) orelse continue);
         const source = styles.customs.sourceOf(sheet.source);
         const key: Substituted = .{ .which = which, .is_shorthand = declaration.property == names.list_style, .digest = Customs.hashTokens(source, tokens) };
         const value = counters.substituted.get(key) orelse value: {

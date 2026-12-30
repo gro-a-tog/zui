@@ -20,6 +20,7 @@ const css_values = @import("../values.zig");
 const Tape = @import("../../Tape.zig");
 const attributes = @import("attributes.zig");
 const Customs = @import("Customs.zig");
+const Measured = @import("Measured.zig");
 const Rules = @import("Rules.zig");
 const classes = @import("../classes.zig");
 const Token = tokenizer.Token;
@@ -65,8 +66,8 @@ picture_memory: std.heap.ArenaAllocator.State = .init,
 /// The pictures that the values of `list-style-image` name, by their first
 /// token in the sheet, as indices into `pictures`.
 list_pictures: std.hash_map.Auto(u32, u32) = .empty,
-/// Whether a custom property of the sheet holds an image, which a `var()` may
-/// put into a value.
+/// Whether a custom property of the sheet, or a value that measures its
+/// element, holds an image, which a substitution may put into a value.
 has_custom_pictures: bool = false,
 
 pub const empty: Generated = .{};
@@ -86,9 +87,9 @@ pub const Content = union(enum) {
     /// A box with a text of its own for each element, from the parts in
     /// `parts`.
     parts: Sheet.Range,
-    /// A value with a `var()`, an `if()` or an `attr()` that is no part, as
-    /// its tokens in the sheet, which `compute` reads once they are
-    /// substituted.
+    /// A value with a `var()`, an `if()` or an `attr()` that is no part, or
+    /// one that measures its element, as its tokens in the sheet, which
+    /// `compute` reads once they are substituted.
     substituted: Sheet.Range,
 };
 
@@ -324,9 +325,26 @@ fn readRun(generated: *Generated, gpa: Allocator, rules: *const Rules, range: Sh
         }
         if (declaration.property != names.content) continue;
         var reader: Reader = .{ .gpa = gpa, .generated = generated, .sheet = sheet, .source = sheet.source };
-        const content: Content = try reader.read(tokens) orelse if (has_substitution and Rules.areSubstitutionsWhole(tokens, sheet.source)) .{ .substituted = declaration.value } else continue;
+        const content: Content = try reader.read(tokens) orelse waiting: {
+            const is_waiting = if (has_substitution) Rules.areSubstitutionsWhole(tokens, sheet.source) else try generated.mayMeasure(gpa, sheet, tokens);
+            break :waiting if (is_waiting) .{ .substituted = declaration.value } else continue;
+        };
         try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .content = content });
     }
+}
+
+/// Whether the value `tokens` of a `content` of `sheet` measures its element and
+/// is valid whatever that gives.
+noinline fn mayMeasure(generated: *Generated, gpa: Allocator, sheet: *const Sheet, tokens: []const Token) Allocator.Error!bool {
+    var sample = try Measured.Sample.init(gpa, sheet.source, sheet.source, tokens) orelse return false;
+    defer sample.deinit(gpa);
+    const bytes, const parts = .{ generated.bytes.items.len, generated.parts.items.len };
+    defer generated.bytes.shrinkRetainingCapacity(bytes);
+    defer generated.parts.shrinkRetainingCapacity(parts);
+    var reader: Reader = .{ .gpa = gpa, .generated = generated, .sheet = sheet, .source = sample.text };
+    const content = try reader.read(css_values.trimmed(sample.tokens.items)) orelse return false;
+    if (generated.picturesOf(content) != 0) generated.has_custom_pictures = true;
+    return true;
 }
 
 /// Reads the picture that `value`, the tokens of a `list-style-image` or a
