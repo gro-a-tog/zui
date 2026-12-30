@@ -710,7 +710,7 @@ pub fn Stage(comptime Backend: type) type {
         /// Whether zui moves the property `name`, by a value between two or by a
         /// flip from one to the other.
         pub fn moves(name: []const u8) bool {
-            if (isTransform(name)) return !std.mem.startsWith(u8, name, "offset") or std.mem.eql(u8, name, "offset-distance") or std.mem.eql(u8, name, "offset-rotate");
+            if (isTransform(name)) return true;
             for (Style.propertiesOf(name)) |part| if (moved_properties.contains(part)) return true;
             return false;
         }

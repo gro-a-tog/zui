@@ -357,11 +357,8 @@ fn mix(arena: Allocator, a: anytype, b: @TypeOf(a), weights: [2]f32) Allocator.E
     }
     const from = a.?.shape.shape.?;
     const to = b.?.shape.shape.?;
-    var lists: Shape.Lists = .{};
-    for ([_]Shape{ from, to }) |end| try lists.ensureRoom(arena, end);
-    try lists.ensureParts(arena, from.countParts() + to.countParts());
     var mixed = a.?;
-    mixed.shape.shape = .sum(&.{ .{ .shape = from, .weight = weights[0] }, .{ .shape = to, .weight = weights[1] } }, &lists);
+    mixed.shape.shape = try .sumIn(arena, &.{ .{ .shape = from, .weight = weights[0] }, .{ .shape = to, .weight = weights[1] } });
     return mixed;
 }
 

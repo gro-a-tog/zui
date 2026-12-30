@@ -255,6 +255,23 @@ pub const AnyPosition = struct {
         return position.x.calculation != null or position.y.calculation != null;
     }
 
+    /// Whether each distance moves to any other.
+    pub fn isMovable(position: AnyPosition) bool {
+        for ([_]AnyDistance{ position.x, position.y }) |any| {
+            if (any.calculation) |calculation| if (!calculation.isMovable()) return false;
+        }
+        return true;
+    }
+
+    /// `a` and `b`, each of which `isMovable`, each times its weight, together.
+    /// What it adds lies in `arena`.
+    pub fn sum(arena: std.mem.Allocator, a: AnyPosition, a_weight: f32, b: AnyPosition, b_weight: f32) std.mem.Allocator.Error!AnyPosition {
+        return .{
+            .x = try Calculation.sum(arena, &.{ .{ .of = a.x, .weight = a_weight }, .{ .of = b.x, .weight = b_weight } }),
+            .y = try Calculation.sum(arena, &.{ .{ .of = a.y, .weight = a_weight }, .{ .of = b.y, .weight = b_weight } }),
+        };
+    }
+
     /// The place that its distances give, for one that no function gives.
     pub fn distances(position: AnyPosition) Position {
         return .{ .x = position.x.distance, .y = position.y.distance };

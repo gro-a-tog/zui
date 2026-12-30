@@ -363,6 +363,7 @@ pub const Stepped = struct {
             .mask_border_slice,   .mask_border_width,   .mask_border_outset, .mask_border_repeat,  .mask_border_mode,    .grid_template_columns,
             .grid_template_rows,  .grid_template_areas, .grid_auto_columns,  .grid_auto_rows,      .grid_auto_flow,      .grid_lanes_direction,
             .grid_lanes_pack,     .fit_tolerance,       .grid_column_start,  .grid_column_end,     .grid_row_start,      .grid_row_end,
+            .offset_path,         .offset_anchor,       .offset_position,
         });
         for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Style.Property, name));
         break :of_plain set;

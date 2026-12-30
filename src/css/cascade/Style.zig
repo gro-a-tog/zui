@@ -3481,7 +3481,7 @@ noinline fn containedSize(s: *const Style) style.IntrinsicSize {
 noinline fn offsetOf(gpa: Allocator, rules: *Rules, transforms: *const Transforms, path: *const style.Offset.Path, own: ?*const style.Offset) Allocator.Error!*const style.Offset {
     const offset: style.Offset = .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position };
     if (own) |found| if (std.meta.eql(found.*, offset)) return found;
-    return rules.offsets.intern(gpa, offset);
+    return if (rules.has_moved_lists) rules.offsets.internCopy(gpa, offset) else rules.offsets.intern(gpa, offset);
 }
 
 /// The 3D record of an element of this style, written into `arena`, over

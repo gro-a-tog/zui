@@ -3,6 +3,8 @@
 
 const std = @import("std");
 const testing = std.testing;
+const animation = @import("../../animation.zig");
+const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const deep = @import("../../style/deep.zig");
 const Tape = @import("../../Tape.zig");
@@ -278,7 +280,7 @@ test "the tracks of a grid move one by one, and a grid at rest lays out nothing 
 fn cardOf(window: *const TestWindow, arena: std.mem.Allocator, property: Style.Property) !Value {
     return switch (shownOf(window, .named("card"), property)) {
         // The window has what these point at.
-        inline .tracks, .track_sizes, .areas, .line => |held, tag| @unionInit(Value, @tagName(tag), try deep.dupe(arena, held)),
+        inline .tracks, .track_sizes, .areas, .line, .offset_path => |held, tag| @unionInit(Value, @tagName(tag), try deep.dupe(arena, held)),
         else => |value| value,
     };
 }
@@ -347,6 +349,74 @@ test "the tolerance of lanes moves between lengths, and is not below zero (css-g
         try dial.step(500);
         try testing.expectEqualDeep(Value{ .fit_tolerance = .{ .distance = half } }, shownOf(&dial.window, .named("card"), .fit_tolerance));
     }
+}
+
+/// A path that a box of 10 pixels follows, on its way from `from` to `to`, and
+/// how far it stands from its own place half way there.
+const PathWay = struct { css: []const u8, rest: []const u8 = "", from: []const u8, to: []const u8, half: [2]f32 };
+
+const path_ways = [_]PathWay{
+    .{ .css = "offset-path", .rest = "offset-distance: 10px;", .from = "path('M 0 0 L 40 0')", .to = "path('M 20 40 L 60 40')", .half = .{ 15, 15 } },
+    .{ .css = "offset-path", .rest = "offset-distance: 10px;", .from = "path('M 0 0 L 40 0')", .to = "shape(from 20px 40px, line to 60px 40px)", .half = .{ 15, 15 } },
+    .{ .css = "offset-path", .rest = "offset-distance: 10px;", .from = "ray(0deg at 0 0)", .to = "ray(180deg at 40px 40px)", .half = .{ 25, 15 } },
+    .{ .css = "offset-path", .from = "polygon(0 0, 10px 0, 0 10px)", .to = "polygon(20px 40px, 10px 0, 0 10px)", .half = .{ 5, 15 } },
+    .{ .css = "offset-position", .rest = "offset-path: ray(90deg); offset-distance: 10px;", .from = "10px 0", .to = "30px 60px", .half = .{ 25, 25 } },
+    .{ .css = "offset-anchor", .rest = "offset-path: path('M 0 0 L 40 0');", .from = "-10px 0", .to = "-30px -100%", .half = .{ 20, 5 } },
+    .{ .css = "offset", .from = "ray(90deg at 0 0) 10px", .to = "ray(90deg at 20px 20px) 30px", .half = .{ 25, 5 } },
+};
+
+/// The transform that puts the element `card` on its path.
+fn onPath(window: *const TestWindow) space.Mat4 {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    return animation.restOf(tape, &tape.declaredTransforms()[tape.transformOf(examples.find(window, .named("card"))).?]);
+}
+
+test "a motion path, its start and the point on it move, and lay out nothing (motion-1 §offset-path-property)" {
+    for (path_ways) |way| for ([_][]const u8{ way.css, "all" }) |name| {
+        errdefer std.debug.print("{s} of {s}: {s} to {s}\n", .{ name, way.css, way.from, way.to });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ width: 10px; height: 10px; padding: 0; offset-rotate: 0deg; {s} {s}: {s}; transition: {s} 1s linear }} .on {{ {s}: {s} }}", .{ way.rest, way.css, way.from, name, way.css, way.to }));
+        defer dial.window.deinit();
+        const core = &dial.window.core;
+        try dial.turn(true);
+        try dial.step(500);
+        try testing.expectEqual(0, core.stats.views_rendered);
+        try testing.expectEqual(0, core.stats.layouts);
+        const matrix = onPath(&dial.window);
+        try testing.expectApproxEqAbs(way.half[0], matrix.r0.w, 0.01);
+        try testing.expectApproxEqAbs(way.half[1], matrix.r1.w, 0.01);
+        try dial.step(1500);
+        try testing.expect(!isMoving(&dial.window));
+    };
+}
+
+test "an element turns on a path that moves beside its turn" {
+    var dial: Dial = .{};
+    try dial.init(".card { width: 10px; height: 10px; padding: 0; offset: path('M 0 0 L 40 0') 10px 0deg; transition: all 1s linear } .on { offset: path('M 20 40 L 60 40') 10px 90deg }");
+    defer dial.window.deinit();
+    try dial.turn(true);
+    for ([_]struct { i96, f32, f32 }{ .{ 500, 15, @sqrt(0.5) }, .{ 1500, 25, 0 } }) |case| {
+        try dial.step(case[0]);
+        const matrix = onPath(&dial.window);
+        try testing.expectApproxEqAbs(case[1], matrix.r0.w, 0.01);
+        try testing.expectApproxEqAbs(case[2], matrix.r0.x, 0.01);
+    }
+}
+
+test "a path of another kind, box or size takes its place half way through keyframes and at once in a transition" {
+    const ray = "offset-path: ray(0deg)";
+    try expectFlips(&.{
+        .{ .rest = "top: 0", .css = "offset-path", .property = .offset_path, .from = "path('M 0 0 L 9 0')", .to = "none" },
+        .{ .rest = "top: 0", .css = "offset-path", .property = .offset_path, .from = "path('M 0 0 H 9')", .to = "path('M 0 0 V 9')" },
+        .{ .rest = "top: 0", .css = "offset-path", .property = .offset_path, .from = "polygon(0 0, 9px 0, 0 9px)", .to = "inset(1px)" },
+        .{ .rest = "top: 0", .css = "offset-path", .property = .offset_path, .from = "circle(10px) padding-box", .to = "circle(20px) content-box" },
+        .{ .rest = "top: 0", .css = "offset-path", .property = .offset_path, .from = "ray(10deg)", .to = "ray(20deg contain)" },
+        .{ .rest = "top: 0", .css = "offset-path", .property = .offset_path, .from = "ray(10deg sides)", .to = "ray(20deg)" },
+        .{ .rest = "top: 0", .css = "offset-path", .property = .offset_path, .from = "ray(10deg at 0 0)", .to = "ray(20deg)" },
+        .{ .rest = ray, .css = "offset-position", .property = .offset_position, .from = "auto", .to = "10px 20px" },
+        .{ .rest = ray, .css = "offset-anchor", .property = .offset_anchor, .from = "auto", .to = "10px 20px" },
+    });
 }
 
 test "keyframes move each value over the element's own, which it shows again after them (css-animations-1 §3)" {

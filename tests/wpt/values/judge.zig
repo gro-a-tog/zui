@@ -521,6 +521,8 @@ const surroundings = std.StaticStringMap([]const u8).initComptime(.{
     .{ "background-position-y", a_layer },
     .{ "offset-distance", a_path },
     .{ "offset-rotate", a_path },
+    .{ "offset-anchor", a_path },
+    .{ "offset-position", "offset-path: ray(0deg)" },
     .{ "shape-margin", "float: left; shape-outside: circle(10px)" },
     .{ "shape-image-threshold", "float: left; shape-outside: linear-gradient(red, transparent)" },
     .{ "top", a_place },

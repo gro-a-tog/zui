@@ -4012,6 +4012,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             const has_new_pointer_events = next_records.handed.pointer_events != current.handed.pointer_events;
             if (has_new_pointer_events) core.is_stale = true;
             shown.handed.pointer_events = next_records.handed.pointer_events;
+            if (styles.rules.features.contains(.value_motions)) try notePath(core, row, &next_records, &current, &shown);
             has_new_records = !next_records.eql(&shown);
             // A new direction reaches what is inside the element, views
             // mounted there among them. The whole restyle takes the records
@@ -4044,6 +4045,21 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (styled.follows.count() != 0) styles.has_followers = true;
     if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable);
     try inherit.mark(core, row, change);
+}
+
+/// Has a paint alone show an element of view `row` whose records differ in its
+/// motion path and in nothing else, which no layout reads, and has `shown` say
+/// so. Out of line, as few sheets move a path.
+noinline fn notePath(core: *Core, row: u32, next: *const Style.Records, current: *const Style.Records, shown: *Style.Records) Allocator.Error!void {
+    const after = next.transform orelse return;
+    var moved = (current.transform orelse return).*;
+    if (after.individual.offset == null or moved.individual.offset == null) return;
+    moved.individual.offset = after.individual.offset;
+    var besides = current.*;
+    besides.transform = &moved;
+    if (!next.eql(&besides)) return;
+    shown.transform = after;
+    try inherit.mark(core, row, .paint);
 }
 
 /// Notes how `element`, restyled alone to `computed`, scrolls and which
