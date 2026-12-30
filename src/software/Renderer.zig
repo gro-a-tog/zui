@@ -2375,13 +2375,13 @@ const Source = struct {
     /// The position in the atlas page that lies under `point`, in texels.
     /// The rectangle maps onto its source evenly, and a position past the
     /// center of an outermost texel stays on that center. A nearest source
-    /// moves it to the center of the texel it falls in, where a mix of the
-    /// four nearest is that texel alone.
+    /// moves it to the center of the texel it falls in, the earlier one of two
+    /// it falls between, where a mix of the four nearest is that texel alone.
     fn positionUnder(source: Source, point: Vec2) Vec2 {
         const along = (point - source.box.min) / (source.box.max - source.box.min);
         const under = std.math.clamp(source.origin + along * source.size, source.first, source.last);
         if (!source.is_nearest) return under;
-        return @floor(under) + @as(Vec2, @splat(0.5));
+        return @floor(under - @as(Vec2, @splat(Record.nearest_bias))) + @as(Vec2, @splat(0.5));
     }
 };
 
@@ -4357,6 +4357,37 @@ test "a nearest image takes each pixel from the texel it falls in alone" {
     try expectPixel(&renderer, 3, 2, .rgb(0xc80000));
     try expectPixel(&renderer, 4, 2, .rgb(0x0000c8));
     try expectPixel(&renderer, 5, 2, .rgb(0x0000c8));
+}
+
+test "a nearest image takes the earlier of two texels that a pixel's center is between, to the far end of an atlas page" {
+    // The texels of a source and the pixels it covers. The last says how
+    // large `Record.nearest_bias` may be: its center nearest to the middle is
+    // 1/512 of a texel past it, and takes the later texel.
+    for ([_][2]u32{ .{ 2048, 3072 }, .{ 2048, 1024 }, .{ 1024, 2560 }, .{ 64, 96 }, .{ 64, 160 }, .{ 64, 32 }, .{ 64, 80 }, .{ 64, 64 }, .{ 2048, 2048 }, .{ 2, 512 } }) |sizes| {
+        const count, const across = sizes;
+        for (0..2) |axis| {
+            var scene: Scene = .empty;
+            defer scene.deinit(testing.allocator);
+            scene.background = black;
+            const texels = try testing.allocator.alloc([4]u8, count);
+            defer testing.allocator.free(texels);
+            for (texels, 0..) |*bytes, i| bytes.* = .{ @truncate(i), @truncate(i >> 8), 0x40, 0xff };
+            const start: u16 = @intCast(2048 - count);
+            const source: @import("../scene.zig").AtlasRect = if (axis == 0) .{ .x = start, .y = 2047, .w = @intCast(count), .h = 1 } else .{ .x = 2047, .y = start, .w = 1, .h = @intCast(count) };
+            try addTexels(&scene, .rgba8, 0, source, std.mem.sliceAsBytes(texels));
+            const covered: f32 = @floatFromInt(across);
+            const rect: Rect = if (axis == 0) .{ .x = 3, .y = 1, .w = covered, .h = 1 } else .{ .x = 1, .y = 3, .w = 1, .h = covered };
+            try place(&scene, everywhere, &.{Record.image(rect, source, 0, .rgb(0xffffff)).sampled(true)});
+            var renderer = try drawScene(if (axis == 0) .{ across + 4, 2 } else .{ 2, across + 4 }, &scene);
+            defer renderer.deinit();
+
+            for (0..across) |i| {
+                // The texel before the center, which is `(2 i + 1) count / (2 across)` texels along.
+                const bytes = texels[((2 * i + 1) * count - 1) / (2 * across)];
+                try expectPixel(&renderer, if (axis == 0) i + 3 else 1, if (axis == 0) 1 else i + 3, .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = bytes[3] });
+            }
+        }
+    }
 }
 
 test "two glyphs packed side by side in an atlas take none of each other's texels" {

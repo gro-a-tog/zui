@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A picture of 32 by 32 texels, each of its own color, where the center of a
+   pixel falls between two texels: one and a half, two and a half, a half and
+   five quarters of its size. */
+.page { width: 400px; height: 300px; padding: 18px; gap: 12px; image-rendering: pixelated }
+.plain { image-rendering: pixelated }
+.row { flex-direction: row; gap: 12px; align-items: flex-start }
+.back48 { width: 48px; height: 48px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=") 0 0 / 48px 48px }
+.back80 { width: 80px; height: 80px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=") 0 0 / 80px 80px }
+.back16 { width: 16px; height: 16px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=") 0 0 / 16px 16px }
+.back40 { width: 40px; height: 40px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=") 0 0 / 40px 40px }
+.repeated { width: 72px; height: 72px; background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=") 0 0 / 16px 16px }
+.quarter { transform: rotate(90deg) }
+.half { transform: rotate(180deg) }
+.mirrored { transform: scaleX(-1) }
+.crisp { image-rendering: crisp-edges }
+</style>
+<div class="page">
+  <div class="row">
+    <img class="plain" style="width: 48px; height: 48px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=">
+    <img class="plain" style="width: 80px; height: 80px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=">
+    <img class="plain" style="width: 16px; height: 16px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=">
+    <img class="plain" style="width: 40px; height: 40px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=">
+  </div>
+  <div class="row">
+    <div class="back48"></div>
+    <div class="back80"></div>
+    <div class="back16"></div>
+    <div class="back40"></div>
+    <div class="repeated"></div>
+  </div>
+  <div class="row">
+    <img class="quarter" style="width: 48px; height: 48px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=">
+    <img class="half" style="width: 48px; height: 48px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=">
+    <img class="mirrored" style="width: 48px; height: 48px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=">
+    <img class="crisp" style="width: 48px; height: 48px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAArUlEQVR4nNWWQQrAIAwEU+hXfEJf4///0UOhSDUxieOhkIOHxd04RD1EpEjdV6eUS0Srqi+8ytYgv4uh7DsAUrf1GpCp28VjAKcedrC0SxSy3y8AmUw9PaJ/QB4wwFJrR7RlFBKQY0oNMuanQU77WZCR1BZkLLUT8rrxAPLSteOBzKTeCvmrRCBbSj/kpJ8fctLPhgyMAvUvCkCG387pv4iBzA9w3wGZegdkVXkDp3n/Y/p7rw8AAAAASUVORK5CYII=">
+    <div class="back48 quarter"></div>
+  </div>
+</div>
