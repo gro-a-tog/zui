@@ -41,10 +41,10 @@ animating: std.ArrayList(Animating) = .empty,
 /// What each element whose transition moves custom properties showed the
 /// last time the cascade reached it, by the element's key.
 showed: std.array_hash_map.Auto(Tape.Key, Showed) = .empty,
-/// The maps that the elements of the view being restyled had before, in a sheet
-/// whose transitions may move custom properties.
-maps_before: []const Customs.Map = &.{},
-/// A copy of those that a restyle writes over.
+/// The maps that the elements of the view being restyled whole had before, in a
+/// sheet whose transitions may move custom properties, and null otherwise.
+maps_before: ?[]const Customs.Map = null,
+/// Where those are.
 kept_maps: std.ArrayList(Customs.Map) = .empty,
 /// The font size of each element whose transition moves it, by the
 /// element's key, which `font_sizes.zig` steps.

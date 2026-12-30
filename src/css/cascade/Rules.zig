@@ -1404,6 +1404,9 @@ pub const Feature = enum {
     /// A keyframe or a starting style holds a value that waits for its element,
     /// as `Motions.waits` says. `Styles` adds it, as it adds `font_sizes`.
     waiting_motions,
+    /// A transition may move a custom property, or one that is kept as one, from
+    /// what the element had. `Styles` adds it, as it adds `font_sizes`.
+    moved_customs,
     /// A rule sets `scrollbar-gutter`, whose room a scroll container's layout
     /// keeps.
     gutters,
@@ -1448,7 +1451,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .float_shape_motions, .value_motions, .moved_inherited, .waiting_motions => false,
+        .font_sizes, .float_shape_motions, .value_motions, .moved_inherited, .waiting_motions, .moved_customs => false,
         .measures => rules.measured.intersectWith(Measured.sizes).count() != 0,
         .timelines => for (rules.sheet.declarations) |declaration| {
             if (timelines.isNaming(declaration.property)) break true;
