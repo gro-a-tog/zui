@@ -6422,6 +6422,17 @@ fn Pass(
                 return sizes.pass.leastDown(sizes.nodes[item]);
             }
 
+            /// The least size of item `item` along `axis` where it is a table, which
+            /// is never smaller than its cells, or null for another.
+            pub fn leastSize(sizes: GridSizes, item: usize, axis: css_grid.Axis) ?f32 {
+                const c = sizes.nodes[item];
+                if (!sizes.pass.isTableBox(c)) return null;
+                return switch (axis) {
+                    .horizontal => sizes.pass.tableExtent(.horizontal, c, 0),
+                    .vertical => sizes.pass.tableExtent(.vertical, c, 0),
+                };
+            }
+
             /// Puts item `item` across at `rect`, where its grid put it while it
             /// stacked its items.
             pub noinline fn placeAcross(sizes: GridSizes, item: usize, rect: css_grid.Rect) void {
@@ -6544,6 +6555,17 @@ fn Pass(
                 _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
             }
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
+            if (flexible and pass.tables != null) {
+                @branchHint(.unlikely);
+                // What a table declares never makes it smaller than its cells
+                // (css-tables-3 §computing-the-table-width), but for a minimum,
+                // which leaves it to run over its tracks.
+                const record = pass.columns.gridOf(n).?;
+                for (pass.scratch.grid_items.items[record.first..record.last], 0..) |*item, index| {
+                    if (item.minimum(gridAxis(axis)) != .auto) continue;
+                    if (sizes.leastSize(index, gridAxis(axis))) |least| item.padding[@backingInt(gridAxis(axis))] = least;
+                }
+            }
             try parts.layout.measure(gpa, gridAxis(axis), parts.template, parts.items, sizes);
             const space = spaces[@intFromBool(axis == .vertical)];
             const size = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
@@ -6639,6 +6661,7 @@ fn Pass(
             const inner = @max(columns.rect[n].w - padding.left - padding.right, 0);
             _ = try parts.layout.sizeTracks(gpa, .horizontal, parts.template, parts.items, pass.columnSpace(n, inner));
             try parts.layout.arrange(gpa, .horizontal, parts.template, parts.items, inner);
+            if (flexible and pass.tables != null) parts.layout.holdItems(.horizontal, parts.template, parts.items, GridSizes{ .pass = pass, .nodes = parts.nodes });
             for (parts.nodes, 0..) |node, index| {
                 const rect = parts.layout.itemRect(index);
                 columns.rect[node].x = start + rect.x;
@@ -6700,6 +6723,10 @@ fn Pass(
                 parts.layout.stack.rest = x - @floor(x * pass.scale + 0.5) * (1 / pass.scale);
             }
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
+            if (flexible and pass.tables != null) {
+                @branchHint(.unlikely);
+                parts.layout.holdItems(gridAxis(axis), parts.template, parts.items, sizes);
+            }
             for (parts.nodes, 0..) |node, index| {
                 const rect = parts.layout.itemRect(index);
                 const target = &columns.rect[node];

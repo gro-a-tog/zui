@@ -3868,6 +3868,21 @@ pub const Layout = struct {
         layout.placeInTracks(axis, template, items, &items[index], placed);
     }
 
+    /// Sizes and places again along `axis` each item that `arrange` left smaller
+    /// than `context.leastSize` says it is at the least. The tracks keep their
+    /// sizes.
+    pub noinline fn holdItems(layout: *const Layout, axis: Axis, template: *const Template, items: []const Item, context: anytype) void {
+        const index = @backingInt(axis);
+        for (items, layout.view, 0..) |*item, *placed, number| {
+            const least = context.leastSize(number, axis) orelse continue;
+            if (placed.size[index] >= least) continue;
+            var held = item.*;
+            held.padding[index] = least;
+            placed.automatic[index] = @max(placed.automatic[index], least);
+            layout.placeInTracks(axis, template, items, &held, placed);
+        }
+    }
+
     /// Sizes and places one item along `axis` in an area that starts at
     /// `start` and is `area` long.
     fn alignItem(layout: *const Layout, axis: Axis, template: *const Template, item: *const Item, placed: *Placed, start: f32, area: f32) void {

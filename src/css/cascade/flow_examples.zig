@@ -685,6 +685,37 @@ test "a box as wide as its content is as wide as an inline block without the sha
     try testing.expectEqual(100, examples.rect(&window, .named("part")).w);
 }
 
+test "a table in a grid is no smaller than its cells, and its column makes room for them unless its minimum says otherwise (css-tables-3 §computing-the-table-width)" {
+    const table = comptime box("table", &.{box("row", &.{box("cell", &.{box("held", &.{})})})});
+    const root = comptime box("root", &.{ table, box("after", &.{}) });
+    const plain =
+        \\.root { display: grid; width: 60px; grid-template: 10px / 30px 20px }
+        \\.table { display: table; border-spacing: 0 }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell }
+        \\.held { width: 50px; height: 20px }
+        \\
+    ;
+    const Case = struct { sheet: []const u8, x: f32 = 0, after: f32 = 30 };
+    for ([_]Case{
+        .{ .sheet = "" },
+        .{ .sheet = ".table { width: 20px; height: 5px }" },
+        .{ .sheet = ".table { justify-self: center }", .x = -10 },
+        .{ .sheet = ".table { justify-self: end; max-width: 20px; max-height: 5px }", .x = -20 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr }", .after = 50 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr } .table { max-width: 20px }", .after = 50 },
+        .{ .sheet = ".root { grid-template-columns: 1fr 1fr } .table { min-width: 0 }" },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case.sheet });
+        defer testing.allocator.free(sheet);
+        errdefer std.log.err("{s}", .{case.sheet});
+        var window = try examples.open(&root, sheet);
+        defer window.deinit();
+        try testing.expectEqual(geometry.Rect{ .x = case.x, .y = 0, .w = 50, .h = 20 }, examples.rect(&window, .named("table")));
+        try testing.expectEqual(case.after, examples.rect(&window, .named("after")).x);
+    }
+}
+
 test "a line that ends in an ellipsis is as wide at the least as all of it, since text-overflow changes no layout (css-overflow-4 §4.1)" {
     const line: Element = comptime .{ .box = .{ .id = .named("line"), .classes = examples.classes(&.{"line"}) }, .is_paragraph = true, .text = "aaaa bbbb cccc" };
     const root = comptime box("root", &.{ box("item", &.{line}), box("after", &.{}) });
