@@ -319,13 +319,14 @@ test "a step that finds a property of no animation restyles the element" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet = keyframes_sheet });
     defer window.deinit();
     try window.frame();
-    try frameAt(&window, 1);
+    // Every animation of the dots runs from 30 to 50 seconds.
+    try frameAt(&window, 31);
     const styles = window.core.styles.?;
     const alone = styles.stats.alone;
-    try frameAt(&window, 2);
+    try frameAt(&window, 32);
     try testing.expectEqual(alone, styles.stats.alone);
     styles.custom_motions.animating.items[0].place = 9;
-    try frameAt(&window, 3);
+    try frameAt(&window, 33);
     try testing.expect(styles.stats.alone > alone);
 }
 

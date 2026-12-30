@@ -155,6 +155,9 @@ pub const Animated = struct {
     is_live: bool = false,
     /// Whether it had ended at the last step, after which it moves nothing.
     is_over: bool = false,
+    /// How far through its keyframes the last step without a restyle found it,
+    /// while it applied.
+    progress: f32 = undefined,
     /// When a step last gave its values or ended them, if one did.
     moved: ?Io.Timestamp = null,
     /// The timeline it follows in place of the clock, which holds it as a
@@ -599,7 +602,9 @@ noinline fn stepLiveAnimations(motions: *CustomMotions, customs: *Customs, first
     const element = items[first].element;
     var animated = &items[first];
     while (true) {
-        if (!animated.is_live or animated.applied != (animated.progressAt(now) != null)) return false;
+        const progress = animated.progressAt(now);
+        if (!animated.is_live or animated.applied != (progress != null)) return false;
+        if (progress) |share| animated.progress = share;
         animated.stamp = stamp;
         animated.is_over = animated.isPast(now);
         if (animated.timeline) |*timeline| timeline.has_moved = false;
@@ -614,7 +619,8 @@ noinline fn stepLiveAnimations(motions: *CustomMotions, customs: *Customs, first
             animated = &items[animated.next];
             if (animated == last) return false;
         }
-        const shown = animating.valueAt(animated.progressAt(now) orelse return false);
+        if (!animated.applied) return false;
+        const shown = animating.valueAt(animated.progress);
         if (!customs.isLiveFor(animating.slot.?, shown)) return false;
         customs.moveLive(animating.slot.?, shown, stamp);
     }
