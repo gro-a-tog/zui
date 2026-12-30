@@ -111,11 +111,17 @@ custom_runs: []const Sheet.Range = &.{},
 /// offsets.
 step_frames: []const StepFrame = &.{},
 step_runs: []const Sheet.Range = &.{},
-/// For each rule of the sheet, the properties of `Stepped` that a transition
-/// or keyframes it declares may move. Empty where none does.
-stepping: []Stepped.Set = &.{},
+/// For each rule of the sheet, what it does to the properties of `Stepped`.
+/// Empty where no transition and no keyframes may move one.
+stepping: []Stepping = &.{},
 /// The transitions of the properties of `Stepped` that `built` names.
-step_transitions: std.ArrayList(StepTransitions) = .empty,
+step_transitions: std.ArrayList(*const StepTransitions) = .empty,
+/// The properties of `Stepped` that a rule sets, which are those that `all`
+/// moves.
+set_steps: Stepped.Set = .empty,
+/// Those of `Stepped.plain` that a rule, a transition or keyframes name, which
+/// are what `cascade/value_motions.zig` keeps of an element.
+value_steps: Stepped.Set = .empty,
 /// Which parts of `Rare` an element may have in this sheet.
 rare_parts: Parts = .{},
 /// What animations follow in place of the clock, and the timelines that
@@ -190,8 +196,9 @@ pub const Item = union(enum) {
     /// A custom property that `transition-property` names, as the sheet
     /// writes it.
     custom: []const u8,
-    /// The properties of `Stepped` that one of `transition-property` sets.
-    stepped: Stepped.Set,
+    /// The properties of `Stepped` that one of `transition-property` sets, and
+    /// what else it does.
+    stepped: struct { moves: Stepped.Set, properties: style.Animatable.Set },
     /// Whether a transition moves a property whose values interpolate only
     /// discretely: `allow-discrete` of `transition-behavior`.
     allows_discrete: bool,
@@ -342,78 +349,106 @@ pub const CustomFrame = struct {
     value: []const Token,
 };
 
-/// A property that no value of `style.Animatable` moves: the cascade computes
-/// the element again from the value that it shows in each frame.
-pub const Stepped = enum {
-    font_size,
-    shape_outside,
-    shape_margin,
-    shape_image_threshold,
-    column_rule_width,
-    column_rule_style,
-    column_rule_color,
-    column_rule_break,
-    column_rule_visibility_items,
-    column_rule_inset_cap_start,
-    column_rule_inset_cap_end,
-    column_rule_inset_junction_start,
-    column_rule_inset_junction_end,
-    row_rule_width,
-    row_rule_style,
-    row_rule_color,
-    row_rule_break,
-    row_rule_visibility_items,
-    row_rule_inset_cap_start,
-    row_rule_inset_cap_end,
-    row_rule_inset_junction_start,
-    row_rule_inset_junction_end,
-    rule_overlap,
-    gap_ink,
-
-    pub const Set = std.EnumSet(Stepped);
+/// The properties that no value of `style.Animatable` moves: the cascade computes
+/// the element again from the value that each shows in each frame.
+pub const Stepped = struct {
+    pub const Set = std.EnumSet(Style.Property);
 
     /// Those that `cascade/float_shape_motions.zig` steps.
     pub const float_shape: Set = .initMany(&.{ .shape_outside, .shape_margin, .shape_image_threshold });
-    /// Those that `cascade/gap_rule_motions.zig` steps.
-    pub const gap_rules: Set = of_gaps: {
-        var set: Set = .empty;
-        for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Stepped, name));
-        break :of_gaps set;
+    /// Those that `cascade/value_motions.zig` steps.
+    pub const plain: Set = of_plain: {
+        @setEvalBranchQuota(20_000);
+        var set: Set = .initMany(&.{
+            .line_height,         .font_size_adjust,    .flex_grow,          .flex_shrink,         .order,               .z_index,
+            .border_image_source, .border_image_slice,  .border_image_width, .border_image_outset, .border_image_repeat, .mask_border_source,
+            .mask_border_slice,   .mask_border_width,   .mask_border_outset, .mask_border_repeat,  .mask_border_mode,    .grid_template_columns,
+            .grid_template_rows,  .grid_template_areas, .grid_auto_columns,  .grid_auto_rows,      .grid_auto_flow,      .grid_lanes_direction,
+            .grid_lanes_pack,     .fit_tolerance,       .grid_column_start,  .grid_column_end,     .grid_row_start,      .grid_row_end,
+            .offset_path,         .offset_anchor,       .offset_position,
+        });
+        for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Style.Property, name));
+        break :of_plain set;
     };
-
-    /// The one that `property` is, or null for none.
-    pub fn of(property: Style.Property) ?Stepped {
-        return switch (property) {
-            inline else => |tag| if (@hasField(Stepped, @tagName(tag))) @field(Stepped, @tagName(tag)) else null,
-        };
-    }
-
-    /// Its name among all properties.
-    pub fn asProperty(property: Stepped) Style.Property {
-        return switch (property) {
-            inline else => |tag| @field(Style.Property, @tagName(tag)),
-        };
-    }
+    /// Those of `plain` that CSS inherits.
+    const inherited: Set = of_inherited: {
+        var set: Set = .empty;
+        var each = plain.iterator();
+        while (each.next()) |property| if (property.isInherited()) set.insert(property);
+        break :of_inherited set;
+    };
+    pub const all: Set = plain.unionWith(float_shape).unionWith(.initOne(.font_size));
 
     /// Those that the property `name` of CSS sets.
     pub fn setBy(name: []const u8) Set {
-        const names = [_]struct { []const u8, Stepped }{
-            .{ "font-size", .font_size },
-            .{ "font", .font_size },
-            .{ "shape-outside", .shape_outside },
-            .{ "shape-margin", .shape_margin },
-            .{ "shape-image-threshold", .shape_image_threshold },
-        };
-        for (names) |entry| if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initOne(entry[1]);
         var set: Set = .empty;
-        var lower: [32]u8 = undefined;
-        if (name.len > lower.len) return set;
-        std.ascii.lowerString(lower[0..name.len], name);
-        for (classes.gapLonghandsOf(lower[0..name.len])) |longhand| switch (longhand) {
-            inline else => |tag| set.insert(@field(Stepped, @tagName(tag))),
+        var buffer: [64]u8 = undefined;
+        if (name.len > buffer.len) return set;
+        const lower = buffer[0..name.len];
+        std.ascii.lowerString(lower, name);
+        for (Style.propertiesOf(lower)) |property| set.insert(property);
+        for (classes.gapLonghandsOf(lower)) |longhand| switch (longhand) {
+            inline else => |tag| set.insert(@field(Style.Property, @tagName(tag))),
         };
-        return set;
+        return set.intersectWith(all);
     }
+};
+
+/// What a rule does to the properties of `Stepped` of the elements it matches.
+pub const Stepping = bitpack struct(u8) {
+    /// Whether a transition or keyframes that it declares may move the font size
+    /// or the shape of a float.
+    font_size: bool = false,
+    float_shape: bool = false,
+    /// Whether a transition that it declares may move one of `Stepped.plain`,
+    /// and whether keyframes may.
+    values: bool = false,
+    value_frames: bool = false,
+    /// Whether an element that it matches may change one of `Stepped.plain`
+    /// that a transition moves: it declares one, its transition names one, or
+    /// that moves one that CSS inherits.
+    changes_value: bool = false,
+    unused: u3 = 0,
+
+    /// Whether it may move a property.
+    pub fn moves(stepping: Stepping) bool {
+        var moving = stepping;
+        moving.changes_value = false;
+        return moving != Stepping{};
+    }
+
+    /// Whether all that it may move are values that a transition names.
+    pub fn movesValuesAlone(stepping: Stepping) bool {
+        return stepping.values and !stepping.font_size and !stepping.float_shape and !stepping.value_frames;
+    }
+
+    pub fn with(a: Stepping, b: Stepping) Stepping {
+        return @bitCast(@as(u8, @bitCast(a)) | @as(u8, @bitCast(b)));
+    }
+
+    /// Of a rule whose transition moves `transitioned` and whose keyframes set
+    /// `framed`.
+    fn of(transitioned: Moves, framed: Stepped.Set) Stepping {
+        const moved = transitioned.all.unionWith(framed);
+        return .{
+            .font_size = moved.contains(.font_size),
+            .float_shape = has(moved, Stepped.float_shape),
+            .values = has(transitioned.all, Stepped.plain),
+            .value_frames = has(framed, Stepped.plain),
+            .changes_value = has(transitioned.named, Stepped.plain) or has(transitioned.all, Stepped.inherited),
+        };
+    }
+
+    fn has(set: Stepped.Set, some: Stepped.Set) bool {
+        return set.intersectWith(some).count() != 0;
+    }
+};
+
+/// The properties of `Stepped` that a transition moves, and those of them that
+/// it names.
+const Moves = struct {
+    all: Stepped.Set = .empty,
+    named: Stepped.Set = .empty,
 };
 
 /// A declaration of a property of `Stepped` inside a keyframe.
@@ -427,7 +462,7 @@ pub const StepFrame = struct {
     /// How its value goes with the one under it, or null for the animation's
     /// own.
     composition: ?style.Animation.Composition,
-    property: Stepped,
+    property: Style.Property,
     /// What it computes to for each element, as `Rules.contextual_value`
     /// names it.
     value: u32,
@@ -440,9 +475,26 @@ pub const StepTransition = struct {
     allows_discrete: bool,
 };
 
-/// The transition of each property of `Stepped`, or null for one that an
-/// element does not move.
-pub const StepTransitions = std.EnumArray(Stepped, ?StepTransition);
+/// The transitions of the properties of `Stepped` of an element.
+pub const StepTransitions = struct {
+    /// In the order of its lists.
+    items: []const Moved = &.{},
+    /// Every property that one of `items` moves.
+    moves: Stepped.Set = .empty,
+
+    pub const Moved = struct { moves: Stepped.Set, transition: StepTransition };
+
+    /// The transition of `property`, that of the last item that moves it, or null
+    /// for one that the element does not move.
+    pub fn get(transitions: *const StepTransitions, property: Style.Property) ?*const StepTransition {
+        if (!transitions.moves.contains(property)) return null;
+        var i = transitions.items.len;
+        while (true) {
+            i -= 1;
+            if (transitions.items[i].moves.contains(property)) return &transitions.items[i].transition;
+        }
+    }
+};
 
 /// An index into `step_transitions`.
 const StepIndex = enum(u32) { none = std.math.maxInt(u32), _ };
@@ -539,7 +591,11 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
     const reads = builder.reads.items;
     var timeline_declarations: css_timelines.Declarations = try .init(gpa, rules, reads, builder.runs);
     errdefer timeline_declarations.deinit(gpa);
-    const stepping = try steppingOf(gpa, rules, builder.runs, reads, builder.items.items, step_frames);
+    const set_steps = rules.sets.intersectWith(Stepped.all);
+    const stepping = try steppingOf(gpa, rules, builder.runs, reads, builder.items.items, step_frames, set_steps);
+    var value_steps = set_steps;
+    for (step_frames) |frame| value_steps.insert(frame.property);
+    for (builder.items.items) |item| if (item == .stepped) value_steps.setUnion(item.stepped.moves);
     var motions: Motions = .{
         .keyframes = keyframes,
         .frames = frames,
@@ -565,6 +621,8 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .step_frames = step_frames,
         .step_runs = step_runs,
         .stepping = stepping,
+        .set_steps = set_steps,
+        .value_steps = value_steps.intersectWith(Stepped.plain),
         .follows_flow = builder.follows_flow,
         .waits = waiting_rules.len != 0 or for (startings) |read| {
             if (read.waits) break true;
@@ -807,22 +865,28 @@ pub fn addOwn(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32,
     }
     if (rules.drawsInColor() and movesColorAlone(made, builder.items.items)) motions.rare_parts.inked = true;
     if (builder.names_axes) motions.rare_parts.axes = true;
-    const steps = stepsOf(rules, own, builder.items.items);
-    if (steps.count() != 0) try motions.widenStepping(gpa, read, steps);
+    const moves = stepsIn(own, builder.items.items, motions.set_steps);
+    const steps: Stepping = .of(moves, .empty);
+    if (steps.moves()) try motions.widenStepping(gpa, rules, read, steps);
+    const named_values = moves.named.intersectWith(Stepped.plain);
+    if (!named_values.subsetOf(motions.value_steps)) {
+        motions.value_steps.setUnion(named_values);
+        motions.has_widened = true;
+    }
     return @intCast(builder.reads.items.len - 1);
 }
 
 /// Has `stepping` say of each rule that holds the declaration `read` that it
 /// may move `steps`.
-fn widenStepping(motions: *Motions, gpa: Allocator, read: u32, steps: Stepped.Set) Allocator.Error!void {
+fn widenStepping(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32, steps: Stepping) Allocator.Error!void {
     if (motions.stepping.len == 0) {
-        const stepping = try gpa.alloc(Stepped.Set, motions.runs.len);
-        @memset(stepping, .empty);
+        const stepping = try gpa.alloc(Stepping, motions.runs.len);
+        for (stepping, 0..) |*moved, r| moved.* = .{ .changes_value = setsValue(rules, r) };
         motions.stepping = stepping;
     }
     for (motions.runs, motions.stepping) |run, *moved| {
-        if (read < run.start or read >= run.end or steps.subsetOf(moved.*)) continue;
-        moved.setUnion(steps);
+        if (read < run.start or read >= run.end or moved.with(steps) == moved.*) continue;
+        moved.* = moved.with(steps);
         motions.has_widened = true;
     }
 }
@@ -1011,53 +1075,58 @@ fn movesColorAlone(reads: []const Read, items: []const Item) bool {
     return false;
 }
 
-/// What `Motions.stepping` holds for a sheet of `rules`, whose rules hold
-/// `runs` of `reads`, with the lists in `items`: for each rule, what a
-/// transition names, or every property where the sheet sets it, and what
-/// `frames` declare where it names an animation. One that inherits either
-/// may move all of them.
-fn steppingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, reads: []const Read, items: []const Item, frames: []const StepFrame) Allocator.Error![]Stepped.Set {
+/// What `Motions.stepping` holds for a sheet of `rules`, whose rules hold `runs`
+/// of `reads`, with the lists in `items`: for each rule, what a transition names,
+/// or every property where the sheet sets it, and what `frames` declare where it
+/// names an animation. One that inherits either may move all of them.
+fn steppingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, reads: []const Read, items: []const Item, frames: []const StepFrame, set_steps: Stepped.Set) Allocator.Error![]Stepping {
     var framed: Stepped.Set = .empty;
     for (frames) |frame| framed.insert(frame.property);
-    const stepping = try gpa.alloc(Stepped.Set, runs.len);
+    const stepping = try gpa.alloc(Stepping, runs.len);
     var has_any = false;
-    for (stepping, runs) |*moved, run| {
-        moved.* = .empty;
+    for (stepping, runs, 0..) |*moved, run, r| {
+        moved.* = .{ .changes_value = setsValue(rules, r) };
         for (reads[run.start..run.end]) |read| {
-            if (read.sets.contains(.animation_name)) moved.setUnion(framed);
-            moved.setUnion(stepsOf(rules, read, items));
+            moved.* = moved.with(.of(stepsIn(read, items, set_steps), if (read.sets.contains(.animation_name)) framed else .empty));
         }
-        if (moved.count() != 0) has_any = true;
+        if (moved.moves()) has_any = true;
     }
     if (has_any) return stepping;
     gpa.free(stepping);
     return &.{};
 }
 
-/// The properties of `Stepped` that the transition that `read` declares, with
-/// its lists in `items`, may move in the sheet of `rules`.
-fn stepsOf(rules: *const Rules, read: Read, items: []const Item) Stepped.Set {
-    var set: Stepped.Set = .empty;
-    inline for (@typeInfo(Stepped).@"enum".field_names) |name| {
-        if (rules.sets.contains(@field(Style.Property, name))) set.insert(@field(Stepped, name));
-    }
-    if (read.inherits.contains(.transition_property)) return set;
-    // A transition that names no property moves every one.
-    if (!read.sets.contains(.transition_property)) return if (read.sets.contains(.transition_duration)) set else .empty;
-    const range = read.lists.get(.transition_property);
-    var moved: Stepped.Set = .empty;
-    for (items[range.start..range.end]) |item| {
-        moved.setUnion(if (item == .stepped) item.stepped else steppedBy(item).intersectWith(set));
-    }
-    return moved;
+/// Whether rule `r` declares one of `Stepped.plain`.
+fn setsValue(rules: *const Rules, r: usize) bool {
+    const run = rules.runs[r];
+    return for (rules.applications[run.start..run.end]) |application| {
+        if (Stepped.plain.contains(application.property)) break true;
+    } else false;
 }
 
-/// The properties of `Stepped` that `item` of a `transition-property` moves.
-/// The lines in the gaps that name no color go with `color`.
-fn steppedBy(item: Item) Stepped.Set {
+/// The properties of `Stepped` that the transition that `read` declares, with
+/// its lists in `items`, may move, of which `all` moves `set_steps`.
+fn stepsIn(read: Read, items: []const Item, set_steps: Stepped.Set) Moves {
+    if (read.inherits.contains(.transition_property)) return .{ .all = set_steps, .named = set_steps };
+    // A transition that names no property moves every one.
+    if (!read.sets.contains(.transition_property)) return .{ .all = if (read.sets.contains(.transition_duration)) set_steps else .empty };
+    const range = read.lists.get(.transition_property);
+    var moves: Moves = .{};
+    for (items[range.start..range.end]) |item| {
+        const moved = steppedBy(item, set_steps);
+        moves.all.setUnion(moved);
+        if (item == .stepped) moves.named.setUnion(moved);
+    }
+    return moves;
+}
+
+/// The properties of `Stepped` that `item` of a `transition-property` moves in a
+/// sheet that sets `set_steps`. The lines in the gaps that name no color go with
+/// `color`.
+fn steppedBy(item: Item, set_steps: Stepped.Set) Stepped.Set {
     return switch (item) {
-        .stepped => |set| set,
-        .properties => |set| if (isEvery(item)) .full else if (set.contains(.color)) .initOne(.gap_ink) else .empty,
+        .stepped => |named| named.moves,
+        .properties => |set| if (isEvery(item)) set_steps else if (set.contains(.color) and set_steps.contains(.gap_ink)) .initOne(.gap_ink) else .empty,
         else => .empty,
     };
 }
@@ -1067,26 +1136,27 @@ fn isEvery(item: Item) bool {
     return item == .properties and item.properties.eql(.full);
 }
 
-/// Every property of `Stepped` that a rule may move.
-pub fn stepped(motions: *const Motions) Stepped.Set {
-    var all: Stepped.Set = .empty;
-    for (motions.stepping) |moved| all.setUnion(moved);
-    return all;
-}
-
 /// Whether a rule among `entries` may move a property of `Stepped` of the
 /// element they match.
 pub fn movesStepped(motions: *const Motions, rules: *const Rules, entries: []const u32) bool {
     if (motions.stepping.len == 0) return false;
     return for (entries) |entry| {
-        if (motions.stepping[rules.index.entries[entry].rule].count() != 0) break true;
+        if (motions.stepping[rules.index.entries[entry].rule].moves()) break true;
     } else false;
 }
 
-/// The transition of each property of `Stepped` that `built` holds, valid
-/// until the next `resolve`.
+/// The transitions of the properties of `Stepped` that `built` holds.
 pub fn stepTransitionsOf(motions: *const Motions, built: *const Built) *const StepTransitions {
-    return if (built.steps == .none) comptime &StepTransitions.initFill(null) else &motions.step_transitions.items[@backingInt(built.steps)];
+    return if (built.steps == .none) &.{} else motions.step_transitions.items[@backingInt(built.steps)];
+}
+
+/// What the rules among `entries` do to the properties of `Stepped` of the
+/// element that they match.
+pub fn steppingBy(motions: *const Motions, rules: *const Rules, entries: []const u32) Stepping {
+    var stepping: Stepping = .{};
+    if (motions.stepping.len == 0) return stepping;
+    for (entries) |entry| stepping = stepping.with(motions.stepping[rules.index.entries[entry].rule]);
+    return stepping;
 }
 
 /// What the important declarations of `entries` hold against the animations of
@@ -1341,6 +1411,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             .properties = switch (names[i]) {
                 .properties => |set| set,
                 .axis => |size| .initOne(animatableOf(Style.flowed(size, rare.flow)).?),
+                .stepped => |named| named.properties,
                 else => .empty,
             },
             .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = timed(easings[i % easings.len].easing, durations[i % durations.len].time) } },
@@ -1369,7 +1440,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         }
         if (list.len != 0) built.transition = &list[0];
         built.customs = try customTransitions(arena, names, list, behaviors);
-        if (motions.stepping.len != 0) built.steps = try motions.addStepTransitions(gpa, names, list);
+        if (motions.stepping.len != 0) built.steps = try motions.addStepTransitions(gpa, arena, names, list);
     }
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
@@ -1652,21 +1723,21 @@ fn customTransitions(arena: Allocator, names: []const Item, list: []const style.
     return customs;
 }
 
-/// Adds the transitions of the properties of `Stepped` that the items `names`
-/// of a transition and their timing in `list` make, of each the last that
-/// moves it, or none.
-fn addStepTransitions(motions: *Motions, gpa: Allocator, names: []const Item, list: []const style.Transition) Allocator.Error!StepIndex {
-    var transitions: StepTransitions = .initFill(null);
-    var has_any = false;
+/// Adds the transitions of the properties of `Stepped` that the items `names` of a
+/// transition and their timing in `list` make, or none, in `arena`.
+fn addStepTransitions(motions: *Motions, gpa: Allocator, arena: Allocator, names: []const Item, list: []const style.Transition) Allocator.Error!StepIndex {
+    var items: std.ArrayList(StepTransitions.Moved) = .empty;
+    var moves: Stepped.Set = .empty;
     for (names, list) |name, item| {
-        const moved = steppedBy(name);
+        const moved = steppedBy(name, motions.set_steps);
         if (moved.count() == 0) continue;
-        var each = moved.iterator();
-        while (each.next()) |property| transitions.set(property, .{ .timing = item.timing, .delay = item.delay, .allows_discrete = item.allows_discrete });
-        has_any = true;
+        try items.append(arena, .{ .moves = moved, .transition = .{ .timing = item.timing, .delay = item.delay, .allows_discrete = item.allows_discrete } });
+        moves.setUnion(moved);
     }
-    if (!has_any) return .none;
-    try motions.step_transitions.append(gpa, transitions);
+    if (items.items.len == 0) return .none;
+    const made = try arena.create(StepTransitions);
+    made.* = .{ .items = items.items, .moves = moves };
+    try motions.step_transitions.append(gpa, made);
     return @fromBackingInt(@intCast(motions.step_transitions.items.len - 1));
 }
 
@@ -1688,7 +1759,7 @@ fn propertyItem(word: []const u8) Item {
     if (std.mem.startsWith(u8, word, "--")) return .{ .custom = word };
     var stepping = Stepped.setBy(word);
     stepping.remove(.gap_ink);
-    if (stepping.count() != 0) return .{ .stepped = stepping };
+    if (stepping.count() != 0) return .{ .stepped = .{ .moves = stepping, .properties = animatedBy(word) } };
     return if (axisSize(word)) |size| .{ .axis = size } else .{ .properties = animatedBy(word) };
 }
 
@@ -2358,7 +2429,8 @@ const Builder = struct {
     /// same `@keyframes` begin at `start`.
     fn readStepFrames(b: *Builder, rule: Sheet.Rule, frame: *const style.Keyframe, start: usize) Allocator.Error!void {
         for (b.contextual, 0..) |contextual, i| {
-            const property = Stepped.of(contextual.property) orelse continue;
+            const property = contextual.property;
+            if (!Stepped.all.contains(property)) continue;
             if (contextual.declaration < rule.declarations.start or contextual.declaration >= rule.declarations.end) continue;
             const found: StepFrame = .{ .offset = frame.offset, .range = frame.range, .easing = frame.easing, .composition = frame.composition, .property = property, .value = Rules.contextual_value | @as(u32, @intCast(i)) };
             if (found.range != null) if (earlierOf(StepFrame, b.step_frames.items[start..], &found)) |k| {

@@ -23,7 +23,6 @@ const Styles = @import("Styles.zig");
 const zooming = @import("zoom.zig");
 const AnyDistance = style.paint.AnyDistance;
 const Outside = style.FloatShape.Outside;
-const Shape = style.shape.Shape;
 
 /// Those of `Motions.Stepped` that this file steps.
 pub const properties = [_]Style.Property{ .shape_outside, .shape_margin, .shape_image_threshold };
@@ -185,10 +184,10 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     var animated: Motions.Stepped.Set = .empty;
     if (step.animations.len != 0) for (properties) |property| {
         if (font_sizes.isImportant(&styles.rules, entries, property)) continue;
-        if (try animate(styles, core, up, element, step.animations, property, own, step.now, &shown)) animated.insert(Motions.Stepped.of(property).?);
+        if (try animate(styles, core, up, element, step.animations, property, own, step.now, &shown)) animated.insert(property);
     };
     const has_transition = for (properties) |property| {
-        if (step.transitions.getPtrConst(Motions.Stepped.of(property).?).* != null) break true;
+        if (step.transitions.get(property) != null) break true;
     } else false;
     if (has_transition) {
         // Neither does an element that is not drawn start a transition
@@ -232,11 +231,10 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
     }
     const is_carried = font_sizes.isCarried(core, motions, up.element, true, now);
     for (properties) |property| {
-        const stepped = Motions.Stepped.of(property).?;
-        const change: Change = if (held.contains(stepped))
+        const change: Change = if (held.contains(property))
             .jumps
-        else if (step.transitions.get(stepped)) |timed|
-            if (is_carried) .follows else .{ .moves = timed }
+        else if (step.transitions.get(property)) |timed|
+            if (is_carried) .follows else .{ .moves = timed.* }
         else
             .jumps;
         switch (property) {
@@ -283,7 +281,7 @@ fn animate(styles: *Styles, core: *const Core, up: *Styles.Parent, key: Tape.Key
         const under = shown.*;
         var stops: CustomMotions.Stops(*const Style.FloatShape) = .{ .own = &under, .easing = item.easing };
         for (item.steps) |frame| {
-            if (Motions.Stepped.of(property) != frame.property) continue;
+            if (property != frame.property) continue;
             const value = try keyframeShape(styles, core, up, property, frame.value, own) orelse continue;
             stops.add(&frame, if ((frame.composition orelse item.composition) == .replace) value else try composed(up.arena, property, &under, value));
         }
@@ -358,11 +356,8 @@ fn mix(arena: Allocator, a: anytype, b: @TypeOf(a), weights: [2]f32) Allocator.E
     }
     const from = a.?.shape.shape.?;
     const to = b.?.shape.shape.?;
-    var lists: Shape.Lists = .{};
-    for ([_]Shape{ from, to }) |end| try lists.ensureRoom(arena, end);
-    try lists.ensureParts(arena, from.countParts() + to.countParts());
     var mixed = a.?;
-    mixed.shape.shape = .sum(&.{ .{ .shape = from, .weight = weights[0] }, .{ .shape = to, .weight = weights[1] } }, &lists);
+    mixed.shape.shape = try .sumIn(arena, &.{ .{ .shape = from, .weight = weights[0] }, .{ .shape = to, .weight = weights[1] } });
     return mixed;
 }
 
