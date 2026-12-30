@@ -4066,7 +4066,7 @@ pub const RasterizeError = Allocator.Error || error{
 
 /// Appends the bitmap of one glyph to `out`, row by row, and returns its
 /// size and where it sits. An outline renders to coverage, as `a8`. A color
-/// bitmap comes out as `rgba8` with straight alpha, resized to the key's
+/// bitmap comes out as `rgba8` with its alpha multiplied in, resized to the key's
 /// size when the face carries it at another, and one of layers that all draw
 /// in the color of the text as the coverage they make. A glyph with no ink has an
 /// empty image, and so has any glyph at size zero.
@@ -4231,20 +4231,14 @@ fn texel(bitmap: freetype.Bitmap, x: u32, y: u32) @Vector(4, f32) {
 }
 
 fn appendTexel(out: *std.ArrayList(u8), format: zui.scene.AtlasFormat, premultiplied: @Vector(4, f32)) void {
-    const alpha = premultiplied[3];
     switch (format) {
-        .a8 => out.appendAssumeCapacity(byte(alpha)),
-        .rgba8 => {
-            // The atlas holds straight alpha, and FreeType's colors come
-            // multiplied by it.
-            const unit: f32 = if (alpha > 0) 255 / alpha else 0;
-            out.appendSliceAssumeCapacity(&.{
-                byte(premultiplied[0] * unit),
-                byte(premultiplied[1] * unit),
-                byte(premultiplied[2] * unit),
-                byte(alpha),
-            });
-        },
+        .a8 => out.appendAssumeCapacity(byte(premultiplied[3])),
+        .rgba8 => out.appendSliceAssumeCapacity(&.{
+            byte(premultiplied[0]),
+            byte(premultiplied[1]),
+            byte(premultiplied[2]),
+            byte(premultiplied[3]),
+        }),
     }
 }
 
@@ -4627,7 +4621,7 @@ test "a glyph at size zero has an empty image, and a glyph the face lacks is an 
     try testing.expectEqual(0, bitmap.items.len);
 }
 
-test "a color glyph rasterizes at the key's size with straight alpha" {
+test "a color glyph rasterizes at the key's size with its alpha multiplied in" {
     const gpa = testing.allocator;
     const line = "\u{1f642}";
     try skipUnlessInstalled(line);
@@ -4667,18 +4661,18 @@ test "a color glyph rasterizes at the key's size with straight alpha" {
 
     var has_opaque = false;
     var has_clear = false;
-    var has_straight_edge = false;
+    var has_edge = false;
     var texels = std.mem.window(u8, bitmap.items, 4, 4);
     while (texels.next()) |rgba| {
         const alpha = rgba[3];
         if (alpha == 255) has_opaque = true;
         if (alpha == 0) has_clear = true;
-        // A color multiplied by its alpha can never exceed the alpha.
-        if (alpha > 0 and alpha < 255 and @max(rgba[0], rgba[1], rgba[2]) > alpha) has_straight_edge = true;
+        if (alpha > 0 and alpha < 255) has_edge = true;
+        try testing.expect(@max(rgba[0], rgba[1], rgba[2]) <= alpha);
     }
     try testing.expect(has_opaque);
     try testing.expect(has_clear);
-    try testing.expect(has_straight_edge);
+    try testing.expect(has_edge);
 
     bitmap.clearRetainingCapacity();
     const large = try stack.rasterize(gpa, .{
@@ -6616,14 +6610,14 @@ const Canvas = struct {
         }
     }
 
-    /// Lays one straight-alpha texel over a pixel. A texel off the canvas
-    /// is dropped.
+    /// Lays one texel, with its alpha multiplied in, over a pixel. A texel off
+    /// the canvas is dropped.
     fn blend(canvas: *Canvas, x: i32, y: i32, rgba: [4]u8) void {
         if (x < 0 or y < 0 or x >= canvas.width or y >= canvas.height) return;
         const pixel = canvas.rgb[((@as(usize, @intCast(y)) * canvas.width) + @as(usize, @intCast(x))) * 3 ..][0..3];
         const alpha: u32 = rgba[3];
         for (pixel, rgba[0..3]) |*under, over| {
-            under.* = @intCast(((over * alpha) + (under.* * (255 - alpha)) + 127) / 255);
+            under.* = @intCast(over + ((under.* * (255 - alpha)) + 127) / 255);
         }
     }
 

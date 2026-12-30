@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const assert = std.safety.assert;
+const alpha = @import("alpha.zig");
 const image = @import("../image.zig");
 const Playback = @import("Playback.zig");
 const Atlas = @import("../text/Atlas.zig");
@@ -171,7 +172,7 @@ pub const Picture = struct {
     /// Its size in texels, which is its own size in logical pixels.
     width: u32 = 0,
     height: u32 = 0,
-    /// Row by row, RGBA8 with straight alpha, while it is ready.
+    /// Row by row, RGBA8 with its alpha multiplied in, while it is ready.
     pixels: []u8 = &.{},
     err: ?LoadError = null,
     /// The last sweep that found a tape that draws it.
@@ -226,7 +227,7 @@ fn tileCountsOf(width: u32, height: u32) [2]u32 {
 pub const Mip = struct {
     width: u32,
     height: u32,
-    /// Row by row, RGBA8 with straight alpha.
+    /// Row by row, RGBA8 with its alpha multiplied in.
     pixels: []u8,
     /// Where each tile is in the atlas, row by row, while `is_resident`
     /// and the atlas's generation is `atlas_generation`.
@@ -313,6 +314,7 @@ pub fn add(store: *Store, gpa: Allocator, picture: image.Image) Allocator.Error!
         return err;
     };
     const slot = &store.pictures.items[index];
+    multiplyAlpha(picture);
     finish(gpa, slot, picture) catch |err| {
         store.release(slot, index);
         return err;
@@ -360,7 +362,7 @@ pub fn decodeBytes(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, bytes: [
     if (wake) |queue| {
         store.group.async(io, decodeFile, .{ gpa, io, bytes, index, slot.generation, store.arrivalQueue(), queue });
     } else {
-        settle(gpa, slot, image.decode(gpa, bytes));
+        settle(gpa, slot, Turn.from_image.decode(gpa, bytes));
     }
     return index;
 }
@@ -389,7 +391,7 @@ pub fn decodeKeyed(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, key: ima
         };
         store.group.async(io, decodeOwned, .{ gpa, io, copy, .from_image, index, slot.generation, store.arrivalQueue(), queue });
     } else {
-        settle(gpa, slot, image.decode(gpa, file));
+        settle(gpa, slot, Turn.from_image.decode(gpa, file));
         store.keep(index);
     }
     store.by_key.putAssumeCapacityNoClobber(key, .{ .index = index, .seen = store.turn });
@@ -470,11 +472,15 @@ pub const Turn = enum(u1) {
     from_image,
     none,
 
+    /// Decodes an image file into the texels the store holds, whose alpha is
+    /// multiplied in.
     fn decode(turn: Turn, gpa: Allocator, bytes: []const u8) image.DecodeError!image.Image {
-        return switch (turn) {
+        const picture = try switch (turn) {
             .from_image => image.decode(gpa, bytes),
             .none => image.decodeStored(gpa, bytes),
         };
+        multiplyAlpha(picture);
+        return picture;
     }
 };
 
@@ -1120,9 +1126,10 @@ fn makeMip(gpa: Allocator, picture: *Picture, index: u8) Allocator.Error!*Mip {
 }
 
 /// Writes into `to`, `width` by `height` texels, the next mipmap level of
-/// `from`: each texel the mean of the up to four under it, with alpha
-/// multiplied in, so that a clear texel lends a neighbor no color.
-fn halve(from: []const u8, from_width: u32, from_height: u32, to: []u8, width: u32, height: u32) void {
+/// `from`: each texel the mean of the up to four under it. Their alpha is
+/// multiplied in, so that a clear texel lends a neighbor no color. Out of
+/// line, so that a picture that only moves on keeps its registers.
+noinline fn halve(from: []const u8, from_width: u32, from_height: u32, to: []u8, width: u32, height: u32) void {
     for (0..height) |y| for (0..width) |x| {
         var sum: @Vector(4, u32) = @splat(0);
         var count: u32 = 0;
@@ -1130,23 +1137,11 @@ fn halve(from: []const u8, from_width: u32, from_height: u32, to: []u8, width: u
             const sx = x * 2 + dx;
             const sy = y * 2 + dy;
             if (sx >= from_width or sy >= from_height) continue;
-            const texel = from[(sy * from_width + sx) * 4 ..][0..4];
-            const alpha: u32 = texel[3];
-            sum += @Vector(4, u32){ @as(u32, texel[0]) * alpha, @as(u32, texel[1]) * alpha, @as(u32, texel[2]) * alpha, alpha * 255 };
+            sum += @as(@Vector(4, u8), from[(sy * from_width + sx) * 4 ..][0..4].*);
             count += 1;
         };
-        const out = to[(y * width + x) * 4 ..][0..4];
-        const alpha_sum = sum[3];
-        if (alpha_sum == 0) {
-            out.* = .{ 0, 0, 0, 0 };
-            continue;
-        }
-        out.* = .{
-            @intCast((sum[0] * 255 + alpha_sum / 2) / alpha_sum),
-            @intCast((sum[1] * 255 + alpha_sum / 2) / alpha_sum),
-            @intCast((sum[2] * 255 + alpha_sum / 2) / alpha_sum),
-            @intCast((alpha_sum / 255 + count / 2) / count),
-        };
+        const mean = (sum + @as(@Vector(4, u32), @splat(count / 2))) / @as(@Vector(4, u32), @splat(count));
+        to[(y * width + x) * 4 ..][0..4].* = @as(@Vector(4, u8), @intCast(mean));
     };
 }
 
@@ -1208,7 +1203,15 @@ fn settle(gpa: Allocator, slot: *Picture, result: LoadError!image.Image) void {
     };
 }
 
-/// Makes `slot` hold `picture`, which it takes, and room for its tiles.
+/// Multiplies the alpha of each texel of `picture`, of every frame of an
+/// animated one, into its colors.
+fn multiplyAlpha(picture: image.Image) void {
+    const animation = picture.animation orelse return alpha.multiply(picture.pixels);
+    for (animation.frames) |frame| alpha.multiply(frame.pixels);
+}
+
+/// Makes `slot` hold `picture`, which it takes and whose alpha is multiplied
+/// in, and room for its tiles.
 fn finish(gpa: Allocator, slot: *Picture, picture: image.Image) Allocator.Error!void {
     var owned = picture;
     errdefer owned.deinit(gpa);
@@ -1255,7 +1258,7 @@ fn decodeFile(gpa: Allocator, io: Io, bytes: []const u8, index: u32, generation:
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "image decode task" });
     defer zone.end();
     trace.setThreadName("image worker");
-    try handBack(gpa, io, .{ .index = index, .generation = generation, .result = image.decode(gpa, bytes) }, arrivals, wake);
+    try handBack(gpa, io, .{ .index = index, .generation = generation, .result = Turn.from_image.decode(gpa, bytes) }, arrivals, wake);
 }
 
 /// A decode's task for bytes that it frees once it has decoded them.
