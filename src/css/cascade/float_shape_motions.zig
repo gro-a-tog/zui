@@ -23,7 +23,6 @@ const Styles = @import("Styles.zig");
 const zooming = @import("zoom.zig");
 const AnyDistance = style.paint.AnyDistance;
 const Outside = style.FloatShape.Outside;
-const Shape = style.shape.Shape;
 
 /// Those of `Motions.Stepped` that this file steps.
 pub const properties = [_]Style.Property{ .shape_outside, .shape_margin, .shape_image_threshold };
