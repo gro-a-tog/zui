@@ -107,6 +107,17 @@ test "an element with a transform at rest goes over what a later one draws past 
     }
 }
 
+test "an element with a transform goes over what stands past a later box inside the clip around both" {
+    const page = base ++ ".after .inner { margin-left: -8px; width: 28px; background: green } ";
+    inline for (.{ ".around { overflow: hidden } ", ".root { overflow: hidden } " }) |clip| {
+        errdefer std.log.err("{s}", .{clip});
+        var window = try open(page ++ clip ++ ".box { transform: translateZ(0) }");
+        defer window.deinit();
+        try testing.expect(try hasPicture(&window, page ++ clip ++ ".box { position: relative; z-index: 0 }"));
+        try testing.expect(!try hasPicture(&window, page ++ clip));
+    }
+}
+
 test "what an element with a transform draws past its box goes over a later one" {
     @setEvalBranchQuota(100_000);
     inline for (reaching) |sheet| {
@@ -158,7 +169,7 @@ const Column = struct {
     pub const Props = struct { len: usize };
 
     pub fn render(_: *Column, ui: *Ui, props: Props) !void {
-        const root = ui.open(.{ .direction = .column });
+        const root = ui.open(.{ .direction = .column, .classes = named("root") });
         defer ui.close(root);
         for (0..props.len) |_| ui.close(ui.open(.{ .classes = named("box") }));
         for (0..5) |_| ui.close(ui.open(.{ .classes = named("after") }));
@@ -185,6 +196,15 @@ test "a long view looks once at each element where nothing draws over a transfor
         try window.frame();
         errdefer std.log.err("{d} boxes, {s}", .{ case[0], case[1] });
         try testing.expectEqual(case[2], isPlanned(&window));
+    }
+    // Past the first element they lie over nothing, clipped or not.
+    for ([_][]const u8{ "visible", "hidden" }) |overflow| {
+        const short = try std.mem.concat(testing.allocator, u8, &.{ sheet, ".root { height: 20px; overflow: ", overflow, " }" });
+        defer testing.allocator.free(short);
+        var window: Window = try .init(testing.allocator, testing.io, Column, .{ .len = 400 }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = short });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(.none, window.core.views.items(.tape)[0].layout_scratch.?.asked.overlaps);
     }
 }
 

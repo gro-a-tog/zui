@@ -465,21 +465,14 @@ fn shadowInk(rect: Rect, offset: geometry.Point, reach: f32) Rect {
 }
 
 /// The elements from one up to another that stand past the box around them, and
-/// the texts that show past it, but for what a clip among them cuts.
+/// the texts that show past it, but for what a clip of that box cuts.
 const Spills = struct {
     view: *const View,
     at: u32,
     end: u32,
-    clips: []const Tape.Clip,
 
     fn init(view: *const View, first: u32, end: u32) Spills {
-        const clips = view.tape.clips.items;
-        return .{
-            .view = view,
-            .at = first,
-            .end = end,
-            .clips = clips[std.sort.lowerBound(Tape.Clip, clips, first, orderNode(Tape.Clip))..],
-        };
+        return .{ .view = view, .at = first, .end = end };
     }
 
     fn next(spills: *Spills) ?Ink {
@@ -488,12 +481,15 @@ const Spills = struct {
         while (spills.at < spills.end) {
             const n = spills.at;
             spills.at = n + 1;
-            if (spills.clips.len != 0 and spills.clips[0].node == n) {
-                if (spills.clips[0].edge.isPlain()) spills.at = view.ends[n];
-                while (spills.clips.len != 0 and spills.clips[0].node < spills.at) spills.clips = spills.clips[1..];
-            }
-            const rect = if (kinds[n] == .text) textInk(view.tape, n) else view.rects[n];
-            if (!isInside(rect, view.rects[view.parents[n]])) return .{ .node = n, .rect = rect };
+            const around = view.parents[n];
+            const is_text = kinds[n] == .text;
+            // Past the first element is nothing but the boxes beside this one.
+            if (around == 0 and !is_text) continue;
+            const rect = if (is_text) textInk(view.tape, n) else view.rects[n];
+            if (isInside(rect, view.rects[around])) continue;
+            // A clip cuts at its own edge, and leaves what stands past a box in it.
+            if (view.tape.clips.items.len != 0) if (view.tape.clipOf(around)) |clip| if (view.tape.clips.items[clip].edge.isPlain()) continue;
+            return .{ .node = n, .rect = rect };
         }
         return null;
     }
