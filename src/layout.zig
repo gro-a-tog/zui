@@ -4960,7 +4960,9 @@ fn Pass(
         /// theirs.
         fn arrange(pass: Self, comptime axis: Axis, begin: usize, end: usize) Error!void {
             const columns = pass.columns;
-            const scale = pass.scale;
+            // Edges round to the right and down on the screen. In lines from the
+            // right that is against the flow, so a negative scale turns the rounding.
+            const scale = if (comptime can_turn and axis == .vertical) (if (isFromRight(frameOf(pass.scratch))) -pass.scale else pass.scale) else pass.scale;
             // Multiplying by the length of a device pixel is about 7% faster than
             // dividing each edge by the scale.
             const pixel = 1 / scale;
@@ -5020,14 +5022,15 @@ fn Pass(
                 } else if (corners != .none) {
                     const at = axis.position(rect).* * scale;
                     const snapped = @floor(at + 0.5);
+                    const off = if (comptime can_turn and axis == .vertical) (if (scale < 0) snapped - at else at - snapped) else at - snapped;
                     if (corners == .column) {
-                        axis.setCornerPart(&corner_column[n], at - snapped);
+                        axis.setCornerPart(&corner_column[n], off);
                     } else if (cornered.contains(columns.kind[n])) {
                         // Here, so that no other element is asked for its kind.
                         if (comptime axis == .horizontal and keepsWidths(Context) != false) {
                             if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
                         }
-                        axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), at - snapped);
+                        axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), off);
                     }
                     const low = snapped * pixel;
                     const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + 0.5) * pixel;
@@ -10317,6 +10320,11 @@ pub inline fn atLeast(x: f32, least: f32) f32 {
 /// `x`, or `most` where that is smaller, as `atLeast` is `@max`.
 inline fn atMost(x: f32, most: f32) f32 {
     return if (x > most) most else x;
+}
+
+/// Whether the lines of a flow of `mode` follow each other from the right.
+fn isFromRight(mode: style.WritingMode) bool {
+    return mode == .vertical_rl or mode == .sideways_rl;
 }
 
 /// Puts the edges of `rect` along `axis` on device pixels, each `pixel` long.

@@ -9798,9 +9798,11 @@ css/css-flexbox/alignment/flex-align-baseline-column-rtl-direction.html
 css/css-flexbox/alignment/flex-align-baseline-column-vert-lr-rtl-wrap-reverse.html
 css/css-flexbox/alignment/flex-align-baseline-column-vert-rl-rtl-wrap-reverse.html
 css/css-flexbox/alignment/flex-align-baseline-flex-001.html # positions
+css/css-flexbox/alignment/flex-align-baseline-flex-002.html # positions
 css/css-flexbox/alignment/flex-align-baseline-flex-003.html # positions
 css/css-flexbox/alignment/flex-align-baseline-flex-004.html # positions
 css/css-flexbox/alignment/flex-align-baseline-grid-001.html # positions
+css/css-flexbox/alignment/flex-align-baseline-grid-002.html # positions
 css/css-flexbox/alignment/flex-align-baseline-grid-003.html # positions
 css/css-flexbox/alignment/flex-align-baseline-line-clamp-001.tentative.html # positions
 css/css-flexbox/alignment/flex-align-baseline-line-clamp-002.tentative.html # positions
@@ -11874,9 +11876,11 @@ css/css-grid/alignment/grid-align-baseline-004.html # positions
 css/css-grid/alignment/grid-align-baseline-005.html
 css/css-grid/alignment/grid-align-baseline-explicit-placement.html
 css/css-grid/alignment/grid-align-baseline-flex-001.html # positions
+css/css-grid/alignment/grid-align-baseline-flex-002.html # positions
 css/css-grid/alignment/grid-align-baseline-flex-003.html # positions
 css/css-grid/alignment/grid-align-baseline-flex-004.html # positions
 css/css-grid/alignment/grid-align-baseline-grid-001.html # positions
+css/css-grid/alignment/grid-align-baseline-grid-002.html # positions
 css/css-grid/alignment/grid-align-baseline-grid-003.html # positions
 css/css-grid/alignment/grid-align-baseline-line-clamp-001.tentative.html # positions
 css/css-grid/alignment/grid-align-baseline-line-clamp-002.tentative.html # positions
