@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const classesOf = @import("../css/cascade/examples.zig").classes;
+const Color = @import("../geometry.zig").Color;
 const icon_set = @import("../icon.zig").set;
 const input = @import("../input.zig");
 const scene = @import("../scene.zig");
@@ -232,6 +233,103 @@ test "a row that takes a background and a color damages no other row" {
             for (rows) |row| try testing.expect(for (window.core.scene.damage.rects()) |rect| {
                 if (rect.contains(row)) break true;
             } else false);
+        }
+    };
+}
+
+/// An element whose records do not follow one another, or that has no other
+/// record after its own, with a look under the pointer or at rest.
+const Parted = struct {
+    pub const Props = struct { part: Part, is_lit: bool = false };
+
+    const Part = enum { lines, columns, header, cells, one_cell };
+
+    pub fn render(_: *Parted, ui: *Ui, props: Props) !void {
+        const lit: Color = .rgb(0xffff00);
+        const rest: Color = if (props.is_lit) lit else .rgb(0xc0c0c0);
+        const look: style.Look = .{ .background = lit };
+        switch (props.part) {
+            .lines => {
+                const line = ui.openParagraph(.{ .width = .{ .fixed = 60 } }, .{});
+                defer ui.closeParagraph(line);
+                ui.write("abcd ", .{});
+                for (0..2) |i| {
+                    const link = ui.open(.{ .id = .index(i), .clickable = true, .background = if (i == 0) rest else .rgb(0xc0c0c0), .hover = look, .classes = classesOf(&.{"shadowed"}) });
+                    defer ui.close(link);
+                    ui.write("gh ijkl ", .{});
+                }
+            },
+            .columns => {
+                const page = ui.open(.{ .display = .block, .width = .{ .fixed = 180 }, .height = .{ .fixed = 60 }, .lengths = &.{ .columns = .{ .column_count = 3, .column_fill = .auto } } });
+                defer ui.close(page);
+                ui.close(ui.open(.{ .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 160 }, .background = rest, .hover = look, .classes = classesOf(&.{"shadowed"}) }));
+                ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .background = .rgb(0x0000ff) }));
+            },
+            .header => {
+                const page = ui.open(.{ .display = .block, .width = .{ .fixed = 180 }, .height = .{ .fixed = 100 }, .lengths = &.{ .columns = .{ .column_count = 3, .column_fill = .auto } } });
+                defer ui.close(page);
+                const table = ui.open(.{ .display = .table, .width = .{ .fixed = 60 } });
+                defer ui.close(table);
+                {
+                    const header = ui.open(.{ .display = .table_header_group, .lengths = &.{ .columns = .{ .break_inside = .avoid } } });
+                    defer ui.close(header);
+                    const cell = ui.open(.{ .display = .table_cell });
+                    defer ui.close(cell);
+                    ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .background = rest, .hover = look, .classes = classesOf(&.{"shadowed"}) }));
+                    ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .background = .rgb(0x0000ff) }));
+                }
+                ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 230 } }));
+            },
+            .cells, .one_cell => {
+                const table = ui.open(.{ .display = .table, .width = .{ .fixed = 100 } });
+                defer ui.close(table);
+                const row = ui.open(.{ .display = .table_row, .clickable = true, .background = rest, .hover = look, .classes = classesOf(&.{"shadowed"}) });
+                defer ui.close(row);
+                for (0..@as(usize, if (props.part == .cells) 3 else 1)) |_| {
+                    const cell = ui.open(.{ .display = .table_cell, .height = .{ .fixed = 14 }, .radius = .all(4), .classes = classesOf(&.{"cell"}) });
+                    defer ui.close(cell);
+                    ui.write("ab", .{});
+                }
+            },
+        }
+    }
+};
+
+test "a look draws every part of an element in lines, in columns or under cells" {
+    for (std.enums.values(Parted.Part)) |part| for ([_][]const u8{
+        ".other { color: red }",
+        ".shadowed { box-shadow: 3px 20px green, 0 40px blue }",
+        ".shadowed { box-shadow: 3px 20px green; outline: 1px dashed red }",
+        ".shadowed { box-shadow: inset 3px 2px green, 3px 9px blue; border: 2px double red }",
+        ".shadowed { box-shadow: 3px 9px green, 1px 30px blue; box-decoration-break: clone; border-radius: 5px }",
+        ".cell { corner-shape: bevel } .shadowed { box-shadow: 3px 20px green }",
+        ".shadowed { transition: background-color 1s }",
+        ".shadowed { transition: background-color 1s; box-shadow: 3px 20px green, 0 40px blue }",
+    }) |sheet| {
+        errdefer std.debug.print("{t} under {s}\n", .{ part, sheet });
+        var pictures: [2][]const u8 = undefined;
+        for (&pictures, [_]bool{ true, false }) |*picture, is_lit| {
+            var window: Window = try .init(testing.allocator, testing.io, Parted, .{ .part = part, .is_lit = is_lit }, .{ .size = window_size, .sheet = sheet });
+            defer window.deinit();
+            try window.frame();
+            picture.* = try testing.allocator.dupe(u8, window.renderer.pixels());
+        }
+        defer for (pictures) |picture| testing.allocator.free(picture);
+        try testing.expect(!std.mem.eql(u8, pictures[0], pictures[1]));
+        var window: Window = try .init(testing.allocator, testing.io, Parted, .{ .part = part }, .{ .size = window_size, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const over: input.Event = .{ .pointer_move = if (part == .lines) .{ .x = 45, .y = 8 } else .{ .x = 30, .y = 5 } };
+        for ([_]input.Event{ over, .pointer_leave }, pictures, 0..) |event, picture, step| {
+            try window.dispatch(event);
+            try window.frame();
+            for (1..4) |time| {
+                try window.runTimers(.fromNanoseconds(@as(i96, step * 3 + time) * 400 * std.time.ns_per_ms));
+                try window.runFrameTimers();
+                try window.frame();
+            }
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+            try testing.expectEqualSlices(u8, picture, window.renderer.pixels());
         }
     };
 }

@@ -2802,6 +2802,7 @@ noinline fn paintSubstituteDecor(
         bare.effect.more_shadows_len = 0;
     }
     if (substitute.part == .column) bare.effect.outline = null;
+    if (has_look and bare.effect.more_shadows_len != 0) passLaterShadows(tape, n, bare.effect);
     look.border_color = .transparent;
     var drawn: ?Rect = null;
     if (substitute.kind == .background) {
@@ -6037,7 +6038,7 @@ noinline fn passLaterShadows(tape: *Tape, n: usize, effect: Tape.Effect) void {
 
 /// How many of `records` from the first are outer shadows after the first
 /// of their element's list, as `passLaterShadows` counts them.
-fn laterShadows(records: []const Record) usize {
+pub fn laterShadows(records: []const Record) usize {
     var count: usize = 0;
     while (count < records.len and records[count].kind == .shadow and records[count].padding & Record.later_flag != 0) count += 1;
     return count;
