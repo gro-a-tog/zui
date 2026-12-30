@@ -255,6 +255,23 @@ pub const AnyPosition = struct {
         return position.x.calculation != null or position.y.calculation != null;
     }
 
+    /// Whether each distance moves to any other.
+    pub fn isMovable(position: AnyPosition) bool {
+        for ([_]AnyDistance{ position.x, position.y }) |any| {
+            if (any.calculation) |calculation| if (!calculation.isMovable()) return false;
+        }
+        return true;
+    }
+
+    /// `a` and `b`, each of which `isMovable`, each times its weight, together.
+    /// What it adds lies in `arena`.
+    pub fn sum(arena: std.mem.Allocator, a: AnyPosition, a_weight: f32, b: AnyPosition, b_weight: f32) std.mem.Allocator.Error!AnyPosition {
+        return .{
+            .x = try Calculation.sum(arena, &.{ .{ .of = a.x, .weight = a_weight }, .{ .of = b.x, .weight = b_weight } }),
+            .y = try Calculation.sum(arena, &.{ .{ .of = a.y, .weight = a_weight }, .{ .of = b.y, .weight = b_weight } }),
+        };
+    }
+
     /// The place that its distances give, for one that no function gives.
     pub fn distances(position: AnyPosition) Position {
         return .{ .x = position.x.distance, .y = position.y.distance };
@@ -808,6 +825,47 @@ pub const ImageWidth = union(enum) {
     /// The width of the slice on the side, which only
     /// `border-image-width` takes.
     auto,
+
+    /// Whether a motion between `a` and `b` goes through widths of their kind,
+    /// and not from one to the other half way.
+    pub fn isMovable(a: ImageWidth, b: ImageWidth) bool {
+        return switch (a) {
+            .times => b == .times,
+            .auto => b == .auto,
+            .length, .calculated => switch (b) {
+                .length, .calculated => a.isSummable() and b.isSummable(),
+                .times, .auto => false,
+            },
+        };
+    }
+
+    fn isSummable(width: ImageWidth) bool {
+        return width != .calculated or width.calculated.isMovable();
+    }
+
+    /// The sum of `a` and `b`, which `isMovable` says are of one kind, each as
+    /// often as its weight says, with what it adds in `arena`. A length that no
+    /// percentage is part of is not below zero (css-values-4 §combining-range),
+    /// nor is any other once it is drawn.
+    pub fn sum(arena: std.mem.Allocator, a: ImageWidth, a_weight: f32, b: ImageWidth, b_weight: f32) std.mem.Allocator.Error!ImageWidth {
+        switch (a) {
+            .auto => return .auto,
+            .times => |times| return .{ .times = @max(a_weight * times + b_weight * b.times, 0) },
+            .length, .calculated => {},
+        }
+        const mixed = try Calculation.sum(arena, &.{ .{ .of = a.distance(), .weight = a_weight }, .{ .of = b.distance(), .weight = b_weight } });
+        if (mixed.calculation) |calculation| return .{ .calculated = calculation };
+        const length = mixed.distance;
+        return .{ .length = if (length.percent == 0) .pixels(@max(length.px, 0)) else if (length.px == 0) .share(@max(length.percent, 0)) else length };
+    }
+
+    fn distance(width: ImageWidth) AnyDistance {
+        return switch (width) {
+            .length => |length| .{ .distance = length },
+            .calculated => |calculation| .{ .calculation = calculation },
+            .times, .auto => unreachable,
+        };
+    }
 };
 
 /// An image that draws an element's border in place of its styles, or the
@@ -822,6 +880,8 @@ pub const BorderImage = struct {
     /// image's own pixels, or a share of its width or height. A gradient's
     /// own size is the border image area's.
     slice: [4]Distance = @splat(.share(1)),
+    /// Which of `slice` are shares, of which one of 0 tells nothing.
+    slice_shares: std.bit_set.Integer(4) = .full,
     fill: bool = false,
     width: [4]ImageWidth = @splat(.{ .times = 1 }),
     /// How far the border image area reaches past the border box.
@@ -1234,4 +1294,27 @@ test "a url() reaches as far as the primitives of the filter element it names, a
     const missing = [_]Filter{ .{ .blur = 1 }, .{ .url = "gone" } };
     try std.testing.expect(!Filter.resolves(&missing, &elements));
     try std.testing.expectEqual(null, FilterElement.find(&elements, "gone"));
+}
+
+test "a width of a border image goes through those of its kind, and a length alone not below zero" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const length: ImageWidth = .{ .length = .pixels(20) };
+    const share: ImageWidth = .{ .length = .share(0.1) };
+    for ([_]struct { ImageWidth, ImageWidth, f32, ?ImageWidth }{
+        .{ length, share, 0.5, .{ .length = .{ .px = 10, .percent = 0.05 } } },
+        .{ length, share, 2, .{ .length = .{ .px = -20, .percent = 0.2 } } },
+        .{ length, .{ .length = .pixels(10) }, 3, .{ .length = .{} } },
+        .{ share, .{ .length = .share(0) }, 2, .{ .length = .{} } },
+        .{ .{ .times = 1 }, .{ .times = 3 }, 0.5, .{ .times = 2 } },
+        .{ .{ .times = 1 }, .{ .times = 3 }, -1, .{ .times = 0 } },
+        .{ .auto, .auto, 0.5, .auto },
+        .{ .auto, length, 0.5, null },
+        .{ .{ .times = 1 }, length, 0.5, null },
+    }) |case| {
+        const a, const b, const t, const expected = case;
+        try std.testing.expectEqual(expected != null, a.isMovable(b));
+        try std.testing.expectEqual(expected != null, b.isMovable(a));
+        if (expected) |width| try std.testing.expectEqualDeep(width, try ImageWidth.sum(arena.allocator(), a, 1 - t, b, t));
+    }
 }

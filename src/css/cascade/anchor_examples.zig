@@ -97,6 +97,7 @@ test "anchor() gives an inset the side of an anchor, and anchor-size() a size it
         leaf("share", &.{ "box", "share" }),
         leaf("sized", &.{ "box", "sized" }),
         leaf("fallback", &.{ "box", "fallback" }),
+        leaf("alone", &.{ "box", "alone" }),
         leaf("invalid", &.{ "box", "invalid" }),
         leaf("sum", &.{ "box", "sum" }),
         leaf("centered", &.{ "box", "centered" }),
@@ -107,6 +108,7 @@ test "anchor() gives an inset the side of an anchor, and anchor-size() a size it
         \\.share { left: anchor(25%); top: anchor(center) }
         \\.sized { left: 0; top: 0; width: anchor-size(); height: anchor-size(width); max-width: anchor-size(--a height) }
         \\.fallback { left: anchor(--none left, 11px); top: anchor(top, 12px); width: anchor-size(--none width, 13px) }
+        \\.alone { left: 0; top: 0; position-anchor: --none; width: anchor-size(14px); height: calc(anchor-size(5px) + 1px) }
         \\.invalid { left: anchor(--none left); top: 5px; margin-left: 3px }
         \\.sum { left: calc(anchor(right) + 10px); top: min(anchor(bottom), 50%); margin-left: anchor-size(height) }
         \\.centered { justify-self: anchor-center; top: anchor(bottom); left: 0; right: 0 }
@@ -117,6 +119,7 @@ test "anchor() gives an inset the side of an anchor, and anchor-size() a size it
     try expectRect(&window, "share", .{ 115, 100, 20, 10 });
     try expectRect(&window, "sized", .{ 0, 0, 40, 60 });
     try expectRect(&window, "fallback", .{ 11, 80, 13, 10 });
+    try expectRect(&window, "alone", .{ 0, 0, 14, 6 });
     // A side that finds no anchor is `auto`.
     try expectRect(&window, "invalid", .{ 3, 5, 20, 10 });
     try expectRect(&window, "sum", .{ 210, 120, 20, 10 });

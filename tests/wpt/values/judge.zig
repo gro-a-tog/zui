@@ -521,13 +521,32 @@ const surroundings = std.StaticStringMap([]const u8).initComptime(.{
     .{ "background-position-y", a_layer },
     .{ "offset-distance", a_path },
     .{ "offset-rotate", a_path },
+    .{ "offset-anchor", a_path },
+    .{ "offset-position", "offset-path: ray(0deg)" },
     .{ "shape-margin", "float: left; shape-outside: circle(10px)" },
     .{ "shape-image-threshold", "float: left; shape-outside: linear-gradient(red, transparent)" },
     .{ "top", a_place },
     .{ "right", a_place },
     .{ "bottom", a_place },
     .{ "left", a_place },
+    .{ "border-image-slice", a_border },
+    .{ "border-image-width", a_border },
+    .{ "border-image-outset", a_border },
+    .{ "border-image-repeat", a_border },
+    .{ "mask-border-slice", a_border },
+    .{ "mask-border-width", a_border },
+    .{ "mask-border-outset", a_border },
+    .{ "mask-border-repeat", a_border },
+    .{ "mask-border-mode", a_border },
+    .{ "grid-template-columns", "display: grid" },
+    .{ "grid-template-rows", "display: grid" },
+    .{ "grid-template-areas", "display: grid" },
+    .{ "grid-auto-columns", "display: grid" },
+    .{ "grid-auto-rows", "display: grid" },
+    .{ "grid-auto-flow", "display: grid" },
+    .{ "fit-tolerance", "display: grid-lanes" },
 });
+const a_border = "border-image-source: linear-gradient(red, red); mask-border-source: linear-gradient(red, red)";
 const a_layer = "background-image: linear-gradient(red, red)";
 const a_path = "offset-path: path('M 0 0 L 300 400 L 600 0 Z')";
 const a_place = "position: absolute";

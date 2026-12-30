@@ -1390,11 +1390,14 @@ const Parser = struct {
         if (p.depth == max_depth) return null;
         // Nothing stands before a comma but its size or its side.
         if (r.peek()) |next| if (next.tag == .comma) return null;
+        const start = r.index;
         p.depth += 1;
         defer p.depth -= 1;
         const index = functions.read(r, r.functionName(token)) orelse return null;
         const node = p.pool.add(.{ .tag = .anchor, .value = .init(@floatFromInt(index), .number) }) orelse return null;
-        if (r.isComma()) {
+        // The comma goes with what stands before it (css-values-4 §2.1).
+        const is_alone = r.index == start and (if (r.peek()) |next| next.tag != .r_paren else false);
+        if (is_alone or r.isComma()) {
             const fallback = p.value() orelse return null;
             const child = p.pool.at(fallback);
             // A bare zero is a length (§lengths).

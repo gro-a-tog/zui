@@ -40,11 +40,11 @@ const LiveReaders = @import("LiveReaders.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const value_motions = @import("value_motions.zig");
 const zooming = @import("zoom.zig");
 const line_snap = @import("line_snap.zig");
 const logical = @import("../logical.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
-const gap_rule_motions = @import("gap_rule_motions.zig");
 const keyframe_words = @import("keyframe_words.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
@@ -519,6 +519,9 @@ const Sharing = struct {
         /// Whether the picture of its `content` stands in place of the element,
         /// in a sheet of `Rules.Feature.replaced`.
         is_replaced: bool = false,
+        /// Of a transition that may move a value of it, in a sheet of
+        /// `Rules.Feature.value_motions`, whether the next restyle may change one.
+        values: enum { none, resting, changing } = .none,
 
         const never = std.math.maxInt(u64);
 
@@ -1228,13 +1231,12 @@ fn noteMotions(styles: *Styles) void {
 /// restyle. Out of line, as few sheets have one.
 noinline fn noteStepping(styles: *Styles) void {
     const rules = &styles.rules;
-    for (styles.motions.stepping, 0..) |stepped, r| {
-        if (stepped.contains(.font_size)) rules.features.insert(.font_sizes);
-        const moves_shape = stepped.intersectWith(Motions.Stepped.float_shape).count() != 0;
-        const moves_lines = stepped.intersectWith(Motions.Stepped.gap_rules).count() != 0;
-        if (!moves_shape and !moves_lines) continue;
-        if (moves_shape) rules.features.insert(.float_shape_motions);
-        if (moves_lines) rules.features.insert(.gap_rule_motions);
+    for (styles.motions.stepping, 0..) |stepping, r| {
+        const moves_value = stepping.values or stepping.value_frames;
+        if (stepping.font_size) rules.features.insert(.font_sizes);
+        if (stepping.float_shape) rules.features.insert(.float_shape_motions);
+        if (moves_value) rules.features.insert(.value_motions);
+        if (!stepping.float_shape and !moves_value) continue;
         // What it moves is in a record of the element.
         rules.record_rules.set(r);
         rules.has_records = true;
@@ -1244,19 +1246,19 @@ noinline fn noteStepping(styles: *Styles) void {
 /// Whether a sheet of `features` may move a property of `Motions.Stepped`, one
 /// test for them all.
 fn stepsProperties(features: std.EnumSet(Rules.Feature)) bool {
-    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .gap_rule_motions })).count() != 0;
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .value_motions })).count() != 0;
 }
 
 /// `stepsProperties`, or whether a value of the sheet measures an element that
 /// `endCascade` then notes.
 fn endsGenerated(features: std.EnumSet(Rules.Feature)) bool {
-    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .gap_rule_motions, .measures })).count() != 0;
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .value_motions, .measures })).count() != 0;
 }
 
 /// Whether a sheet that uses `features` has work left for `endCascade`, which
 /// one test keeps out of every other.
 fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
-    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .gap_rule_motions, .floats, .replaced, .measures })).count() != 0;
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .value_motions, .floats, .replaced, .measures })).count() != 0;
 }
 
 /// Does to `styled`, which the cascade just made of the entries `entries` over
@@ -1277,15 +1279,22 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
     // properties move.
     const steps_animations = !styles.steps_customs or !styles.moves_customs;
     const now = core.scene.animations.now;
+    // Only a sheet of `Rules.Feature.value_motions` writes and reads it.
+    var need: value_motions.Need = undefined;
+    const is_moved = if (styles.rules.features.contains(.value_motions))
+        try value_motions.isMoved(styles, entries, declared, up, computed, &need)
+    else
+        styles.motions.asks_element or styles.motions.movesStepped(&styles.rules, entries);
     // An element that moves none ends what moved it before.
-    if (!styles.motions.asks_element and !styles.motions.movesStepped(&styles.rules, entries)) {
+    if (!is_moved) {
         const has_animated = steps_animations and motions.animated.items.len != 0;
-        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0 and motions.gap_rules.count() == 0) return;
+        const drops_values = motions.values.count() != 0 and !(styles.rules.features.contains(.value_motions) and need.stepping.values);
+        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0 and !drops_values) return;
         const place = styles.placeOf(core, up.element);
         if (has_animated) try motions.stepAnimations(gpa, &styles.customs, place, &.{}, now);
         if (motions.sizes.count() != 0) motions.dropSize(place.element);
         if (motions.shapes.count() != 0) motions.dropShape(gpa, place.element);
-        if (motions.gap_rules.count() != 0) motions.dropGapRules(gpa, place.element);
+        if (drops_values) motions.dropValues(gpa, place.element);
         return;
     }
     const place = styles.placeOf(core, up.element);
@@ -1304,9 +1313,9 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
         // What `content` measures is the size as it moves.
         if (measures) styles.measureAt(up, computed, extent);
     }
-    // A shape and a line may be in `em` of the size that moves.
+    // A shape and a value may be in `em` of the size that moves.
     if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
-    if (styles.rules.features.contains(.gap_rule_motions)) try gap_rule_motions.apply(styles, core, entries, up, styled, &step);
+    if (styles.rules.features.contains(.value_motions)) try value_motions.apply(styles, core, entries, up, styled, &step, &need);
 }
 
 /// Whether the sheet's transitions may move custom properties.
@@ -1346,7 +1355,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (motions.animated.items.len != 0) try styles.followAnimated(core);
     if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
     if (motions.shapes.count() != 0) try float_shape_motions.reach(styles, core);
-    if (motions.gap_rules.count() != 0) try gap_rule_motions.reach(styles, core);
+    if (motions.values.count() != 0) try value_motions.reach(styles, core);
     // The live values that `followLive` moved wrote no text, which a
     // restyle may read.
     if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
@@ -2956,6 +2965,13 @@ fn isAlone(styles: *const Styles, entries: []const u32) bool {
     return styles.rules.features.contains(.measures) or styles.rules.readsAttributes(entries);
 }
 
+/// Whether all that the rules `entries` may move of `Motions.Stepped` are values
+/// that a transition names, which an element that takes the style of a sibling
+/// asks `value_motions.isStillBeside` of. Out of line, as few sheets move one.
+noinline fn movesValuesAlone(styles: *const Styles, entries: []const u32) bool {
+    return styles.motions.steppingBy(&styles.rules, entries).movesValuesAlone();
+}
+
 /// The slot of `styles.sharing` that holds what the sheet gives
 /// `element`, whose parent in its view is `parent` and whose rules are
 /// `entries`: a sibling's, when one declared the same, with the same
@@ -2982,11 +2998,14 @@ fn shareOrCascade(
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .auto;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !styles.isAlone(entries) and !styles.motions.movesStepped(&styles.rules, entries)));
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !styles.isAlone(entries) and
+        (!styles.motions.movesStepped(&styles.rules, entries) or (styles.rules.features.contains(.value_motions) and styles.movesValuesAlone(entries)))));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
-    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, is_look_short)) {
+    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, is_look_short) and
+        (!extended or slot.values == .none or try value_motions.isStillBeside(styles, core, element, &core.groups.get(outer), &slot.styled.computed, slot.values == .changing)))
+    {
         styles.stats.shared += 1;
         return slot;
     }
@@ -3035,8 +3054,22 @@ fn shareOrCascade(
         slot.parent = parent;
         slot.hash = hash;
         slot.generation = sharing.generation;
+        if (extended and styles.rules.features.contains(.value_motions)) styles.shareValues(core, entries, element, slot);
     }
     return slot;
+}
+
+/// Notes in `slot`, which holds the style of `element`, matched by `entries`,
+/// whether a transition may move a value of a sibling that takes it, and keeps it
+/// from them where one moves the element's. Out of line, as few sheets move one.
+noinline fn shareValues(styles: *const Styles, core: *const Core, entries: []const u32, element: tree.Element, slot: *Sharing.Shared) void {
+    slot.values = .none;
+    if (!styles.motions.steppingBy(&styles.rules, entries).values) return;
+    const kept = styles.custom_motions.values.getPtr(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]);
+    slot.values = if (kept != null) .changing else .resting;
+    if (kept) |moving| if (moving.isMoving()) {
+        slot.generation = Sharing.Shared.never;
+    };
 }
 
 /// What an element of a tape is made of: an element that a body declares, a
@@ -3993,6 +4026,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             const has_new_pointer_events = next_records.handed.pointer_events != current.handed.pointer_events;
             if (has_new_pointer_events) core.is_stale = true;
             shown.handed.pointer_events = next_records.handed.pointer_events;
+            if (styles.rules.features.contains(.value_motions)) try notePath(core, row, &next_records, &current, &shown);
             has_new_records = !next_records.eql(&shown);
             if (has_new_records and styles.rules.has_transforms and styles.isMovedAlone(tape, &next_records, &shown)) {
                 has_new_records = false;
@@ -4029,6 +4063,21 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (styled.follows.count() != 0) styles.has_followers = true;
     if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable);
     try inherit.mark(core, row, change);
+}
+
+/// Has a paint alone show an element of view `row` whose records differ in its
+/// motion path and in nothing else, which no layout reads, and has `shown` say
+/// so. Out of line, as few sheets move a path.
+noinline fn notePath(core: *Core, row: u32, next: *const Style.Records, current: *const Style.Records, shown: *Style.Records) Allocator.Error!void {
+    const after = next.transform orelse return;
+    var moved = (current.transform orelse return).*;
+    if (after.individual.offset == null or moved.individual.offset == null) return;
+    moved.individual.offset = after.individual.offset;
+    var besides = current.*;
+    besides.transform = &moved;
+    if (!next.eql(&besides)) return;
+    shown.transform = after;
+    try inherit.mark(core, row, .paint);
 }
 
 /// Notes how `element`, restyled alone to `computed`, scrolls and which
@@ -4585,6 +4634,9 @@ pub const Parent = struct {
     /// The effective zoom of the element's parent, once `zooming.enter` found
     /// it, by which what the element takes from it is divided.
     zoom: ?f32 = null,
+    /// The line height it hands down, before `zooming.enter` divided it.
+    /// Undefined until `zoom` is known.
+    outer_line_height: f32 = undefined,
     /// The element's used color scheme, once a contextual value asked for
     /// it.
     scheme: ?css_color.Scheme = null,
