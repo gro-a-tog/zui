@@ -1267,7 +1267,8 @@ fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
 noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
     if (up.failure != null) return;
     const computed = &styled.computed;
-    if (styles.rules.features.contains(.measures)) styles.measureAt(up, computed);
+    const measures = styles.rules.features.contains(.measures);
+    if (measures) styles.measureAt(up, computed);
     if (computed.float != .none and computed.display.box().isTablePart()) computed.display = .block;
     if (!stepsProperties(styles.rules.features)) return;
     const gpa = core.gpa;
@@ -1298,7 +1299,11 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
         .transitions = styles.motions.stepTransitionsOf(&built),
         .transition = built.transition,
     };
-    if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, entries, declared, up, styled, &step);
+    if (styles.rules.features.contains(.font_sizes)) {
+        try font_sizes.apply(styles, core, entries, declared, up, styled, &step);
+        // What `content` measures is the size as it moves.
+        if (measures) styles.measureAt(up, computed);
+    }
     // A shape and a line may be in `em` of the size that moves.
     if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
     if (styles.rules.features.contains(.gap_rule_motions)) try gap_rule_motions.apply(styles, core, entries, up, styled, &step);

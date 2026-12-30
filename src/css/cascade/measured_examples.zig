@@ -187,6 +187,57 @@ test "a counter takes the font that a hover gives its element, with no body run"
     }
 }
 
+test "a counter follows the font size of its element, or of its box, as that moves" {
+    for ([_][]const u8{
+        \\.item { width: 40px; font-size: 5px; transition: font-size 1s linear; counter-reset: n calc(10 + sign(1em - 10px) * 5) }
+        \\.item:hover { font-size: 25px }
+        \\.item::before { content: counter(n) }
+        ,
+        \\.item { width: 40px; counter-reset: n }
+        \\.item::before { font-size: 5px; transition: font-size 1s linear; counter-increment: n calc(10 + sign(1em - 10px) * 5); content: counter(n) }
+        \\.item:hover::before { font-size: 25px }
+        ,
+    }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Pointed, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        try driver.moveTo(.{ .x = 20, .y = 10 });
+        try harness.advance(.zero);
+        for ([_][]const u8{ "5", "15", "15" }) |expected| {
+            try harness.advance(.fromMilliseconds(200));
+            if (std.mem.eql(u8, expected, "15")) try harness.advance(.fromMilliseconds(400));
+            try testing.expectEqualStrings(expected, shown(driver.window, .named("item")));
+        }
+    }
+}
+
+test "a picture of content follows the font size of its box, or of its element, as that moves" {
+    for ([_][]const u8{
+        \\.item { width: 40px }
+        \\.item::before { font-size: 5px; transition: font-size 1s linear; content: linear-gradient(red calc(10px * sign(1em - 10px)), blue) }
+        \\.item:hover::before { font-size: 25px }
+        ,
+        \\.item { font-size: 5px; transition: font-size 1s linear; content: linear-gradient(red calc(10px * sign(1em - 10px)), blue) }
+        \\.item:hover { font-size: 25px }
+        ,
+    }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Pointed, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        try driver.moveTo(.{ .x = 20, .y = 10 });
+        try harness.advance(.zero);
+        for ([_][]const u8{ "-10px", "10px" }, [_]i64{ 200, 600 }) |start, ms| {
+            try harness.advance(.fromMilliseconds(ms));
+            var buffer: [128]u8 = undefined;
+            var plain = try openPage(try std.mem.print(&buffer, ".item {{ content: linear-gradient(red {s}, blue) }}", .{start}));
+            defer plain.deinit();
+            try testing.expectEqualDeep(pictureOf(&plain, .named("item")).?, pictureOf(driver.window, .named("item")).?);
+        }
+    }
+}
+
 test "lengths that change without end keep the room of what they give bounded" {
     var window = try openPage(".item { counter-reset: n calc(round(2cqw, 1px) / 1px) } .item::before { content: counter(n) }");
     defer window.deinit();
