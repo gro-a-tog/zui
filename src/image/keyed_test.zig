@@ -14,6 +14,7 @@ const software = @import("../software/root.zig");
 const TestBackend = @import("../testing.zig").Backend;
 const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
+const expectSamePicture = @import("../css/cascade/motion_examples.zig").expectSamePicture;
 const WindowOf = @import("../Window.zig").Window;
 
 /// A window that the software renderer draws.
@@ -470,4 +471,43 @@ test "a list of 10,000 rows, each with a picture the body hands over and frees, 
     try expectRowsDrawn(&window, 0, height);
     try testing.expect(state.handed[0] > handed);
     try testing.expect(isKept(&window, 0));
+}
+
+/// Two shelves, each in a view of its own, which run again at each `turn`.
+const Pair = struct {
+    pub const Props = struct { shelves: *[2]Shelf, turn: *const u32 };
+
+    pub fn render(_: *Pair, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        for (props.shelves) |*shelf| _ = ui.mount(Turned, .{ .shelf = shelf, .turn = props.turn.* }, .{ .height = .{ .fixed = 20 } });
+    }
+
+    const Turned = struct {
+        pub const Props = struct { shelf: *Shelf, turn: u32 };
+
+        pub fn render(_: *Turned, ui: *Ui, props: Turned.Props) !void {
+            var shelved: Shelved = .{};
+            try shelved.render(ui, .{ .shelf = props.shelf });
+        }
+    };
+};
+
+test "a keyed picture that takes the room of one the budget let go shows in a frame that draws its damage alone" {
+    const gpa = testing.allocator;
+    var shelves: [2]Shelf = .{ .{ .gpa = gpa, .keys = &.{0x40} }, .{ .gpa = gpa, .keys = &.{0x80} } };
+    var turn: u32 = 0;
+    var window: TestWindow = try .init(gpa, testing.io, Pair, .{ .shelves = &shelves, .turn = &turn }, .{ .size = .{ .w = 40, .h = 40 }, .has_damage = true });
+    defer window.deinit();
+    try window.setImageBudget(0);
+    var partial: software.Renderer = try .init(gpa, testing.io, .headless, window.core.scene.pixelSize());
+    defer partial.deinit();
+    var whole: software.Renderer = try .init(gpa, testing.io, .headless, window.core.scene.pixelSize());
+    defer whole.deinit();
+    for ([_][]const u64{ &.{0x80}, &.{0xc0}, &.{0x20} }) |keys| {
+        shelves[1].keys = keys;
+        turn += 1;
+        window.invalidate();
+        try expectSamePicture(&window, &partial, &whole);
+    }
 }

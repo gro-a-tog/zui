@@ -629,6 +629,53 @@ test "a try of a frame that the GPU had no room for once it was planned filters 
     try expectDrawnWhole(&stage, "after the try that had room");
 }
 
+/// A column of pictures.
+const Gallery = struct {
+    pub const Props = struct { pictures: *const []const zui.image.Handle };
+
+    pub fn render(_: *Gallery, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        for (props.pictures.*) |handle| _ = ui.image(.{ .handle = handle }, .{}, .{});
+    }
+};
+
+test "a picture that takes the room of the one before it in the atlas shows in a draw of the damage alone" {
+    var pictures: []const zui.image.Handle = &.{};
+    var window: zui.testing.Window = try .init(gpa, testing.io, Gallery, .{ .pictures = &pictures }, .{ .size = pane_size, .has_damage = true });
+    defer window.deinit();
+    const core = &window.core;
+    // Each takes a page of its own, so the second four go where the first were.
+    const side = 1100;
+    var shown: [8]zui.image.Handle = undefined;
+    for (&shown, 0..) |*handle, i| {
+        const pixels = try gpa.alloc(u8, side * side * 4);
+        @memset(std.mem.bytesAsSlice([4]u8, pixels), if (i < 4) .{ 0x80, 0x80, 0x80, 0xff } else .{ 0xff, 0, 0, 0xff });
+        handle.* = try window.addImage(.{ .width = side, .height = side, .pixels = pixels });
+    }
+    var partial: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, core.scene.pixelSize());
+    defer partial.deinit();
+    var whole: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, core.scene.pixelSize());
+    defer whole.deinit();
+    for ([_][]const zui.image.Handle{ shown[0..4], shown[4..8], shown[0..4] }, [_]Color{ .rgb(0x808080), .rgb(0xff0000), .rgb(0x808080) }) |next, color| {
+        pictures = next;
+        window.invalidate();
+        try testing.expect(try core.update(&window.text));
+        try partial.draw(&core.scene);
+        core.scene.damageAll();
+        try whole.draw(&core.scene);
+        core.scene.damage.clear();
+        core.scene.uploads.clearRetainingCapacity();
+        core.scene.upload_bytes.clearRetainingCapacity();
+        const expected = try whole.readPixels(gpa);
+        defer gpa.free(expected);
+        try expectPixel(expected, @intFromFloat(pane_size.w), 10, 10, color);
+        const found = try partial.readPixels(gpa);
+        defer gpa.free(found);
+        try testing.expectEqualSlices(u8, expected, found);
+    }
+}
+
 test "a small filtered box makes layers as small as the box" {
     var state: Pane.State = .{ .look = .small_filter };
     var stage: PaneStage = undefined;

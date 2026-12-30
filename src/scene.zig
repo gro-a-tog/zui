@@ -108,6 +108,7 @@ pub const Record = extern struct {
     /// For a shadow, `inset_flag`, `later_flag` and `outside_flag`. For a
     /// styled quad, the corners whose two sides blend, as `corner_blend`
     /// says. For a ramp, its shape and flags. For a glyph, `corrected_flag`.
+    /// For an image, `nearest_flag`, `picture_flag` and its serial.
     padding: u8 = 0,
     /// For a glyph or an image, the atlas page. For a gradient, where its
     /// line points, in steps of `angle_steps` to a turn clockwise from up.
@@ -410,6 +411,17 @@ pub const Record = extern struct {
     /// The bit of an image's `padding` that says that it is a picture. A letter
     /// in colors of its own is an image without it.
     pub const picture_flag: u8 = 0x02;
+
+    /// The image record `record` of a picture whose cell in the atlas has
+    /// `serial`, as `text.Atlas.ImageCell` says. No renderer reads it. It tells the
+    /// record from that of the picture that had the room before, so that `compose`
+    /// damages the picture.
+    pub fn withSerial(record: Record, serial: u6) Record {
+        var result = record;
+        // Above the two flags.
+        result.padding |= @as(u8, serial) << 2;
+        return result;
+    }
 
     /// Whether the record is a letter or an icon, whose picture was made for
     /// whole device pixels.

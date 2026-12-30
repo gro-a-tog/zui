@@ -785,9 +785,9 @@ fn settle(core: *Core, index: u32, at: u32) void {
 }
 
 /// Takes the anchor of each measured list from a scroll since its last
-/// paint. `Window` calls it after a layout and before the paint that cuts the
-/// list's offset to its new size and to content that leaves out the rows not
-/// declared. Out of line for the reason `settleAll` is.
+/// paint. `Window` calls it before each paint, which cuts the list's offset to
+/// its new size and to content that leaves out the rows not declared. Out of
+/// line for the reason `settleAll` is.
 pub noinline fn followScrolls(core: *Core) void {
     for (core.lists.states.keys(), core.lists.states.values()) |key, *state| {
         if (state.went != null) continue;
@@ -1270,6 +1270,40 @@ test "a scroll that runs no body moves the anchor, which a layout after it keeps
     try log.act(&.{.{ .resize = .{ .size = .{ .w = 300, .h = 120 }, .scale = 1 } }});
     try testing.expectEqual(runs, state.runs);
     try testing.expectEqual(geometry.Rect{ .y = 20, .w = 300, .h = 20 }, try rowRect(log, 2));
+}
+
+test "a scroll that runs no body moves the anchor, which a paint with no layout after it keeps" {
+    const cases = [_]struct { follow: Follow, start: f32, by: f32 }{
+        .{ .follow = .none, .start = 0, .by = 40 },
+        .{ .follow = .none, .start = 2000, .by = 40 },
+        .{ .follow = .end, .start = 0, .by = -40 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Log.Data = try .init(testing.allocator, 200);
+        defer state.deinit(testing.allocator);
+        @memset(state.heights.items, 20);
+        state.follow = case.follow;
+        const log = try harness.openWindow(Log, .{ .state = &state }, .{
+            .size = .{ .w = 200, .h = 120 },
+            .sheet = "@media (prefers-color-scheme: dark) { .frame { background: black; color: white } }",
+        });
+        try log.scroll(log_target, .{ .y = case.start });
+        const runs = state.runs;
+        try log.scroll(log_target, .{ .y = case.by });
+        const kept = try log.scrollOffset(log_target);
+
+        const layouts = log.window.core.scene.layouts;
+        const paints = log.window.core.frame;
+        log.window.setPreferences(.{ .color_scheme = .dark });
+        try log.settle();
+        try testing.expect(log.window.core.frame != paints);
+        try testing.expectEqual(layouts, log.window.core.scene.layouts);
+        try testing.expectEqual(runs, state.runs);
+        try testing.expectEqual(kept, try log.scrollOffset(log_target));
+    }
 }
 
 test "a measured list scrolled at once to its top, from rows that lowered the mean of those before them, shows its first rows and rests" {
