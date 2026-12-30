@@ -486,6 +486,7 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
         if (effect.images) |images| {
             try before.setBorderImages(arena, images);
             try before.set(arena, .mask_position, .{ .positions = try placesOf(arena, images.mask) });
+            try before.set(arena, .object_view_box, .{ .basic_shape = images.view_box });
         }
         if (effect.clip_path) |clip| if (clip.is_clip) try before.set(arena, .clip, .{ .clip_path = clip });
         if (text_decoration.Declared.get(tape, decor)) |entry| {
@@ -766,6 +767,7 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
         .vertical_align => |from| from.isMovable(b.vertical_align),
         .positions => |from| areAllMovable(from) and areAllMovable(b.positions),
         .clip_path => |from| from != null and b.clip_path != null and from.?.isMovable(b.clip_path.?),
+        .basic_shape => |from| from != null and b.basic_shape != null and from.?.isMovable(b.basic_shape.?.*),
         .font_style => |from| !from.?.isItalic() and !b.font_style.?.isItalic(),
         .length => |from| property != .line_height or isHeightMovable(from, b.length),
         .level => |from| from != null and b.level != null,
@@ -858,6 +860,7 @@ fn between(arena: Allocator, property: Property, ink: Color, a: Value, b: Value,
         .vertical_align => |from| .{ .vertical_align = from.sum(1 - t, b.vertical_align, t) },
         .positions => |from| .{ .positions = try sumOfPositions(arena, from, 1 - t, b.positions, t) },
         .clip_path => |from| .{ .clip_path = try sumOfClips(arena, from.?, 1 - t, b.clip_path.?, t) },
+        .basic_shape => |from| .{ .basic_shape = try sumOfShapes(arena, from.?, 1 - t, b.basic_shape.?, t) },
         .weight => |from| .{ .weight = .of(std.math.lerp(from.number(), b.weight.number(), t)) },
         .font_style => |from| .{ .font_style = .ofAngle(std.math.lerp(from.?.angle(), b.font_style.?.angle(), t)) },
         .font_stretch => |from| .{ .font_stretch = .of(std.math.lerp(from.?.percent(), b.font_stretch.?.percent(), t)) },
@@ -917,6 +920,12 @@ fn sumOfClips(arena: Allocator, a: *const style.ClipPath, a_weight: f32, b: *con
     return clip;
 }
 
+fn sumOfShapes(arena: Allocator, a: *const style.Shape, a_weight: f32, b: *const style.Shape, b_weight: f32) Allocator.Error!*const style.Shape {
+    const shape = try arena.create(style.Shape);
+    shape.* = try .sumIn(arena, &.{ .{ .shape = a.*, .weight = a_weight }, .{ .shape = b.*, .weight = b_weight } });
+    return shape;
+}
+
 /// `count`, or the least that `property` takes where that is more.
 fn leastOf(property: Property, count: i32) i32 {
     return switch (property) {
@@ -950,6 +959,7 @@ fn sum(arena: Allocator, property: Property, under: Value, value: Value) Allocat
         .vertical_align => |raise| .{ .vertical_align = under.vertical_align.sum(1, raise, 1) },
         .positions => |positions| .{ .positions = try sumOfPositions(arena, under.positions, 1, positions, 1) },
         .clip_path => |clip| .{ .clip_path = try sumOfClips(arena, under.clip_path.?, 1, clip.?, 1) },
+        .basic_shape => |shape| .{ .basic_shape = try sumOfShapes(arena, under.basic_shape.?, 1, shape.?, 1) },
         .weight => |weight| .{ .weight = .of(under.weight.number() + weight.number()) },
         .font_style => |slant| .{ .font_style = .ofAngle(under.font_style.?.angle() + slant.?.angle()) },
         .font_stretch => |stretch| .{ .font_stretch = .of(under.font_stretch.?.percent() + stretch.?.percent()) },

@@ -562,6 +562,8 @@ pub fn Stage(comptime Backend: type) type {
                 .y = .{ .px = picture.position.y.fixed, .percent = picture.position.y.percent },
             };
             const given = if (decor.effect.images) |images| images.object_position else null;
+            const seen = if (decor.effect.images) |images| images.view_box else null;
+            try shown.set(arena, .object_view_box, .{ .basic_shape = seen });
             try shown.set(arena, .object_position, .{ .place = if (given) |place| place.* else .of(at) });
         }
 

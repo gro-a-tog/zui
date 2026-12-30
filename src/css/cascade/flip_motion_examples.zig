@@ -218,6 +218,32 @@ test "a picture is fitted another way half way through the transition" {
     }
 }
 
+test "a picture shows less of itself all along a motion, and stands as high as that part makes it (css-images-5 §object-view-box)" {
+    const bytes = try image.encodePng(testing.allocator, 4, 2, &@as([32]u8, @splat(255)));
+    defer testing.allocator.free(bytes);
+    for ([_][]const u8{
+        ".photo { width: 60px; object-view-box: inset(0) } .on { object-view-box: inset(0 50% 0 0); transition: all 1s linear }",
+        "@keyframes go { to { object-view-box: inset(0 50% 0 0) } } .photo { width: 60px; object-view-box: inset(0) } .on { animation: go 1s linear forwards }",
+    }) |sheet| {
+        var is_on = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Photo, .{ .is_on = &is_on, .bytes = bytes }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(30, examples.rect(&window, .named("photo")).h);
+        is_on = true;
+        window.core.allowKeep(Core.root);
+        window.invalidate();
+        try window.frame();
+        for ([_]i96{ 1, 500, 1001 }, [_]f32{ 0, 0.25, 0.5 }) |time, cut| {
+            try stepTo(&window, time);
+            const tape = &window.core.views.items(.tape)[Core.root];
+            const shown = tape.decors.items[0].effect.images.?.view_box.?;
+            try testing.expectApproxEqAbs(cut, shown.inset.right.percent, 2e-3);
+            try testing.expectApproxEqAbs(30 / (1 - cut), examples.rect(&window, .named("photo")).h, 0.5);
+        }
+    }
+}
+
 test "an element on its way to no display shows until the end, beside the opacity that fades it (css-display-4 §display-animation)" {
     for ([_][]const u8{ "transition: opacity 1s linear, display 1s linear allow-discrete", "transition: all 1s linear allow-discrete" }) |way| {
         var buffer: [512]u8 = undefined;

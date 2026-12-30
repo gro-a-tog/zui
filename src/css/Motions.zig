@@ -377,7 +377,7 @@ pub const Stepped = struct {
             .tab_size,            .text_underline_offset,   .text_decoration_thickness, .font_weight,         .font_style,          .font_stretch,
             .aspect_ratio,        .contain_intrinsic_width, .contain_intrinsic_height,  .column_width,        .column_count,        .orphans,
             .widows,              .border_spacing,          .vertical_align,            .perspective,         .clip,                .mask_position,
-            .column_height,
+            .column_height,       .object_view_box,
         });
         for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Style.Property, name));
         break :of_plain set;
