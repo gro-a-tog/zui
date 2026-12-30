@@ -3788,34 +3788,52 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
     return .{ .container = application };
 }
 
-/// Whether every `@supports` around rule `at` of `sheet` holds, for a rule
-/// with no entry to ask, such as `@font-face` (css-conditional-3 §2). A
-/// `@media` or `@container` around it is a gate, which `Rules.gates`
-/// answers.
-pub fn isSupported(gpa: Allocator, sheet: *const Sheet, at: u32) Allocator.Error!bool {
-    var decider: SupportsDecider = .{ .gpa = gpa };
-    var i: u32 = 0;
-    while (i < at) {
-        const rule = sheet.rules[i];
-        // A rule that ends before `at` is not around it, and neither is
-        // anything inside it.
-        if (rule.end <= at) {
-            i = rule.end;
-            continue;
-        }
-        if (rule.kind == .at) switch (rule.at) {
-            .supports => {
-                const holds = query.Gates.decideSupports(sheet, rule.prelude, &decider);
-                if (decider.failure) |failure| return failure;
-                if (!holds) return false;
-            },
-            .media, .container, .layer, .scope, .starting_style => {},
-            else => return false,
-        };
-        i += 1;
+/// Which `@supports` rules of one sheet hold, each decided once, since a
+/// decision compiles what the rule tests.
+pub const Supports = struct {
+    decided: std.hash_map.Auto(u32, bool) = .empty,
+
+    pub fn deinit(supports: *Supports, gpa: Allocator) void {
+        supports.decided.deinit(gpa);
+        supports.* = undefined;
     }
-    return true;
-}
+
+    /// Whether `@supports` rule `rule` of `sheet` holds, whatever is around
+    /// it.
+    pub fn decide(gpa: Allocator, sheet: *const Sheet, rule: u32) Allocator.Error!bool {
+        var decider: SupportsDecider = .{ .gpa = gpa };
+        const holds = query.Gates.decideSupports(sheet, sheet.rules[rule].prelude, &decider);
+        if (decider.failure) |failure| return failure;
+        return holds;
+    }
+
+    /// Whether every `@supports` around rule `at` of `sheet` holds, for a
+    /// rule with no entry to ask, such as `@font-face` (css-conditional-3
+    /// §2). A `@media` or `@container` around it is a gate, which
+    /// `Rules.gates` answers.
+    pub fn holdAround(supports: *Supports, gpa: Allocator, sheet: *const Sheet, at: u32) Allocator.Error!bool {
+        var i: u32 = 0;
+        while (i < at) {
+            const rule = sheet.rules[i];
+            // A rule that ends before `at` is not around it, and neither is
+            // anything inside it.
+            if (rule.end <= at) {
+                i = rule.end;
+                continue;
+            }
+            if (rule.kind == .at) switch (rule.at) {
+                .supports => {
+                    if (supports.decided.get(i) == null) try supports.decided.put(gpa, i, try decide(gpa, sheet, i));
+                    if (!supports.decided.get(i).?) return false;
+                },
+                .media, .container, .layer, .scope, .starting_style => {},
+                else => return false,
+            };
+            i += 1;
+        }
+        return true;
+    }
+};
 
 /// Decides for `@supports` whether zui supports a declaration, by reading
 /// it as a class of a sheet of its own, as the values of the rules are

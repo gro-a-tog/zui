@@ -2,12 +2,13 @@
 //! head replaced by the text it names, inside the rules its conditions and
 //! layer call for, so the cascade reads one sheet. A sheet that declares
 //! namespaces stands in an `@-zui-sheet` rule, which keeps them to it, an
-//! imported sheet's `@charset` goes, `writeClosing` closes what its end cuts
+//! imported sheet's `@charset` goes, `appendClosing` closes what its end cuts
 //! off, and an escape in an import's URL is not decoded.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const Brackets = @import("Brackets.zig");
 const parser = @import("parser.zig");
 const selector = @import("selector.zig");
 const tokenizer = @import("tokenizer.zig");
@@ -162,16 +163,15 @@ pub const Head = struct {
     fn isStyleRule(head: *const Head, start: u32) bool {
         var tokens = head.tokens;
         tokens.index = start;
-        var depth: u32 = 0;
+        var brackets: Brackets = .{};
         const open: u32 = while (true) {
             const token = tokens.next();
             switch (token.tag) {
                 .eof => return true,
-                .function, .l_paren, .l_bracket => depth += 1,
-                .r_paren, .r_bracket => depth -|= 1,
-                .l_brace => if (depth == 0) break token.loc.start else return false,
-                else => {},
+                .l_brace => if (brackets.len == 0) break token.loc.start else return false,
+                else => brackets.next(token.tag),
             }
+            if (brackets.len > Brackets.max_depth) return false;
         };
         var parts: selector.Buffer(selector.Part) = .{ .items = &.{} };
         _ = selector.parseList(head.source, .{ .start = start, .end = open }, .complex, &parts, null) catch return false;
@@ -283,14 +283,13 @@ fn trailingBackslashes(text: []const u8) usize {
     return count;
 }
 
-/// Writes to `sink`, which has `write(bytes)`, the text that closes what the
-/// end of `source` cuts off, as the end of a sheet closes it in CSS Syntax
-/// Level 3: a comment (§4.3.2), a string (§4.3.5), a url (§4.3.6), an escape
-/// (§4.3.7), each open block and function innermost first (§5.5.4, §5.5.9,
-/// §5.5.10), an at-rule's prelude with a `;` (§5.5.2), and a qualified
-/// rule's prelude with an empty block (§5.5.3). Writes nothing for a sheet
-/// that ends between two rules.
-pub fn writeClosing(source: [:0]const u8, sink: anytype) !void {
+/// Appends to `out` the text that closes what the end of `source` cuts off, as
+/// the end of a sheet closes it in CSS Syntax Level 3: a comment (§4.3.2), a
+/// string (§4.3.5), a url (§4.3.6), an escape (§4.3.7), each open block and
+/// function innermost first (§5.5.4, §5.5.9, §5.5.10), an at-rule's prelude
+/// with a `;` (§5.5.2), and a qualified rule's prelude with an empty block
+/// (§5.5.3). Appends nothing for a sheet that ends between two rules.
+pub fn appendClosing(gpa: Allocator, out: *std.ArrayList(u8), source: [:0]const u8) Allocator.Error!void {
     var walk: Walk = .{ .tokens = .init(source) };
     var prelude: enum { none, at_rule, qualified } = .none;
     // Whether the token the end cut off is closed, with the brackets
@@ -317,7 +316,7 @@ pub fn writeClosing(source: [:0]const u8, sink: anytype) !void {
             else => null,
         };
         if (opens) |close| {
-            const is_cut = try walk.skipBlock(close, sink);
+            const is_cut = try walk.skipBlock(gpa, out, close);
             // A `{}` block ends the rule it belongs to.
             if (close == '}') {
                 if (is_cut) return;
@@ -334,11 +333,11 @@ pub fn writeClosing(source: [:0]const u8, sink: anytype) !void {
         }
         if (prelude == .none) prelude = .qualified;
     }
-    if (!is_tail_written) try walk.writeTail(sink);
+    if (!is_tail_written) try walk.appendTail(gpa, out);
     switch (prelude) {
         .none => {},
-        .at_rule => try sink.write(";"),
-        .qualified => try sink.write("{}"),
+        .at_rule => try out.append(gpa, ';'),
+        .qualified => try out.appendSlice(gpa, "{}"),
     }
 }
 
@@ -367,34 +366,38 @@ const Walk = struct {
     }
 
     /// Reads to the `close` of the block or function just opened. Returns
-    /// whether the sheet ended first, having written what closes it.
-    fn skipBlock(walk: *Walk, close: u8, sink: anytype) !bool {
-        while (true) {
+    /// whether the sheet ended first, having appended what closes it. `out`
+    /// keeps what closes each open bracket meanwhile, so that a sheet may nest
+    /// as deep as it is long.
+    fn skipBlock(walk: *Walk, gpa: Allocator, out: *std.ArrayList(u8), close: u8) Allocator.Error!bool {
+        const start = out.items.len;
+        try out.append(gpa, close);
+        while (out.items.len > start) {
             const token = walk.next();
-            const opens: u8 = switch (token.tag) {
+            switch (token.tag) {
                 .eof => {
-                    try walk.writeTail(sink);
-                    try sink.write(&.{close});
+                    const closers = out.items.len - start;
+                    try walk.appendTail(gpa, out);
+                    std.mem.reverse(u8, out.items[start..][0..closers]);
+                    std.mem.rotate(u8, out.items[start..], closers);
                     return true;
                 },
-                .r_brace => if (close == '}') return false else continue,
-                .r_paren => if (close == ')') return false else continue,
-                .r_bracket => if (close == ']') return false else continue,
-                .l_brace => '}',
-                .l_paren, .function => ')',
-                .l_bracket => ']',
-                else => continue,
-            };
-            if (try walk.skipBlock(opens, sink)) {
-                try sink.write(&.{close});
-                return true;
+                .l_brace => try out.append(gpa, '}'),
+                .l_paren, .function => try out.append(gpa, ')'),
+                .l_bracket => try out.append(gpa, ']'),
+                // One that closes another kind is a token of the block.
+                .r_brace, .r_paren, .r_bracket => if (walk.tokens.buffer[token.loc.start] == out.getLast()) {
+                    out.items.len -= 1;
+                },
+                else => {},
             }
         }
+        return false;
     }
 
-    /// Writes what ends the token that the end of the sheet cut off.
-    fn writeTail(walk: *const Walk, sink: anytype) !void {
-        if (walk.end_problem != null) return sink.write("*/");
+    /// Appends what ends the token that the end of the sheet cut off.
+    fn appendTail(walk: *const Walk, gpa: Allocator, out: *std.ArrayList(u8)) Allocator.Error!void {
+        if (walk.end_problem != null) return out.appendSlice(gpa, "*/");
         const token = walk.last orelse return;
         if (walk.last_problem == null) return;
         if (token.loc.end != walk.tokens.buffer.len) return;
@@ -404,50 +407,36 @@ const Walk = struct {
             .string => {
                 // A `\` before the end of the sheet holds nothing in a
                 // string, and a newline after it is a continuation.
-                if (is_escaping) try sink.write("\n");
-                try sink.write(text[0..1]);
+                if (is_escaping) try out.append(gpa, '\n');
+                try out.append(gpa, text[0]);
             },
             .url, .bad_url => {
                 // A bad url may have ended at its `)`. A `)` after a `\`
                 // is an escaped one, which ends nothing.
                 const ends = std.mem.endsWith(u8, text, ")") and trailingBackslashes(text[0 .. text.len - 1]) % 2 == 0;
                 if (token.tag == .bad_url and ends) return;
-                if (is_escaping) try sink.write("FFFD ");
-                try sink.write(")");
+                if (is_escaping) try out.appendSlice(gpa, "FFFD ");
+                try out.append(gpa, ')');
             },
             // An escape that the end of the sheet cuts off is U+FFFD.
-            else => if (is_escaping) try sink.write("FFFD "),
+            else => if (is_escaping) try out.appendSlice(gpa, "FFFD "),
         }
     }
 };
 
-/// What `writeClosing` writes for `source`, appended to `out`.
-pub fn appendClosing(gpa: Allocator, out: *std.ArrayList(u8), source: [:0]const u8) Allocator.Error!void {
-    const Sink = struct {
-        gpa: Allocator,
-        out: *std.ArrayList(u8),
+/// The longest text that closes a rule and the token before its end.
+const max_tail = "FFFD ){}".len;
 
-        pub fn write(sink: @This(), bytes: []const u8) Allocator.Error!void {
-            try sink.out.appendSlice(sink.gpa, bytes);
-        }
-    };
-    try writeClosing(source, Sink{ .gpa = gpa, .out = out });
-}
-
-/// What `writeClosing` writes for `source`, in the compiler.
+/// What `appendClosing` appends for `source`, in the compiler.
 pub fn closingOf(comptime source: [:0]const u8) []const u8 {
     comptime {
         @setEvalBranchQuota(10_000 + 400 * source.len);
-        const Sink = struct {
-            text: []const u8 = "",
-
-            pub fn write(sink: *@This(), bytes: []const u8) error{}!void {
-                sink.text = sink.text ++ bytes;
-            }
-        };
-        var sink: Sink = .{};
-        writeClosing(source, &sink) catch unreachable;
-        return sink.text;
+        // Each bracket that needs closing is a byte of the source.
+        var buffer: [source.len + max_tail]u8 = undefined;
+        var out: std.ArrayList(u8) = .initBuffer(&buffer);
+        appendClosing(.failing, &out, source) catch unreachable;
+        const final = out.items[0..].*;
+        return &final;
     }
 }
 
@@ -791,7 +780,7 @@ test "embed puts the imported sheets in place in the compiler" {
     try testing.expectEqual(0, text[text.len]);
 }
 
-test writeClosing {
+test appendClosing {
     const cases = [_][2][:0]const u8{
         // Between two rules nothing is open.
         .{ "", "" },
@@ -881,6 +870,23 @@ test "the head reads past a rule CSS drops, and ends at the first it keeps" {
     };
     try testing.expectEqual(1, imports);
     try testing.expectEqual(1, namespaces);
+}
+
+test "the head reads past a rule that nests past the limit" {
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(testing.allocator);
+    for (0..40 * Brackets.max_depth) |_| try source.appendSlice(testing.allocator, ":is(");
+    try source.append(testing.allocator, 'a');
+    try source.appendNTimes(testing.allocator, ')', 40 * Brackets.max_depth);
+    try source.appendSlice(testing.allocator, " { }\n@import \"one.css\";");
+    const text = try source.toOwnedSliceSentinel(testing.allocator, 0);
+    defer testing.allocator.free(text);
+    var head: Head = .init(text);
+    var imports: u32 = 0;
+    while (head.next()) |item| if (item == .import) {
+        imports += 1;
+    };
+    try testing.expectEqual(1, imports);
 }
 
 test "the head reads past a statement CSS drops, and an import the end of the sheet cuts off" {

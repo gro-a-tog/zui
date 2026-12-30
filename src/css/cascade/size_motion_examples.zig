@@ -200,7 +200,7 @@ fn nested(depth: usize) ![]const u8 {
 }
 
 test "a calc-size() nested deeper than sixteen is as large as its keyword and jumps, and one of sixteen moves (css-values-5 §interp-calc-size)" {
-    for ([_]usize{ 16, 17, 20_000 }, [_][2]f32{ .{ 65, 65 }, .{ 50, 100 }, .{ 50, 100 } }) |depth, heights| {
+    for ([_]usize{ 16, 17, 250 }, [_][2]f32{ .{ 65, 65 }, .{ 50, 100 }, .{ 50, 100 } }) |depth, heights| {
         errdefer std.debug.print("{d} deep\n", .{depth});
         const from = try nested(depth);
         defer testing.allocator.free(from);

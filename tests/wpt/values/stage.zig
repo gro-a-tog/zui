@@ -685,7 +685,7 @@ pub fn Stage(comptime Backend: type) type {
             errdefer _ = stage.supported.pop();
             const source = try std.mem.concatWithSentinel(arena, u8, &.{ "@supports (", name, ":", value, ") { a { top: 0 } }" }, 0);
             const sheet: css.Sheet = try .parseRecovering(arena, source);
-            entry.value_ptr.* = sheet.rules.len == 2 and try Rules.isSupported(arena, &sheet, 1);
+            entry.value_ptr.* = sheet.rules.len == 2 and try Rules.Supports.decide(arena, &sheet, 0);
             return entry.value_ptr.*;
         }
 

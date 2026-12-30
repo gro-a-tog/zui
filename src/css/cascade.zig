@@ -64,6 +64,7 @@ test {
     _ = @import("cascade/generated_examples.zig");
     _ = @import("cascade/grid_examples.zig");
     _ = @import("cascade/motion_examples.zig");
+    _ = @import("cascade/limit_examples.zig");
     _ = @import("cascade/keyframe_side_examples.zig");
     _ = @import("cascade/keyframe_word_examples.zig");
     _ = @import("cascade/origin_motion_examples.zig");

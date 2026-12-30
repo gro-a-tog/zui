@@ -2593,8 +2593,7 @@ const Builder = struct {
                 .keyframes => if (nameOf(b.sheet, rule).len != 0) try found.append(b.gpa, r),
                 .media, .container => try b.findKeyframes(b.sheet.children(r), found),
                 .layer => if (rule.block != null) try b.findKeyframes(b.sheet.children(r), found),
-                // It holds where a rule inside it is supported.
-                .supports => if (rule.end > r + 1 and try Rules.isSupported(b.gpa, b.sheet, r + 1)) try b.findKeyframes(b.sheet.children(r), found),
+                .supports => if (rule.end > r + 1 and try Rules.Supports.decide(b.gpa, b.sheet, r)) try b.findKeyframes(b.sheet.children(r), found),
                 else => {},
             }
         }

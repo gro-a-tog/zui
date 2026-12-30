@@ -5,6 +5,7 @@
 //! Modelled on `std.zon.parse.Diagnostics`.
 
 const std = @import("std");
+const Brackets = @import("Brackets.zig");
 const tokenizer = @import("tokenizer.zig");
 const Token = tokenizer.Token;
 const Diagnostics = @This();
@@ -99,6 +100,8 @@ pub const Tag = enum {
     invalid_substitution,
     /// A `)`, `]` or `}` that closes nothing, inside a prelude or a value.
     unmatched_bracket,
+    /// A block or a function inside more than `Brackets.max_depth` others.
+    nested_too_deep,
     // Selectors Level 4.
     expected_selector,
     /// A token a selector cannot hold at that place.
@@ -230,6 +233,7 @@ fn write(diagnostics: *const Diagnostics, w: *std.Io.Writer, tag: Tag, loc: Toke
         .empty_value => try w.print("'{s}' has no value", .{found}),
         .invalid_substitution => try w.print("the arguments of a var(), an attr() or an env() cannot hold '{s}' outside a block", .{found}),
         .unmatched_bracket => try w.print("this '{s}' closes nothing", .{found}),
+        .nested_too_deep => try w.print("'{s}' nests more than {d} deep", .{ found, Brackets.max_depth }),
         .expected_selector => try w.print("expected a selector, found '{s}'", .{found}),
         .unexpected_token => try w.print("a selector cannot hold '{s}' here", .{found}),
         .invalid_id => try w.print("'{s}' is not an id, since its name does not start like an ident", .{found}),
