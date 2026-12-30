@@ -6,17 +6,26 @@ const testing = std.testing;
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
+const style = @import("../../style.zig");
 
 const word_count = 50;
 
-/// A column of words, each at its own place in one animation, and one word that
-/// comes last.
+/// A column of a word whose spacing the body gives, words each at its own place in
+/// one animation, and one word that comes last.
 const Words = struct {
     pub const Props = struct { has_last: *const bool };
+
+    const own: style.TextSpacing = .{ .wrapping = .{ .overflow_wrap = .break_word } };
 
     pub fn render(_: *Words, ui: *Ui, props: Props) !void {
         const column = ui.open(.{ .classes = examples.classes(&.{"column"}) });
         defer ui.close(column);
+        {
+            const first = ui.open(.{});
+            defer ui.close(first);
+            ui.styleText(.{ .spacing = &own });
+            ui.write("abcdefghij", .{});
+        }
         for (0..word_count) |i| {
             const word = ui.open(.{ .id = .index(i), .classes = examples.classes(&.{"word"}) });
             defer ui.close(word);
@@ -63,5 +72,7 @@ test "texts whose spacing moves in every frame keep it, and the window keeps few
     has_last = true;
     window.invalidate();
     try window.frame();
+    const first = core.views.items(.tape)[0].texts.items[0];
+    try testing.expectEqual(Words.own, core.groups.spacingOf(first.spacing));
     try testing.expectEqual(narrowest + 10, examples.rect(&window, .named("last")).w);
 }

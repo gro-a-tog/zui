@@ -36,9 +36,10 @@ pub noinline fn forgetNames(core: *Core, system: anytype) @TypeOf(system.*).Erro
 
 fn noteTape(core: *const Core, system: anytype, faces: *text.FaceSet, tape: *const Tape) void {
     for ([_][]const Tape.Text{ tape.texts.items, tape.last_texts.items }) |texts| for (texts) |*run| {
-        const variant = core.groups.spacingOf(run.spacing).variant;
-        system.noteMatched(faces, run.font, &variant);
-        if (system.lines.isLive(run.line)) text.noteFaces(faces, system.lines.at(run.line).glyphs);
+        const spacing = core.groups.spacingOf(run.spacing);
+        system.noteMatched(faces, run.font, &spacing.variant);
+        if (system.lines.isLive(run.line)) system.noteLine(faces, system.lines.at(run.line));
+        if (spacing.emphasis != null) system.noteEmphases(faces, run.font);
     };
     const paragraphs = tape.paragraphScratch() orelse return;
     for (paragraphs.kept.items) |*kept| {

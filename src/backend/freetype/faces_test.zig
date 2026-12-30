@@ -4,18 +4,20 @@ const std = @import("std");
 const testing = std.testing;
 const zui = @import("zui");
 const text = zui.text;
-const Text = @import("Text.zig");
 
-const Window = zui.Window(struct {
+/// A window that draws nothing, with the font stack of this directory.
+const Backend = struct {
     pub const Platform = zui.testing.Backend.Platform;
     pub const Renderer = zui.testing.Backend.Renderer;
     pub const Text = @import("Text.zig");
-});
+};
+const Text = Backend.Text;
+const Window = zui.Window(Backend);
 
 const inter: text.Font = .{ .family = .named("Inter") };
 
-/// The glyphs of `line` in face `id` at 16 pixels, and the width and height of
-/// the bitmap of the first.
+/// Checks that face `id` of `stack` shapes, draws and measures letters as face
+/// `expected_id` of `expected` does.
 fn expectDrawnAlike(expected: *Text, expected_id: text.FontId, stack: *Text, id: text.FontId) !void {
     const gpa = testing.allocator;
     var drawn: [2]std.ArrayList(text.ShapedGlyph) = @splat(.empty);
@@ -177,4 +179,117 @@ test "past the most faces that may be open a text draws in one that is" {
     const black = try stack.matchFont(.{ .family = inter.family, .weight = .black });
     try testing.expect(black != italic);
     try testing.expectEqual(900, stack.faces.items[@backingInt(black)].settings.weight);
+}
+
+test "a window whose texts ask for more faces than may be open draws every frame" {
+    // The stack logs it.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var none: void = {};
+    var window: Window = try .initShared(testing.allocator, testing.io, &none, Moving, .{}, .{ .sheet =
+        \\@property --weight { syntax: "<number>"; inherits: false; initial-value: 300 }
+        \\@keyframes weight { from { --weight: 300 } to { --weight: 800 } }
+        \\.axes, .listed { font-variation-settings: "wght" var(--weight); animation: weight 20s linear infinite }
+    }, .{ .stack = .{ .system_fonts = false } });
+    defer window.deinit();
+    const stack = &window.text.stack;
+    stack.face_limit = 8;
+    for (0..20) |frame| {
+        try window.runTimers(.fromNanoseconds(@intCast(frame * 16_613_709)));
+        try window.runFrameTimers();
+        try window.frame();
+        for (window.core.views.items(.tape)[0].texts.items) |run| try testing.expect(window.text.lines.isLive(run.line));
+    }
+    try testing.expect(stack.has_stood_in and stack.faces.items.len == 8);
+}
+
+test "a text looks the same once the faces it had were closed" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font: text.Font = .{ .family = .serif };
+    const words = "Aé\u{4e00}\u{1f642}";
+    const variant: text.Variant = .{ .size_adjust = .of(.ex_height, 0.6) };
+    var before: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer before.deinit(gpa);
+    const face = try stack.matchVariant(font, &variant);
+    try stack.shape(gpa, words, face, 16, .left_to_right, &before);
+    const orders = stack.sorted.items.len;
+    // The step of a font that moves sorts the installed fonts no more.
+    for (0..20) |i| _ = try stack.matchVariant(font, &.{ .size_adjust = .of(.ex_height, 0.3 + @as(f32, @floatFromInt(i)) / 100) });
+    try testing.expectEqual(orders, stack.sorted.items.len);
+
+    var all: text.FaceSet = .empty;
+    all.set(@backingInt(face));
+    text.noteFaces(&all, before.items);
+    var first: text.FaceSet = .empty;
+    first.set(@backingInt(face));
+    var after: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer after.deinit(gpa);
+    for ([_]text.FaceSet{ all, first, .empty }) |kept| {
+        var used = kept;
+        try stack.closeFaces(&used);
+        try testing.expectEqual(used.count(), stack.faces.items.len - stack.closed_count);
+        after.clearRetainingCapacity();
+        try stack.shape(gpa, words, try stack.matchVariant(font, &variant), 16, .left_to_right, &after);
+        try testing.expectEqual(before.items.len, after.items.len);
+        for (before.items, after.items) |a, b| {
+            try testing.expectEqual([3]f32{ a.x, a.y, a.advance }, .{ b.x, b.y, b.advance });
+            try testing.expectEqual(a.glyph, b.glyph);
+            if (kept.eql(all)) try testing.expectEqual(a.font, b.font);
+        }
+    }
+}
+
+/// Texts of one weight whose rows show each kind of mark.
+const Marked = struct {
+    pub const Props = struct { weight: *const text.Font.Weight };
+
+    pub fn render(_: *Marked, ui: *zui.Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .{ .fixed = 60 } });
+        defer ui.close(column);
+        ui.styleText(.{ .weight = props.weight.* });
+        ui.write("An ellipsis ends it", .{ .wrap = .none, .overflow = .ellipsis });
+        inline for (.{ "hyphen", "string", "emphasis" }) |name| {
+            const box = ui.open(.{ .id = .named(name), .classes = &.{.named(name)} });
+            defer ui.close(box);
+            ui.write("The hyphen\u{ad}ation", .{});
+        }
+    }
+};
+
+test "a mark goes with the face it is drawn in, and comes back with it" {
+    var weight: text.Font.Weight = .regular;
+    var none: void = {};
+    var window: Window = try .initShared(testing.allocator, testing.io, &none, Marked, .{ .weight = &weight }, .{ .sheet =
+        \\.hyphen { hyphens: manual }
+        \\.string { white-space: nowrap; overflow: hidden; text-overflow: "~" }
+        \\.emphasis { text-emphasis: "x" }
+    }, .{ .stack = .{ .system_fonts = false } });
+    defer window.deinit();
+    const system = &window.text;
+    var widths: [2][4]f32 = undefined;
+    // The second time, the first weights have closed.
+    for (0..2) |round| for (0..200) |step| {
+        weight = .of(@floatFromInt(104 + 4 * step));
+        window.invalidate();
+        try window.frame();
+        const texts = window.core.views.items(.tape)[0].texts.items;
+        var lines: [3]*text.LineCache.Line = undefined;
+        for (texts[0..lines.len], &lines) |run, *line| line.* = system.lines.at(run.line);
+        const face = lines[0].glyphs[0].font;
+        const cut = system.ellipses.get(.{ .font = lines[0].key.font, .size = lines[0].key.size }).?;
+        const string = system.strings.at(lines[2].string_mark - 1);
+        const hyphen = system.hyphenOf(lines[1]);
+        const emphasis = for (system.emphases.keys(), system.emphases.values()) |key, mark| {
+            if (key.font.weight == weight) break mark;
+        } else return error.TestUnexpectedResult;
+        for ([_][]const text.ShapedGlyph{ cut.glyphs, string.glyphs, hyphen.glyphs, emphasis.glyphs }) |glyphs| {
+            try testing.expectEqual(face, glyphs[0].font);
+        }
+        try testing.expectEqual(weight.number(), system.stack.faces.items[@backingInt(face.face())].settings.weight);
+        try testing.expect(system.stack.faces.items.len < 140 and system.ellipses.count() < 140 and system.emphases.count() < 140);
+        if (step == 0) widths[round] = .{ cut.width, string.width, hyphen.width, emphasis.width };
+    };
+    try testing.expectEqual(widths[0], widths[1]);
 }

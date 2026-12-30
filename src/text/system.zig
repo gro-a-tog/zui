@@ -537,7 +537,7 @@ pub fn System(comptime Stack: type) type {
             // Shaping the string may have moved the line.
             const cached = system.lines.at(ref);
             cached.string_mark = @intCast(index + 1);
-            cached.ellipsis_width = system.strings.entries.values()[index].width;
+            cached.ellipsis_width = system.strings.at(index).width;
         }
 
         /// The glyphs of `string` in `font` at `px` device pixels, as a
@@ -601,7 +601,7 @@ pub fn System(comptime Stack: type) type {
         /// The ellipsis that `shapeEllipsis` gave `cached`, or the string that
         /// `shapeOverflow` did, or a mark of no glyph for a line it gave none.
         inline fn ellipsisOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
-            if (cached.string_mark != 0) return system.strings.entries.values()[cached.string_mark - 1];
+            if (cached.string_mark != 0) return system.strings.at(cached.string_mark - 1);
             return system.ellipses.get(.{ .font = cached.key.font, .size = cached.key.size }) orelse .empty;
         }
 
@@ -626,7 +626,7 @@ pub fn System(comptime Stack: type) type {
             // Shaping the hyphen may have moved the line.
             const cached = system.lines.at(ref);
             cached.hyphen_mark = @intCast(index + 1);
-            cached.hyphen_width = system.hyphens.entries.values()[index].width;
+            cached.hyphen_width = system.hyphens.at(index).width;
             // A row ends at a soft hyphen only where the hyphen fits after
             // it, as at a break by the patterns, which `wrap.cutRows`
             // checks for a line that holds such a break.
@@ -637,7 +637,7 @@ pub fn System(comptime Stack: type) type {
         /// for a line it gave none.
         pub fn hyphenOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
             if (cached.hyphen_mark == 0) return .empty;
-            return system.hyphens.entries.values()[cached.hyphen_mark - 1];
+            return system.hyphens.at(cached.hyphen_mark - 1);
         }
 
         /// The mark of `marks` for the font and the size of `line_key`,
@@ -924,19 +924,61 @@ pub fn System(comptime Stack: type) type {
             if (system.stack.matched(font, variant)) |face| faces.set(@backingInt(face));
         }
 
-        /// Closes the faces that nothing in `faces`, no mark the system keeps and no
-        /// face that stays needs, and lets go of the lines and the glyphs drawn in
-        /// one. A text whose line went is shaped again when it is next drawn.
+        /// Adds to `faces` the face of each glyph of a line and of the marks that its
+        /// rows show.
+        pub fn noteLine(system: *const Self, faces: *text.FaceSet, cached: *const LineCache.Line) void {
+            for (system.shownBy(cached)) |glyphs| text.noteFaces(faces, glyphs);
+        }
+
+        /// Adds to `faces` those of the emphasis marks beside the texts in `font`.
+        pub fn noteEmphases(system: *const Self, faces: *text.FaceSet, font: text.Font) void {
+            for (system.emphases.keys(), system.emphases.values()) |key, mark| {
+                if (std.meta.eql(key.font, font)) text.noteFaces(faces, mark.glyphs);
+            }
+        }
+
+        fn shownBy(system: *const Self, cached: *const LineCache.Line) [3][]const text.ShapedGlyph {
+            const ellipsis: wrap.Ellipsis = if (cached.ellipsis_width != null) system.ellipsisOf(cached) else .empty;
+            return .{ cached.glyphs, ellipsis.glyphs, system.hyphenOf(cached).glyphs };
+        }
+
+        /// The lines that show nothing of a face outside `faces`.
+        const Open = struct {
+            system: *const Self,
+            faces: *const text.FaceSet,
+
+            fn keeps(open: Open, cached: *const LineCache.Line) bool {
+                for (open.system.shownBy(cached)) |glyphs| if (!text.hasFaces(open.faces, glyphs)) return false;
+                return true;
+            }
+        };
+
+        /// Closes the faces that nothing in `faces` and no face that stays needs, and
+        /// lets go of the lines, the marks and the glyphs drawn in one. A text whose
+        /// line went is shaped again when it is next drawn.
         pub fn closeFaces(system: *Self, gpa: Allocator, faces: *text.FaceSet) Allocator.Error!void {
             if (comptime !@hasDecl(Stack, "closeFaces")) return;
-            var ellipses = system.ellipses.valueIterator();
-            while (ellipses.next()) |mark| text.noteFaces(faces, mark.glyphs);
-            for ([_][]const wrap.Ellipsis{ system.hyphens.entries.values(), system.strings.entries.values() }) |marks| {
-                for (marks) |mark| text.noteFaces(faces, mark.glyphs);
-            }
-            for (system.emphases.values()) |mark| text.noteFaces(faces, mark.glyphs);
             try system.stack.closeFaces(faces);
-            system.lines.retainFaces(gpa, faces);
+            // A line names its marks, so it goes before them.
+            system.lines.retain(gpa, @as(Open, .{ .system = system, .faces = faces }), Open.keeps);
+            system.hyphens.retainFaces(gpa, faces);
+            system.strings.retainFaces(gpa, faces);
+            const ellipsis_count = system.ellipses.count();
+            var ellipses = system.ellipses.iterator();
+            while (ellipses.next()) |entry| {
+                if (text.hasFaces(faces, entry.value_ptr.glyphs)) continue;
+                gpa.free(entry.value_ptr.glyphs);
+                system.ellipses.removeByPtr(entry.key_ptr);
+            }
+            if (system.ellipses.count() != ellipsis_count) system.ellipses.rehash();
+            var i = system.emphases.count();
+            while (i > 0) {
+                i -= 1;
+                const mark = system.emphases.values()[i];
+                if (text.hasFaces(faces, mark.glyphs)) continue;
+                gpa.free(mark.glyphs);
+                system.emphases.swapRemoveAt(i);
+            }
             system.atlas.retainFaces(faces);
             const len = system.fonts.count();
             var fonts = system.fonts.iterator();

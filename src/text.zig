@@ -62,6 +62,12 @@ pub fn noteFaces(faces: *FaceSet, glyphs: []const ShapedGlyph) void {
     for (glyphs) |glyph| faces.set(@backingInt(glyph.font.face()));
 }
 
+/// Whether the face of each of `glyphs` is in `faces`.
+pub fn hasFaces(faces: *const FaceSet, glyphs: []const ShapedGlyph) bool {
+    for (glyphs) |glyph| if (!faces.isSet(@backingInt(glyph.font.face()))) return false;
+    return true;
+}
+
 /// A glyph with a share of its width, as those of characters that share the
 /// room of one have where they are wider (css-writing-modes-4 §9.1.3).
 pub const NarrowGlyph = bitpack struct(u32) {

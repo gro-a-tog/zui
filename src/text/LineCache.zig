@@ -773,17 +773,19 @@ pub fn shrinkRetainingCapacity(cache: *LineCache, gpa: Allocator, new_len: usize
     while (cache.count() > new_len) cache.evict(gpa, cache.oldest);
 }
 
-/// Evicts each line with a glyph of a face that is not in `faces`.
-pub fn retainFaces(cache: *LineCache, gpa: Allocator, faces: *const text.FaceSet) void {
+/// Evicts each line for which `keepsFn` returns false.
+pub fn retain(
+    cache: *LineCache,
+    gpa: Allocator,
+    context: anytype,
+    comptime keepsFn: fn (@TypeOf(context), line: *const Line) bool,
+) void {
     var next = cache.oldest;
     while (next != none) {
         const slot = next;
         const line = &cache.slots.items[slot];
         next = line.newer;
-        for (line.glyphs) |glyph| if (!faces.isSet(@backingInt(glyph.font.face()))) {
-            cache.evict(gpa, slot);
-            break;
-        };
+        if (!keepsFn(context, line)) cache.evict(gpa, slot);
     }
 }
 
