@@ -173,9 +173,9 @@ pub fn isDecoded(essence: []const u8) bool {
 ///
 /// An animated GIF, PNG, WebP, JPEG XL or PAM decodes to every frame, each
 /// the whole image as it shows, with how long it shows and how often the
-/// frames play. An animated PNG whose frames would together take more than
+/// frames play. A GIF or a PNG whose frames would together take more than
 /// a gibibyte, which is zigimg's limit, is `error.InvalidData`, and so is
-/// one with a broken frame.
+/// an animated PNG with a broken frame.
 ///
 /// The picture is turned upright by the orientation its file's Exif data gives,
 /// and its colors are read by the file's color profile, as a browser shows it.
