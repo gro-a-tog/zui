@@ -399,7 +399,7 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             scaled.amount *= factor;
         },
         style.IntrinsicSize.Extent => switch (scaled) {
-            .none => {},
+            .none, .auto_none => {},
             .length, .auto => |*length| length.* *= factor,
         },
         style.TransformFunction => switch (scaled) {

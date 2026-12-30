@@ -605,7 +605,7 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
         .integer => |from| property != .column_count or (from != 0 and b.integer != 0),
         .ratio => |from| from.is_auto == b.ratio.is_auto and std.math.isNormal(from.ratio) and std.math.isNormal(b.ratio.ratio),
         .distance => |from| from != null and b.distance != null,
-        .contained_extent => |from| from != .none and std.meta.activeTag(from) == b.contained_extent,
+        .contained_extent => |from| from.asLength() != null and std.meta.activeTag(from) == b.contained_extent,
         .vertical_align => |from| from.isMovable(b.vertical_align),
         .positions => |from| areAllMovable(from) and areAllMovable(b.positions),
         .clip_path => |from| from != null and b.clip_path != null and from.?.isMovable(b.clip_path.?),

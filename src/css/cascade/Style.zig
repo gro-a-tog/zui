@@ -3465,8 +3465,8 @@ pub noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *con
     if (s.table) |table| {
         if (!result.is_replaced) {
             result.contained = s.containedSize();
-            result.is_contained_width_auto = table.contain_intrinsic_width == .auto;
-            result.is_contained_height_auto = table.contain_intrinsic_height == .auto;
+            result.is_contained_width_auto = table.contain_intrinsic_width.isAuto();
+            result.is_contained_height_auto = table.contain_intrinsic_height.isAuto();
         }
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
     }

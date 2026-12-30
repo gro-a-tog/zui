@@ -833,20 +833,25 @@ pub const IntrinsicSize = struct {
     pub const Extent = union(enum) {
         none,
         length: f32,
-        /// A length after `auto`, for the size remembered from when the content
-        /// was not skipped, which zui never skips.
+        /// `none` or a length after `auto`, for the size remembered from when the
+        /// content was not skipped, which zui never skips.
+        auto_none,
         auto: f32,
 
         pub fn of(length: ?f32, is_auto: bool) Extent {
-            const given = length orelse return .none;
+            const given = length orelse return if (is_auto) .auto_none else .none;
             return if (is_auto) .{ .auto = given } else .{ .length = given };
         }
 
         pub fn asLength(extent: Extent) ?f32 {
             return switch (extent) {
-                .none => null,
+                .none, .auto_none => null,
                 .length, .auto => |length| length,
             };
+        }
+
+        pub fn isAuto(extent: Extent) bool {
+            return extent == .auto or extent == .auto_none;
         }
     };
 };

@@ -9682,7 +9682,7 @@ const Values = struct {
     /// `auto` or alone (css-sizing-4 §5).
     fn containIntrinsic(v: *Values) ?style.IntrinsicSize.Extent {
         const is_auto = v.isKeyword("auto");
-        if (v.isKeyword("none")) return .none;
+        if (v.isKeyword("none")) return .of(null, is_auto);
         const length_given = v.length() orelse return null;
         return if (length_given < 0) null else .of(length_given, is_auto);
     }
