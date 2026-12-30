@@ -53,10 +53,10 @@ pub fn refresh(core: *Core, ref: Pointer.Ref, near: u32) void {
     // `showFocus` does nothing for an element that is no field.
     if (target.key_context != .none) field.showFocus(core, ref.element);
     if (!target.flags.hasAny(.looks)) return;
+    if (target.flags.tints) return refreshTinted(core, ref, at);
     // Inlined by force, as std/hash/cityhash.zig inlines its mixing: LLVM does
     // not inline it on its own, and each hover would pay for the call.
-    const state = stateOf(core, ref.element);
-    if (if (target.flags.tints) applyTinted(core, at, state) else @call(.always_inline, apply, .{ core, at, state })) {
+    if (@call(.always_inline, apply, .{ core, at, stateOf(core, ref.element) })) {
         core.pending.records_patched += 1;
         core.relit.add(ref, target.record);
     }
@@ -144,24 +144,28 @@ pub inline fn resolveDeclared(box: style.Box) style.Box {
     return resolved;
 }
 
-/// `apply` for an element whose looks color what is inside it too, which it
-/// colors first. The damage takes that here, each text and each view where it
-/// shows, so that the segment's generation counts the element's own record alone,
-/// as `Window.damageLooks` reads it. Out of line, as few looks set a color.
-noinline fn applyTinted(core: *Core, at: hit.Hit, state: State) bool {
+/// `refresh` for the element at `at`, whose looks color what is inside it too,
+/// which it colors first. The damage takes that here, each text and each view
+/// where it shows, so that the segment's generation counts the element's own
+/// record alone, as `Window.damageLooks` reads it. Out of line, as few looks set a
+/// color.
+noinline fn refreshTinted(core: *Core, ref: Pointer.Ref, at: hit.Hit) void {
     const views = core.views.slice();
     const index = views.items(.segment)[at.view];
-    const node = views.items(.tape)[at.view].targets.items[at.target].node;
+    const target = views.items(.tape)[at.view].targets.items[at.target];
+    const state = stateOf(core, ref.element);
     const was = core.scene.segments.items[index].generation;
-    const is_tinted = tintInside(core, at.view, node, state);
+    const is_tinted = tintInside(core, at.view, target.node, state);
     const moves = core.scene.segments.items[index].generation -% was;
     const is_changed = apply(core, at, state);
+    if (!is_tinted and !is_changed) return;
     if (index < core.scene.drawn.items.len) {
         const drawn = &core.scene.drawn.items[index];
-        // The caller counts one change, though only what is inside changed.
-        if (drawn.state != .held) drawn.generation +%= moves -% @intFromBool(is_tinted and !is_changed);
+        // One change is counted here, though only what is inside changed.
+        if (drawn.state != .held) drawn.generation +%= moves -% @intFromBool(!is_changed);
     }
-    return is_tinted or is_changed;
+    core.pending.records_patched += 1;
+    core.relit.add(ref, target.record);
 }
 
 /// Rewrites the record of the element `at` names to what the element paints
