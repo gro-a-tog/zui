@@ -320,8 +320,14 @@ test "frames held upload to one place once, as an animated picture's do" {
 const Pane = struct {
     pub const Props = struct { state: *const State };
 
-    const State = struct { look: Look = .backdrop };
-    const Look = enum { none, backdrop, menu, small_filter };
+    const State = struct {
+        look: Look = .backdrop,
+        menu_height: f32 = 60,
+        /// How many boxes as large as the window lie over it, each with a
+        /// filter.
+        covers: u8 = 0,
+    };
+    const Look = enum { none, backdrop, clipped, menu, small_filter };
 
     const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 60, .repeating = true, .stops = &.{
         .{ .color = .rgb(0x1d4ed8), .at = .pixels(0) },  .{ .color = .rgb(0x1d4ed8), .at = .pixels(14) },
@@ -330,8 +336,10 @@ const Pane = struct {
     /// The chat client's shell's filter.
     const shell_filter = [_]style.Filter{ .{ .blur = 23 }, .{ .saturate = 1.25 } };
     const small_filter = [_]style.Filter{.{ .blur = 2 }};
+    const dim = [_]style.Filter{.{ .brightness = 0.9 }};
+    const whole: style.ClipPath = .{ .shape = .{ .inset = .{ .top = .pixels(0), .right = .pixels(0), .bottom = .pixels(0), .left = .pixels(0) } } };
     const all: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } };
-    const menu: style.Inset = .{ .top = .{ .fixed = 10 }, .left = .{ .fixed = 60 } };
+    const menu: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 60 } };
 
     pub fn render(_: *Pane, ui: *Ui, props: Props) !void {
         const look = props.state.look;
@@ -346,11 +354,13 @@ const Pane = struct {
             .inset = &all,
             .background = .rgba(0xffffff40),
             .backdrop_filter = if (look != .none) &shell_filter else &.{},
+            .clip_path = if (look == .clipped) &whole else null,
         });
         ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 20 }, .background = .rgb(0x334155) }));
         ui.close(pane);
+        for (0..props.state.covers) |_| ui.close(ui.open(.{ .position = .absolute, .inset = &all, .background = .rgba(0x16a34a30), .filter = &dim }));
         if (look != .menu) return;
-        ui.close(ui.open(.{ .position = .absolute, .inset = &menu, .width = .{ .fixed = 90 }, .height = .{ .fixed = 60 }, .background = .rgba(0xffffff80), .backdrop_filter = &small_filter }));
+        ui.close(ui.open(.{ .position = .absolute, .inset = &menu, .width = .{ .fixed = 90 }, .height = .{ .fixed = props.state.menu_height }, .background = .rgba(0xffffff80), .backdrop_filter = &small_filter }));
     }
 };
 
@@ -414,8 +424,8 @@ test "a window that draws no effect group makes no layer for one" {
     for (std.enums.values(Effects.Layer)) |layer| try expectLayer(&stage.renderer, "a window with no group", layer, .{ 0, 0 });
 }
 
-test "a backdrop filter over all of the window holds five window-sized images of layers, and a menu's over it no more" {
-    for ([_]Pane.Look{ .backdrop, .menu }) |look| {
+test "a backdrop filter over all of the window holds four window-sized images of layers, a menu's over it the menu's rows more, and a clip path of its element two more" {
+    for ([_]Pane.Look{ .backdrop, .menu, .clipped }) |look| {
         var state: Pane.State = .{ .look = look };
         var stage: PaneStage = undefined;
         try stage.init(&state);
@@ -424,15 +434,113 @@ test "a backdrop filter over all of the window holds five window-sized images of
         try stage.renderer.waitIdle();
         const w: u32 = @intFromFloat(pane_size.w);
         const h: u32 = @intFromFloat(pane_size.h);
-        // What the filter reads and filters, at the first home, over the
-        // pane's own records, at the second; the filter's other side; what is
-        // behind; and the kept picture.
+        // What the filter reads and filters; the filter's other side; what is
+        // behind; and the kept picture, with the menu's below it. A clip path
+        // needs the pane's records in a texture, and cut in another, under the
+        // first two.
         const when = @tagName(look);
-        try expectLayer(&stage.renderer, when, .first, .{ w, 2 * h });
-        try expectLayer(&stage.renderer, when, .second, .{ w, h });
+        const rows = if (look == .clipped) 2 * h else h;
+        try expectLayer(&stage.renderer, when, .first, .{ w, rows });
+        try expectLayer(&stage.renderer, when, .second, .{ w, rows });
         try expectLayer(&stage.renderer, when, .third, .{ w, h });
-        try expectLayer(&stage.renderer, when, .kept, .{ w, h });
+        try expectLayer(&stage.renderer, when, .kept, .{ w, if (look == .menu) h + 60 else h });
     }
+}
+
+test "the texture of the backdrops grows for a menu over the window's glass by an eighth of the window at a time, and to no more than twice the window" {
+    var state: Pane.State = .{ .look = .backdrop };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    try stage.draw();
+    state = .{ .look = .menu, .menu_height = 30 };
+    const w: u32 = @intFromFloat(pane_size.w);
+    const h: u32 = @intFromFloat(pane_size.h);
+    for ([_]f32{ 30, 50, 60, 190, 200 }, [_]u32{ 34, 60, 60, 190, 200 }) |height, rows| {
+        state.menu_height = height;
+        try stage.draw();
+        try stage.renderer.waitIdle();
+        try expectLayer(&stage.renderer, "a menu opened", .kept, .{ w, h + rows });
+    }
+}
+
+test "textures over glass take a third height of the window only when the rest is full, and give back what no draw used for release_after draws" {
+    var state: Pane.State = .{};
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    const w: u32 = @intFromFloat(pane_size.w);
+    const h: u32 = @intFromFloat(pane_size.h);
+    try stage.draw();
+    // The filters of the glass, one texture below them, one in their place,
+    // and one below those.
+    for ([_]u8{ 0, 1, 2, 3 }, [_]u32{ 1, 2, 2, 3 }) |covers, heights| {
+        state.covers = covers;
+        try stage.draw();
+        try stage.renderer.waitIdle();
+        try expectLayer(&stage.renderer, "covers come", .first, .{ w, heights * h });
+        try expectLayer(&stage.renderer, "covers come", .second, .{ w, heights * h });
+    }
+    state.covers = 0;
+    state.look = .menu;
+    // The menu's kept picture grows a layer, so the draws after it count.
+    try stage.draw();
+    for (1..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try expectLayer(&stage.renderer, "a draw before release_after without the covers", .first, .{ w, 3 * h });
+    try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    // Many draws more find them as large as they need.
+    for (0..2) |_| {
+        try expectLayer(&stage.renderer, "after release_after draws without the covers", .first, .{ w, h });
+        try expectLayer(&stage.renderer, "after release_after draws without the covers", .second, .{ w, h });
+        try expectLayer(&stage.renderer, "after release_after draws without the covers", .third, .{ w, h });
+        try expectLayer(&stage.renderer, "after release_after draws without the covers", .kept, .{ w, h + 60 });
+        const pixels = try stage.renderer.readPixels(gpa);
+        defer gpa.free(pixels);
+        const expected = try stage.drawnWhole();
+        defer gpa.free(expected);
+        try testing.expectEqualSlices(u8, expected, pixels);
+        for (0..Effects.release_after + 1) |_| try stage.renderer.draw(&stage.window.core.scene);
+        try stage.renderer.waitIdle();
+    }
+
+    // A layer that nothing uses goes alone.
+    state.look = .small_filter;
+    try stage.draw();
+    for (0..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try expectLayer(&stage.renderer, "a small filter alone", .third, .{ 0, 0 });
+    try expectLayer(&stage.renderer, "a small filter alone", .kept, .{ 0, 0 });
+    if (!stage.renderer.effects.holdsLayers()) return error.TestUnexpectedResult;
+}
+
+test "a layer stays as large as it is while the GPU has no room for a smaller one beside it" {
+    var state: Pane.State = .{ .covers = 3 };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    const w: u32 = @intFromFloat(pane_size.w);
+    const h: u32 = @intFromFloat(pane_size.h);
+    try stage.draw();
+    state.covers = 0;
+    try stage.draw();
+    try stage.renderer.waitIdle();
+    var failures: std.atomic.Value(u32) = .init(1);
+    stage.renderer.image_failures = &failures;
+    for (0..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try testing.expectEqual(0, failures.load(.monotonic));
+    try expectLayer(&stage.renderer, "with no room for a smaller layer", .first, .{ w, 3 * h });
+    // The next as many draws try again.
+    for (0..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try expectLayer(&stage.renderer, "with room again", .first, .{ w, h });
+    const pixels = try stage.renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    const expected = try stage.drawnWhole();
+    defer gpa.free(expected);
+    try testing.expectEqualSlices(u8, expected, pixels);
 }
 
 test "a small filtered box makes layers as small as the box" {

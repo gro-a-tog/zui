@@ -2200,9 +2200,10 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
             core.stats.segments_painted += 1;
         }
         if (system.atlas.generation == generation) {
-            core.atlas_generation = generation;
             // A glyph may be where the atlas held another, so that its record
             // is the same as the one drawn before.
+            core.scene.countSharedTexelMove();
+            core.atlas_generation = generation;
             if (core.scene.has_damage) core.scene.damageAll();
             return;
         }

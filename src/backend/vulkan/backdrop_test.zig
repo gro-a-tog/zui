@@ -79,7 +79,7 @@ const Glass = struct {
             .clip_path = if (state.clip != null) &state.clip.? else null,
         });
         defer if (state.look == .lidded) {
-            _ = ui.mount(Lid, .{}, .{ .position = .absolute, .inset = &Lid.inset, .height = .{ .fixed = Lid.height } });
+            for (0..Lid.count) |lid| _ = ui.mount(Lid, .{}, .{ .id = .index(lid), .position = .absolute, .inset = &Lid.inset, .height = .{ .fixed = Lid.height } });
         };
         defer ui.close(glass);
         for (0..rows) |row| {
@@ -100,13 +100,15 @@ const Glass = struct {
 };
 
 /// A strip across the top of the window with a filter of its own, in a view
-/// that no step runs again. The glass's filter and its texture leave its
-/// texture no home, so it lies where the glass's filter draws.
+/// that no step runs again. The glass's filter and the textures of the strips
+/// before it leave the last one of `count` no room of its own. It is narrower
+/// than the glass, so it lies where the glass's filter draws.
 const Lid = struct {
     pub const Props = struct {};
 
+    const count = 5;
     const height = 100;
-    const inset: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } };
+    const inset: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 40 }, .right = .{ .fixed = 60 } };
 
     pub fn render(_: *Lid, ui: *Ui, _: Props) !void {
         ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgba(0x16a34a80), .filter = &own_filter }));
