@@ -41,12 +41,6 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/row-lin
 css/css-lists/li-value-reversed-007a.html
 css/css-lists/li-value-reversed-007b.html
 
-# Wait for the 13 pixels that browsers give `medium` under a lone `font-family: monospace`, which the loader of the tests does not set. Their reference draws its rows at `font-size: 2em`, and from 16 pixels the last row is wider than the window and wraps, where the tests have `white-space: nowrap`.
-css/CSS2/tables/table-anonymous-objects-081.xht
-css/CSS2/tables/table-anonymous-objects-082.xht
-css/CSS2/tables/table-anonymous-objects-083.xht
-css/CSS2/tables/table-anonymous-objects-084.xht
-
 # Contradicts css-color-4 `#resolving-other-colors`: `border: inherit` is to take the parent's `currentcolor` as the color it stood for there, as CSS 2.1 said, where `currentcolor` inherits as a keyword. No browser passes. (FFF)
 css/CSS2/cascade/inherit-computed-001.html
 
