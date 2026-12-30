@@ -1157,6 +1157,12 @@ pub const Decor = struct {
         return decor.effect.isGroup();
     }
 
+    /// Whether the element shows something and fades or goes into a texture,
+    /// each of which makes it a stacking context.
+    pub fn isShownInGroup(decor: *const Decor) bool {
+        return (decor.opacity != 1 and decor.opacity != 0) or decor.isGroup();
+    }
+
     /// Whether the paint that reaches the end of the element opened a group
     /// for it.
     pub fn hasOpened(decor: *const Decor) bool {
@@ -2107,7 +2113,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
         Icon => &.{"record"},
         Target => &.{ "record", "alpha" },
         Decor => &.{ "alpha", "parent" },
-        Transform => &.{ "role", "makes_context", "outer", "plane" },
+        Transform => &.{ "role", "rests", "makes_context", "outer", "plane" },
         Grid => &.{ "role", "layout", "first", "last" },
         RareLayout => &.{"padding_added"},
         Clip => &.{ "rect", "content", "is_round" },

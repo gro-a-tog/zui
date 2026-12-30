@@ -1,8 +1,8 @@
-//! Finds the views in which an element with a transform draws over what comes
-//! after it. Such an element is a stacking context (css-transforms-1
-//! §transform-rendering), which goes over what is in flow around it (CSS 2.2
-//! Appendix E). A walk in tree order draws the same picture only where nothing
-//! after the element reaches into what the element draws.
+//! Finds the views in which an element with a transform or an effect draws over
+//! what comes after it. Such an element is a stacking context (css-transforms-1
+//! §transform-rendering, css-color-4 §transparency), which goes over what is in
+//! flow around it (CSS 2.2 Appendix E). A walk in tree order draws the same
+//! picture only where nothing after the element reaches into what it draws.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -32,7 +32,7 @@ pub noinline fn coversLater(target: *const scene.Scene, gpa: Allocator, tape: *T
     var contexts: usize = 0;
     var moved: usize = 0;
     for (transforms.items) |*declared| {
-        declared.makes_context = declared.role != .none or position.makesContainer(tape, declared);
+        declared.makes_context = isContext(tape, declared);
         if (!mayCover(ends, declared)) continue;
         // Keyframes may take it anywhere.
         if (declared.animation) |list| if (list.setsPlane()) return true;
@@ -60,6 +60,58 @@ pub noinline fn coversLater(target: *const scene.Scene, gpa: Allocator, tape: *T
 /// with an element after it that it may go over.
 fn mayCover(ends: []const u32, declared: *const Tape.Transform) bool {
     return declared.makes_context and declared.role != .participant and ends[declared.node] != ends.len;
+}
+
+/// Whether an element of `tape`, that of view `index`, that an effect makes a
+/// stacking context may draw over one after it, by the decors from `first` on.
+/// Makes the tape's layout scratch as `coversLater` does.
+pub noinline fn groupsCoverLater(target: *const scene.Scene, gpa: Allocator, tape: *Tape, index: u32, first: usize) Allocator.Error!bool {
+    if (animation.movesInk(&target.animations, index)) return true;
+    try tape.ensureLayoutScratch(gpa);
+    var view: View = .init(tape, target.layouts);
+    if (view.isApart()) return false;
+    noteContexts(tape);
+    if (!Walk.findsMeeting(&view)) return false;
+    return for (tape.decors.items[first..]) |*decor| {
+        if (decor.isShownInGroup() and view.isReached(decor.node, .ofRect(view.inkOf(decor.node)))) break true;
+    } else false;
+}
+
+/// Whether element `node` of `tape`, that of view `index`, goes over or under
+/// another one once an effect makes it a stacking context or no longer does.
+pub noinline fn mayReorder(target: *const scene.Scene, tape: *const Tape, index: u32, node: u32) bool {
+    if (animation.movesInk(&target.animations, index)) return true;
+    var view: View = .init(tape, target.layouts);
+    const records = tape.declaredPositions();
+    if (records.len == 0 and view.isApart()) return false;
+    noteContexts(tape);
+    const reach: Reach = .ofRect(view.inkOf(node));
+    const end = view.ends[node];
+    var is_in_flow = true;
+    for (records) |*record| {
+        if (record.node >= end) break;
+        if (record.node > node) {
+            // Its level counts among those inside of a context alone.
+            if (record.z_index != null) return true;
+        } else if (record.node == node) {
+            is_in_flow = record.position == .static;
+        } else if (reach.isOver(view.rects[record.node])) {
+            // It goes over what is in flow, and under a later context.
+            return true;
+        }
+    }
+    return is_in_flow and view.isReached(node, reach);
+}
+
+/// Notes in each 3D record of `tape` whether its element makes a stacking context
+/// by what it declares of 3D space.
+fn noteContexts(tape: *const Tape) void {
+    const transforms = tape.transforms orelse return;
+    for (transforms.items) |*declared| declared.makes_context = isContext(tape, declared);
+}
+
+fn isContext(tape: *const Tape, declared: *const Tape.Transform) bool {
+    return declared.role != .none or position.makesContainer(tape, declared);
 }
 
 /// What the elements of a tape draw past their boxes, by the last layout.
@@ -203,13 +255,14 @@ const View = struct {
     }
 
     /// Whether `node`, which comes after `earlier` and is outside of it, is in a
-    /// stacking context that a transform makes, but in none around both. Such a
-    /// one goes over `earlier` in either order.
+    /// stacking context of its own, that a transform or an effect makes, but in
+    /// none around both. Such a one goes over `earlier` in either order.
     fn isStacked(view: *const View, node: u32, earlier: u32) bool {
         const declared = view.tape.declaredTransforms();
         var at = node;
         while (at > earlier) : (at = view.parents[at]) {
             if (view.tape.transformOf(at)) |found| if (declared[found].makes_context) return true;
+            if (view.tape.decorOf(at)) |found| if (view.tape.decors.items[found].isShownInGroup()) return true;
         }
         return false;
     }
@@ -249,8 +302,10 @@ const Walk = struct {
     /// An element whose children the walk looks at.
     const Level = struct {
         node: u32,
-        /// The index of its 3D record where that makes it a stacking context.
-        context: ?usize,
+        /// Whether it is a stacking context, by its transform or by an effect.
+        is_context: bool,
+        /// The index of its 3D record where that makes it one.
+        transform: ?usize,
         /// Whether a clip cuts what is inside it at its edges.
         cuts: bool,
         ink: Edges,
@@ -287,7 +342,7 @@ const Walk = struct {
         const tape = view.tape;
         var walk: Walk = .{
             .view = view,
-            .decors = if (view.has_decors) tape.decors.items else &.{},
+            .decors = tape.decors.items,
             .shadows = if (view.has_text_shadows) tape.text_shadows.?.entries.items else &.{},
             .clips = tape.clips.items,
             .transforms = tape.declaredTransforms(),
@@ -322,20 +377,23 @@ const Walk = struct {
         const rect = view.rects[n];
         walk.passTo(n);
         var own = edgesOf(rect);
-        if (walk.decors.len != 0 and walk.decors[0].node == n) own = around(own, edgesOf(decorInk(&walk.decors[0], rect)));
+        var is_context = false;
+        if (walk.decors.len != 0 and walk.decors[0].node == n) {
+            is_context = walk.decors[0].isShownInGroup();
+            own = around(own, edgesOf(decorInk(&walk.decors[0], rect)));
+        }
         if (walk.shadows.len != 0 and walk.shadows[0].node == n) own = around(own, edgesOf(textShadowInk(&walk.shadows[0], rect)));
         if (view.overlaps == .spills and view.tape.nodes.items(.kind)[n] == .text) own = around(own, edgesOf(textInk(view.tape, n)));
         const cuts = walk.clips.len != 0 and walk.clips[0].node == n and walk.clips[0].edge.isPlain();
-        const is_context = walk.transforms.len != 0 and walk.transforms[0].node == n;
-        const context = if (is_context) view.tape.declaredTransforms().len - walk.transforms.len else null;
+        const transform = if (walk.transforms.len != 0 and walk.transforms[0].node == n) view.tape.declaredTransforms().len - walk.transforms.len else null;
         walk.passTo(n + 1);
-        return .{ .node = n, .context = context, .cuts = cuts, .ink = own, .low = own };
+        return .{ .node = n, .is_context = is_context or transform != null, .transform = transform, .cuts = cuts, .ink = own, .low = own };
     }
 
     /// Passes over what is before element `n`, and over records that draw nothing
     /// and make nothing.
     fn passTo(walk: *Walk, n: u32) void {
-        while (walk.decors.len != 0 and (walk.decors[0].node < n or !castsInk(&walk.decors[0]))) walk.decors = walk.decors[1..];
+        while (walk.decors.len != 0 and (walk.decors[0].node < n or !(castsInk(&walk.decors[0]) or walk.decors[0].isShownInGroup()))) walk.decors = walk.decors[1..];
         while (walk.shadows.len != 0 and walk.shadows[0].node < n) walk.shadows = walk.shadows[1..];
         while (walk.clips.len != 0 and walk.clips[0].node < n) walk.clips = walk.clips[1..];
         while (walk.transforms.len != 0 and (walk.transforms[0].node < n or !walk.transforms[0].makes_context)) walk.transforms = walk.transforms[1..];
@@ -354,12 +412,13 @@ const Walk = struct {
     /// one that `Reach.of` finds behind the eye.
     fn close(walk: *const Walk, level: *const Level) ?Part {
         const tape = walk.view.tape;
-        const index = level.context orelse {
+        if (!level.is_context) {
             const inside = around(level.above, level.beside);
             // Past a clip they show nowhere else, wherever a scroll moves them.
             const is_cut = level.cuts and inside[0] != nowhere[0];
             return .{ .ink = level.ink, .low = level.low, .contexts = if (is_cut) edgesOf(walk.view.rects[level.node]) else inside };
-        };
+        }
+        const index = level.transform orelse return .{ .ink = level.ink, .low = nowhere, .contexts = level.ink };
         if (tape.declaredTransforms()[index].role == .participant) return .{ .ink = level.ink, .low = nowhere };
         const reach = Reach.of(tape, @intCast(index), rectOf(level.ink)) orelse return null;
         return .{ .ink = level.ink, .low = nowhere, .contexts = reach.edges };
