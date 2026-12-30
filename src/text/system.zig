@@ -222,8 +222,8 @@ pub fn System(comptime Stack: type) type {
         /// Shapes the text of `key`, which has no line. Out of line, so that a text
         /// whose line is kept saves no register for it.
         noinline fn shapeLine(system: *Self, gpa: Allocator, key: LineCache.Key, bytes: []const u8, properties: bidi.Properties) Error!text.LineRef {
-            const matched = try system.matchKept(gpa, key.font);
-            if (matched.is_shared) return system.lineOfFirst(gpa, &key, bytes, matched.first, properties);
+            const matched = system.fonts.getPtr(key.font) orelse try system.matchNew(gpa, key.font);
+            if (matched.is_shared) return system.lineOfFirst(gpa, key, bytes, matched.first, properties);
             const face = matched.face;
             // Two sizes that share a key must shape alike.
             const shaped_px = @as(f32, @floatFromInt(key.size)) / 64;
@@ -246,7 +246,7 @@ pub fn System(comptime Stack: type) type {
 
         /// Finds or shapes the text of `asked` under `first`, the font whose face
         /// that of the key shares. Out of line, as few fonts share a face.
-        noinline fn lineOfFirst(system: *Self, gpa: Allocator, asked: *const LineCache.Key, bytes: []const u8, first: text.Font, properties: bidi.Properties) Error!text.LineRef {
+        noinline fn lineOfFirst(system: *Self, gpa: Allocator, asked: LineCache.Key, bytes: []const u8, first: text.Font, properties: bidi.Properties) Error!text.LineRef {
             const key: LineCache.Key = .init(bytes, first, asked.size, asked.line_height, asked.reading);
             return system.lines.find(key, bytes) orelse system.shapeLine(gpa, key, bytes, properties);
         }
