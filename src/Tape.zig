@@ -1157,6 +1157,12 @@ pub const Decor = struct {
         return decor.effect.isGroup();
     }
 
+    /// Whether the element shows something and fades or goes into a texture,
+    /// each of which makes it a stacking context.
+    pub fn isShownInGroup(decor: *const Decor) bool {
+        return (decor.opacity != 1 and decor.opacity != 0) or decor.isGroup();
+    }
+
     /// Whether the paint that reaches the end of the element opened a group
     /// for it.
     pub fn hasOpened(decor: *const Decor) bool {

@@ -1,7 +1,7 @@
 //! Tests that an element with a transform goes over all that is in flow around
 //! it, as the stacking context it is does (CSS 2.2 Appendix E,
-//! css-transforms-1 §transform-rendering), by the picture of the same element
-//! with a position in place of the transform.
+//! css-transforms-1 §transform-rendering), and so does one with an effect, by the
+//! picture of the same element with a position.
 
 const std = @import("std");
 const testing = std.testing;
@@ -133,6 +133,106 @@ test "what an element with a transform draws past its box goes over a later one"
     }
 }
 
+/// What makes an element a stacking context without a transform or a position.
+const effects = [_][]const u8{
+    "opacity: 0.6",
+    "filter: brightness(0.5)",
+    "backdrop-filter: brightness(0.5)",
+    "mask-image: linear-gradient(black, black)",
+    "clip-path: inset(0)",
+    "mix-blend-mode: multiply",
+    "isolation: isolate",
+};
+
+test "an element with an effect goes over what a later one draws past its box, and so does what it draws past its own" {
+    @setEvalBranchQuota(1_000_000);
+    inline for (reaching) |sheet| inline for (.{ "after", "box" }) |name| {
+        const page = comptime of(sheet, name);
+        inline for (effects) |effect| {
+            errdefer std.log.err("{s}.box {{ {s} }}", .{ page, effect });
+            var window = try open(page ++ ".box { " ++ effect ++ " }");
+            defer window.deinit();
+            try testing.expect(try hasPicture(&window, page ++ ".box { " ++ effect ++ "; position: relative; z-index: 0 }"));
+        }
+        var faded = try open(page ++ ".box { opacity: 0.6; position: relative; z-index: 0 }");
+        defer faded.deinit();
+        try testing.expect(!try hasPicture(&faded, page ++ ".box { opacity: 0.6 } .after { position: relative; z-index: 0 }"));
+    };
+}
+
+/// Moves the pointer onto the root of `window`, beside all that is in it, or off
+/// the window.
+fn point(window: *Window, is_on: bool) !void {
+    try window.dispatch(if (is_on) .{ .pointer_move = .{ .x = 110, .y = 70 } } else .pointer_leave);
+    try window.frame();
+}
+
+/// Draws the frame of `window` `ms` milliseconds after it opened.
+fn stepTo(window: *Window, ms: i96) !void {
+    try window.runTimers(.fromNanoseconds(ms * std.time.ns_per_ms));
+    try window.runFrameTimers();
+    try window.frame();
+}
+
+test "an element goes over what comes after it while it fades, and under it once it is opaque" {
+    @setEvalBranchQuota(1_000_000);
+    const positioned = [_][]const u8{
+        // A later element over one that is over the faded one while that is opaque.
+        ".X { position: relative; z-index: 0; margin-right: -6px }",
+        // One inside of it that is under an earlier element for as long.
+        ".before { background: orange } .box .inner { position: relative; z-index: -1; left: -14px; height: 10px }",
+    };
+    // One whose parts lie over one another fades as one picture, which a paint
+    // draws, and one with a background alone, or with one beside it, fades in
+    // place.
+    const single = ".box .words, .box .inner { display: none; background: none } .box:hover { color: black }";
+    const beside = ".box .words { display: none } .box .inner { width: 12px } .box:hover, .inner:hover { color: black }";
+    inline for (reaching ++ positioned, 0..) |sheet, i| inline for (.{ "", single, beside }) |parts| {
+        const page = comptime of(sheet, if (i == reaching.len) "before" else "after") ++ parts;
+        errdefer std.log.err("{s}", .{page});
+        {
+            var window = try open(page ++ ".root:hover .box { opacity: 0.5 }");
+            defer window.deinit();
+            for (0..2) |_| {
+                try point(&window, true);
+                try testing.expect(try hasPicture(&window, page ++ ".box { opacity: 0.5 }"));
+                try point(&window, false);
+                try testing.expect(try hasPicture(&window, page));
+            }
+        }
+        var window = try open(page ++ ".box { transition: opacity 1s linear } .root:hover .box { opacity: 0.5 }");
+        defer window.deinit();
+        try testing.expect(try hasPicture(&window, page));
+        for ([_]i96{ 0, 2000 }) |start| {
+            try stepTo(&window, start);
+            try point(&window, true);
+            try stepTo(&window, start + 500);
+            try testing.expect(try hasPicture(&window, page ++ ".box { opacity: 0.75 }"));
+            try stepTo(&window, start + 1000);
+            try testing.expect(try hasPicture(&window, page ++ ".box { opacity: 0.5 }"));
+            try point(&window, false);
+            try stepTo(&window, start + 1500);
+            try testing.expect(try hasPicture(&window, page ++ ".box { opacity: 0.75 }"));
+            try stepTo(&window, start + 2000);
+            try testing.expect(try hasPicture(&window, page));
+        }
+    };
+}
+
+test "the pointer is on what an element with an effect draws over a later one" {
+    @setEvalBranchQuota(1_000_000);
+    const page = base ++ ".box .inner { width: 32px } .inner:hover { background: black } .after:hover { background: orange } ";
+    inline for (effects) |effect| {
+        if (comptime std.mem.startsWith(u8, effect, "clip-path")) continue;
+        errdefer std.log.err("{s}", .{effect});
+        var window = try open(page ++ ".box { " ++ effect ++ " }");
+        defer window.deinit();
+        try window.dispatch(.{ .pointer_move = .{ .x = 74, .y = 32 } });
+        try window.frame();
+        try testing.expect(try hasPicture(&window, page ++ ".box { " ++ effect ++ " } .box .inner { background: black }"));
+    }
+}
+
 test "a view walks its elements in tree order while nothing after a transform reaches what it draws" {
     const placed = ".box { transform: translateX(0) }";
     for ([_][]const u8{
@@ -162,6 +262,32 @@ test "a view walks its elements in tree order while nothing after a transform re
 fn isPlanned(window: *const Window) bool {
     const positions = window.core.views.items(.tape)[0].positionScratch() orelse return false;
     return positions.is_planned;
+}
+
+test "a view walks its elements in tree order while nothing after an effect reaches what it draws" {
+    const faded = ".box { opacity: 0.6 }";
+    for ([_][]const u8{
+        faded,
+        ".box { filter: brightness(0.5) }",
+        ".box { mask-image: linear-gradient(black, black) }",
+        faded ++ ".after { box-shadow: 0 0 0 6px green; margin-left: 6px }",
+        faded ++ ".after { overflow: hidden } .after .inner { margin-left: -6px }",
+        faded ++ ".before { box-shadow: 0 0 0 6px green }",
+        faded ++ ".after { opacity: 0.5; box-shadow: 0 0 0 6px green }",
+        faded ++ ".around { flex-direction: row-reverse }",
+        ".box { opacity: 0 } .after { box-shadow: 0 0 0 6px green }",
+    }) |sheet| {
+        const page = try std.mem.concat(testing.allocator, u8, &.{ base, sheet });
+        defer testing.allocator.free(page);
+        errdefer std.log.err("{s}", .{sheet});
+        var window = try open(page);
+        defer window.deinit();
+        try testing.expect(!isPlanned(&window));
+    }
+    // One that a `display` hides says nothing of the one after it.
+    var window = try open(base ++ ".before { display: none; opacity: 0.5 } .box { opacity: 0.6 } .after { box-shadow: 0 0 0 6px green }");
+    defer window.deinit();
+    try testing.expect(isPlanned(&window));
 }
 
 /// A column of `len` boxes and five after them.
