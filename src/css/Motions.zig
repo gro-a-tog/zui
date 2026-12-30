@@ -2521,7 +2521,7 @@ const Builder = struct {
         const out = &text.writer;
         out.print(".k{d} {{ ", .{class}) catch return error.OutOfMemory;
         // A shadow and an outline that name no color take the element's.
-        if (b.current) |c| if (set.contains(.shadow) or set.contains(.outline_color)) {
+        if (b.current) |c| if (set.intersectWith(comptime .initMany(&.{ .shadow, .outline_color, .filter, .backdrop_filter })).count() != 0) {
             out.print("color: #{x:0>2}{x:0>2}{x:0>2}{x:0>2}; ", .{ c.r, c.g, c.b, c.a }) catch return error.OutOfMemory;
         };
         out.print("{s}: ", .{name}) catch return error.OutOfMemory;
@@ -2677,10 +2677,10 @@ const Builder = struct {
                 // What the compiled sheet holds goes with it, so the
                 // keyframe keeps a copy.
                 .filter => if (box.filter) |filters| {
-                    frame.filter = try arena.dupe(style.Filter, filters);
+                    frame.filter = try deep.dupe(arena, filters);
                 },
                 .backdrop_filter => if (box.backdrop_filter) |filters| {
-                    frame.backdrop_filter = try arena.dupe(style.Filter, filters);
+                    frame.backdrop_filter = try deep.dupe(arena, filters);
                 },
                 .clip_path => if (box.clip_path) |found| {
                     frame.clip_path = if (found) |clip| @as(?style.ClipPath, try clip.dupe(arena)) else @as(?style.ClipPath, null);

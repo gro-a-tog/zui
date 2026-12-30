@@ -259,6 +259,8 @@ pub const Shown = struct {
         /// Of the class `lengths`. A `Stored` keeps it past the call that read
         /// it.
         lengths: *const length_lists.List,
+        /// Of the class `filters`, which a `Stored` keeps so too.
+        filters: *const []const style.Filter,
     };
 
     comptime {
@@ -300,6 +302,9 @@ pub const Shown = struct {
         /// border in more than one, which `lengths` alone holds. They move to and
         /// from the numbers of the same property.
         lengths,
+        /// Filters that no numbers hold, as a `url()` is one or there are too
+        /// many, which `filters` alone holds. They move to no other.
+        filters,
     };
 
     pub fn eql(a: Shown, b: Shown) bool {
@@ -323,6 +328,7 @@ pub const Shown = struct {
             .shape => a.held.clip.?.eql(b.held.clip.?),
             .border => a.held.border.eql(b.held.border),
             .lengths => a.held.lengths.eql(b.held.lengths),
+            .filters => areEqualFilters(a.held.filters.*, b.held.filters.*),
             else => true,
         };
     }
@@ -330,6 +336,7 @@ pub const Shown = struct {
     /// `isInterpolable` for two values of which `held` holds one. Out of line,
     /// as few motions move one.
     noinline fn canReshape(a: Shown, b: Shown) bool {
+        if (a.class == .filters or b.class == .filters) return false;
         if (a.class == .lengths or b.class == .lengths) {
             if (a.class == .discrete or b.class == .discrete) return false;
             const from = heldLengths(a) orelse &length_lists.List{};
@@ -1049,6 +1056,9 @@ pub const Stored = struct {
     const nothing_cut: BorderShape = .{ .outer = .{ .shape = .{ .inset = .{} } } };
 
     filters: [@typeInfo(Vector).vector.len]style.Filter = undefined,
+    /// The lists of filters that no numbers hold. An animation of the filters
+    /// and an element that declares such a list allocate it.
+    filter_lists: ?*FilterLists = null,
     /// The border shape, or the clip path as one with no inner shape.
     clip: BorderShape = .{ .outer = .{} },
     /// The element's images as it declares them, with the border shape in
@@ -1095,6 +1105,68 @@ pub const Stored = struct {
     const Corners = struct {
         images: style.Images = .{},
         radii: [4]style.paint.Contour.CalculatedRadius = @splat(.{}),
+    };
+
+    const FilterLists = struct {
+        /// Those that a motion goes between, copied with their text, since the
+        /// sheet or the tape that they come from may go first: the two of a flip
+        /// and the one declared since.
+        kept: [3][]const style.Filter = @splat(&.{}),
+        /// What an animation shows, which lasts until its next step.
+        shown: Sum = .{},
+
+        /// The filters of a list over another, or between two.
+        const Sum = struct {
+            items: [@typeInfo(Vector).vector.len]style.Filter = undefined,
+            list: []const style.Filter = &.{},
+
+            /// Adds `filters` to the list, or returns false where it has no room.
+            fn append(made: *Sum, filters: []const style.Filter) bool {
+                const len = made.list.len;
+                if (len + filters.len > made.items.len) return false;
+                @memcpy(made.items[len..][0..filters.len], filters);
+                made.list = made.items[0 .. len + filters.len];
+                return true;
+            }
+        };
+
+        /// The copy of `filters`, made where none is equal, in the place of one
+        /// that `used` does not hold.
+        fn keep(lists: *FilterLists, gpa: Allocator, filters: []const style.Filter, used: []const ?*const []const style.Filter) Allocator.Error!*const []const style.Filter {
+            for (&lists.kept) |*list| if (areEqualFilters(list.*, filters)) return list;
+            const list = for (&lists.kept) |*list| {
+                if (std.mem.findScalar(?*const []const style.Filter, used, list) == null) break list;
+            } else unreachable;
+            const copy = try dupe(gpa, filters);
+            free(gpa, list.*);
+            list.* = copy;
+            return list;
+        }
+
+        fn dupe(gpa: Allocator, filters: []const style.Filter) Allocator.Error![]const style.Filter {
+            const copy = try gpa.dupe(style.Filter, filters);
+            errdefer gpa.free(copy);
+            for (copy, 0..) |*filter, i| switch (filter.*) {
+                .url => |*id| {
+                    errdefer freeText(gpa, copy[0..i]);
+                    id.* = try gpa.dupe(u8, id.*);
+                },
+                else => {},
+            };
+            return copy;
+        }
+
+        fn free(gpa: Allocator, filters: []const style.Filter) void {
+            freeText(gpa, filters);
+            gpa.free(filters);
+        }
+
+        fn freeText(gpa: Allocator, filters: []const style.Filter) void {
+            for (filters) |filter| switch (filter) {
+                .url => |id| gpa.free(id),
+                else => {},
+            };
+        }
     };
 
     /// It stays where it is while a kept tape may point at it.
@@ -1171,6 +1243,10 @@ pub const Stored = struct {
     fn deinit(stored: *Stored, gpa: Allocator) void {
         if (stored.lengths) |lists| {
             lists.deinit(gpa);
+            gpa.destroy(lists);
+        }
+        if (stored.filter_lists) |lists| {
+            for (lists.kept) |filters| FilterLists.free(gpa, filters);
             gpa.destroy(lists);
         }
         stored.shadows.deinit(gpa);
@@ -1682,17 +1758,19 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     if (stores.contains(.border_shape)) try keepClips(core, row, key, .border_shape, animated, &fresh[@backingInt(Property.border_shape)]);
     var stores_each = stores.iterator();
     while (stores_each.next()) |property| {
-        table.stored.get(.{ .element = key, .property = property }).?.keepOwn(tape, node, property, fresh[@backingInt(property)]);
+        const shown = &fresh[@backingInt(property)];
+        const stored = table.stored.get(.{ .element = key, .property = property }).?;
+        if (isFilter(property) and (animated != null or shown.class == .filters)) try keepFilters(table, gpa, key, property, stored, shown);
+        stored.keepOwn(tape, node, property, shown.*);
     }
 
     var moved_each = wanted.iterator();
     if (transition) |list| while (moved_each.next()) |property| {
         const item = list.of(property) orelse continue;
         const declared = fresh[@backingInt(property)];
-        // A filter list that does not move keeps what the element declares,
-        // which no value of a motion can hold. An element at rest with no
-        // border shape needs none, though `all` names it.
-        if (isStored(property) and declared.class == .discrete and !declared.is_none and !(property == .border_shape and table.entries.contains(.{ .element = key, .property = property }))) {
+        // An element at rest with no border shape needs none, though `all`
+        // names it.
+        if (property == .border_shape and declared.class == .discrete and !table.entries.contains(.{ .element = key, .property = property })) {
             _ = table.remove(.{ .element = key, .property = property });
             continue;
         }
@@ -1712,6 +1790,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             var start = if (declared.isShadow()) try startOfShadows(core, row, key, node, property, starting, is_hidden) else if (bare.was and !is_hidden and outline_properties.contains(property)) outlineShown(null, property) else startOf(core, row, key, node, property, starting, declared, is_hidden, &held);
             if (start) |*from| if (fitted_properties.contains(property)) fitStart(core, row, node, property, from);
             if (start) |*from| if (from.class == .lengths) try keepLengthsBeside(table, gpa, key, property, from, after);
+            if (start) |*from| if (from.class == .filters) try keepFiltersBeside(table, gpa, key, property, from, after);
             if (holdsShape(property)) if (start) |*from| {
                 from.* = try keepClipOf(table, gpa, key, property, from.*, &.{after.outer()});
             };
@@ -1750,6 +1829,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
                 if (given) |from| {
                     var start = from;
                     if (from.class == .lengths) try keepLengthsBeside(table, gpa, key, property, &start, after);
+                    if (from.class == .filters) try keepFiltersBeside(table, gpa, key, property, &start, after);
                     if (holdsShape(property)) start = try keepClipOf(table, gpa, key, property, start, &.{after.outer()});
                     moving.settleAt(start);
                     try send(table, tape, gpa, key, property, moving, after, now, allowsBetween(allows, property, start, after));
@@ -2049,6 +2129,43 @@ noinline fn keepLengthsBeside(table: *Table, gpa: Allocator, key: Tape.Key, prop
     try ensureStored(table, gpa, key, property);
     const lists = try table.stored.get(.{ .element = key, .property = property }).?.lengthLists(gpa);
     shown.* = .ofLengths(try lists.keep(gpa, shown.held.lengths, &.{heldLengths(after)}));
+}
+
+/// Has `shown`, the filters that element `key` declares, point at the copy that
+/// `stored`, its `Stored`, keeps where no numbers hold them, with room for what an
+/// animation of them shows. Out of line, as few motions need either.
+noinline fn keepFilters(table: *Table, gpa: Allocator, key: Tape.Key, property: Property, stored: *Stored, shown: *Shown) Allocator.Error!void {
+    const lists = try filterListsOf(gpa, stored);
+    if (shown.class != .filters) return;
+    var used: [2]?*const []const style.Filter = @splat(null);
+    if (table.entries.getPtr(.{ .element = key, .property = property })) |entry| {
+        const moving = &entry.value.property;
+        used[0] = heldFilters(moving.target);
+        if (moving.flips) |from| used[1] = heldFilters(from);
+    } else for (table.before.items) |before| {
+        if (before.element == key and before.property == property and before.value == .shown) used[0] = heldFilters(before.value.shown);
+    }
+    shown.held = .{ .filters = try lists.keep(gpa, shown.held.filters.*, &used) };
+}
+
+/// `keepFilters` for what a motion toward `after` starts from.
+noinline fn keepFiltersBeside(table: *Table, gpa: Allocator, key: Tape.Key, property: Property, shown: *Shown, after: Shown) Allocator.Error!void {
+    try ensureStored(table, gpa, key, property);
+    const lists = try filterListsOf(gpa, table.stored.get(.{ .element = key, .property = property }).?);
+    shown.held = .{ .filters = try lists.keep(gpa, shown.held.filters.*, &.{heldFilters(after)}) };
+}
+
+fn filterListsOf(gpa: Allocator, stored: *Stored) Allocator.Error!*Stored.FilterLists {
+    if (stored.filter_lists) |lists| return lists;
+    const lists = try gpa.create(Stored.FilterLists);
+    lists.* = .{};
+    stored.filter_lists = lists;
+    return lists;
+}
+
+/// The filters that `shown` holds, or null where numbers hold them.
+fn heldFilters(shown: Shown) ?*const []const style.Filter {
+    return if (shown.class == .filters) shown.held.filters else null;
 }
 
 /// Has the `Stored` of the radii of element `node` of `tape`, where there is
@@ -2663,6 +2780,7 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
                 var held: length_lists.List = undefined;
                 var shown = readIn(core, row, tape, node, property, &held);
                 if (shown.class == .lengths) try keepLengths(table, core.gpa, key, property, &shown);
+                if (shown.class == .filters) try keepFiltersBeside(table, core.gpa, key, property, &shown, .{});
                 break :shown .{ .shown = shown };
             },
         };
@@ -2995,7 +3113,7 @@ fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *K
 /// effect stack of web-animations-1 §the-effect-stack composes them.
 fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Property, base: Shown, now: Io.Timestamp) Shown {
     var under = base;
-    const stored = if (table.stored.count() != 0 and (base.isShadow() or holdsShape(property) or length_properties.contains(property))) table.stored.get(.{ .element = key, .property = property }) else null;
+    const stored = if (table.stored.count() != 0 and (base.isShadow() or isStored(property) or length_properties.contains(property))) table.stored.get(.{ .element = key, .property = property }) else null;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) break;
@@ -3070,7 +3188,11 @@ fn keyframeValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tap
     if (stops.len == 0) return base;
     const frames = &stops.frames;
     const interval = stops.around(at);
-    if (holdsShape(property)) return keyframeShape(keyframed, stored orelse return base, tape, property, .{ frames[interval.first], frames[interval.second] }, interval.fraction, base);
+    if (isStored(property)) {
+        const held = stored orelse return base;
+        const between = [2]?*const style.Keyframe{ frames[interval.first], frames[interval.second] };
+        return if (isFilter(property)) keyframeFilters(keyframed, held, tape, property, between, interval.fraction, base) else keyframeShape(keyframed, held, tape, property, between, interval.fraction, base);
+    }
     if (base.isShadow()) if (stored) |found| {
         const kept = &found.shadows;
         const from = frameList(keyframed, kept.slots.getPtr(.first), tape, property, frames[interval.first], &base);
@@ -3130,6 +3252,42 @@ noinline fn keyframeShape(keyframed: *const Keyframed, stored: *Stored, tape: *c
     const shapes = [3]BorderShape{ shapesOf(ends[0]), shapesOf(ends[1]), if (adds) shapesOf(base) else Stored.nothing_cut };
     const terms = [3]Stored.Term{ .{ .of = &shapes[0], .weight = weights[0] }, .{ .of = &shapes[1], .weight = weights[1] }, .{ .of = &shapes[2], .weight = under } };
     return stored.sum(property == .border_shape, terms[0..if (adds) 3 else 2]);
+}
+
+/// `keyframeValue` for a list of filters, as `keyframeShape` is for a shape. A
+/// keyframe that adds puts its functions after those of `base`. Out of line, as
+/// few keyframes move one.
+noinline fn keyframeFilters(keyframed: *const Keyframed, stored: *Stored, tape: *const Tape, property: Property, frames: [2]?*const style.Keyframe, fraction: f32, base: Shown) Shown {
+    const lists = stored.filter_lists orelse return base;
+    var ends: [2]Shown = @splat(base);
+    var sums: [2]Stored.FilterLists.Sum = @splat(.{});
+    for (&ends, &sums, frames) |*end, *sum, frame| if (frame) |found| {
+        var none: length_lists.List = undefined;
+        end.* = composeFilters(base, encodeKeyframe(found, property, tape, keyframed.node, &none), keyframed.compositionOf(found), sum);
+    };
+    if (pairFilters(ends[0], ends[1])) |pair| return .{ .vector = css.lerp(pair[0].vector, pair[1].vector, fraction), .filters = pair[0].filters };
+    var buffers: [2][@typeInfo(Vector).vector.len]style.Filter = undefined;
+    lists.shown = .{};
+    // Two lists of functions that differ jump, though what does nothing is
+    // left out of what each shows.
+    if (!mixFilters(&lists.shown, listOf(&ends[0], &buffers[0]), listOf(&ends[1], &buffers[1]), fraction)) {
+        const nearer = @intFromBool(fraction >= 0.5);
+        if (ends[nearer].class != .filters or ends[nearer].held.filters != &sums[nearer].list) return ends[nearer];
+        lists.shown = .{};
+        _ = lists.shown.append(sums[nearer].list);
+    }
+    return .{ .class = .filters, .held = .{ .filters = &lists.shown.list } };
+}
+
+/// Makes `out`, which is empty, the filters `fraction` of the way from `from` to
+/// `to`, function by function, for more than a vector holds the numbers of.
+/// Returns false where they do not move or there is no room.
+fn mixFilters(out: *Stored.FilterLists.Sum, from: []const style.Filter, to: []const style.Filter, fraction: f32) bool {
+    return for (0..@max(from.len, to.len)) |i| {
+        const pair = pairFilters(filterShown(from[@min(i, from.len)..@min(i + 1, from.len)]), filterShown(to[@min(i, to.len)..@min(i + 1, to.len)])) orelse break false;
+        var buffer: [@typeInfo(Vector).vector.len]style.Filter = undefined;
+        if (!out.append(filtersOf(.{ .vector = css.lerp(pair[0].vector, pair[1].vector, fraction), .filters = pair[0].filters }, &buffer))) break false;
+    } else true;
 }
 
 /// `keyframeValue` for a property of which some keyframe sets some sides or
@@ -3293,7 +3451,13 @@ fn compose(property: Property, under: Shown, value: Shown, composition: style.An
             if (under.is_none or value.is_none or !under.isInterpolable(value)) return value;
             return .ofShadow(under.vector + value.vector, shadowBetween(under, value));
         },
-        .filter, .backdrop_filter => return composeFilters(under, value, composition),
+        .background, .color, .border_color, .outline_color, .text_decoration_color => if (under.class == .number and value.class == .number) {
+            // Two colors together are opaque at most, also where the sum moves
+            // on to another.
+            var sum = under.vector + value.vector;
+            sum[3] = @min(sum[3], 1);
+            return .{ .vector = sum };
+        },
         else => {},
     }
     if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none) return value;
@@ -5346,8 +5510,8 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .scale => scaleShown(individualOf(tape, node).scale),
         .margin, .min_width, .max_width, .min_height, .max_height, .flex_basis => rareLayoutShown(tape, node, property, list),
         .inset => insetShown(tape, node, list),
-        .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
-        .backdrop_filter => filterShown(if (decor) |found| found.effect.backdrop_filter else &.{}),
+        .filter => filtersShown(if (tape.decorOf(node)) |index| &tape.decors.items[index].effect.filter else &no_filters),
+        .backdrop_filter => filtersShown(if (tape.decorOf(node)) |index| &tape.decors.items[index].effect.backdrop_filter else &no_filters),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
         .border_shape => borderShown(borderShapeOf(tape, node)),
         .offset_distance => distanceShown(individualOf(tape, node).distance, list),
@@ -5456,7 +5620,11 @@ fn rotationOf(shown: Shown) style.Offset.Rotation {
 }
 
 fn isStored(property: Property) bool {
-    return property == .filter or property == .backdrop_filter or holdsShape(property);
+    return isFilter(property) or holdsShape(property);
+}
+
+fn isFilter(property: Property) bool {
+    return property == .filter or property == .backdrop_filter;
 }
 
 /// Whether `Shown.held` holds a value of `property`.
@@ -5486,9 +5654,27 @@ fn filterRest(kind: FilterKind) f32 {
     };
 }
 
+const no_filters: []const style.Filter = &.{};
+
+/// The filters that `list` holds as a motion shows them, which the value may
+/// point at.
+fn filtersShown(list: *const []const style.Filter) Shown {
+    const shown = filterShown(list.*);
+    return if (shown.class == .discrete) .{ .class = .filters, .held = .{ .filters = list } } else shown;
+}
+
+fn areEqualFilters(a: []const style.Filter, b: []const style.Filter) bool {
+    if (a.len != b.len) return false;
+    return for (a, b) |one, other| {
+        if (one == .url and other == .url) {
+            if (!std.mem.eql(u8, one.url, other.url)) break false;
+        } else if (!std.meta.eql(one, other)) break false;
+    } else true;
+}
+
 /// A filter list as it moves: the numbers of its functions, in order. A
-/// list with a `url()`, or with more numbers than a vector holds, does not
-/// move.
+/// list with a `url()`, or with more numbers than a vector holds, is
+/// `discrete`.
 fn filterShown(filters: []const style.Filter) Shown {
     var values: [@typeInfo(Vector).vector.len]f32 = @splat(0);
     var kinds: u32 = 0;
@@ -5510,9 +5696,31 @@ fn filterShown(filters: []const style.Filter) Shown {
     return .{ .vector = values, .filters = kinds };
 }
 
-/// Writes the list that `shown` holds into `buffer`: each function that
-/// does something, in order.
+/// The filters of `shown`, which `buffer` takes where numbers hold them.
+fn listOf(shown: *const Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) []const style.Filter {
+    return if (shown.class == .filters) shown.held.filters.* else functionsOf(shown.*, buffer);
+}
+
+/// Writes the list that the numbers of `shown` hold into `buffer`: each
+/// function that does something, in order.
 fn filtersOf(shown: Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) []const style.Filter {
+    var len: usize = 0;
+    for (functionsOf(shown, buffer)) |filter| {
+        const does_nothing = switch (filter) {
+            .color_matrix, .url => false,
+            .drop_shadow => |cast| cast.color.a == 0,
+            inline else => |amount, tag| amount == filterRest(tag),
+        };
+        if (does_nothing) continue;
+        buffer[len] = filter;
+        len += 1;
+    }
+    return buffer[0..len];
+}
+
+/// `filtersOf` with the functions that do nothing, which pair with those of
+/// another list.
+fn functionsOf(shown: Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) []const style.Filter {
     const values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
     var len: usize = 0;
     var at: usize = 0;
@@ -5524,15 +5732,10 @@ fn filtersOf(shown: Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) 
             .color_matrix, .url => unreachable,
             .drop_shadow => shadow: {
                 const color = colorOf(numbers(4, values[at + 3 ..][0..4].*).vector, 0);
-                if (color.a == 0) continue;
                 break :shadow .{ .drop_shadow = .{ .offset = .{ .x = values[at], .y = values[at + 1] }, .blur = @max(values[at + 2], 0), .color = color } };
             },
-            inline else => |tag| amount: {
-                // Only a turn is ever below nothing.
-                const amount = if (tag == .hue_rotate) values[at] else @max(values[at], 0);
-                if (amount == filterRest(tag)) continue;
-                break :amount @unionInit(style.Filter, @tagName(tag), amount);
-            },
+            // Only a turn is ever below nothing.
+            inline else => |tag| @unionInit(style.Filter, @tagName(tag), if (tag == .hue_rotate) values[at] else @max(values[at], 0)),
         };
         buffer[len] = filter;
         len += 1;
@@ -5550,7 +5753,7 @@ fn pairFilters(a: Shown, b: Shown) ?[2]Shown {
 }
 
 fn fillFilters(shown: Shown, kinds: u32) ?Shown {
-    if (shown.class == .discrete) return null;
+    if (shown.class == .discrete or shown.class == .filters) return null;
     var values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
     var own = shown.filters;
     var rest = kinds;
@@ -5567,22 +5770,19 @@ fn fillFilters(shown: Shown, kinds: u32) ?Shown {
 }
 
 /// The filter list `value` over `under`: the functions of both in order for
-/// `add`, and for `accumulate` those of each pair added to what they are
-/// past doing nothing (filter-effects-1 §addition).
-fn composeFilters(under: Shown, value: Shown, composition: style.Animation.Composition) Shown {
-    if (under.class == .discrete or value.class == .discrete) return value;
+/// `add`, which `sum`, an empty one, holds where no numbers do, and for
+/// `accumulate` those of each pair added to what they are past doing nothing
+/// (filter-effects-1 §addition).
+fn composeFilters(under: Shown, value: Shown, composition: style.Animation.Composition, sum: *Stored.FilterLists.Sum) Shown {
+    if (composition == .replace) return value;
     if (composition == .accumulate) {
         const pair = pairFilters(under, value) orelse return value;
         const nothing = fillFilters(.{}, pair[0].filters).?;
         return .{ .vector = pair[0].vector + pair[1].vector - nothing.vector, .filters = pair[0].filters };
     }
     var buffers: [2][@typeInfo(Vector).vector.len]style.Filter = undefined;
-    const first = filtersOf(under, &buffers[0]);
-    const second = filtersOf(value, &buffers[1]);
-    if (first.len + second.len > buffers[0].len) return value;
-    @memcpy(buffers[0][first.len..][0..second.len], second);
-    const both = filterShown(buffers[0][0 .. first.len + second.len]);
-    return if (both.class == .discrete) value else both;
+    if (!sum.append(listOf(&under, &buffers[0])) or !sum.append(listOf(&value, &buffers[1]))) return value;
+    return filtersShown(&sum.list);
 }
 
 /// A clip path as it moves: an `inset()` with no rounded corners by its
@@ -6563,9 +6763,9 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const is_own = shown.eql(stored.declared);
             if (shown.class == .discrete and !shown.is_none and !is_own) return false;
             if (property == .filter) {
-                effect.filter = if (is_own) stored.own.filters else filtersOf(shown, &stored.filters);
+                effect.filter = if (is_own) stored.own.filters else if (shown.class == .filters) shown.held.filters.* else filtersOf(shown, &stored.filters);
             } else if (property == .backdrop_filter) {
-                effect.backdrop_filter = if (is_own) stored.own.filters else filtersOf(shown, &stored.filters);
+                effect.backdrop_filter = if (is_own) stored.own.filters else if (shown.class == .filters) shown.held.filters.* else filtersOf(shown, &stored.filters);
             } else if (is_own) {
                 effect.clip_path = stored.own.clip;
             } else if (shown.is_none) {
@@ -6961,7 +7161,7 @@ fn sizingOf(shown: Shown) style.Sizing {
             .max_content
         else
             .{ .fit_content = .{ .px = v[1], .percent = v[2] } },
-        .shape, .border, .lengths => unreachable,
+        .shape, .border, .lengths, .filters => unreachable,
     };
 }
 
@@ -6992,8 +7192,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         else
             lengthShown(@field(keyframe, @tagName(limit)).?, @field(keyframe.lengthsOf(), @tagName(limit))),
         .flex_basis => flexBasisShown(keyframe.flex_basis.?, keyframe.lengthsOf().basis, keyframe.lengthsOf().calculations.basis, list),
-        .filter => filterShown(keyframe.filter.?),
-        .backdrop_filter => filterShown(keyframe.backdrop_filter.?),
+        inline .filter, .backdrop_filter => |filters| filtersShown(&@field(keyframe, @tagName(filters)).?),
         .clip_path => clipShown(if (keyframe.clip_path.?) |*clip| clip else null),
         .border_shape => borderShown(keyframe.border_shape.?),
         .offset_distance => distanceShown(keyframe.offset_distance.?, list),
@@ -9610,13 +9809,16 @@ test "a filter that adds goes after the element's own, and one that accumulates 
     const under = filterShown(&.{ .{ .blur = 2 }, .{ .brightness = 1.5 } });
     const value = filterShown(&.{ .{ .blur = 3 }, .{ .brightness = 2 } });
     var buffer: [@typeInfo(Vector).vector.len]style.Filter = undefined;
-    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 2 }, .{ .brightness = 1.5 }, .{ .blur = 3 }, .{ .brightness = 2 } }, filtersOf(compose(.filter, under, value, .add), &buffer));
-    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 5 }, .{ .brightness = 2.5 } }, filtersOf(compose(.backdrop_filter, under, value, .accumulate), &buffer));
-    // More functions than a value holds, and a list that does not pair,
-    // replace.
-    const shadow = filterShown(&.{.{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 } } }});
-    try testing.expect(compose(.filter, under, shadow, .add).eql(shadow));
-    try testing.expect(compose(.filter, under, shadow, .accumulate).eql(shadow));
+    var sum: Stored.FilterLists.Sum = .{};
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 2 }, .{ .brightness = 1.5 }, .{ .blur = 3 }, .{ .brightness = 2 } }, filtersOf(composeFilters(under, value, .add, &sum), &buffer));
+    sum = .{};
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 5 }, .{ .brightness = 2.5 } }, filtersOf(composeFilters(under, value, .accumulate, &sum), &buffer));
+    // A list whose functions differ replaces, and one of more numbers than a
+    // vector holds adds as well.
+    const shadow: style.Filter = .{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 } } };
+    try testing.expect(composeFilters(under, filterShown(&.{shadow}), .accumulate, &sum).eql(filterShown(&.{shadow})));
+    const both = composeFilters(under, filterShown(&.{shadow}), .add, &sum);
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 2 }, .{ .brightness = 1.5 }, shadow }, both.held.filters.*);
 }
 
 test "an animation that adds or accumulates goes over the element's own value, and one that replaces does not (css-animations-2 §animation-composition)" {

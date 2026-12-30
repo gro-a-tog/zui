@@ -7013,6 +7013,9 @@ const Values = struct {
             out[len] = switch (kind) {
                 .blur => .{ .blur = if (empty) 0 else (v.length() orelse return null) },
                 .hue_rotate => .{ .hue_rotate = if (empty) 0 else (v.angle() orelse return null) },
+                // More than the whole of these four is the whole
+                // (filter-effects-1 §supported-filter-functions).
+                inline .grayscale, .invert, .opacity, .sepia => |tag| @unionInit(style.Filter, @tagName(tag), if (empty) 1 else @min(v.amount() orelse return null, 1)),
                 inline else => |tag| @unionInit(style.Filter, @tagName(tag), if (empty) 1 else (v.amount() orelse return null)),
             };
             if (!empty and !v.isClose()) return null;
@@ -12351,8 +12354,9 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     const far = comptime sheet(".far { filter: url(filters.svg#neck) }");
     try std.testing.expectEqual(0, far.unmapped.len);
     try std.testing.expectEqualStrings("", far.class("far").box.filter.?[0].url);
-    const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .below { filter: grayscale(-1) }");
+    const amounts = comptime sheet(".whole { filter: invert(30%) contrast(calc(1.5 * 2)) sepia(calc(50% / 2)) saturate(calc(-1)) } .over { filter: grayscale(150%) invert(2) opacity(300%) sepia(calc(2)) contrast(2) } .below { filter: grayscale(-1) }");
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .invert = 0.3 }, .{ .contrast = 3 }, .{ .sepia = 0.25 }, .{ .saturate = 0 } }, amounts.class("whole").box.filter.?);
+    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .grayscale = 1 }, .{ .invert = 1 }, .{ .opacity = 1 }, .{ .sepia = 1 }, .{ .contrast = 2 } }, amounts.class("over").box.filter.?);
     try expectReasons(amounts, &.{.value});
 }
 

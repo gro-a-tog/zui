@@ -161,11 +161,14 @@ pub const Absolute = struct {
     }
 
     /// The same color in another space (§color-conversion). A conversion
-    /// into a polar space makes a powerless hue missing (§powerless); a
-    /// color already in `space` is returned as it is.
+    /// into a polar space makes a powerless hue missing (§powerless), and one
+    /// out of it starts from a gray where the hue was; a color already in
+    /// `space` is returned as it is.
     pub fn convert(color: Absolute, space: Space) Absolute {
         if (color.space == space) return color;
-        const xyz = toXyz(color.space, color.present());
+        var start = color;
+        start.markPowerless();
+        const xyz = toXyz(start.space, start.present());
         var result: Absolute = .{ .space = space, .components = fromXyz(space, xyz), .alpha = color.alpha };
         result.missing[3] = color.missing[3];
         result.markPowerless();
@@ -1769,6 +1772,13 @@ test "missing components carry forward and take the other color's value" {
     // White's hue is powerless in hsl, so a mix with green keeps green's hue.
     const pale = testParse("color-mix(in hsl, white 30%, green 70%)", .{}).?.absolute;
     try std.testing.expectApproxEqAbs(120, pale.components[0], 1e-6);
+    // One that was powerless where it was written stays so, and one past the
+    // epsilon of its space does not.
+    for ([_]struct { []const u8, f64 }{ .{ "hwb(180 49.999% 50%)", 11 }, .{ "lch(20 0.0015 180)", 11 }, .{ "lch(20 0.00151 180)", 87.836 }, .{ "oklch(0.2 0.000004 180)", 11 }, .{ "oklch(0.2 0.0000041 180)", 88.062 } }) |case| {
+        const gray = try std.testing.allocator.printSentinel("color-mix(in hsl, {s}, hsl(11 33 44))", .{case[0]}, 0);
+        defer std.testing.allocator.free(gray);
+        try std.testing.expectApproxEqAbs(case[1], testParse(gray, .{}).?.absolute.components[0], 0.01);
+    }
     // A missing alpha takes the other's, before premultiplying.
     const alpha = testParse("color-mix(in oklch, oklch(0.783 0.108 326.5 / 0.5), oklch(0.392 0.4 0 / none))", .{}).?.absolute;
     try std.testing.expectApproxEqAbs(0.5, alpha.alpha, 1e-9);
