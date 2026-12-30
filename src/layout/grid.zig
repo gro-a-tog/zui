@@ -452,6 +452,9 @@ pub const Lanes = struct {
     /// percent is of the content box along the grid axis, and `auto` is
     /// `infinite`.
     tolerance: Length = .{ .fixed = 16 },
+    /// Whether `tolerance` is the font size that `fit-tolerance: normal` takes,
+    /// which moves to no length.
+    is_tolerance_normal: bool = false,
 
     /// CSS's `grid-lanes-direction` (§grid-lanes-direction-property).
     pub const Direction = enum {

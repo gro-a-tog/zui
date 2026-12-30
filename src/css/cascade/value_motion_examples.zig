@@ -231,6 +231,124 @@ test "a border image takes another picture, or a value of another kind, half way
     }
 }
 
+/// A list of tracks on its way from `from` to `to`, and where its second line
+/// lies at rest, a quarter and half way there and at the end, in a grid of 100
+/// pixels.
+const TrackWay = struct { css: []const u8, from: []const u8, to: []const u8, lines: [4]f32 };
+
+const track_ways = [_]TrackWay{
+    .{ .css = "grid-template-columns", .from = "10px 1fr", .to = "30px 1fr", .lines = .{ 10, 15, 20, 30 } },
+    .{ .css = "grid-template-rows", .from = "10px 1fr", .to = "30px 1fr", .lines = .{ 10, 15, 20, 30 } },
+    .{ .css = "grid-template-columns", .from = "10px 1fr", .to = "50% 1fr", .lines = .{ 10, 20, 30, 50 } },
+    .{ .css = "grid-template-columns", .from = "1fr 3fr", .to = "1fr 1fr", .lines = .{ 25, 100.0 / 3.5, 100.0 / 3.0, 50 } },
+    .{ .css = "grid-template-rows", .from = "minmax(10px, 1fr) 90px", .to = "minmax(30px, 1fr) 90px", .lines = .{ 10, 15, 20, 30 } },
+    .{ .css = "grid-template-rows", .from = "[a] repeat(2, 5px [b])", .to = "repeat(2, 15px)", .lines = .{ 5, 7.5, 10, 15 } },
+    .{ .css = "grid-auto-columns", .from = "10px", .to = "30px", .lines = .{ 10, 15, 20, 30 } },
+    .{ .css = "grid-auto-rows", .from = "10px 5px", .to = "30px 5px", .lines = .{ 10, 15, 20, 30 } },
+};
+
+test "the tracks of a grid move one by one, and a grid at rest lays out nothing (css-grid-2 §7.2)" {
+    for (track_ways) |way| for ([_][]const u8{ way.css, "all" }) |name| {
+        errdefer std.debug.print("{s} of {s}: {s} to {s}\n", .{ name, way.css, way.from, way.to });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ display: grid; width: 100px; height: 100px; padding: 0; {s}: {s}; transition: {s} 1s linear }} .on {{ {s}: {s} }} .inner {{ grid-area: 2 / 2; width: 1px; height: 1px }}", .{ way.css, way.from, name, way.css, way.to }));
+        defer dial.window.deinit();
+        const core = &dial.window.core;
+        const is_across = std.mem.endsWith(u8, way.css, "columns");
+        try dial.turn(true);
+        for ([_]i96{ 0, 250, 500, 1500 }, way.lines) |at, line| {
+            if (at != 0) {
+                try dial.step(at);
+                try testing.expectEqual(0, core.stats.views_rendered);
+                try testing.expectEqual(1, core.stats.layouts);
+            }
+            const outer = examples.rect(&dial.window, .named("card"));
+            const inner = examples.rect(&dial.window, .named("inner"));
+            // Layout puts a box on whole pixels.
+            try testing.expectApproxEqAbs(line, if (is_across) inner.x - outer.x else inner.y - outer.y, 0.5);
+        }
+        try testing.expect(!isMoving(&dial.window));
+        try dial.step(1600);
+        try testing.expectEqual(0, core.stats.layouts);
+    };
+}
+
+/// What the element `card` shows of `property`, in `arena`.
+fn cardOf(window: *const TestWindow, arena: std.mem.Allocator, property: Style.Property) !Value {
+    return switch (shownOf(window, .named("card"), property)) {
+        // The window has what these point at.
+        inline .tracks, .track_sizes, .areas, .line => |held, tag| @unionInit(Value, @tagName(tag), try deep.dupe(arena, held)),
+        else => |value| value,
+    };
+}
+
+/// A property and two values that a motion goes between half way, of an element
+/// that `rest` styles too.
+const Flip = struct { rest: []const u8, css: []const u8, property: Style.Property, from: []const u8, to: []const u8 };
+
+fn expectFlips(flips: []const Flip) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (flips) |flip| {
+        const css = flip.css;
+        const from = flip.from;
+        const to = flip.to;
+        errdefer std.debug.print("{s}: {s} to {s}\n", .{ css, from, to });
+        var values: [2]Value = undefined;
+        for ([_]?i96{ null, 400, 600 }) |time| {
+            var buffer: [512]u8 = undefined;
+            var dial: Dial = .{};
+            try dial.init(try std.mem.print(&buffer, "@keyframes go {{ from {{ {s}: {s} }} to {{ {s}: {s} }} }} .card {{ {s}; {s}: {s}; transition: all 1s linear }} .on {{ {s}: {s}; animation: {s} 1s linear }}", .{ css, from, css, to, flip.rest, css, from, css, to, if (time == null) "none" else "go" }));
+            defer dial.window.deinit();
+            if (time == null) values[0] = try cardOf(&dial.window, arena.allocator(), flip.property);
+            try dial.turn(true);
+            // What a frame shows outlives the lists of the one before it.
+            if (time) |at| for (0..3) |i| try dial.step(at + @as(i96, @intCast(i)));
+            const shown = try cardOf(&dial.window, arena.allocator(), flip.property);
+            if (time == null) values[1] = shown else try testing.expectEqualDeep(values[if (time.? < 500) 0 else 1], shown);
+        }
+        try testing.expect(!Style.eqlDeep(values[0], values[1]));
+    }
+}
+
+test "a grid takes a list of other tracks, other areas or another line half way through keyframes and at once in a transition" {
+    const grid = "display: grid";
+    try expectFlips(&.{
+        .{ .rest = grid, .css = "grid-template-columns", .property = .grid_template_columns, .from = "[a] 10px [b]", .to = "[c] 10px [d] 20px" },
+        .{ .rest = grid, .css = "grid-template-columns", .property = .grid_template_columns, .from = "none", .to = "10px" },
+        .{ .rest = grid, .css = "grid-template-rows", .property = .grid_template_rows, .from = "repeat(2, 10px)", .to = "repeat(3, 10px)" },
+        .{ .rest = grid, .css = "grid-template-rows", .property = .grid_template_rows, .from = "repeat(auto-fill, 10px)", .to = "repeat(auto-fill, 20px)" },
+        .{ .rest = grid, .css = "grid-template-areas", .property = .grid_template_areas, .from = "'a b'", .to = "'b a'" },
+        .{ .rest = grid, .css = "grid-auto-columns", .property = .grid_auto_columns, .from = "10px", .to = "10px 20px" },
+        .{ .rest = grid, .css = "grid-auto-rows", .property = .grid_auto_rows, .from = "auto", .to = "10px" },
+        .{ .rest = grid, .css = "grid-auto-flow", .property = .grid_auto_flow, .from = "row", .to = "column dense" },
+        .{ .rest = "top: 0", .css = "grid-column-start", .property = .grid_column_start, .from = "2", .to = "span 3 end" },
+        .{ .rest = "top: 0", .css = "grid-row-end", .property = .grid_row_end, .from = "start", .to = "4 start" },
+        .{ .rest = "display: grid-lanes", .css = "grid-lanes-direction", .property = .grid_lanes_direction, .from = "row", .to = "column fill-reverse" },
+        .{ .rest = "display: grid-lanes", .css = "grid-lanes-pack", .property = .grid_lanes_pack, .from = "normal", .to = "dense" },
+    });
+}
+
+test "the tolerance of lanes moves between lengths, and is not below zero (css-grid-3 §placement-tolerance)" {
+    for ([_]struct { []const u8, []const u8, []const u8, style.Distance }{
+        .{ "linear", "10px", "30px", .pixels(20) },
+        .{ "linear", "10px", "50%", .{ .px = 5, .percent = 0.25 } },
+        .{ "cubic-bezier(0, -9, 1, -9)", "10px", "30px", .pixels(0) },
+        .{ "linear", "infinite", "30px", .pixels(30) },
+        .{ "linear", "normal", "30px", .pixels(30) },
+    }) |case| {
+        const easing, const from, const to, const half = case;
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ display: grid-lanes; fit-tolerance: {s}; transition: fit-tolerance 1s {s} }} .on {{ fit-tolerance: {s} }}", .{ from, easing, to }));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        try dial.step(500);
+        try testing.expectEqualDeep(Value{ .fit_tolerance = .{ .distance = half } }, shownOf(&dial.window, .named("card"), .fit_tolerance));
+    }
+}
+
 test "keyframes move each value over the element's own, which it shows again after them (css-animations-1 §3)" {
     for (ways) |way| {
         errdefer std.debug.print("{s}\n", .{way.css});

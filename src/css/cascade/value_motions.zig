@@ -14,6 +14,7 @@ const motion = @import("../../motion.zig");
 const css = motion.css;
 const style = @import("../../style.zig");
 const deep = @import("../../style/deep.zig");
+const track_motion = @import("../../layout/track_motion.zig");
 const text = @import("../../text.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -354,8 +355,13 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         if (eql(value, moved)) continue;
         try computed.set(up.arena, property, switch (moved) {
             .rule_widths => |widths| .{ .rule_widths = try line_snap.snappedList(up.arena, widths, core.scene.scale) },
+            .line => |line| .{ .line = try styles.rules.keepLine(core.gpa, line) },
             else => moved,
         });
+        switch (moved) {
+            .tracks, .track_sizes, .areas => styles.rules.has_moved_lists = true,
+            else => {},
+        }
     }
 }
 
@@ -471,6 +477,9 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
         .length => |from| property != .line_height or isHeightMovable(from, b.length),
         .level => |from| from != null and b.level != null,
         .font_size_adjust => |from| !from.?.isNone() and from.?.metric == b.font_size_adjust.?.metric,
+        .tracks => |from| !from.is_subgrid and !b.tracks.is_subgrid and track_motion.isMovable(from.parts, b.tracks.parts),
+        .track_sizes => |from| track_motion.isListMovable(from, b.track_sizes),
+        .fit_tolerance => |from| from == .distance and b.fit_tolerance == .distance,
         .slice => |*from| from.isMovable(&b.slice),
         .image_widths => |from| for (from, b.image_widths) |x, y| {
             if (!x.isMovable(y)) break false;
@@ -526,10 +535,19 @@ fn between(arena: Allocator, property: Property, ink: Color, a: Value, b: Value,
         .integer => |from| .{ .integer = integerBetween(from, b.integer, t) },
         .level => |from| .{ .level = integerBetween(from.?, b.level.?, t) },
         .font_size_adjust => |from| .{ .font_size_adjust = .of(from.?.metric, @max(std.math.lerp(from.?.aspect(), b.font_size_adjust.?.aspect(), t), 0)) },
+        .tracks => |from| .{ .tracks = .{ .parts = try track_motion.sum(arena, from.parts, b.tracks.parts, .at(t)) } },
+        .track_sizes => |from| .{ .track_sizes = try track_motion.sumOfList(arena, from, b.track_sizes, .at(t)) },
+        .fit_tolerance => |from| .{ .fit_tolerance = sumOfTolerances(from.distance, 1 - t, b.fit_tolerance.distance, t) },
         .slice => |*from| .{ .slice = from.sum(1 - t, &b.slice, t) },
         .image_widths => |from| .{ .image_widths = try sumOfWidths(arena, from, 1 - t, b.image_widths, t) },
         else => unreachable,
     };
+}
+
+fn sumOfTolerances(a: style.Distance, a_weight: f32, b: style.Distance, b_weight: f32) classes.FitTolerance {
+    const length: style.Distance = .{ .px = a_weight * a.px + b_weight * b.px, .percent = a_weight * a.percent + b_weight * b.percent };
+    // A sum of both is not below zero once it is laid out.
+    return .{ .distance = if (length.percent == 0) .pixels(@max(length.px, 0)) else if (length.px == 0) .share(@max(length.percent, 0)) else length };
 }
 
 fn sumOfWidths(arena: Allocator, a: classes.ImageWidths, a_weight: f32, b: classes.ImageWidths, b_weight: f32) Allocator.Error!classes.ImageWidths {
@@ -555,6 +573,9 @@ fn sum(arena: Allocator, property: Property, under: Value, value: Value) Allocat
         .integer => |integer| .{ .integer = under.integer +| integer },
         .level => |integer| .{ .level = under.level.? +| integer.? },
         .font_size_adjust => |adjust| .{ .font_size_adjust = .of(adjust.?.metric, under.font_size_adjust.?.aspect() + adjust.?.aspect()) },
+        .tracks => |tracks| .{ .tracks = .{ .parts = try track_motion.sum(arena, under.tracks.parts, tracks.parts, .added) } },
+        .track_sizes => |sizes| .{ .track_sizes = try track_motion.sumOfList(arena, under.track_sizes, sizes, .added) },
+        .fit_tolerance => |tolerance| .{ .fit_tolerance = sumOfTolerances(under.fit_tolerance.distance, 1, tolerance.distance, 1) },
         .slice => |*slice| .{ .slice = under.slice.sum(1, slice, 1) },
         .image_widths => |widths| .{ .image_widths = try sumOfWidths(arena, under.image_widths, 1, widths, 1) },
         else => value,

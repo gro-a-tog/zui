@@ -280,8 +280,13 @@ position_try_reach: u64 = 0,
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
+/// Whether a motion gave an element a list, which ends with the restyle, so
+/// that what restyles compose is copied.
+has_moved_lists: bool = false,
 /// The grid templates that restyles composed.
 templates: Interned(grid.Template) = .{},
+/// The names of the lines of grids that a motion gave an item.
+line_names: std.hash_map.String(void) = .empty,
 /// The shapes of floats that restyles composed.
 float_shapes: Interned(style.FloatShape) = .{},
 /// The lines in the gaps of containers that restyles composed.
@@ -2044,6 +2049,9 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 /// Frees what the rules built from the sheet, and leaves the sheet.
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.templates.deinit(gpa);
+    var names = rules.line_names.keyIterator();
+    while (names.next()) |name| gpa.free(name.*);
+    rules.line_names.deinit(gpa);
     rules.float_shapes.deinit(gpa);
     rules.gap_rules.deinit(gpa);
     rules.offsets.deinit(gpa);
@@ -2122,6 +2130,24 @@ pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocato
     made.mask = group.mask;
     rules.images.appendAssumeCapacity(.{ .group = made, .arena = arena.state });
     return made;
+}
+
+/// `line`, whose name may end with the restyle, with one that lives as long as
+/// the rules.
+pub fn keepLine(rules: *Rules, gpa: Allocator, line: grid.Line) Allocator.Error!grid.Line {
+    var kept = line;
+    const name: *[]const u8 = switch (kept) {
+        .auto => return line,
+        .ident => |*ident| ident,
+        inline .nth, .span => |*numbered| if (numbered.name) |*name| name else return line,
+    };
+    const entry = try rules.line_names.getOrPut(gpa, name.*);
+    if (!entry.found_existing) entry.key_ptr.* = gpa.dupe(u8, name.*) catch |err| {
+        _ = rules.line_names.remove(name.*);
+        return err;
+    };
+    name.* = entry.key_ptr.*;
+    return kept;
 }
 
 /// `value`, which `named` gives `property`, with each corner of a radius

@@ -1030,6 +1030,7 @@ pub const Longhands = struct {
             .is_fill_reversed = direction.is_fill_reversed,
             .is_track_reversed = direction.is_track_reversed,
             .is_dense = l.grid_lanes_pack == .dense,
+            .is_tolerance_normal = l.fit_tolerance == null or l.fit_tolerance.? == .normal,
             .tolerance = switch (l.fit_tolerance orelse FitTolerance.normal) {
                 .normal => .{ .fixed = l.lanes_em orelse 16 },
                 .infinite => .auto,

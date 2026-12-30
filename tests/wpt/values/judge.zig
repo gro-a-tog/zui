@@ -536,6 +536,13 @@ const surroundings = std.StaticStringMap([]const u8).initComptime(.{
     .{ "mask-border-outset", a_border },
     .{ "mask-border-repeat", a_border },
     .{ "mask-border-mode", a_border },
+    .{ "grid-template-columns", "display: grid" },
+    .{ "grid-template-rows", "display: grid" },
+    .{ "grid-template-areas", "display: grid" },
+    .{ "grid-auto-columns", "display: grid" },
+    .{ "grid-auto-rows", "display: grid" },
+    .{ "grid-auto-flow", "display: grid" },
+    .{ "fit-tolerance", "display: grid-lanes" },
 });
 const a_border = "border-image-source: linear-gradient(red, red); mask-border-source: linear-gradient(red, red)";
 const a_layer = "background-image: linear-gradient(red, red)";

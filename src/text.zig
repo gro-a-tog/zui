@@ -1569,6 +1569,7 @@ test {
     _ = @import("layout/flows_test.zig");
     _ = @import("layout/scroll_origin_test.zig");
     _ = @import("layout/grid_again_test.zig");
+    _ = @import("layout/track_motion.zig");
     _ = @import("layout/wrap_end_test.zig");
     _ = @import("layout/ruby_test.zig");
     _ = @import("text/white_space_test.zig");

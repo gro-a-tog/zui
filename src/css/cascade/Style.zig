@@ -2708,7 +2708,8 @@ noinline fn putGrid(result: *Style, arena: Allocator, record: *const Tape.Grid) 
             .grid_auto_flow = .{ .flow = template.flow, .is_dense = template.is_dense },
             .grid_lanes_direction = .{ .direction = lanes.direction, .is_fill_reversed = lanes.is_fill_reversed, .is_track_reversed = lanes.is_track_reversed },
             .grid_lanes_pack = if (lanes.is_dense) .dense else .normal,
-            .fit_tolerance = if (template.lanes == null) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = lanes.tolerance.toDistance().distance },
+            .fit_tolerance = if (template.lanes == null or lanes.is_tolerance_normal) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = lanes.tolerance.toDistance().distance },
+            .lanes_em = if (lanes.is_tolerance_normal) lanes.tolerance.fixed else 16,
         });
         result.justify_items = .{ .alignment = template.justify_items };
         result.grid_align_items = template.align_items;
@@ -3644,7 +3645,7 @@ pub fn nextRecords(
             const template = l.template();
             record.subgrid = l.subgrid();
             const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
-            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.templates.intern(gpa, template);
+            record.template = if (own != null and eqlDeep(own.?.*, template)) own else if (rules.has_moved_lists) try rules.templates.internCopy(gpa, template) else try rules.templates.intern(gpa, template);
         }
         if (current.grid) |held| {
             record.role = held.role;
