@@ -27,6 +27,7 @@ const view_groups = @import("scene/view_groups.zig");
 pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
+const changes = @import("scene/changes.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
 pub const group_stamp = @import("scene/group_stamp.zig");
 const ImageStore = @import("image/Store.zig");
@@ -1446,6 +1447,17 @@ pub const Drawn = struct {
     /// moved since. A paint gives it the room.
     origins: std.ArrayList(Point) = .empty,
 
+    /// Leaves the records and clips of `segment` here before a paint writes new
+    /// ones. A segment painted again before a compose, or after a paint that
+    /// failed, keeps what it set aside the first time, which is what was drawn.
+    pub fn setAside(drawn: *Drawn, segment: *Segment) void {
+        if (drawn.state == .painted) return;
+        std.mem.swap(std.ArrayList(Record), &segment.records, &drawn.records);
+        std.mem.swap(std.ArrayList(Segment.Clip), &segment.clips, &drawn.clips);
+        drawn.state = .painted;
+        drawn.has_order = false;
+    }
+
     pub const State = enum(u8) {
         /// `compose` placed it.
         composed,
@@ -2019,6 +2031,18 @@ pub const Scene = struct {
     /// but a frame that only rewrites records has none.
     pub noinline fn damageMounted(scene: *Scene, index: u32) void {
         if (scene.isMounted(index)) scene.damageRect(scene.drawn.items[index].covered);
+    }
+
+    /// Sets aside the views of segment `index`, whose records `Drawn.setAside`
+    /// did, where the paint may put them in another order. Out of line, as few
+    /// paints may.
+    pub noinline fn setOrderAside(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+        const drawn = &scene.drawn.items[index];
+        if (drawn.has_order) return;
+        const kept = &scene.drawn_children;
+        if (index >= kept.items.len) try kept.appendNTimes(gpa, .empty, index + 1 - kept.items.len);
+        std.mem.swap(std.ArrayList(Segment.Child), &scene.segments.items[index].children, &kept.items[index]);
+        drawn.has_order = true;
     }
 
     /// Says that every pixel of the window changed.
@@ -3207,15 +3231,8 @@ fn paintStacked(
                 out_index = scene.lifted.items[index].segments.items[lifts_painted];
                 lifts_painted += 1;
                 out = &scene.segments.items[out_index];
+                if (out_index < scene.drawn.items.len) try setLiftAside(scene, gpa, out_index, reserve);
                 try reserve.ready(gpa, out);
-                // No window sets aside a lift's records, and `compose` keeps
-                // where its runs are, which the window makes room for in a
-                // view's segment.
-                if (out_index < scene.drawn.items.len) {
-                    const drawn = &scene.drawn.items[out_index];
-                    try drawn.origins.ensureTotalCapacity(gpa, reserve.runs);
-                    drawn.paints += 1;
-                }
                 out.clearRetainingCapacity();
                 if (out_index < scene.effects.items.len) scene.effects.items[out_index].groups.clearRetainingCapacity();
                 if (curves and out_index < scene.contours.items.len) scene.contours.items[out_index].clearRetainingCapacity();
@@ -3453,6 +3470,18 @@ fn isInTop(tops: []const position.Top, ends: []const u32, node: u32) bool {
     return false;
 }
 
+/// Sets aside what lift segment `index` was drawn with before a paint writes it
+/// anew, and makes room for what `compose` keeps of its runs, as the window does
+/// for the segment of a view. Out of line, as few views hand a lift.
+noinline fn setLiftAside(scene: *Scene, gpa: Allocator, index: u32, reserve: Reserve) Allocator.Error!void {
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    drawn.setAside(segment);
+    if (segment.children.items.len != 0) try scene.setOrderAside(gpa, index);
+    try drawn.origins.ensureTotalCapacity(gpa, reserve.runs);
+    drawn.paints += 1;
+}
+
 /// Empties lift segment `index`, which nothing places any more, and damages
 /// where it showed, since no `compose` reaches it to say so.
 fn emptyLift(scene: *Scene, index: u32) void {
@@ -3463,7 +3492,9 @@ fn emptyLift(scene: *Scene, index: u32) void {
     if (scene.has_damage and index < scene.drawn.items.len) {
         const drawn = &scene.drawn.items[index];
         scene.damageRect(drawn.covered);
+        // What a paint set aside is on the screen no more.
         drawn.covered = .{};
+        drawn.placement = .{ .clip = .{} };
         drawn.generation = segment.generation;
     }
 }
@@ -7769,20 +7800,18 @@ fn composeFilterRun(comptime has_damage: bool, comptime extras: Extras, scene: *
     if (passed_over) scene.damage.passed_over = true;
 }
 
-/// The most records of a painted segment that damage names one by one.
-/// When more of them differ from what was drawn, the whole segment is
-/// damaged.
-const max_damaged_records = 16;
+/// The most records of a painted segment that damage names one by one, past
+/// which it takes the rectangle around them.
+pub const max_damaged_records = 16;
 
 /// Adds to the damage what segment `index` changed since `compose` last
 /// placed it, and keeps where it is placed now. A segment that moved, whose
 /// clip shows another part of it, whose opacity changed, or whose records
 /// something other than paint rewrote, damages all it covered and all it
-/// covers. A painted one
-/// damages the records that differ from those it was drawn with, or all of
-/// it when its clips differ or too many records do. Everything a segment
-/// draws is inside its bounds, so one that did none of these draws the
-/// same pixels.
+/// covers. A painted one damages the records that differ from those it was
+/// drawn with, or all of it where `changes.damage` cannot tell them apart.
+/// Everything a segment draws is inside its bounds, so one that did none of
+/// these draws the same pixels.
 inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visible: bool, is_damaged: bool) void {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
@@ -7798,7 +7827,10 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     if (is_damaged) {
         if (!std.meta.eql(clip, drawn.placement.clip)) scene.damageRect(drawn.covered);
     }
-    const is_moved = !std.meta.eql(offset, drawn.placement.offset) or !std.meta.eql(covered, drawn.covered) or opacity != drawn.placement.opacity;
+    // A paint may let the segment reach farther or less far, and the records
+    // that do are among those that differ.
+    const is_moved = !std.meta.eql(offset, drawn.placement.offset) or opacity != drawn.placement.opacity or
+        (!std.meta.eql(covered, drawn.covered) and (drawn.state != .painted or !std.meta.eql(clip, drawn.placement.clip)));
     // A painted segment's records are compared with those it was drawn
     // with, which finds a rewrite of a look as well.
     const is_whole = !is_damaged and (is_moved or if (drawn.state == .painted)
@@ -7808,7 +7840,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     if (is_whole) {
         scene.damageRect(drawn.covered);
         scene.damageRect(covered);
-        if (is_moved and drawn.state == .painted and drawn.has_order) damageReordered(scene, index);
+        if (drawn.state == .painted and drawn.has_order) changes.damageReordered(scene, index, null);
     }
     drawn.placement = placement;
     drawn.covered = covered;
@@ -7893,15 +7925,15 @@ pub fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
 /// Adds to the damage each record of painted segment `index` that differs
 /// from the record it was drawn with, where it was and where it is, and
 /// returns true. Returns false and adds nothing when the two cannot be
-/// compared one by one, or when too many differ. The segment shows the part
-/// `covered` of the window, as it did before.
+/// compared one by one, when too many differ, or when `changes.damage` does. The
+/// segment shows the part `covered` of the window.
 fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
-    if (drawn.has_order) damageReordered(scene, index);
     const records = segment.records.items;
     const before = drawn.records.items;
-    if (records.len != before.len or segment.clips.items.len != drawn.clips.items.len) return false;
+    if (records.len != before.len) return changes.damage(scene, index, covered);
+    if (segment.clips.items.len != drawn.clips.items.len or !std.meta.eql(covered, drawn.covered)) return false;
     for (segment.clips.items, drawn.clips.items) |a, b| {
         if (!std.meta.eql(a, b)) return false;
     }
@@ -7916,49 +7948,18 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
         count += 1;
         next = record + 1;
     }
+    if (drawn.has_order) changes.damageReordered(scene, index, .{});
     for (changed[0..count]) |record| {
         scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(records[record]))));
-        scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(before[record]))));
+        scene.damageRect(intersect(drawn.covered, placeComposed(scene, index, record, drawnRect(before[record]))));
     }
     return true;
-}
-
-/// Adds to the damage what each view in painted segment `index` covers, with
-/// the views inside it, that draws after another view or fewer or more of the
-/// segment's records than when the segment was last drawn, which neither its
-/// records nor its own say. One that was not drawn covers nothing yet.
-noinline fn damageReordered(scene: *Scene, index: u32) void {
-    const segment = &scene.segments.items[index];
-    const drawn = &scene.drawn.items[index];
-    var before = scene.drawn_children.items[index].items;
-    if (std.mem.eql(u8, std.mem.sliceAsBytes(segment.children.items), std.mem.sliceAsBytes(before))) return;
-    // Where they differ, the segment is damaged whole.
-    const has_same_records = segment.records.items.len == drawn.records.items.len;
-    // How many views that went are passed over to find one that stays.
-    const reach = 32;
-    for (segment.children.items) |child| {
-        const found = for (before[0..@min(reach, before.len)], 0..) |other, at| {
-            if (other.segment == child.segment) break at;
-        } else {
-            damageWithin(scene, child.segment);
-            continue;
-        };
-        if (has_same_records and before[found].before != child.before) damageWithin(scene, child.segment);
-        before = before[found + 1 ..];
-    }
-}
-
-/// Adds to the damage what segment `index` and the views inside it covered when
-/// `compose` last placed them.
-fn damageWithin(scene: *Scene, index: u32) void {
-    scene.damageRect(scene.drawn.items[index].covered);
-    for (scene.segments.items[index].children.items) |child| damageWithin(scene, child.segment);
 }
 
 /// The first record from `start` on where `a` and `b` differ, or null when
 /// none does. Compares runs of records as bytes, as `std.mem.eql` does, and
 /// looks record by record only inside a run that differs.
-fn findChanged(a: []const Record, b: []const Record, start: usize) ?usize {
+pub fn findChanged(a: []const Record, b: []const Record, start: usize) ?usize {
     const run = 16;
     var at = start;
     while (at < a.len) : (at += run) {
@@ -10218,6 +10219,7 @@ test {
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");
     _ = @import("scene/nested_planes_test.zig");
+    _ = @import("scene/changes_test.zig");
     _ = @import("scene/damage_test.zig");
     _ = @import("scene/view_groups_test.zig");
     _ = @import("scene/text_decoration_test.zig");
