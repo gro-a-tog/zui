@@ -575,15 +575,21 @@ pub fn Renderer(comptime Backend: type) type {
                             var offset = zui.scroll.hidden.offsetOf(tape, clip.key, &clip);
                             if (item.x) |x| offset.x = if (item.is_relative) offset.x + x else start.x + x;
                             if (item.y) |y| offset.y = if (item.is_relative) offset.y + y else start.y + y;
-                            // A box of `overflow: hidden` scrolls once it is laid out.
-                            if (zui.scroll.hidden.isClosedTo(&clip, offset)) {
-                                _ = zui.scroll.to(core, 0, @intCast(index), offset, .instant);
-                                shown.is_redrawn = true;
-                            } else if (core.scrollTo(0, @intCast(index), offset)) shown.is_redrawn = true;
+                            if (shown.scrollClip(@intCast(index), offset)) shown.is_redrawn = true;
                         }
                     }
                 }
                 core.scrollbars.bars.clearRetainingCapacity();
+            }
+
+            /// Scrolls clip `index` of the page to `offset`, and returns whether
+            /// that moves it. A box of `overflow: hidden` moves once the next
+            /// frame has laid it out.
+            fn scrollClip(shown: *Shown, index: u32, offset: zui.geometry.Point) bool {
+                const core = &shown.window.core;
+                if (!zui.scroll.hidden.isClosedTo(&core.views.items(.tape)[0].clips.items[index], offset)) return core.scrollTo(0, index, offset);
+                _ = zui.scroll.to(core, 0, index, offset, .instant);
+                return true;
             }
 
             /// Moves the window's clock to `time`, in milliseconds.
@@ -736,11 +742,17 @@ pub fn Renderer(comptime Backend: type) type {
             /// is the same, and returns whether that moved any.
             fn followScrolls(shown: *Shown, other: *const Shown) !bool {
                 const core = &shown.window.core;
-                const clips = other.window.core.views.items(.tape)[0].clips.items;
-                if (clips.len != core.views.items(.tape)[0].clips.items.len) return false;
+                const theirs = &other.window.core.views.items(.tape)[0];
+                const own = &core.views.items(.tape)[0];
+                if (theirs.clips.items.len != own.clips.items.len) return false;
                 var has_moved = false;
-                for (clips, 0..) |clip, i| {
-                    if (clip.scroll != .none and core.scrollTo(0, @intCast(i), clip.offset)) has_moved = true;
+                for (theirs.clips.items, 0..) |clip, i| {
+                    if (clip.scroll == .none) continue;
+                    // What a box that has not scrolled holds has no start yet, so
+                    // each counts from its own.
+                    const from = zui.scroll.startOf(theirs, clip.key);
+                    const start = zui.scroll.startOf(own, own.clips.items[i].key);
+                    if (shown.scrollClip(@intCast(i), .{ .x = start.x + (clip.offset.x - from.x), .y = start.y + (clip.offset.y - from.y) })) has_moved = true;
                 }
                 if (!has_moved) return false;
                 core.scrollbars.bars.clearRetainingCapacity();
