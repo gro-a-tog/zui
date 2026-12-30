@@ -2531,7 +2531,8 @@ pub const Records = struct {
             std.meta.eql(x.row, y.row) and x.justify_self == y.justify_self and x.justify_items == y.justify_items;
     }
 
-    fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
+    /// Whether two 3D records declare the same, wherever each element is.
+    pub fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
         const y = b orelse return a == null;
         const empty: Tape.Transform = comptime .init(0, .{});
         const x = a orelse &empty;

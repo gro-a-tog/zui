@@ -2609,7 +2609,7 @@ pub fn bulletsOf(tape: *Tape, gpa: Allocator) Allocator.Error!*std.ArrayList(Bul
 
 /// Makes the tape's `layout_scratch` with `gpa` when it has none. Inlined, as
 /// every rare layout record asks.
-inline fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+pub inline fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     if (tape.layout_scratch == null) try tape.makeLayoutScratch(gpa);
 }
 
@@ -2883,6 +2883,14 @@ pub fn hasFilter(tape: *const Tape) bool {
 /// what is positioned inside stands and which no column reaches into.
 pub fn isPlacedByFilters(tape: *const Tape) bool {
     return tape.positionScratch() != null or tape.columnScratch() != null;
+}
+
+/// Whether a layout of the tape reads its transforms: it places elements in the
+/// containing blocks they make, or measures a scroll container that starts
+/// elsewhere than at the left and the top. Paint measures every other one.
+pub fn isPlacedByTransforms(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return tape.isPlacedByFilters() or scratch.apart.has_origins or scratch.apart.has_modes;
 }
 
 /// Whether an element of the tape ever declared `pointer-events`.

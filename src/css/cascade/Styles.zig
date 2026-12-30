@@ -3907,6 +3907,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     var is_records_restyled = false;
     var has_new_records = false;
     var has_new_visibility = false;
+    var has_new_transform = false;
     const is_unrecorded = styles.unrecorded.items.len != 0 and std.sort.binarySearch(tree.Element, styles.unrecorded.items, element, compareElement) != null;
     const is_flattened = styles.rules.sets.contains(.opacity) and tape.transformOf(node) != null;
     if (generated != null or is_unrecorded or is_flattened or styles.setsRecords(element)) {
@@ -3932,6 +3933,9 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             const has_new_pointer_events = next_records.handed.pointer_events != current.handed.pointer_events;
             if (has_new_pointer_events) core.is_stale = true;
             shown.handed.pointer_events = next_records.handed.pointer_events;
+            // Paint alone places an element by its transform.
+            has_new_transform = isMovedAlone(next_records.transform, current.transform) and !styles.isPlacedByTransforms(tape);
+            if (has_new_transform) shown.transform = next_records.transform;
             has_new_records = !next_records.eql(&shown);
             // A new direction reaches what is inside the element, views
             // mounted there among them. The whole restyle takes the records
@@ -3954,7 +3958,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (has_new_shadows) try styles.noteHanded(core, element);
 
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
-    if (has_new_shadows or has_new_visibility) change = change.max(.paint);
+    if (has_new_shadows or has_new_visibility or has_new_transform) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
     if (has_new_container or has_new_records) change = .layout;
     if (styles.rules.has_anchors and try styles.noteAnchors(core, element, applicable, &declared_style, outer, own_customs, fields, &styled.computed)) change = .layout;
@@ -5381,6 +5385,21 @@ fn putAlone(
 fn isPlacedAnew(rules: *const Rules, tape: *const Tape, paint: *const Tape.Paint, next_paint: *const Tape.Paint, decor: ?*const Tape.Decor, next_decor: ?*const Tape.Decor) bool {
     if (!std.meta.eql(paint.border_widths, next_paint.border_widths)) return true;
     return rules.has_filters and isFilter(decor) != isFilter(next_decor) and tape.isPlacedByFilters();
+}
+
+/// Whether an element whose 3D record was `was` and is now `next` has another
+/// transform, or another way to draw one, and runs the same motions.
+fn isMovedAlone(next: ?*const Tape.Transform, was: ?*const Tape.Transform) bool {
+    const none: Tape.Transform = comptime .init(0, .{});
+    const a = next orelse &none;
+    const b = was orelse &none;
+    return a.transition == b.transition and a.animation == b.animation and !Style.Records.eqlTransform(a, b);
+}
+
+/// Whether layout may read the transforms of `tape`, or what follows it does: an
+/// anchor in another view, or a timeline of what a container scrolls.
+fn isPlacedByTransforms(styles: *const Styles, tape: *const Tape) bool {
+    return styles.rules.has_anchors or styles.rules.features.contains(.timelines) or tape.isPlacedByTransforms();
 }
 
 /// Whether `decor` filters its element or what is behind it.
