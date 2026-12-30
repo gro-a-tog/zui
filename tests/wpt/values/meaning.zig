@@ -4,7 +4,6 @@
 
 const std = @import("std");
 const Writer = std.Io.Writer;
-const meaning = @This();
 const zui = @import("zui");
 const Color = zui.geometry.Color;
 const Forms = zui.style.shape.Forms;
@@ -34,10 +33,10 @@ pub fn isNear(a: anytype, b: @TypeOf(a), tolerance: Tolerance) bool {
     if (T == Color) return isNearColor(a, b, tolerance);
     if (T == Forms) return a.areAlike(b);
     if (T == SizeAdjust) return a.metric == b.metric and isNear(a.aspect(), b.aspect(), tolerance);
-    if (T == []const Node) return (Tree{ .nodes = a }).isNear(.{ .nodes = b }, tolerance);
+    if (T == []const Node) return (Tree{ .nodes = a }).isNearTree(.{ .nodes = b }, tolerance);
     if (T == Anchored) {
         const tree: Tree = .{ .nodes = a.nodes, .functions = a.functions };
-        return tree.isNear(.{ .nodes = b.nodes, .functions = b.functions }, tolerance) and isNear(a.without, b.without, tolerance);
+        return tree.isNearTree(.{ .nodes = b.nodes, .functions = b.functions }, tolerance) and isNear(a.without, b.without, tolerance);
     }
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
@@ -90,7 +89,7 @@ const Tree = struct {
 
     /// Whether `a` and `b` compute the same from the same parts. Those of an
     /// operator that takes them in any order stand in any order.
-    fn isNear(a: Tree, b: Tree, tolerance: Tolerance) bool {
+    fn isNearTree(a: Tree, b: Tree, tolerance: Tolerance) bool {
         if (a.nodes.len == 0 or b.nodes.len == 0) return a.nodes.len == b.nodes.len;
         return a.isNearAt(@fromBackingInt(0), b, @fromBackingInt(0), tolerance);
     }
@@ -100,15 +99,15 @@ const Tree = struct {
         const y = &b.nodes[@backingInt(j)];
         if (x.tag != y.tag or x.rounding != y.rounding) return false;
         switch (x.tag) {
-            .anchor => if (!meaning.isNear(a.functions[@trunc(x.value.value)], b.functions[@trunc(y.value.value)], tolerance)) return false,
-            else => if (!meaning.isNear(x.value, y.value, tolerance)) return false,
+            .anchor => if (!isNear(a.functions[@trunc(x.value.value)], b.functions[@trunc(y.value.value)], tolerance)) return false,
+            else => if (!isNear(x.value, y.value, tolerance)) return false,
         }
         const is_ordered = switch (x.tag) {
             .sum, .product, .min, .max, .hypot => false,
             else => true,
         };
         // Which parts of `b` are taken, each by one of `a`.
-        var taken: std.StaticBitSet(std.math.maxInt(u8)) = .empty;
+        var taken: std.bit_set.Static(std.math.maxInt(u8)) = .empty;
         var count: usize = 0;
         var part = x.first;
         while (part != .none) : (part = a.nodes[@backingInt(part)].next) {
