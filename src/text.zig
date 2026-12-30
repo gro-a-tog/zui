@@ -54,6 +54,20 @@ pub const FontId = enum(u16) {
     }
 };
 
+/// Faces of a stack, each as the index of its `FontId.face`.
+pub const FaceSet = std.bit_set.Static(FontId.max_count);
+
+/// Adds the face of each of `glyphs` to `faces`.
+pub fn noteFaces(faces: *FaceSet, glyphs: []const ShapedGlyph) void {
+    for (glyphs) |glyph| faces.set(@backingInt(glyph.font.face()));
+}
+
+/// Whether the face of each of `glyphs` is in `faces`.
+pub fn hasFaces(faces: *const FaceSet, glyphs: []const ShapedGlyph) bool {
+    for (glyphs) |glyph| if (!faces.isSet(@backingInt(glyph.font.face()))) return false;
+    return true;
+}
+
 /// A glyph with a share of its width, as those of characters that share the
 /// room of one have where they are wider (css-writing-modes-4 §9.1.3).
 pub const NarrowGlyph = bitpack struct(u32) {
@@ -740,6 +754,32 @@ pub const PaletteMix = struct {
     }
 };
 
+/// The lists of features and the palettes that texts name by their hash.
+pub const Names = struct {
+    features: std.array_hash_map.Auto(FeatureList, void) = .empty,
+    palettes: std.array_hash_map.Auto(Palette, void) = .empty,
+
+    pub const empty: Names = .{};
+
+    pub fn deinit(names: *Names, gpa: std.mem.Allocator) void {
+        names.features.deinit(gpa);
+        names.palettes.deinit(gpa);
+        names.* = undefined;
+    }
+
+    pub fn count(names: *const Names) usize {
+        return names.features.count() + names.palettes.count();
+    }
+
+    /// Adds what a text of `variant` names.
+    pub fn note(names: *Names, gpa: std.mem.Allocator, variant: *const Variant) std.mem.Allocator.Error!void {
+        for ([_]FeatureList{ variant.settings, variant.alternates, variant.variations }) |list| {
+            if (list != .none) try names.features.put(gpa, list, {});
+        }
+        if (variant.palette != .normal) try names.palettes.put(gpa, variant.palette, {});
+    }
+};
+
 /// A function of `font-variant-alternates` (css-fonts-4 §6.8) and one name
 /// it gives, which a block of `@font-feature-values` of the same kind
 /// gives values for the families it names (§6.9).
@@ -1209,6 +1249,9 @@ pub const GlyphImage = struct {
 /// core calls only where the stack has it:
 ///
 ///     matchVariant(stack: *Stack, font: Font, variant: *const Variant) !FontId
+///     matched(stack: *const Stack, font: Font, variant: *const Variant) ?FontId
+///     isCrowded(stack: *const Stack) bool
+///     closeFaces(stack: *Stack, used: *FaceSet) !void
 ///     shapeWith(stack: *Stack, gpa: Allocator, line: []const u8, font: FontId, px: f32, direction: Direction, options: ShapeOptions, out: *std.ArrayList(ShapedGlyph)) !void
 ///     addFamily(stack: *Stack, family: Family, entries: []const Family.Entry) !bool
 ///     addFile(stack: *Stack, file: File) !void
@@ -1217,10 +1260,17 @@ pub const GlyphImage = struct {
 ///     addFeatureValues(stack: *Stack, values: FeatureValues) !bool
 ///     setPalettes(stack: *Stack, palettes: []const PaletteValues) !bool
 ///     addPaletteMix(stack: *Stack, mix: PaletteMix) !bool
+///     nameFeatures(stack: *Stack, list: FeatureList, entries: []const FeatureList.Entry) !void
+///     namePaletteMix(stack: *Stack, mix: PaletteMix) !void
+///     hasManyNames(stack: *const Stack) bool
+///     retainNames(stack: *Stack, gpa: Allocator, used: *Names) !void
 ///     familyNames(stack: *Stack, gpa: Allocator, out: *std.ArrayList([]const u8)) !void
 ///
 /// `matchVariant` finds the face for a font and the variant of a text that
 /// sets one, and `shapeWith` shapes a run with the variant's features.
+/// `matched` gives the face that either found before, `isCrowded` says that so
+/// many are open that some may be of no use, and `closeFaces` closes those that
+/// no face in `used` needs, and adds to `used` those that one does.
 /// `addFamily` tells the stack the names of a list, `addFile` gives it a
 /// font file the app holds, `addFaceRule` a sheet's `@font-face`,
 /// `addFeatures` the entries of a list of features, `addFeatureValues` one
@@ -1230,7 +1280,11 @@ pub const GlyphImage = struct {
 /// font may name. Each that adds returns whether the stack
 /// learned something, which one it holds already does not, except
 /// `addFile`, and the first three forget the face they found for a font
-/// they may now match anew.
+/// they may now match anew. `nameFeatures` and `namePaletteMix` tell it what a
+/// value computed to, before a text has it. A value that moves computes to
+/// another in each frame, so `hasManyNames` says that so many were told that
+/// some may be of no use, and `retainNames` forgets those that neither `used`
+/// nor a sheet names. It may add to `used`.
 pub fn check(comptime Stack: type) void {
     inline for (.{ "Options", "init", "deinit", "matchFont", "metrics", "shape", "rasterize" }) |name| {
         if (!@hasDecl(Stack, name)) @compileError(@typeName(Stack) ++ " is not a text stack: it has no `" ++ name ++ "`");
@@ -1556,6 +1610,7 @@ test {
     _ = @import("text/element.zig");
     _ = @import("text/segment_break.zig");
     _ = @import("text/system.zig");
+    _ = @import("text/line_marks.zig");
     _ = @import("text/test.zig");
     _ = @import("text/spacing_test.zig");
     _ = @import("text/clamp_test.zig");

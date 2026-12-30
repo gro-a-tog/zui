@@ -1342,9 +1342,14 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     styles.pass +%= 1;
     styles.resolver.trim();
-    if (styles.isFull()) {
+    // A frame that only steps runs no `Window.render`, which forgets the
+    // groups in any other.
+    const has_many_groups = core.groups.count() > core.groups.limit;
+    if (has_many_groups or styles.isFull()) {
+        if (has_many_groups) inherit.forget(core);
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
+        if (has_many_groups) try inherit.dropSpacings(core);
         styles.resolver.freeForgotten(gpa);
         styles.sweep(core);
         try styles.takeInMotions(core);
@@ -2279,6 +2284,28 @@ fn restyleQueued(styles: *Styles, core: *Core) Allocator.Error!void {
         try styles.restyleView(core, queued.row);
     }
     core.restyles.queue.clearRetainingCapacity();
+}
+
+/// Whether a restyle read a name that the text stack was not told, or met a font
+/// to measure, which the window sees to before the next layout.
+pub inline fn hasNewFonts(styles: *const Styles) bool {
+    return styles.resolver.has_new_names or styles.fonts.is_wanting;
+}
+
+/// Restyles every view with the fonts that were measured since the last restyle,
+/// and takes in what moves, which the layout that follows shows.
+pub fn restyleMeasured(styles: *Styles, core: *Core) Allocator.Error!void {
+    try styles.restyleAll(core);
+    try styles.takeInMotions(core);
+    try styles.walkCounters(core);
+}
+
+/// Forgets the fonts that were measured, and restyles every view, which notes
+/// those that its elements have.
+pub fn forgetFonts(styles: *Styles, core: *Core) Allocator.Error!void {
+    styles.fonts.list.clearRetainingCapacity();
+    try styles.restyleAll(core);
+    styles.fonts.limit = @intCast(@max(Fonts.least_limit, 2 * styles.fonts.list.items.len));
 }
 
 /// Restyles every view from the root with the rules `matched` keeps, after
@@ -4481,6 +4508,16 @@ pub const Fonts = struct {
     list: std.ArrayList(Entry) = .empty,
     /// Whether an entry waits to be measured.
     is_wanting: bool = false,
+    /// How many `list` holds before `forgetFonts` drops those no element has any
+    /// more.
+    limit: u32 = least_limit,
+
+    const least_limit = 256;
+
+    /// Whether so many are measured that a font that moves may have left some.
+    pub fn isFull(fonts_met: *const Fonts) bool {
+        return fonts_met.list.items.len > fonts_met.limit;
+    }
 
     pub const Entry = struct {
         font: Font,

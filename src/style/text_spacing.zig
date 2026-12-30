@@ -10,6 +10,7 @@ const paint = @import("paint.zig");
 const AnyDistance = paint.AnyDistance;
 const Calculation = @import("calculation.zig").Calculation;
 const deep = @import("deep.zig");
+const Vacancies = @import("../Vacancies.zig");
 pub const Fit = @import("text_fit.zig").Fit;
 const text = @import("../text.zig");
 const Wrapping = @import("../text/wrapping.zig").Wrapping;
@@ -320,10 +321,9 @@ pub const Id = enum(u16) {
 };
 
 /// The spacings a window has met, each kept once. An index it hands out
-/// names its value for as long as the table lives, so that a text keeps it
-/// across frames and two texts with equal spacing hold equal ids. The
-/// values that bodies and sheets declare are few, and a table that would
-/// pass the largest id gives `none` for each new value past it.
+/// names its value until a sweep finds that nothing names it, so that a text
+/// keeps it across frames and two texts with equal spacing hold equal ids.
+/// While more values than an id counts are in use, each new one is `none`.
 pub const Table = struct {
     values: std.array_hash_map.Auto(Key, void) = .empty,
     /// The strings of the values that have some, each pair kept once.
@@ -332,10 +332,10 @@ pub const Table = struct {
     emphases: std.array_hash_map.Auto(Emphasis, void) = .empty,
     /// The fits of the values that have one, each kept once.
     fits: std.ArrayList(Fit) = .empty,
-    /// The calculations of the values that have some, each kept once, in
-    /// `arena`.
-    calculations: std.ArrayList(*const Calculation) = .empty,
-    arena: std.heap.ArenaAllocator.State = .init,
+    /// The calculations of the values that have some, each kept once.
+    calculations: std.ArrayList(Calculated) = .empty,
+    /// The entries of each that no value in use has.
+    vacancies: Vacant = .{},
     /// Whether a value it met opens room between characters, and whether one
     /// opens any around punctuation.
     has_autospace: bool = false,
@@ -353,13 +353,39 @@ pub const Table = struct {
 
     pub const empty: Table = .{};
 
+    const Vacant = struct {
+        values: Vacancies = .none,
+        strings: Vacancies = .none,
+        emphases: Vacancies = .none,
+        fits: Vacancies = .none,
+        calculations: Vacancies = .none,
+    };
+
+    /// A calculation with all that it points at in `arena`.
+    const Calculated = struct {
+        value: *const Calculation,
+        arena: std.heap.ArenaAllocator.State,
+
+        fn init(gpa: Allocator, value: *const Calculation) Allocator.Error!Calculated {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            errdefer arena.deinit();
+            const copy = try deep.dupe(arena.allocator(), value);
+            return .{ .value = copy, .arena = arena.state };
+        }
+
+        fn deinit(calculated: Calculated, gpa: Allocator) void {
+            calculated.arena.promote(gpa).deinit();
+        }
+    };
+
     pub fn deinit(table: *Table, gpa: Allocator) void {
         table.values.deinit(gpa);
         table.strings.deinit(gpa);
         table.emphases.deinit(gpa);
         table.fits.deinit(gpa);
+        for (table.calculations.items) |calculated| calculated.deinit(gpa);
         table.calculations.deinit(gpa);
-        table.arena.promote(gpa).deinit();
+        inline for (@typeInfo(Vacant).@"struct".field_names) |name| @field(table.vacancies, name).deinit(gpa);
         table.* = undefined;
     }
 
@@ -376,7 +402,7 @@ pub const Table = struct {
         if (key.flags & Key.is_calculated != 0) {
             @branchHint(.unlikely);
             inline for (Key.lengths) |name| {
-                if (@field(key, name[1]) == Key.calculated) Key.setLength(&result, name[0], .{ .calculation = table.calculations.items[@field(key, name[0])] });
+                if (@field(key, name[1]) == Key.calculated) Key.setLength(&result, name[0], .{ .calculation = table.calculations.items[@field(key, name[0])].value });
             }
         }
         return result;
@@ -391,12 +417,12 @@ pub const Table = struct {
     pub fn intern(table: *Table, gpa: Allocator, value: TextSpacing) Allocator.Error!Id {
         var key: Key = .of(value);
         if (value.wrapping.overflow == .strings or value.blockString() != null) {
-            const strings = (try table.strings.getOrPut(gpa, value.overflow_strings.?.*)).index + 1;
+            const strings = try keep(gpa, &table.strings, &table.vacancies.strings, value.overflow_strings.?.*) + 1;
             // Past as many pairs as an id counts, a text shows an ellipsis.
             if (std.math.cast(u16, strings)) |index| key.strings = index else key.wrapping = @bitCast(asEllipsis(value.wrapping));
         }
         if (value.emphasis) |emphasis| {
-            const index = (try table.emphases.getOrPut(gpa, emphasis.*)).index + 1;
+            const index = try keep(gpa, &table.emphases, &table.vacancies.emphases, emphasis.*) + 1;
             // Past as many as an id counts, a text shows no marks.
             key.emphasis = std.math.cast(u16, index) orelse 0;
         }
@@ -411,12 +437,58 @@ pub const Table = struct {
         if (value.emphasis != null or value.writing.mode.isVertical()) table.has_lined = true;
         if (value.writing.mode.isVertical()) table.has_modes = true;
         if (value.dominant_baseline != .auto) table.has_baselines = true;
-        const index = table.values.getIndex(key) orelse made: {
-            if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
-            try table.values.put(gpa, key, {});
-            break :made table.values.count() - 1;
-        };
-        return @fromBackingInt(@as(u16, @intCast(index + 1)));
+        if (table.values.count() >= std.math.maxInt(u16) - 1 and table.vacancies.values.count == 0 and !table.values.contains(key)) {
+            @branchHint(.unlikely);
+            return .none;
+        }
+        return @fromBackingInt(@as(u16, @intCast(try keep(gpa, &table.values, &table.vacancies.values, key) + 1)));
+    }
+
+    /// The index of `key` in `entries`, which takes the place of a vacant one
+    /// when it is new.
+    fn keep(gpa: Allocator, entries: anytype, vacancies: *Vacancies, key: anytype) Allocator.Error!usize {
+        if (entries.getIndex(key)) |index| {
+            vacancies.restore(index);
+            return index;
+        }
+        if (vacancies.take()) |index| {
+            entries.setKey(index, key);
+            return index;
+        }
+        try entries.put(gpa, key, {});
+        return entries.count() - 1;
+    }
+
+    /// Starts a sweep. The caller then calls `mark` for each id that something
+    /// holds, and ends it with `forgetUnmarked`.
+    pub fn beginSweep(table: *Table, gpa: Allocator) Allocator.Error!void {
+        try table.vacancies.values.beginSweep(gpa, table.values.count());
+        try table.vacancies.strings.beginSweep(gpa, table.strings.count());
+        try table.vacancies.emphases.beginSweep(gpa, table.emphases.count());
+        try table.vacancies.fits.beginSweep(gpa, table.fits.items.len);
+        try table.vacancies.calculations.beginSweep(gpa, table.calculations.items.len);
+    }
+
+    /// Says that something holds `id`.
+    pub fn mark(table: *Table, id: Id) void {
+        if (id != .none) table.vacancies.values.name(@backingInt(id) - 1);
+    }
+
+    /// Ends a sweep: each value whose id nothing holds gives it to the next
+    /// new one.
+    pub fn forgetUnmarked(table: *Table) void {
+        const vacancies = &table.vacancies;
+        for (table.values.keys(), 0..) |*key, index| {
+            if (vacancies.values.isVacant(index)) continue;
+            if (key.strings != 0) vacancies.strings.name(key.strings - 1);
+            if (key.emphasis != 0) vacancies.emphases.name(key.emphasis - 1);
+            if (key.fit != 0) vacancies.fits.name(key.fit - 1);
+            if (key.flags & Key.is_calculated == 0) continue;
+            inline for (Key.lengths) |length| {
+                if (@field(key, length[1]) == Key.calculated) vacancies.calculations.name(@field(key, length[0]));
+            }
+        }
+        inline for (@typeInfo(Vacant).@"struct".field_names) |field| @field(vacancies, field).endSweep();
     }
 
     /// Puts into `key` the index of each calculation of `value`, which the
@@ -424,26 +496,43 @@ pub const Table = struct {
     noinline fn keyCalculations(table: *Table, gpa: Allocator, key: *Key, value: TextSpacing) Allocator.Error!void {
         const all = [_]?*const Calculation{ value.letter_calculation, value.word_spacing.calculation, value.text_indent.length.calculation };
         inline for (Key.lengths, all) |name, any| if (any) |calculation| {
-            const index = for (table.calculations.items, 0..) |held, i| {
-                if (deep.eql(held.*, calculation.*)) break i;
-            } else made: {
-                try table.calculations.ensureUnusedCapacity(gpa, 1);
-                var arena = table.arena.promote(gpa);
-                defer table.arena = arena.state;
-                table.calculations.appendAssumeCapacity(try deep.dupe(arena.allocator(), calculation));
-                break :made table.calculations.items.len - 1;
-            };
+            const index = try table.keepCalculation(gpa, calculation);
             @field(key, name[0]) = @intCast(index);
             @field(key, name[1]) = Key.calculated;
             key.flags |= Key.is_calculated;
         };
     }
 
+    fn keepCalculation(table: *Table, gpa: Allocator, calculation: *const Calculation) Allocator.Error!usize {
+        const vacancies = &table.vacancies.calculations;
+        for (table.calculations.items, 0..) |held, index| {
+            if (!deep.eql(held.value.*, calculation.*)) continue;
+            vacancies.restore(index);
+            return index;
+        }
+        try table.calculations.ensureUnusedCapacity(gpa, 1);
+        const made: Calculated = try .init(gpa, calculation);
+        const index = vacancies.take() orelse {
+            table.calculations.appendAssumeCapacity(made);
+            return table.calculations.items.len - 1;
+        };
+        table.calculations.items[index].deinit(gpa);
+        table.calculations.items[index] = made;
+        return index;
+    }
+
     /// The index of `fit` plus one, which the table keeps when it is new, or 0
     /// past as many as an index counts. Out of line, as few values have one.
     noinline fn keyFit(table: *Table, gpa: Allocator, fit: Fit) Allocator.Error!u8 {
-        for (table.fits.items, 1..) |held, index| {
-            if (std.meta.eql(held, fit)) return @intCast(index);
+        const vacancies = &table.vacancies.fits;
+        for (table.fits.items, 0..) |held, index| {
+            if (!std.meta.eql(held, fit)) continue;
+            vacancies.restore(index);
+            return @intCast(index + 1);
+        }
+        if (vacancies.take()) |index| {
+            table.fits.items[index] = fit;
+            return @intCast(index + 1);
         }
         if (table.fits.items.len == std.math.maxInt(u8)) return 0;
         try table.fits.append(gpa, fit);
@@ -650,6 +739,44 @@ test "a table keeps the calculations of its values, each once" {
     const kept = table.get(ids[2]);
     try testing.expect(kept.isCalculated() and kept.movesGlyphs() and kept.text_indent.hanging);
     try testing.expectEqual([3]f32{ 25, 30, 30 }, .{ kept.letterSpacing().resolve(50), kept.word_spacing.resolve(70), kept.text_indent.length.resolve(90) });
+}
+
+test "a table gives the ids that nothing names to new values, with what those held" {
+    const gpa = testing.allocator;
+    var table: Table = .empty;
+    defer table.deinit(gpa);
+    const Node = @import("../css/values.zig").Node;
+    const held = try table.intern(gpa, .{ .letter_spacing = 7 });
+    for (0..1000) |i| {
+        const length = @as(f32, @floatFromInt(i)) + 0.5;
+        const nodes = [_]Node{ .{ .tag = .min, .first = @fromBackingInt(1) }, .{ .tag = .value, .value = .init(50, .percent), .next = @fromBackingInt(2) }, .{ .tag = .value, .value = .init(length, .px) } };
+        const least: Calculation = .{ .nodes = &nodes };
+        const letters = [_]u8{ @intCast('a' + i % 26), @intCast('a' + (i / 26) % 26), @intCast('a' + i / 676) };
+        const sides: text_overflow.Sides = .{ .right = .of(&letters) };
+        const emphasis: Emphasis = .{ .mark = .of(letters[0..1]) };
+        const value: TextSpacing = .{
+            .word_spacing = .{ .calculation = &least },
+            .wrapping = .{ .overflow = .strings },
+            .overflow_strings = &sides,
+            .emphasis = &emphasis,
+            .fit = .{ .kind = .grow, .limit = length },
+        };
+        const id = try table.intern(gpa, value);
+        const kept = table.get(id);
+        try testing.expectEqual(length, kept.word_spacing.resolve(1 << 20));
+        try testing.expectEqual(sides, kept.overflow_strings.?.*);
+        try testing.expectEqual(emphasis, kept.emphasis.?.*);
+        try testing.expectEqual(value.fit, kept.fit);
+        if (i % 10 != 9) continue;
+        try table.beginSweep(gpa);
+        for ([_]Id{ held, id, .none }) |named| table.mark(named);
+        table.forgetUnmarked();
+        // A value that nothing names finds its id until another takes it.
+        try testing.expectEqual(id, try table.intern(gpa, table.get(id)));
+        try testing.expectEqual(7, table.get(held).letter_spacing);
+    }
+    try testing.expect(table.values.count() <= 12);
+    for ([_]usize{ table.strings.count(), table.emphases.count(), table.fits.items.len, table.calculations.items.len }) |len| try testing.expect(len <= 11);
 }
 
 test "a table keeps each fit once" {
