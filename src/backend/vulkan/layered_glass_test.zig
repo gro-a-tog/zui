@@ -37,6 +37,11 @@ const State = struct {
         /// The menu casts more shadows than the layers have room for beside
         /// the pane's filter.
         crowded,
+        /// It casts as many, and the pane fades, which takes a texture as
+        /// large as the window.
+        full,
+        /// The page has round corners that cut the pane and not the menu.
+        round,
     };
 };
 
@@ -47,7 +52,7 @@ const Page = struct {
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
         const state = props.state;
-        const root = ui.open(.{ .classes = &.{.named("page")} });
+        const root = ui.open(.{ .classes = &.{ .named("page"), named(state.look) } });
         defer ui.close(root);
         ui.close(ui.open(.{ .classes = &.{ .named("swatch"), named(state.swatch) } }));
         ui.close(ui.open(.{ .classes = &.{ .named("pane"), named(state.look) } }));
@@ -68,16 +73,18 @@ const Page = struct {
 
     const sheet =
         \\.page { width: 100%; height: 100%; background-image: repeating-linear-gradient(60deg, #1d4ed8 0 14px, #f59e0b 14px 28px) }
+        \\.page.round { border-radius: 30px; overflow: hidden }
         \\.swatch { position: absolute; top: 60px; left: 120px; width: 40px; height: 40px }
         \\.red { background-color: #dc2626 }
         \\.green { background-color: #16a34a }
         \\.pane { position: absolute; inset: 0; background-color: #ffffff40; backdrop-filter: blur(9px) saturate(1.25) }
         \\.pane.unkept { backdrop-filter: blur(9px) drop-shadow(0 0 0 #ff000001) }
+        \\.pane.full { opacity: 0.9 }
         \\.mark { position: absolute; top: 120px; left: 250px }
         \\.mark.blurred { filter: blur(5px); left: 134px }
         \\.dot { width: 40px; height: 30px }
         \\.menu { position: absolute; width: 120px; height: 150px; background-color: #ffffff60; backdrop-filter: blur(6px); box-shadow: 0 6px 12px #11182780, 0 2px 6px #dc262680; border-shape: polygon(0 10%, 40% 10%, 50% 0, 60% 10%, 100% 10%, 100% 100%, 0 100%) }
-        \\.menu.crowded { box-shadow: 0 6px 22px #11182780, 0 2px 20px #dc262680, 0 0 21px #2563eb40, 0 4px 18px #11182740 }
+        \\.menu.crowded, .menu.full { box-shadow: 0 6px 22px #11182780, 0 2px 20px #dc262680, 0 0 21px #2563eb40, 0 4px 18px #11182740 }
         \\.near { top: 40px; left: 180px }
         \\.far { top: 50px; left: 200px }
         \\.line { position: absolute; top: 40px; left: 20px; width: 2px; height: 17px }
@@ -164,9 +171,11 @@ fn expectSteps(look: State.Look, scale: f32) !void {
         const filtered = try renderer.pixelsFiltered();
         const filtered_whole = try whole.pixelsFiltered();
         const layered = try renderer.pixelsLayered();
-        // A shadow with no room beside the filters lies where they draw.
-        const is_redrawn = look == .crowded and !was_in_front and layered != 0;
-        const is_wasteful = if (step.is_in_front) look != .unkept and (filtered != 0 or (layered != 0 and !is_redrawn) or drew > caretPixels(scale)) else look != .unkept and filtered >= filtered_whole;
+        // A shadow with no room beside the filters lies where they draw, and
+        // the texture of the pane takes the caret's part of the frame.
+        const is_redrawn = (look == .crowded or look == .full or look == .round) and !was_in_front;
+        const patched: u64 = if (look == .full or look == .round) caretPixels(scale) else 0;
+        const is_wasteful = if (step.is_in_front) look != .unkept and (filtered != 0 or (layered > patched and !is_redrawn) or drew > caretPixels(scale)) else look != .unkept and filtered >= filtered_whole;
         if (differs_at != null or is_wasteful) {
             std.debug.print("{t} at scale {d}, {s}: drew {d} pixels and {d} of the layers, filtered {d} of {d}, and differs from the frame drawn whole at byte {?d}\n", .{ look, scale, step.name, drew, layered, filtered, filtered_whole, differs_at });
             return error.TestUnexpectedResult;
@@ -189,7 +198,11 @@ test "glass over a blurred view shows a change of the view that only the blur ca
 }
 
 test "glass over glass with more shadows than the layers have room for keeps them until a filter draws there" {
-    for ([_]f32{ 1, 2 }) |scale| try expectSteps(.crowded, scale);
+    for ([_]f32{ 1, 2 }) |scale| for ([_]State.Look{ .crowded, .full }) |look| try expectSteps(look, scale);
+}
+
+test "round corners of the page that do not reach glass leave it and its shadows as they are" {
+    for ([_]f32{ 1, 1.5 }) |scale| try expectSteps(.round, scale);
 }
 
 test "the texture of the backdrops is taller than the window by what lies over another" {
@@ -207,12 +220,13 @@ test "the texture of the backdrops is taller than the window by what lies over a
 /// Glass over all of a window and a card of glass with round corners over it,
 /// both with boxes that let what is behind them through, one on a corner.
 const Card = struct {
-    pub const Props = struct { is_textured: bool };
+    pub const Props = struct { is_textured: bool, is_round: bool };
 
     /// A clip path that cuts nothing has the records of its element drawn into a
     /// texture.
     const sheet =
         \\.page { width: 100%; height: 100%; background-image: repeating-linear-gradient(60deg, #1d4ed8 0 14px, #f59e0b 14px 28px) }
+        \\.round { border-radius: 9px; overflow: hidden }
         \\.glass { position: absolute; backdrop-filter: blur(6px) saturate(1.25); padding: 9px; gap: 7px }
         \\.textured { clip-path: inset(-200px) }
         \\.pane { inset: 0; background-color: #ffffff40 }
@@ -224,7 +238,7 @@ const Card = struct {
     ;
 
     pub fn render(_: *Card, ui: *Ui, props: Props) !void {
-        const root = ui.open(.{ .classes = &.{.named("page")} });
+        const root = ui.open(.{ .classes = &.{ .named("page"), if (props.is_round) .named("round") else .named("square") } });
         defer ui.close(root);
         const how: Class = if (props.is_textured) .named("textured") else .named("straight");
         const pane = ui.open(.{ .classes = &.{ .named("glass"), .named("pane"), how } });
@@ -241,8 +255,8 @@ const Card = struct {
 };
 
 /// The pixels of a frame of `Card`, and how many textures of groups it keeps.
-fn drawCard(is_textured: bool, scale: f32) !struct { []u8, usize } {
-    var window: zui.testing.Window = try .init(gpa, testing.io, Card, .{ .is_textured = is_textured }, .{ .size = .{ .w = 240, .h = 160 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Card.sheet });
+fn drawCard(props: Card.Props, scale: f32) !struct { []u8, usize } {
+    var window: zui.testing.Window = try .init(gpa, testing.io, Card, props, .{ .size = .{ .w = 240, .h = 160 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Card.sheet });
     defer window.deinit();
     try window.frame();
     var renderer: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
@@ -253,16 +267,16 @@ fn drawCard(is_textured: bool, scale: f32) !struct { []u8, usize } {
 }
 
 test "glass whose records draw straight onto it shows what a texture of them shows, to within two steps" {
-    for ([_]f32{ 1, 1.25, 1.5, 2 }) |scale| {
-        const straight, const kept = try drawCard(false, scale);
+    for ([_]bool{ false, true }) |is_round| for ([_]f32{ 1, 1.25, 1.5, 2 }) |scale| {
+        const straight, const kept = try drawCard(.{ .is_textured = false, .is_round = is_round }, scale);
         defer gpa.free(straight);
-        const textured, const kept_textured = try drawCard(true, scale);
+        const textured, const kept_textured = try drawCard(.{ .is_textured = true, .is_round = is_round }, scale);
         defer gpa.free(textured);
         // The faded box of each glass has a texture, inside that of the glass
-        // or alone.
-        try testing.expectEqual(kept_textured, kept + 2);
+        // or alone, and the round corners cut the pane's texture once.
+        try testing.expectEqual(kept_textured, kept + @as(usize, if (is_round) 1 else 2));
         var largest: u8 = 0;
         for (straight, textured) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
         try testing.expect(largest <= 2);
-    }
+    };
 }

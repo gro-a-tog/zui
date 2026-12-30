@@ -7216,6 +7216,22 @@ pub const PaddingCurve = struct {
         return !@reduce(.Or, is_near & (x * x + y * y > ones));
     }
 
+    /// Whether no part of `rect` is within `margin` of the rectangle that a
+    /// corner's arc spans, so that the curve cuts none of it.
+    pub fn clears(curve: PaddingCurve, rect: Rect, margin: f32) bool {
+        const box = curve.box;
+        const across: Radii = curve.across;
+        const down: Radii = curve.down;
+        const zero: Radii = @splat(0);
+        const left = rect.x - margin;
+        const top = rect.y - margin;
+        const right = rect.x + rect.w + margin;
+        const bottom = rect.y + rect.h + margin;
+        const past_x: Radii = .{ box.x + across[0] - left, right - (box.x + box.w - across[1]), right - (box.x + box.w - across[2]), box.x + across[3] - left };
+        const past_y: Radii = .{ box.y + down[0] - top, box.y + down[1] - top, bottom - (box.y + box.h - down[2]), bottom - (box.y + box.h - down[3]) };
+        return !@reduce(.Or, (past_x > zero) & (past_y > zero) & (across > zero) & (down > zero));
+    }
+
     /// The curve with every length times `scale`, as `fitRadii` scales
     /// along with the box it fits.
     pub fn scaled(curve: PaddingCurve, scale: f32) PaddingCurve {

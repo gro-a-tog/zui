@@ -736,8 +736,8 @@ const Shelves = struct {
         }
     };
 
-    /// How many times as tall as `size` the shelves are for the texture
-    /// of a group with none around it, which has its own rectangle to go to.
+    /// How many times as tall as `size` the shelves are for the texture of a
+    /// group with none around it, before `placeTexture` looks further.
     const texture_heights = 2;
     /// How many for everything else.
     const most_heights = 3;
@@ -757,8 +757,9 @@ const Shelves = struct {
 
     /// A home for the texture of a group with none around it. With no room in
     /// its shelves it is a part of the home that the filters of backdrops
-    /// share, which keeps it until a backdrop is filtered again, and with none
-    /// there it is `rect` itself.
+    /// share, which keeps it until a backdrop is filtered again. With none there
+    /// it is as far below the shelves as that home is tall, and at last `rect`
+    /// itself.
     fn placeTexture(shelves: *Shelves, rect: scene.PixelRect) scene.PixelRect {
         const home, const is_own = shelves.place(rect, texture_heights);
         if (is_own) return home;
@@ -766,7 +767,9 @@ const Shelves = struct {
             shelves.spare_home = shelves.shared;
             shelves.spare = .{};
         }
-        return shelves.spare.place(shelves.spare_home, rect) orelse rect;
+        if (shelves.spare.place(shelves.spare_home, rect)) |inside| return inside;
+        const area: scene.PixelRect = .{ .x = 0, .y = 0, .w = shelves.size[0], .h = texture_heights * shelves.size[1] + shelves.shared.h };
+        return shelves.end.place(area, rect) orelse rect;
     }
 
     /// A home for something inside a group, or for a step of the innermost
@@ -993,7 +996,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     // filter's steps, which draw into both of the first two
                     // layers, draw at the top of them.
                     const is_backdrop_first = parent == none and group.backdrop_filter.len != 0;
-                    const is_plain = parent == none and isPlain(drawn, item_index, index);
+                    const is_plain = parent == none and isPlain(drawn, item_index, index, texture.shown);
                     const is_bare = is_plain and group.alpha == 1;
                     // A texture that finds no room overlaps others, and the
                     // one drawn last stays, as `keep` says. A group inside
@@ -1256,7 +1259,7 @@ fn placementOf(drawn: *const scene.Scene, item: scene.DrawItem, run: Run) scene.
 /// (filter-effects-2 §BackdropRoot). A group that draws nothing and holds only
 /// its own backdrop filter is one too. A curve that cuts the group cuts its
 /// texture once, and would cut each of its records alone.
-fn isPlain(drawn: *const scene.Scene, open_item: usize, open_record: u32) bool {
+fn isPlain(drawn: *const scene.Scene, open_item: usize, open_record: u32, shown: filter_reach.Extent) bool {
     const items = drawn.items.items;
     const own_segment = items[open_item].segment;
     const own_records = drawn.segments.items[own_segment].records.items;
@@ -1265,7 +1268,7 @@ fn isPlain(drawn: *const scene.Scene, open_item: usize, open_record: u32) bool {
     if (open_record + 1 < items[open_item].first + items[open_item].len) {
         if (own_records[open_record + 1].groupOf()) |next| if (next.part == .close) return true;
     }
-    if (own.clip_path != null or drawn.curveOf(items[open_item].placement) != scene.Curve.none) return false;
+    if (own.clip_path != null or isCutRound(drawn, items[open_item].placement, shown)) return false;
     var depth: u32 = 0;
     for (items[open_item..], open_item..) |item, item_index| {
         if (item.segment >= drawn.effects.items.len) continue;
@@ -1289,6 +1292,18 @@ fn isPlain(drawn: *const scene.Scene, open_item: usize, open_record: u32) bool {
         }
     }
     return true;
+}
+
+/// Whether a curve that cuts placement `placement` may cut something of
+/// `shown`, pixels of the window: a traced edge, or a corner that reaches it.
+fn isCutRound(drawn: *const scene.Scene, placement: u32, shown: filter_reach.Extent) bool {
+    const rect: geometry.Rect = .{ .x = @floatFromInt(shown.x), .y = @floatFromInt(shown.y), .w = @floatFromInt(shown.w), .h = @floatFromInt(shown.h) };
+    var at = drawn.curveOf(placement);
+    while (at != scene.Curve.none) : (at = drawn.curves.items[at].parent) {
+        const curve = drawn.curves.items[at];
+        if (curve.traced != scene.Curve.none or !curve.padding().scaled(drawn.scale).clears(rect, 1)) return true;
+    }
+    return false;
 }
 
 /// Makes `draw`, a bare group, end where it opens, with no texture: the walk of

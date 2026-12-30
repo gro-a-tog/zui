@@ -579,15 +579,15 @@ test "a pane of glass blurs what is behind it as the software renderer does, how
         // The glass's filter and its texture take twice the window.
         .{ .name = "after", .props = .{ .glass = size.h }, .groups = 2 },
         .{ .name = "inside", .props = .{ .glass = size.h, .is_inside = true }, .groups = 2 },
-        // The box finds no home, so its texture takes the glass's place, and
-        // the pane's filter then draws over it.
-        .{ .name = "over-box", .props = .{ .glass = 96, .boxes = 1 }, .groups = 1 },
+        // The second box finds no home, so its texture takes the glass's
+        // place, and the pane's filter then draws over it.
+        .{ .name = "over-box", .props = .{ .glass = 96, .boxes = 2 }, .groups = 2 },
         // The boxes and their shadows leave the pane's filter no home.
         .{ .name = "full", .props = .{ .boxes = 2 }, .groups = 1 },
         // Without a clip path only glass around glass has a texture.
         .{ .name = "bare-after", .props = .{ .glass = size.h, .is_clipped = false }, .groups = 0 },
         .{ .name = "bare-inside", .props = .{ .glass = size.h, .is_inside = true, .is_clipped = false }, .groups = 2 },
-        .{ .name = "bare-over-box", .props = .{ .glass = 96, .boxes = 1, .is_clipped = false }, .groups = 1 },
+        .{ .name = "bare-over-box", .props = .{ .glass = 96, .boxes = 2, .is_clipped = false }, .groups = 1 },
         .{ .name = "bare-full", .props = .{ .boxes = 2, .is_clipped = false }, .groups = 1 },
     };
     for (cases) |case| for ([_]f32{ 1, 2 }) |scale| {
