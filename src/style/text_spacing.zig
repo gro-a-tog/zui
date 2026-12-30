@@ -239,6 +239,20 @@ pub const Indent = struct {
         return indent.length.isNothing();
     }
 
+    /// Whether a motion between `a` and `b` goes through lengths, and not from
+    /// one to the other half way.
+    pub fn isMovable(a: Indent, b: Indent) bool {
+        return a.hanging == b.hanging and a.each_line == b.each_line and a.length.isMovable() and b.length.isMovable();
+    }
+
+    /// `a` and `b`, which `isMovable` says move into each other, each times its
+    /// weight, together. What it adds lies in `arena`.
+    pub fn sum(arena: Allocator, a: Indent, a_weight: f32, b: Indent, b_weight: f32) Allocator.Error!Indent {
+        var result = a;
+        result.length = try Calculation.sum(arena, &.{ .{ .of = a.length, .weight = a_weight }, .{ .of = b.length, .weight = b_weight } });
+        return result;
+    }
+
     /// How far it moves the line that `is_first` says is first, or follows
     /// a forced break, which `is_after_break` says, in a paragraph `width`
     /// wide, in the unit of `width`.

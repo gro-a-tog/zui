@@ -73,6 +73,16 @@ pub const Thickness = union(enum) {
     sum: Distance,
     /// What a math function of the two gives.
     calculation: *const Calculation,
+
+    /// The thickness that `distance` gives.
+    pub fn ofDistance(distance: paint.AnyDistance) Thickness {
+        return made(Thickness, distance);
+    }
+
+    /// Its length, or null for a keyword.
+    pub fn asDistance(thickness: Thickness) ?paint.AnyDistance {
+        return lengthOf(thickness);
+    }
 };
 
 /// How far an underline moves down from where it would go: CSS's
@@ -89,7 +99,34 @@ pub const Offset = union(enum) {
     sum: Distance,
     /// What a math function of the two gives.
     calculation: *const Calculation,
+
+    /// The offset that `distance` gives.
+    pub fn ofDistance(distance: paint.AnyDistance) Offset {
+        return made(Offset, distance);
+    }
+
+    /// Its length, or null for a keyword.
+    pub fn asDistance(offset: Offset) ?paint.AnyDistance {
+        return lengthOf(offset);
+    }
 };
+
+fn made(comptime T: type, any: paint.AnyDistance) T {
+    if (any.calculation) |calculation| return .{ .calculation = calculation };
+    const distance = any.distance;
+    if (distance.percent == 0) return .{ .length = distance.px };
+    return if (distance.px == 0) .{ .percent = distance.percent } else .{ .sum = distance };
+}
+
+fn lengthOf(value: anytype) ?paint.AnyDistance {
+    return switch (value) {
+        .length => |length| .pixels(length),
+        .percent => |share| .share(share),
+        .sum => |distance| .{ .distance = distance },
+        .calculation => |calculation| .{ .calculation = calculation },
+        else => null,
+    };
+}
 
 /// Where an underline goes: CSS's `text-underline-position`
 /// (css-text-decor-4 §2.7).

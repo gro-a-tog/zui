@@ -14,6 +14,7 @@ const decoration_inset = @import("decoration_inset.zig");
 const scene = @import("../scene.zig");
 const Record = scene.Record;
 const style = @import("../style.zig");
+const deep = @import("../style/deep.zig");
 const decoration = style.text_decoration;
 const TextDecoration = style.TextDecoration;
 const Tape = @import("../Tape.zig");
@@ -235,6 +236,8 @@ pub const Declared = struct {
     /// index into the tape's decors, which tells this render's decorations
     /// from an earlier one's.
     last_decor: u32 = Tape.Decor.none,
+    /// Whether an entry holds what a motion made (`internMoving`).
+    has_made: bool = false,
 
     /// One declared decoration, and the color of its element's text, which
     /// a decoration whose color is null takes: CSS's `currentcolor`.
@@ -243,6 +246,8 @@ pub const Declared = struct {
         color: Color,
         /// The element whose motion writes it, which shares it with none.
         owner: u32 = Tape.Decor.none,
+        /// Holds what the decoration points at where a motion made it.
+        arena: std.heap.ArenaAllocator.State = .init,
 
         fn eql(a: Entry, b: Entry) bool {
             return std.meta.eql(a.declared, b.declared) and std.meta.eql(a.color, b.color);
@@ -254,12 +259,21 @@ pub const Declared = struct {
     pub const capacity = std.math.maxInt(u16) - 1;
 
     pub fn deinit(declared: *Declared, gpa: Allocator) void {
+        declared.freeMade(gpa);
         declared.entries.deinit(gpa);
         declared.drawn.deinit(gpa);
         declared.* = undefined;
     }
 
-    pub fn clearRetainingCapacity(declared: *Declared) void {
+    /// Frees what motions made, before the entries go.
+    fn freeMade(declared: *Declared, gpa: Allocator) void {
+        if (!declared.has_made) return;
+        for (declared.entries.items) |*entry| entry.arena.promote(gpa).deinit();
+        declared.has_made = false;
+    }
+
+    fn clearRetainingCapacity(declared: *Declared, gpa: Allocator) void {
+        declared.freeMade(gpa);
         declared.entries.clearRetainingCapacity();
         declared.drawn.clearRetainingCapacity();
         declared.last_decor = Tape.Decor.none;
@@ -279,12 +293,12 @@ pub const Declared = struct {
     /// `decors`, the tape's, tells: this render's last decoration is the
     /// one its decor names, and before this render's first decoration no
     /// decor names one.
-    pub fn forgetStale(declared: *Declared, decors: []const Tape.Decor) void {
+    pub fn forgetStale(declared: *Declared, gpa: Allocator, decors: []const Tape.Decor) void {
         const count = declared.entries.items.len;
         if (count == 0) return;
         const last = declared.last_decor;
         if (last < decors.len and decors[last].effect.text_decoration == count) return;
-        declared.clearRetainingCapacity();
+        declared.clearRetainingCapacity(gpa);
     }
 
     /// Keeps `entry` for the decor at `decor` in the tape's decors, over
@@ -316,6 +330,33 @@ pub const Declared = struct {
         return @intCast(declared.entries.items.len);
     }
 
+    /// `intern` for an element whose motion makes another entry in each frame,
+    /// whose tape then keeps two for it: the one it shows and the one that
+    /// comes next. `entry` may point at what ends with the frame.
+    pub fn internMoving(gpa: Allocator, tape: *Tape, node: u32, entry: Entry) Allocator.Error!u16 {
+        const declared = try of(gpa, &tape.decorations);
+        const shown: u16 = if (tape.decorOf(node)) |decor| tape.decors.items[decor].effect.text_decoration else 0;
+        if (shown != 0) {
+            const held = &declared.entries.items[shown - 1];
+            if (deep.eql(held.declared, entry.declared) and std.meta.eql(held.color, entry.color)) return shown;
+        }
+        const next = for (declared.entries.items, 1..) |*kept, index| {
+            if (kept.owner == node and index != shown) break index;
+        } else next: {
+            if (declared.entries.items.len >= capacity) return shown;
+            try declared.entries.append(gpa, .{ .declared = .{}, .color = entry.color, .owner = node });
+            break :next declared.entries.items.len;
+        };
+        const kept = &declared.entries.items[next - 1];
+        declared.has_made = true;
+        var arena = kept.arena.promote(gpa);
+        defer kept.arena = arena.state;
+        _ = arena.reset(.retain_capacity);
+        kept.color = entry.color;
+        kept.declared = try deep.dupe(arena.allocator(), entry.declared);
+        return @intCast(next);
+    }
+
     /// Gives the decor at `decor` of `decors`, the tape's, a decoration that no
     /// other element shares or comes to share, for a motion to write. A tape
     /// that keeps `capacity` leaves it shared.
@@ -336,7 +377,9 @@ pub const Declared = struct {
         // An earlier motion of the element may have left one.
         for (declared.entries.items, 1..) |*kept, index| {
             if (kept.owner != node) continue;
+            const arena = kept.arena;
             kept.* = made;
+            kept.arena = arena;
             named.* = @intCast(index);
             return;
         }
