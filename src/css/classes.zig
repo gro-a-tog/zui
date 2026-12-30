@@ -992,6 +992,10 @@ pub const Longhands = struct {
     /// The longhands of a picture's look, which no class composes.
     pub const of_picture = [_]Name{ .object_fit, .object_position, .object_view_box, .image_rendering, .image_orientation, .clip };
 
+    /// The longhands that a class composes in no field of its box, or only
+    /// beside another, which leaves them to the cascade.
+    pub const of_cascade = of_decoration ++ of_spacing ++ of_motion ++ of_records ++ of_scrolling ++ of_columns ++ of_anchors ++ of_background ++ of_mask ++ of_border_image ++ of_mask_border ++ of_picture;
+
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .grid_lanes_direction, .grid_lanes_pack, .fit_tolerance, .justify_items };
 
@@ -1873,6 +1877,8 @@ const Entry = struct {
     sources: [longhand_count]u32 = @splat(0),
     /// Whether it set a longhand that only a grid container reads.
     has_grid_longhands: bool = false,
+    /// Whether it set a longhand of `Longhands.of_cascade`.
+    has_cascade_longhands: bool = false,
     /// `Compiled.Named.border_widths`.
     border_widths: ?geometry.Edges = null,
     /// The parts of its lengths that no field of the box has room for,
@@ -2127,6 +2133,7 @@ const Builder = struct {
             entry.longhands.gap_rules = b.keepOne(GapRules, rules) orelse return;
         };
         entry.has_grid_longhands = true;
+        entry.has_cascade_longhands = true;
         // The sides of the padding and of a border's widths that the
         // declaration names go to 0, and the rest stay.
         if (std.mem.startsWith(u8, mapping.property, "padding")) {
@@ -4230,9 +4237,15 @@ const Builder = struct {
         return std.mem.eql(u8, name, "place-items");
     }
 
-    /// `skipLonghand` for each of `names` that `entry` sets. A test of its own
-    /// for each name, which a run-time class goes through in two instructions.
+    /// `skipLonghand` for each of `names`, all of `Longhands.of_cascade`, that
+    /// `entry` sets. A test of its own for each name, which a run-time class
+    /// that sets one of them goes through in two instructions.
     inline fn skipLonghands(b: *Builder, entry: *const Entry, comptime names: []const Longhands.Name) void {
+        comptime for (names) |name| {
+            @setEvalBranchQuota(10 * names.len * Longhands.of_cascade.len);
+            std.safety.assert(std.mem.findScalar(Longhands.Name, &Longhands.of_cascade, name) != null);
+        };
+        if (!entry.has_cascade_longhands) return;
         inline for (names) |name| {
             if (@field(entry.longhands, @tagName(name)) != null) b.skipLonghand(entry, name);
         }
@@ -5087,6 +5100,7 @@ fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@F
     @field(entry.longhands, @tagName(name)) = value;
     entry.sources[@backingInt(name)] = declaration;
     if (comptime std.mem.findScalar(Longhands.Name, &Longhands.of_grid, name) != null) entry.has_grid_longhands = true;
+    if (comptime std.mem.findScalar(Longhands.Name, &Longhands.of_cascade, name) != null) entry.has_cascade_longhands = true;
 }
 
 /// Unsets the longhands that `declaration` set before the end of its value
@@ -6141,7 +6155,7 @@ const Values = struct {
     /// One side of the padding. A sum with a part below zero is a calculation,
     /// which layout holds at zero (css-values-4 §calc-range), since it adds a
     /// plain share to its length unseen.
-    fn paddingSide(v: *Values) ?style.paint.AnyDistance {
+    inline fn paddingSide(v: *Values) ?style.paint.AnyDistance {
         const read = v.paddingLength() orelse return null;
         if (read.calculation != null or (read.distance.px >= 0 and read.distance.percent >= 0)) return read;
         return v.heldPadding(read);
