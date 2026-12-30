@@ -228,9 +228,14 @@ pub const Numeric = struct {
     }
 
     /// `value` in `unit`, where a length past `longest` is as long as that
-    /// (§numeric-ranges).
+    /// (§numeric-ranges) and NaN stays NaN for the functions around it.
     fn held(value: f64, unit: Unit) Numeric {
-        return .init(if (unit == .px) std.math.clamp(value, -longest, longest) else value, unit);
+        if (unit != .px) return .init(value, unit);
+        if (@abs(value) > longest) {
+            @branchHint(.unlikely);
+            return .init(std.math.copysign(@as(f64, longest), value), unit);
+        }
+        return .init(value, unit);
     }
 
     /// The same quantity in its canonical unit, with what `context` knows,
@@ -1165,6 +1170,8 @@ fn finishMath(p: *Parser, root: Index, accepts: Accepts, table: *Table) ?Value {
         if (inRange(value, accepts) and !std.math.isNan(value.value) and !std.math.isInf(value.value)) {
             return .{ .numeric = .init(if (value.value == 0) 0 else value.value, value.unit) };
         }
+        // A size is not below zero, and so no negative share of it is over zero.
+        if (value.unit == .percent and accepts.min == 0 and value.value < 0) return .{ .numeric = .init(0, .percent) };
         // Of any basis NaN is zero and an infinity is the largest length,
         // which a percentage this large is of any that a layout has
         // (§calc-ieee).
@@ -2777,6 +2784,15 @@ test "signed zeros and infinities stay inside a calculation (§calc-ieee)" {
     try expectNumeric(0, .percent, "calc(infinity * 0%)", .length_percentage);
     try expectNumeric(1e9, .percent, "calc(infinity * 1%)", .length_percentage);
     try expectNumeric(0, .percent, "calc(infinity * -1%)", Accepts.length_percentage.nonNegative());
+}
+
+test "NaN takes a function over beside a percentage too (§calc-ieee)" {
+    for ([_][:0]const u8{ "min(50%, NaN * 1px)", "max(NaN * 1px, 50%)", "clamp(10px, 50%, NaN * 1px)", "calc(min(50%, NaN * 1px) + 10px)" }) |source| {
+        var nodes: [8]Node = undefined;
+        var table: Table = .{ .nodes = &nodes };
+        const calculation = testParse(source, .length_percentage, &table).?.calc;
+        try std.testing.expectEqual(0, inLayout(calculation.nodes(&nodes), 200, 0));
+    }
 }
 
 test "min(), max() and clamp() follow §comp-func" {

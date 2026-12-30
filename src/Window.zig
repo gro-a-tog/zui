@@ -986,8 +986,14 @@ fn damageLooks(core: *Self) void {
     core.relit.damaged = core.pending.records_patched;
     const has_parts = core.relit.has_parts;
     core.relit.has_parts = false;
-    defer core.relit.elements_len = 0;
-    const elements = core.relit.elements() orelse return core.damageChanged();
+    const elements = core.relit.elements();
+    core.relit.elements_len = 0;
+    return if (elements) |known| core.damageElements(known, patched, has_parts) else core.damageChanged();
+}
+
+/// `damageLooks` for `elements`, whose looks rewrote `patched` records. Out of
+/// line, as `damageChanged`, so that neither saves the registers of the other.
+noinline fn damageElements(core: *Self, elements: []const Relit.Element, patched: u32, has_parts: bool) void {
     const segments = core.scene.segments.items;
     const drawn = core.scene.drawn.items;
     const rows = core.views.items(.segment);

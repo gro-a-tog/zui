@@ -9,6 +9,7 @@ const examples = @import("examples.zig");
 const Color = geometry.Color;
 const Element = examples.Element;
 const classes = examples.classes;
+const grid = @import("../../layout/grid.zig");
 const computed = examples.computed;
 const open = examples.open;
 const textColor = examples.textColor;
@@ -16,8 +17,10 @@ const Rules = @import("Rules.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
 const style = @import("../../style.zig");
+const text = @import("../../text.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const Harness = @import("../../testing/Harness.zig");
 
 /// Whether `@supports` takes `declaration`.
 fn isSupported(declaration: []const u8) !bool {
@@ -43,6 +46,27 @@ fn expectRefused(declarations: []const []const u8) !void {
     }
 }
 
+/// Expects the elements of `window` named `a` and `b` to compute to the same and
+/// to hand down the same.
+fn expectAlike(window: *const TestWindow) !void {
+    const a = computed(window, .named("a"));
+    const b = computed(window, .named("b"));
+    for (std.enums.values(Style.Property)) |property| {
+        errdefer std.debug.print("in {t}\n", .{property});
+        try testing.expect(Style.eqlProperty(&a, &b, property));
+    }
+    const from_a = examples.inherited(window, .named("a"));
+    var from_b = examples.inherited(window, .named("b"));
+    const spacing = window.core.groups.spacingOf(from_a.spacing);
+    var other = window.core.groups.spacingOf(from_b.spacing);
+    // Each is the element that trims its own text box.
+    other.text_box.start_owner = spacing.text_box.start_owner;
+    other.text_box.end_owner = spacing.text_box.end_owner;
+    try testing.expectEqualDeep(spacing, other);
+    from_b.spacing = from_a.spacing;
+    try testing.expectEqualDeep(from_a, from_b);
+}
+
 /// Expects the two declarations of each pair to compute to the same.
 fn expectSame(pairs: []const [2][]const u8) !void {
     const root: Element = .{ .children = &.{
@@ -55,12 +79,7 @@ fn expectSame(pairs: []const [2][]const u8) !void {
         defer testing.allocator.free(source);
         var window = try open(&root, source);
         defer window.deinit();
-        const a = computed(&window, .named("a"));
-        const b = computed(&window, .named("b"));
-        for (std.enums.values(Style.Property)) |property| {
-            errdefer std.debug.print("in {t}\n", .{property});
-            try testing.expect(Style.eqlProperty(&a, &b, property));
-        }
+        try expectAlike(&window);
     }
 }
 
@@ -404,4 +423,157 @@ test "a calc-size() takes the lengths of a font and is a basis of flex (css-sizi
         .{ "flex: 1 calc-size(10%, size)", "flex: 1 10%" },
     });
     try expectRefused(&.{ "width: calc-size(any, size)", "flex-basis: calc-size(any, 2deg)" });
+}
+
+test "justify-items with legacy goes to the elements inside that set none (css-align-3 §justify-items-property)" {
+    try expectSame(&.{
+        .{ "display: grid; justify-items: legacy center", "display: grid; justify-items: center" },
+        .{ "display: grid; justify-items: right legacy", "display: grid; justify-items: right" },
+        .{ "display: grid; place-items: flex-end legacy left", "display: grid; place-items: flex-end left" },
+        .{ "display: grid; place-items: stretch legacy", "display: grid; place-items: stretch normal" },
+    });
+    try expectRefused(&.{
+        "justify-items: legacy start",       "justify-items: legacy safe center", "justify-items: unsafe left legacy",
+        "justify-items: legacy left legacy", "justify-items: legacy legacy",      "place-items: legacy center",
+        "place-items: left legacy",          "justify-self: legacy center",       "align-items: legacy",
+    });
+    const root: Element = .{ .box = .{ .id = .named("root"), .classes = classes(&.{"root"}) }, .children = &.{
+        .{ .children = &.{
+            .{ .box = .{ .id = .named("none"), .classes = classes(&.{"none"}) } },
+            .{ .box = .{ .id = .named("alone"), .classes = classes(&.{"alone"}) } },
+            .{ .box = .{ .id = .named("initial"), .classes = classes(&.{"initial"}) } },
+            .{ .box = .{ .id = .named("normal"), .classes = classes(&.{"normal"}) }, .children = &.{
+                .{ .box = .{ .id = .named("under"), .classes = classes(&.{"none"}) } },
+            } },
+        } },
+    } };
+    for ([_]struct { []const u8, grid.SelfAlignment, grid.SelfAlignment }{
+        .{ "legacy center", .center, .center },
+        .{ "var(--a)", .right_unsafe, .right_unsafe },
+        .{ "center", .center, .normal },
+        .{ "legacy", .normal, .normal },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const source = try testing.allocator.print(
+            \\.root, .none, .alone, .initial, .normal {{ display: grid }}
+            \\.root {{ --a: right legacy; width: 100px; height: 100px }}
+            \\.root:hover {{ justify-items: {s} }}
+            \\.none {{ width: 40px }}
+            \\.alone {{ justify-items: legacy }}
+            \\.initial {{ justify-items: initial }}
+            \\.normal {{ justify-items: normal }}
+        , .{case[0]});
+        defer testing.allocator.free(source);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 400 }, .sheet = source });
+        const window = &driver.window;
+        for ([_]bool{ true, false }) |is_hovered| {
+            try driver.moveTo(if (is_hovered) .{ .x = 50, .y = 90 } else .{ .x = 300, .y = 300 });
+            try harness.advance(.zero);
+            if (is_hovered) try testing.expectEqual(case[1], computed(window, .named("root")).justify_items.alignment);
+            for ([_]Tape.Id{ .named("none"), .named("alone"), .named("initial") }) |id| {
+                try testing.expectEqual(if (is_hovered) case[2] else grid.SelfAlignment.normal, computed(window, id).justify_items.alignment);
+            }
+            for ([_]Tape.Id{ .named("normal"), .named("under") }) |id| try testing.expectEqual(grid.SelfAlignment.normal, computed(window, id).justify_items.alignment);
+        }
+    }
+}
+
+test "a number of a font's settings waits for the font and the container, and the text stack learns the list" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) }, .children = &.{.{ .box = .{ .id = .named("c"), .classes = classes(&.{"c"}) } }} },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) } },
+    } };
+    var window = try open(&root,
+        \\.a { container-type: inline-size; width: 400px; height: 10px; font-size: 20px; font-variation-settings: "wght" calc(10 * sign(1em - 1px)) }
+        \\.b { font-size: 20px; font-variation-settings: "wght" calc(10 * sign(1em - 30px)) }
+        \\.c { font-feature-settings: "ss01" calc(3 + 2 * sign(2cqw - 7px)) }
+    );
+    defer window.deinit();
+    const groups = &window.core.groups;
+    var expected = [_]text.FeatureList.Entry{
+        .{ .variation = .{ .tag = "wght".*, .value = 10 } },
+        .{ .variation = .{ .tag = "wght".*, .value = -10 } },
+        .{ .setting = .{ .tag = "ss01".*, .value = 5 } },
+    };
+    try testing.expectEqual(text.FeatureList.of(expected[0..1]), groups.spacingOf(examples.inherited(&window, .named("a")).spacing).variant.variations);
+    try testing.expectEqual(text.FeatureList.of(expected[1..2]), groups.spacingOf(examples.inherited(&window, .named("b")).spacing).variant.variations);
+    try testing.expectEqual(text.FeatureList.of(expected[2..3]), groups.spacingOf(examples.inherited(&window, .named("c")).spacing).variant.settings);
+    const told = window.core.styles.?.resolver.named.?.feature_lists.items;
+    for (&expected) |entry| for (told) |listed| {
+        if (std.meta.eql(listed.entries[0], entry)) break;
+    } else return error.TestUnexpectedResult;
+}
+
+test "a length in what affects a font measures the font around (css-values-4 §font-affecting-property)" {
+    const root: Element = .{ .box = .{ .id = .named("around"), .classes = classes(&.{"around"}) }, .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) } },
+    } };
+    // `cap` has the sheet measure the glyphs of its fonts.
+    for ([_][]const u8{ "", ".around { padding-left: 1cap }" }) |more| for ([_][2][]const u8{
+        .{ "font-weight: calc(10em / 1px)", "font-weight: 200" },
+        .{ "font-stretch: calc(5em / 1px * 1%)", "font-stretch: 100%" },
+        .{ "font-size-adjust: calc(1em / 40px)", "font-size-adjust: 0.5" },
+        .{ "font-feature-settings: \"swsh\" calc(1em / 1px)", "font-feature-settings: \"swsh\" 20" },
+        .{ "font-variation-settings: \"wght\" calc(20em / 1px)", "font-variation-settings: \"wght\" 400" },
+        .{ "font-feature-settings: \"swsh\" calc(1lh / 1px)", "font-feature-settings: \"swsh\" 30" },
+    }) |pair| {
+        errdefer std.debug.print("apart: {s} and {s} {s}\n", .{ pair[0], pair[1], more });
+        const source = try testing.allocator.print(".around {{ font-size: 20px; line-height: 30px }} .a, .b {{ font-size: 100px; line-height: 7px }} .a {{ {s} }} .b {{ {s} }} {s}", .{ pair[0], pair[1], more });
+        defer testing.allocator.free(source);
+        var window = try open(&root, source);
+        defer window.deinit();
+        try expectAlike(&window);
+    };
+}
+
+test "a mark of a mistake stands alone (css-text-decor-4 §text-decoration-line-property)" {
+    try expectTaken(&.{ "text-decoration-line: grammar-error", "text-decoration: spelling-error 3px blue" });
+    try expectRefused(&.{ "text-decoration-line: spelling-error underline", "text-decoration-line: grammar-error spelling-error" });
+}
+
+test "the first names of the clamp are no values (css-overflow-4 §5)" {
+    try expectRefused(&.{ "block-ellipsis: auto", "block-ellipsis: none", "continue: auto", "max-lines: none", "line-clamp: 3 none" });
+}
+
+test "light-dark() takes images and no string for one (css-color-5 §light-dark)" {
+    try expectRefused(&.{ "background-image: light-dark(\"a.png\", \"b.png\")", "background-image: image-set(light-dark(\"a.png\", \"b.png\") 1x)" });
+    try expectTaken(&.{ "background-image: image-set(light-dark(url(a.png), url(b.png)) 1x)", "background-image: light-dark(none, linear-gradient(red, blue))" });
+}
+
+test "a time that counts siblings is a time (css-values-5 §tree-counting)" {
+    try expectTaken(&.{ "animation-duration: calc(1s * sibling-index())", "animation: turn calc(1s * sibling-count()) calc(1s * sibling-index())", "transition-timing-function: steps(sibling-index(), jump-none)" });
+    try expectRefused(&.{ "animation-duration: calc(1px * sibling-index())", "transition-delay: calc(1deg * sibling-index())", "transition: opacity calc(1px * sibling-count())" });
+}
+
+test "a negative share that a function gives is zero where no value is below it (css-values-4 §calc-range)" {
+    try expectSame(&.{
+        .{ "width: 7px; width: calc(-10%)", "width: 0%" },
+        .{ "min-height: 7px; min-height: calc(-1 * 10%)", "min-height: 0%" },
+        .{ "padding: 7px; padding: calc(-10%)", "padding: 0" },
+        .{ "border-radius: 7px; border-radius: calc(5% - 10%)", "border-radius: 0" },
+        .{ "margin-left: calc(-10%)", "margin-left: -10%" },
+    });
+}
+
+test "a side of the padding that a share does not lift over zero is zero (css-values-4 §calc-range)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{
+        .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"inner"}) } }} },
+    } };
+    for ([_]struct { []const u8, [2]f32 }{
+        .{ "padding: calc(10% - 40px)", .{ 30, 10 } },
+        .{ "padding: calc(50% - 40px)", .{ 150, 130 } },
+        .{ "padding-left: calc(40px - 50%); padding-block: calc(40px - 10%)", .{ 30, 50 } },
+        .{ "padding-inline: 5px calc(-10%); padding-top: calc(10% - 19px)", .{ 35, 11 } },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const source = try testing.allocator.print(".around {{ width: 200px; align-items: flex-start }} .inner {{ width: 30px; height: 10px }} .item {{ {s} }}", .{case[0]});
+        defer testing.allocator.free(source);
+        var window = try open(&root, source);
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("item"));
+        try testing.expectEqual(case[1], .{ rect.w, rect.h });
+    }
 }
