@@ -522,7 +522,10 @@ pub inline fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape
         const slot = items[at].slot orelse return null;
         const transition = &typed.transition;
         if (transition.isDone(now) or !hasOneRegion(customs, slot)) return null;
-        const shown: registered.Typed = .fromVector(typed.syntax, motion.css.lerp(transition.from, transition.to, transition.run.output(now)));
+        const syntax = typed.syntax;
+        // The color of a control inherits, so its live value has two regions.
+        std.safety.assert(syntax != .control_color);
+        const shown: registered.Typed = .fromVector(syntax, motion.css.lerp(transition.from, transition.to, transition.run.output(now)));
         if (!customs.isLiveFor(slot, shown)) return null;
         customs.moveLive(slot, shown, stamp);
     }

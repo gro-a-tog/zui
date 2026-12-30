@@ -228,9 +228,8 @@ pub const Typed = union(enum) {
     }
 
     /// The value of syntax `syntax` that `v` holds, as `vector` writes it. An
-    /// integer rounds to the nearest (css-values-4 §interpolation). Inline, since
-    /// each value on its way takes this path in each frame.
-    pub inline fn fromVector(syntax: Syntax, v: Vector) Typed {
+    /// integer rounds to the nearest (css-values-4 §interpolation).
+    pub fn fromVector(syntax: Syntax, v: Vector) Typed {
         return switch (syntax) {
             .universal => unreachable,
             .length => .{ .length = v[0] },
