@@ -37,6 +37,8 @@ under_way: usize = 0,
 /// The animations through keyframes that declare custom properties or a
 /// property of `Motions.Stepped`, of each element that declares one.
 animated: std.ArrayList(Animated) = .empty,
+/// Where in `animated` those of each element that has one begin, by its key.
+chains: std.array_hash_map.Auto(Tape.Key, Chain) = .empty,
 /// The typed properties that those animations show now.
 animating: std.ArrayList(Animating) = .empty,
 /// What each element whose transition moves custom properties showed the
@@ -121,6 +123,8 @@ pub const Running = struct {
 /// one of zui's own properties.
 pub const Animated = struct {
     element: Tape.Key,
+    /// Where the next of its element's is in `animated`.
+    next: ?u32,
     /// The key of the view that declares the element.
     view: Tape.Key,
     /// The element's place in its view's tape, which a body that ran since
@@ -172,6 +176,11 @@ pub const Animated = struct {
         has_moved: bool = false,
     };
 
+    /// Whether it runs `item`.
+    fn isOf(animated: *const Animated, item: *const Motions.CustomAnimation) bool {
+        return animated.place == item.place and animated.name == std.hash.Wyhash.hash(0, item.name);
+    }
+
     /// How far it has run at `now`, its pauses left out.
     pub fn elapsed(animated: *const Animated, now: Io.Timestamp) Io.Duration {
         return animated.paused orelse animated.start.durationTo(now);
@@ -192,6 +201,25 @@ pub const Animated = struct {
 
     fn isPast(animated: *const Animated, now: Io.Timestamp) bool {
         return animated.timing.phaseOf(animated.elapsed(now)) == .after;
+    }
+};
+
+/// The animations of one element in `animated`, the last that began first.
+pub const Chain = struct {
+    first: u32,
+    /// The pass of the cascade that last took the element in to be restyled.
+    noted: ?u32 = null,
+};
+
+/// Goes through the animations of one element.
+pub const Own = struct {
+    items: []Animated,
+    at: ?u32,
+
+    pub fn next(own: *Own) ?*Animated {
+        const animated = &own.items[own.at orelse return null];
+        own.at = animated.next;
+        return animated;
     }
 };
 
@@ -290,6 +318,7 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.kept_maps.deinit(gpa);
     motions.clips.deinit(gpa);
     motions.animated.deinit(gpa);
+    motions.chains.deinit(gpa);
     for (motions.animating.items) |*animating| freeAnimating(gpa, animating);
     motions.animating.deinit(gpa);
     motions.showed.deinit(gpa);
@@ -311,6 +340,7 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     motions.running.clearRetainingCapacity();
     motions.under_way = 0;
     motions.animated.clearRetainingCapacity();
+    motions.chains.clearRetainingCapacity();
     for (motions.animating.items) |*animating| freeAnimating(gpa, animating);
     motions.animating.clearRetainingCapacity();
     motions.showed.clearRetainingCapacity();
@@ -361,10 +391,12 @@ pub fn hasElement(motions: *const CustomMotions, element: Tape.Key) bool {
     for (motions.running.items) |running| {
         if (running.element == element) return true;
     }
-    for (motions.animated.items) |animated| {
-        if (animated.element == element) return true;
-    }
-    return false;
+    return motions.chains.contains(element);
+}
+
+/// The animations of element `element`.
+pub fn animationsOf(motions: *const CustomMotions, element: Tape.Key) Own {
+    return .{ .items = motions.animated.items, .at = if (motions.chains.get(element)) |chain| chain.first else null };
 }
 
 /// The transitions under way of element `element`, which lie together in
@@ -502,8 +534,8 @@ pub fn isLive(motions: *const CustomMotions, customs: *const Customs, element: T
         if (running.way != .typed or !hasOneRegion(customs, running.slot)) return false;
     }
     var is_any = transitions.len != 0;
-    for (motions.animated.items) |*animated| {
-        if (animated.element != element) continue;
+    var own = motions.animationsOf(element);
+    while (own.next()) |animated| {
         if (!animated.is_live) return false;
         is_any = true;
     }
@@ -548,8 +580,8 @@ pub inline fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape
 /// `stepLive` for the animations of the element. An entry of `animating` has
 /// one of `animated`.
 noinline fn stepLiveAnimations(motions: *CustomMotions, customs: *Customs, element: Tape.Key, now: Io.Timestamp, stamp: u32) bool {
-    for (motions.animated.items) |*animated| {
-        if (animated.element != element) continue;
+    var own = motions.animationsOf(element);
+    while (own.next()) |animated| {
         if (!animated.is_live or animated.applied != (animated.progressAt(now) != null)) return false;
         animated.stamp = stamp;
         animated.is_over = animated.isPast(now);
@@ -573,11 +605,7 @@ pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, e
         if (motions.running.items[i].element != element) continue;
         motions.remove(gpa, customs, i);
     }
-    i = motions.animated.items.len;
-    while (i > 0) {
-        i -= 1;
-        if (motions.animated.items[i].element == element) motions.removeAnimated(gpa, customs, i);
-    }
+    while (motions.chains.get(element)) |chain| motions.removeAnimated(gpa, customs, chain.first);
     _ = motions.showed.swapRemove(element);
     motions.dropSize(element);
     motions.dropShape(gpa, element);
@@ -765,11 +793,28 @@ fn remove(motions: *CustomMotions, gpa: Allocator, customs: *Customs, i: usize) 
 /// shows.
 fn removeAnimated(motions: *CustomMotions, gpa: Allocator, customs: *Customs, i: usize) void {
     const animated = motions.animated.orderedRemove(i);
+    motions.unlink(animated.element, @intCast(i), animated.next);
     var at = motions.animating.items.len;
     while (at > 0) {
         at -= 1;
         const animating = &motions.animating.items[at];
         if (animating.element == animated.element and animating.place == animated.place) motions.removeAnimating(gpa, customs, at);
+    }
+}
+
+/// Has the chain of `element` go on to `next` where it held the animation that
+/// stood at `i` of `animated`, and each link follow those that moved down.
+fn unlink(motions: *CustomMotions, element: Tape.Key, i: u32, next: ?u32) void {
+    const at = motions.chains.getIndex(element).?;
+    const chains = motions.chains.values();
+    if (chains[at].first != i) {
+        for (motions.animated.items) |*animated| {
+            if (animated.next == i) animated.next = next;
+        }
+    } else if (next) |second| chains[at].first = second else motions.chains.swapRemoveAt(at);
+    for (motions.chains.values()) |*chain| chain.first -= @intFromBool(chain.first > i);
+    for (motions.animated.items) |*animated| {
+        if (animated.next) |*link| link.* -= @intFromBool(link.* > i);
     }
 }
 
@@ -948,19 +993,15 @@ fn hasFrameOf(frames: []const Motions.CustomFrame, name: []const u8) bool {
 /// to `now`. An item the element no longer declares goes, and one it
 /// declares again starts again.
 pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, customs: *Customs, place: Place, animations: []const Motions.CustomAnimation, now: Io.Timestamp) Allocator.Error!void {
-    var i = motions.animated.items.len;
-    while (i > 0) {
-        i -= 1;
-        const animated = motions.animated.items[i];
-        if (animated.element != place.element) continue;
-        const is_declared = for (animations) |item| {
-            if (item.place == animated.place and std.hash.Wyhash.hash(0, item.name) == animated.name) break true;
-        } else false;
-        if (!is_declared) motions.removeAnimated(gpa, customs, i);
-    }
+    while (motions.staleOf(place.element, animations)) |i| motions.removeAnimated(gpa, customs, i);
     for (animations) |*item| {
         const animated = motions.animatedOf(place.element, item) orelse added: {
-            try motions.animated.append(gpa, .{
+            try motions.animated.ensureUnusedCapacity(gpa, 1);
+            const chain = try motions.chains.getOrPut(gpa, place.element);
+            const next: ?u32 = if (chain.found_existing) chain.value_ptr.first else null;
+            chain.value_ptr.* = .{ .first = @intCast(motions.animated.items.len) };
+            motions.animated.appendAssumeCapacity(.{
+                .next = next,
                 .element = place.element,
                 .view = place.view,
                 .node = place.node,
@@ -1012,6 +1053,20 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, customs: *Customs
     }
 }
 
+/// Where in `animated` one of `element` is that `animations`, those that its
+/// style declares, lack.
+fn staleOf(motions: *const CustomMotions, element: Tape.Key, animations: []const Motions.CustomAnimation) ?u32 {
+    const chain = motions.chains.get(element) orelse return null;
+    var at: ?u32 = chain.first;
+    return while (at) |i| {
+        const animated = &motions.animated.items[i];
+        for (animations) |*item| {
+            if (animated.isOf(item)) break;
+        } else break i;
+        at = animated.next;
+    } else null;
+}
+
 /// How far through its keyframes `item`, an animation of element `element`
 /// that `stepAnimations` stepped, is at `now`, or null while it applies
 /// nothing.
@@ -1022,16 +1077,17 @@ pub fn progressOf(motions: *const CustomMotions, element: Tape.Key, item: *const
 
 /// The animation of `animated` at `place` of the list of element `element`.
 fn animatedAt(motions: *const CustomMotions, element: Tape.Key, place: u32) ?*Animated {
-    return for (motions.animated.items) |*animated| {
-        if (animated.element == element and animated.place == place) break animated;
+    var own = motions.animationsOf(element);
+    return while (own.next()) |animated| {
+        if (animated.place == place) break animated;
     } else null;
 }
 
 /// The animation of `animated` that runs `item` for element `element`.
 fn animatedOf(motions: *const CustomMotions, element: Tape.Key, item: *const Motions.CustomAnimation) ?*Animated {
-    const name = std.hash.Wyhash.hash(0, item.name);
-    return for (motions.animated.items) |*animated| {
-        if (animated.element == element and animated.place == item.place and animated.name == name) break animated;
+    var own = motions.animationsOf(element);
+    return while (own.next()) |animated| {
+        if (animated.isOf(item)) break animated;
     } else null;
 }
 
@@ -1041,8 +1097,9 @@ fn animatedOf(motions: *const CustomMotions, element: Tape.Key, item: *const Mot
 /// style holds the value the animation gives (css-transitions-1 §3).
 fn animates(motions: *const CustomMotions, element: Tape.Key, animations: []const Motions.CustomAnimation, name: []const u8) bool {
     if (animations.len == 0) return false;
-    for (motions.animated.items) |animated| {
-        if (animated.element != element or !(animated.applied or animated.applied_before)) continue;
+    var own = motions.animationsOf(element);
+    while (own.next()) |animated| {
+        if (!(animated.applied or animated.applied_before)) continue;
         for (animations) |item| {
             if (item.place != animated.place) continue;
             if (hasFrameOf(item.frames, name)) return true;

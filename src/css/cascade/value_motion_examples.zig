@@ -1100,6 +1100,45 @@ test "of elements with the same rules, each shows the value of its own transitio
     try testing.expectEqual(0, motions.values.count());
 }
 
+test "each element goes on with its own animations as those of others start and end, and looks at no other's" {
+    var names: []const []const u8 = &.{ "both", "grow", "order", "both" };
+    var window = try Bars.open(&names,
+        \\.both { animation: grow 1s linear, order 1s linear } .grow { animation: grow 1s linear } .order { animation: none, order 1s linear }
+        \\@keyframes grow { from { flex-grow: 0 } to { flex-grow: 10 } } @keyframes order { from { order: 0 } to { order: 10 } }
+    );
+    defer window.deinit();
+    const motions = &window.core.styles.?.custom_motions;
+    try stepTo(&window, 500);
+    try expectMotions(&window, &.{ .{ 5, 5 }, .{ 5, 0 }, .{ 0, 5 }, .{ 5, 5 } }, &.{ 2, 1, 1, 2 });
+    try Bars.show(&window, &names, &.{ "grow", "none", "both", "order" });
+    try stepTo(&window, 700);
+    try expectMotions(&window, &.{ .{ 7, 0 }, .{ 0, 0 }, .{ 2, 7 }, .{ 0, 7 } }, &.{ 1, 0, 2, 1 });
+    try Bars.show(&window, &names, &.{ "none", "grow", "both" });
+    try stepTo(&window, 800);
+    try expectMotions(&window, &.{ .{ 0, 0 }, .{ 1, 0 }, .{ 3, 8 } }, &.{ 0, 1, 2 });
+    try Bars.show(&window, &names, &.{"none"});
+    try testing.expectEqual(0, motions.animated.items.len);
+    try testing.expectEqual(0, motions.chains.count());
+}
+
+/// Expects of each bar the `flex-grow` and the `order` that `shown` gives, and as
+/// many animations as `counts`, all of them its own.
+fn expectMotions(window: *const TestWindow, shown: []const [2]f32, counts: []const u32) !void {
+    const motions = &window.core.styles.?.custom_motions;
+    var total: usize = 0;
+    for (shown, counts, 0..) |values, count, i| {
+        try expectShown(window, .index(i), .flex_grow, .{ .length = values[0] });
+        try expectShown(window, .index(i), .order, .{ .integer = @intFromFloat(values[1]) });
+        const key = window.core.views.items(.tape)[Core.root].nodes.items(.key)[examples.find(window, .index(i))];
+        var own = motions.animationsOf(key);
+        var found: u32 = 0;
+        while (own.next()) |animated| : (found += 1) try testing.expectEqual(key, animated.element);
+        try testing.expectEqual(count, found);
+        total += found;
+    }
+    try testing.expectEqual(total, motions.animated.items.len);
+}
+
 test "a rule that brings a value, or takes it away, starts its transition, and an element that shows first starts none (css-transitions-1 §starting)" {
     var names: []const []const u8 = &.{"bar"};
     var window = try Bars.open(&names, ".bar { transition: all 1s linear } .on { order: 10 } .gone { display: none }");

@@ -1525,10 +1525,14 @@ noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
         if (styles.live_readers.find(key)) |at| {
             if (try styles.followLive(core, &core.views.slice(), element, at, motions.firstOf(key)) != null) continue;
         }
-        const has_element = for (styles.stated.items) |stated| {
+        const chain = motions.chains.getPtr(key).?;
+        if (chain.noted == styles.pass) continue;
+        chain.noted = styles.pass;
+        // `followRunning` noted those that a transition moves.
+        const is_noted = motions.running.items.len != 0 and for (styles.stated.items) |stated| {
             if (std.meta.eql(stated, element)) break true;
         } else false;
-        if (!has_element) try styles.stated.append(gpa, element);
+        if (!is_noted) try styles.stated.append(gpa, element);
     }
 }
 
