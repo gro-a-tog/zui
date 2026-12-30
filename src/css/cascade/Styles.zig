@@ -1349,7 +1349,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         if (has_many_groups) inherit.forget(core);
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
-        if (has_many_groups) try inherit.dropSpacings(core);
+        if (has_many_groups) try inherit.endForgetting(core);
         styles.resolver.freeForgotten(gpa);
         styles.sweep(core);
         try styles.takeInMotions(core);
