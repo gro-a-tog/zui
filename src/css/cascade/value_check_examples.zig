@@ -508,3 +508,33 @@ test "a time that counts siblings is a time (css-values-5 §tree-counting)" {
     try expectTaken(&.{ "animation-duration: calc(1s * sibling-index())", "animation: turn calc(1s * sibling-count()) calc(1s * sibling-index())", "transition-timing-function: steps(sibling-index(), jump-none)" });
     try expectRefused(&.{ "animation-duration: calc(1px * sibling-index())", "transition-delay: calc(1deg * sibling-index())", "transition: opacity calc(1px * sibling-count())" });
 }
+
+test "a negative share that a function gives is zero where no value is below it (css-values-4 §calc-range)" {
+    try expectSame(&.{
+        .{ "width: 7px; width: calc(-10%)", "width: 0%" },
+        .{ "min-height: 7px; min-height: calc(-1 * 10%)", "min-height: 0%" },
+        .{ "padding: 7px; padding: calc(-10%)", "padding: 0" },
+        .{ "border-radius: 7px; border-radius: calc(5% - 10%)", "border-radius: 0" },
+        .{ "margin-left: calc(-10%)", "margin-left: -10%" },
+    });
+}
+
+test "a side of the padding that a share does not lift over zero is zero (css-values-4 §calc-range)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"around"}) }, .children = &.{
+        .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"inner"}) } }} },
+    } };
+    for ([_]struct { []const u8, [2]f32 }{
+        .{ "padding: calc(10% - 40px)", .{ 30, 10 } },
+        .{ "padding: calc(50% - 40px)", .{ 150, 130 } },
+        .{ "padding-left: calc(40px - 50%); padding-block: calc(40px - 10%)", .{ 30, 50 } },
+        .{ "padding-inline: 5px calc(-10%); padding-top: calc(10% - 19px)", .{ 35, 11 } },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const source = try testing.allocator.print(".around {{ width: 200px; align-items: flex-start }} .inner {{ width: 30px; height: 10px }} .item {{ {s} }}", .{case[0]});
+        defer testing.allocator.free(source);
+        var window = try open(&root, source);
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("item"));
+        try testing.expectEqual(case[1], .{ rect.w, rect.h });
+    }
+}

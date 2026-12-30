@@ -1166,6 +1166,8 @@ fn finishMath(p: *Parser, root: Index, accepts: Accepts, table: *Table) ?Value {
         if (inRange(value, accepts) and !std.math.isNan(value.value) and !std.math.isInf(value.value)) {
             return .{ .numeric = .init(if (value.value == 0) 0 else value.value, value.unit) };
         }
+        // A size is not below zero, and so no negative share of it is over zero.
+        if (value.unit == .percent and accepts.min == 0 and value.value < 0) return .{ .numeric = .init(0, .percent) };
         // Of any basis NaN is zero and an infinity is the largest length,
         // which a percentage this large is of any that a layout has
         // (§calc-ieee).

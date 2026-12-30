@@ -3087,7 +3087,7 @@ const Builder = struct {
         if (eql(u8, property, "shape-outside")) {
             setLonghand(entry, .shape_outside, values.shapeOutside() orelse return false, at);
         } else if (eql(u8, property, "shape-margin")) {
-            setLonghand(entry, .shape_margin, values.paddingSide() orelse return false, at);
+            setLonghand(entry, .shape_margin, values.paddingLength() orelse return false, at);
         } else if (eql(u8, property, "shape-image-threshold")) {
             setLonghand(entry, .shape_image_threshold, values.fraction() orelse return false, at);
         } else return null;
@@ -6036,9 +6036,21 @@ const Values = struct {
 
     /// One side of the padding or a `shape-margin`, as `padding` reads it, or a
     /// calculation of which only layout knows the length.
-    fn paddingSide(v: *Values) ?style.paint.AnyDistance {
+    fn paddingLength(v: *Values) ?style.paint.AnyDistance {
         if (v.calculation()) |found| return .{ .distance = found.standIn(), .calculation = found };
         return .{ .distance = v.padding() orelse return null };
+    }
+
+    /// One side of the padding. A sum with a part below zero is a calculation,
+    /// which layout holds at zero (css-values-4 §calc-range), since it adds a
+    /// plain share to its length unseen.
+    fn paddingSide(v: *Values) ?style.paint.AnyDistance {
+        const read = v.paddingLength() orelse return null;
+        if (read.calculation != null or (read.distance.px >= 0 and read.distance.percent >= 0)) return read;
+        var buffer: [css_values.max_nodes]css_values.Node = undefined;
+        const nodes = style.Calculation.sumOf(&.{.{ .of = read }}, &buffer) orelse return null;
+        const found = v.builder.keepOne(style.Calculation, .{ .nodes = v.builder.keep(css_values.Node, nodes) orelse return null }) orelse return null;
+        return .{ .distance = found.standIn(), .calculation = found };
     }
 
     /// 1 to 4 sides of the padding, spread over the four sides as
