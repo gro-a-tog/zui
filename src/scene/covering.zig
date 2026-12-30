@@ -41,7 +41,7 @@ pub noinline fn coversLater(target: *const scene.Scene, gpa: Allocator, tape: *T
     }
     if (contexts == 0) return false;
     try tape.ensureLayoutScratch(gpa);
-    var view: View = .init(tape);
+    var view: View = .init(tape, target.layouts);
     var buffer: [4]Ink = undefined;
     const strays = view.findStrays(&buffer);
     if (moved == 0) if (strays) |found| if (found.len == 0) return false;
@@ -77,7 +77,8 @@ const View = struct {
     /// which is right in any view and spares a long one the square of its length.
     left: usize,
 
-    fn init(tape: *const Tape) View {
+    /// Finds what lies over what once for each of the `layouts` of the window.
+    fn init(tape: *const Tape, layouts: u32) View {
         const nodes = tape.nodes.slice();
         var view: View = .{
             .tape = tape,
@@ -92,8 +93,11 @@ const View = struct {
             .left = 8 * (nodes.len + 16),
         };
         view.overlaps = if (tape.layout_scratch) |scratch| kept: {
-            if (scratch.asked.overlaps == .unknown) scratch.asked.overlaps = view.findOverlaps();
-            break :kept scratch.asked.overlaps;
+            if (scratch.overlaps == .unknown or scratch.overlaps_layout != layouts) {
+                scratch.overlaps = view.findOverlaps();
+                scratch.overlaps_layout = layouts;
+            }
+            break :kept scratch.overlaps;
         } else view.findOverlaps();
         return view;
     }

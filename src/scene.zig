@@ -1999,6 +1999,9 @@ pub const Scene = struct {
     /// out of the rest while this stands, and never at 0, where a scene made
     /// by hand leaves it.
     arrangement: u32 = 0,
+    /// Moves on with each layout of the window, which puts out of date what paint
+    /// keeps of the one before.
+    layouts: u32 = 0,
 
     pub const empty: Scene = .{};
 
