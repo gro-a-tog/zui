@@ -1264,11 +1264,11 @@ fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
 /// a part of a table that floats (css-display-3 §2.7), notes the element for the
 /// values that measure it, and steps what moves the properties of
 /// `Motions.Stepped`. Out of line, as few sheets ask for any.
-noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
+noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled, extent: Measured.Extent) Allocator.Error!void {
     if (up.failure != null) return;
     const computed = &styled.computed;
     const measures = styles.rules.features.contains(.measures);
-    if (measures) styles.measureAt(up, computed);
+    if (measures) styles.measureAt(up, computed, extent);
     if (computed.float != .none and computed.display.box().isTablePart()) computed.display = .block;
     if (!stepsProperties(styles.rules.features)) return;
     const gpa = core.gpa;
@@ -1302,7 +1302,7 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
     if (styles.rules.features.contains(.font_sizes)) {
         try font_sizes.apply(styles, core, entries, declared, up, styled, &step);
         // What `content` measures is the size as it moves.
-        if (measures) styles.measureAt(up, computed);
+        if (measures) styles.measureAt(up, computed, extent);
     }
     // A shape and a line may be in `em` of the size that moves.
     if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
@@ -2414,11 +2414,6 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     const hyphenates = features.contains(.hyphenation);
     const restores = features.contains(.pointer_events);
     const names_timelines = features.contains(.timelines);
-    const measures = features.contains(.measures);
-    if (measures) styles.measured.at = .{ .element = .{ .view = row, .node = 0 }, .shown = .init(core, core.groups.get(core.handed.items[row].group), .{}), .is_whole = true };
-    defer if (measures) {
-        styles.measured.at = null;
-    };
     // The language of the texts, from the `lang` of their elements.
     const reads_languages = extended and tape.hasLanguage();
     const groups = core.restyles.groups.items;
@@ -2516,7 +2511,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .element => unreachable,
                 .picture => try styles.stylePicture(core, element, declared, outer_align),
                 .box => |which| shared: {
-                    const box = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, declared, attached);
+                    const box = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, declared, attached, .view);
                     content = box.content;
                     use = box.use;
                     break :shared box.shared;
@@ -2543,6 +2538,16 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             const is_styled = entries.len != 0 or made != .element;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
             if (tracks_align and is_styled) own_align = computed.text_align;
+            if (counts) try styles.counters.noteElement(gpa, styles, row, if (is_styled) shared.applicable.items else &.{}, .{
+                .node = node,
+                .end = nodes.items(.end)[node],
+                .is_item = computed.display.isListItem(),
+                .has_box = computed.display != .none,
+                .is_contents = computed.display == .contents,
+                .is_scope = contain.style and computed.display != .contents,
+                .use = use,
+                .customs = own_customs,
+            }, &subject);
             pointer = shared.pointer;
             if (is_styled) {
                 looks = shared.styled.looks;
@@ -2552,7 +2557,6 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 }
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
                 has_own = true;
-                if (measures) styles.measured.at = .{ .element = element, .shown = .init(core, core.groups.get(outer), own), .is_whole = true };
                 if (marks_mode) own.spacing = try styles.markImportantMode(shared.applicable.items, own.spacing);
                 if (hyphenates) hyphenated = shared.applicable.items;
                 if (tracks_flow) subject.flow = view.flowOf(tape, node, computed);
@@ -2574,16 +2578,6 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                     });
                 }
             }
-            if (counts) try styles.counters.noteElement(gpa, styles, row, if (is_styled) shared.applicable.items else &.{}, .{
-                .node = node,
-                .end = nodes.items(.end)[node],
-                .is_item = computed.display.isListItem(),
-                .has_box = computed.display != .none,
-                .is_contents = computed.display == .contents,
-                .is_scope = contain.style and computed.display != .contents,
-                .use = use,
-                .customs = own_customs,
-            }, &subject);
             const directions = tape.inherited.items.len;
             if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, has_run, &change, &has_new_direction)) {
                 styles.stats.changed += 1;
@@ -2684,7 +2678,15 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         styles.live_readers.dropView(key);
     }
     if (extended and stepsProperties(features)) styles.custom_motions.sweepStepped(gpa, core.views.items(.key)[row], styles.pass);
-    if (extended and features.contains(.moved_inherited)) try styles.handInherited(core, row);
+    if (extended and features.intersectWith(comptime .initMany(&.{ .moved_inherited, .measures })).count() != 0) try styles.endWhole(core, row);
+}
+
+/// Does what few sheets ask once the view at row `row` was restyled whole: no
+/// value measures an element of it any more, and what moves inside its elements
+/// takes what they hand down. Out of line, as few sheets ask for either.
+noinline fn endWhole(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    styles.measured.at = null;
+    if (styles.rules.features.contains(.moved_inherited)) try styles.handInherited(core, row);
 }
 
 /// The properties of `animation.handed_down` that some rule sets.
@@ -2869,7 +2871,7 @@ fn naturalOf(core: *const Core, shown: *const Tape.Image) geometry.Size {
 /// element's rules `entries` apply to it. Out of line, as few sheets replace an
 /// element.
 noinline fn replaceContent(styles: *Styles, core: *Core, up: *Parent, entries: []const u32, applicable: []const u32, declared: *const Saved, slot: *Sharing.Shared) Allocator.Error!bool {
-    try styles.endCascade(core, applicable, &slot.declared, up, &slot.styled);
+    try styles.endCascade(core, applicable, &slot.declared, up, &slot.styled, .view);
     if (up.failure) |err| return err;
     const computed = &slot.styled.computed;
     const arena = up.arena;
@@ -2936,6 +2938,14 @@ pub fn declaredOf(styles: *Styles, tape: *const Tape, node: u32) Allocator.Error
     return Style.declared(styles.rare.allocator(), tape, node);
 }
 
+/// Whether an element that `entries` match takes its style from no sibling: one
+/// of them reads an attribute, or a value measures the element that
+/// `endCascade` notes.
+fn isAlone(styles: *const Styles, entries: []const u32) bool {
+    if (styles.rules.features.intersectWith(comptime .initMany(&.{ .attributes, .measures })).count() == 0) return false;
+    return styles.rules.features.contains(.measures) or styles.rules.readsAttributes(entries);
+}
+
 /// The slot of `styles.sharing` that holds what the sheet gives
 /// `element`, whose parent in its view is `parent` and whose rules are
 /// `entries`: a sibling's, when one declared the same, with the same
@@ -2962,7 +2972,7 @@ fn shareOrCascade(
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .auto;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesStepped(&styles.rules, entries)));
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !styles.isAlone(entries) and !styles.motions.movesStepped(&styles.rules, entries)));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
@@ -2993,7 +3003,7 @@ fn shareOrCascade(
         @branchHint(.unlikely);
         if (styles.rules.features.contains(.replaced)) {
             slot.is_replaced = try styles.replaceContent(core, &up, entries, applicable, declared, slot);
-        } else try styles.endCascade(core, applicable, &slot.declared, &up, &slot.styled);
+        } else try styles.endCascade(core, applicable, &slot.declared, &up, &slot.styled, .view);
     }
     if (up.failure) |err| return err;
     if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
@@ -3057,6 +3067,7 @@ fn styleGenerated(
     customs: Customs.Map,
     declared: *const Saved,
     attached: style.Inherited,
+    extent: Measured.Extent,
 ) Allocator.Error!GeneratedStyle {
     styles.stats.elements += 1;
     const gpa = core.gpa;
@@ -3076,7 +3087,7 @@ fn styleGenerated(
     try cascade(&styles.rules, slot.applicable.items, &slot.declared, &up, &slot.styled.computed);
     slot.styled.looks = null;
     slot.styled.follows = conditional;
-    if (endsGenerated(styles.rules.features)) try styles.endCascade(core, slot.applicable.items, &slot.declared, &up, &slot.styled);
+    if (endsGenerated(styles.rules.features)) try styles.endCascade(core, slot.applicable.items, &slot.declared, &up, &slot.styled, extent);
     if (up.failure) |err| return err;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = origin } };
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
@@ -3245,12 +3256,12 @@ pub fn computeFor(styles: *Styles, core: *const Core, element: tree.Element, cus
 }
 
 /// Has the element of `up`, for which the cascade `computed` its style, be the
-/// one that a value measures. Out of line, as few sheets have such a value.
-noinline fn measureAt(styles: *Styles, up: *const Parent, computed: *const Style) void {
+/// one that a value measures, in a restyle of `extent`. Out of line, as few
+/// sheets have such a value.
+noinline fn measureAt(styles: *Styles, up: *const Parent, computed: *const Style, extent: Measured.Extent) void {
     var shown: Measured.Shown = .init(up.core, up.around, .{ .font = up.font, .size = computed.font_size, .line_height = computed.line_height });
     if (up.font != null) shown.variant = up.variant;
-    const is_whole = if (styles.measured.at) |at| at.is_whole and at.element.view == up.element.view else false;
-    styles.measured.at = .{ .element = up.element, .shown = shown, .is_whole = is_whole };
+    styles.measured.at = .{ .element = up.element, .shown = shown, .extent = extent };
 }
 
 /// The custom properties of `element`, as its last restyle found them.
@@ -3876,7 +3887,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (generated) |which| {
         // The boxes inside it show the pictures of the content it has now.
         if (content_pictures.hasBoxes(nodes, node)) return styles.restyleView(core, row);
-        const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, &declared, attached);
+        const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, &declared, attached, .element);
         styled = made.shared.styled;
         current_color = made.shared.current_color;
         applicable = made.shared.applicable.items;
@@ -3899,7 +3910,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         const picture = pictureOf(&declared);
         if (picture != null) hintSize(&declared_style);
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
-        if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled);
+        if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled, .element);
         if (up.failure) |err| return err;
         if (picture) |shown| try styles.readyPicture(core, &up, applicable, &styled.computed, &declared, shown, contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
