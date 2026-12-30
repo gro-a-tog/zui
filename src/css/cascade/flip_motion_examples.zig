@@ -462,6 +462,18 @@ test "a part of a table that keyframes bring to an element that floats is a bloc
     try testing.expectEqual(.block, examples.computed(&dial.window, .named("card")).display);
 }
 
+test "a background or a mask that gets an image moves nothing of how it repeats, where the lists say what none does" {
+    for ([_][2][]const u8{ .{ "background: red", "background: conic-gradient(red, blue)" }, .{ "mask: none", "mask: linear-gradient(red, blue)" }, .{ "background-repeat: repeat", "background-image: conic-gradient(red, blue); background-repeat: repeat, repeat; background-blend-mode: normal" } }) |looks| {
+        errdefer std.debug.print("{s}\n", .{looks[1]});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ {s}; transition: all 1s linear allow-discrete }} .on {{ {s} }}", .{ looks[0], looks[1] }));
+        defer dial.window.deinit();
+        try dial.turn(true);
+        try testing.expectEqual(1, dial.window.core.styles.?.custom_motions.values.values()[0].runs.items.len);
+    }
+}
+
 test "a sheet whose transitions allow no flip keeps none of an element" {
     var dial: Dial = .{};
     try dial.init(".card { display: flex; background-image: radial-gradient(red, blue); mask-image: linear-gradient(red, blue); transition: all 1s linear } .on { display: grid; background-image: none; mask-image: none }");

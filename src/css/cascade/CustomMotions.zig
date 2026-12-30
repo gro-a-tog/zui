@@ -70,6 +70,8 @@ clips: Interned(style.ClipPath) = .{},
 anchorings: Interned(Style.Anchoring) = .{},
 /// The lists of axes that `font_mixes.zig` looked at.
 axes: font_mixes.Axes = .{},
+/// Room for the values of the element that `value_motions.zig` steps.
+scratch: std.heap.ArenaAllocator.State = .init,
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
@@ -363,6 +365,7 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.clips.deinit(gpa);
     motions.anchorings.deinit(gpa);
     motions.axes.deinit(gpa);
+    motions.scratch.promote(gpa).deinit();
     motions.animated.deinit(gpa);
     motions.chains.deinit(gpa);
     for (motions.animating.items) |*animating| freeAnimating(gpa, animating);
@@ -397,6 +400,13 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     motions.values.clearRetainingCapacity();
     motions.axes.deinit(gpa);
     motions.axes = .{};
+}
+
+/// `scratch`, empty and with the room it had, whose state the caller puts back.
+pub fn takeScratch(motions: *CustomMotions, gpa: Allocator) std.heap.ArenaAllocator {
+    var scratch = motions.scratch.promote(gpa);
+    _ = scratch.reset(.retain_capacity);
+    return scratch;
 }
 
 /// Forgets what every element showed, whose maps `Customs.forget` forgot.

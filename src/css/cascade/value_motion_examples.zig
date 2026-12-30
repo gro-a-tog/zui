@@ -1280,6 +1280,17 @@ const inheriting_sheet = still_sheet ++
     \\
 ;
 
+/// `inheriting_sheet` with values that flip where a transition allows it.
+const flipping_sheet = inheriting_sheet ++
+    \\.page { hyphens: auto; font-family: monospace; cursor: pointer }
+    \\.other { display: flex; justify-content: center; background-image: none; position: relative }
+    \\
+;
+
+/// The transitions of every property, that of a sheet that allows no flip and
+/// that of one that does.
+const all_moves = [_][]const u8{ ".bar { transition: all 1s linear }", ".bar { transition: all 1s linear allow-discrete }" };
+
 /// How many of forty bars of the classes `name` take the style of another in
 /// `sheet`, the first time and the next.
 fn sharedIn(name: []const u8, sheet: []const u8) ![2]u64 {
@@ -1298,22 +1309,42 @@ fn sharedIn(name: []const u8, sheet: []const u8) ![2]u64 {
 }
 
 test "`transition: all` that changes no value shares styles as a sheet without it does, and keeps nothing of an element that sets none" {
-    const moves = ".bar { transition: all 1s linear }";
-    const moving = still_sheet ++ moves;
-    for ([_][]const u8{ "bar", "bar other" }) |name| {
-        try testing.expectEqual(try sharedIn(name, still_sheet), try sharedIn(name, moving));
-        try testing.expectEqual(try sharedIn(name, inheriting_sheet), try sharedIn(name, inheriting_sheet ++ moves));
+    inline for (all_moves) |moves| {
+        const moving = still_sheet ++ moves;
+        for ([_][]const u8{ "bar", "bar other" }) |name| {
+            try testing.expectEqual(try sharedIn(name, still_sheet), try sharedIn(name, moving));
+            try testing.expectEqual(try sharedIn(name, inheriting_sheet), try sharedIn(name, inheriting_sheet ++ moves));
+            try testing.expectEqual(try sharedIn(name, flipping_sheet), try sharedIn(name, flipping_sheet ++ moves));
+        }
     }
     var names: []const []const u8 = &.{ "bar", "bar other", "bar" };
-    var window = try Bars.open(&names, moving);
+    var window = try Bars.open(&names, still_sheet ++ all_moves[0]);
     defer window.deinit();
     const styles = window.core.styles.?;
     try testing.expect(styles.rules.features.contains(.value_motions));
     try testing.expectEqual(1, styles.custom_motions.values.count());
 }
 
+test "elements that a transition may move share the room in which a restyle reads their values" {
+    var rooms: [2]usize = undefined;
+    var list: usize = undefined;
+    inline for (&rooms, .{ 1, 100 }) |*room, count| {
+        var names: []const []const u8 = &@as([count][]const u8, @splat("bar other"));
+        var window = try Bars.open(&names, flipping_sheet ++ all_moves[1]);
+        defer window.deinit();
+        window.invalidate();
+        try window.frame();
+        const styles = window.core.styles.?;
+        try testing.expectEqual(count, styles.custom_motions.values.count());
+        room.* = styles.rare.queryCapacity() + styles.custom_motions.scratch.promote(testing.allocator).queryCapacity();
+        list = styles.motions.value_steps.count() * @sizeOf(Value);
+    }
+    // One list for each element would take that much more.
+    try testing.expect(rooms[1] - rooms[0] < 99 * list / 4);
+}
+
 test "a warm frame of `transition: all` that changes no value lays out, restyles and allocates nothing" {
-    inline for (.{ still_sheet, inheriting_sheet }) |sheet| try expectWarm(sheet);
+    inline for (.{ still_sheet, inheriting_sheet, flipping_sheet }) |sheet| inline for (all_moves) |moves| try expectWarm(sheet ++ moves);
 }
 
 /// Checks that frames in which only a color of a sheet with `transition: all`
@@ -1321,7 +1352,7 @@ test "a warm frame of `transition: all` that changes no value lays out, restyles
 fn expectWarm(comptime sheet: []const u8) !void {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var names: []const []const u8 = &.{ "bar", "bar other", "bar" };
-    var window: TestWindow = try .init(failing.allocator(), testing.io, Bars, .{ .names = &names }, .{ .sheet = sheet ++ ".bar { transition: all 1s linear }" });
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Bars, .{ .names = &names }, .{ .sheet = sheet });
     defer window.deinit();
     const core = &window.core;
     const styles = core.styles.?;

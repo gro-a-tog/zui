@@ -47,8 +47,8 @@ pub const Moving = struct {
     /// The pass of the cascade that reached it last.
     stamp: u32,
     /// What the element's declarations made last of each of
-    /// `Motions.value_steps`: the values of `held` in the order of the set, in
-    /// `arena`, and the initial one of each other.
+    /// `Motions.value_steps`: the values of `held` in the order of the set, which
+    /// point into `arena`, and the initial one of each other.
     last: []const Value = &.{},
     held: Stepped.Set = .empty,
     /// How many `Motions.value_steps` were then.
@@ -63,6 +63,7 @@ pub const Moving = struct {
     pub fn deinit(moving: *Moving, gpa: Allocator) void {
         for (moving.runs.items) |*run| run.deinit(gpa);
         moving.runs.deinit(gpa);
+        gpa.free(moving.last);
         moving.arena.promote(gpa).deinit();
         moving.* = undefined;
     }
@@ -84,13 +85,15 @@ pub const Moving = struct {
         }
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
-        const copy = try arena.allocator().alloc(Value, held.count());
+        const copy = try gpa.alloc(Value, held.count());
+        errdefer gpa.free(copy);
         var i: usize = 0;
         each = properties.iterator();
         for (values) |value| if (held.contains(each.next().?)) {
             copy[i] = try dupe(arena.allocator(), value);
             i += 1;
         };
+        gpa.free(moving.last);
         moving.arena.promote(gpa).deinit();
         moving.last = copy;
         moving.held = held;
@@ -384,7 +387,7 @@ const Above = struct {
 /// `property`.
 fn valueOf(arena: Allocator, computed: *const Style, around: *Around, property: Property) Allocator.Error!Value {
     const value = computed.get(property);
-    if (!isLeft(value)) return value;
+    if (!isLeft(value)) return flips.withoutInitials(property, value);
     return switch (property) {
         .line_height => .{ .length = around.line_height },
         .font_weight => .{ .weight = around.font.weight },
@@ -477,14 +480,16 @@ pub noinline fn isStillBeside(styles: *Styles, core: *const Core, element: tree.
 
 fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: *Around, computed: *const Style, changes: bool) Allocator.Error!bool {
     const motions = &styles.custom_motions;
+    var scratch = motions.takeScratch(core.gpa);
+    defer motions.scratch = scratch.state;
+    const arena = scratch.allocator();
     const place = styles.placeOf(core, element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
         if (!changes) return true;
-        break :begun try begin(styles, core, element, &place, around, computed);
+        break :begun try begin(styles, arena, core, element, &place, around, computed);
     };
     const properties = styles.motions.value_steps;
     if (moving.isMoving() or moving.known != properties.count()) return false;
-    const arena = styles.rare.allocator();
     var last: Moving.Last = .of(moving);
     var each = properties.iterator();
     while (each.next()) |property| if (!eql(last.next(property), try valueOf(arena, computed, around, property))) return false;
@@ -499,13 +504,13 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
 }
 
 /// Keeps what the element at `place` had of the values before this restyle, or
-/// of one that nothing kept, what `computed` gives it.
-fn begin(styles: *Styles, core: *const Core, element: tree.Element, place: *const CustomMotions.Place, around: *Around, computed: *const Style) Allocator.Error!*Moving {
+/// of one that nothing kept, what `computed` gives it. Reads them into `arena`.
+fn begin(styles: *Styles, arena: Allocator, core: *const Core, element: tree.Element, place: *const CustomMotions.Place, around: *Around, computed: *const Style) Allocator.Error!*Moving {
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     const properties = styles.motions.value_steps;
-    const last = try valuesBefore(styles, core, element, place.element, computed) orelse
-        try valuesOf(styles.rare.allocator(), properties, computed, around);
+    const last = try valuesBefore(styles, arena, core, element, place.element, computed) orelse
+        try valuesOf(arena, properties, computed, around);
     var started: Moving = .{ .view = place.view, .node = place.node, .stamp = place.stamp };
     errdefer started.deinit(gpa);
     try started.keep(gpa, properties, last);
@@ -513,18 +518,17 @@ fn begin(styles: *Styles, core: *const Core, element: tree.Element, place: *cons
     return motions.values.getPtr(place.element).?;
 }
 
-/// The values that `element`, whose key is `key`, had before this restyle, or
-/// null where it made no box or nothing kept them. A tape keeps only lines
-/// that show. One that it does not keep is that of `computed`, what the element's
-/// style is now.
-fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: Tape.Key, computed: *const Style) Allocator.Error!?[]Value {
+/// The values that `element`, whose key is `key`, had before this restyle, in
+/// `arena`, or null where it made no box or nothing kept them. A tape keeps only
+/// lines that show. One that it does not keep is that of `computed`, what the
+/// element's style is now.
+fn valuesBefore(styles: *const Styles, arena: Allocator, core: *const Core, element: tree.Element, key: Tape.Key, computed: *const Style) Allocator.Error!?[]Value {
     const groups = styles.views.items[element.view].groups.items;
     const kept = animation.keptTape(core, element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     if (groups.len != tape.nodes.len) return null;
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
     if (animation.isHidden(tape, node)) return null;
-    const arena = styles.rare.allocator();
     const group = core.groups.get(groups[node]);
     var before: Style = try .declared(arena, tape, node);
     if (before.lengths) |lengths| try before.setRare(arena, .columns, .of(&lengths.columns));
@@ -578,9 +582,12 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         if (try isStill(styles, up, computed, need.changes)) return;
     }
     const properties = styles.motions.value_steps;
+    var scratch = styles.custom_motions.takeScratch(core.gpa);
+    defer styles.custom_motions.scratch = scratch.state;
+    const arena = scratch.allocator();
     var around: Around = .ofParent(up);
-    const own = try valuesOf(up.arena, properties, computed, &around);
-    const shown = try up.arena.dupe(Value, own);
+    const own = try valuesOf(arena, properties, computed, &around);
+    const shown = try arena.dupe(Value, own);
     const mixer: Mixer = .of(styles, up, computed);
     var held: Stepped.Set = .empty;
     if (step.animations.len != 0) {
@@ -595,7 +602,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         }
     }
     if (step.transitions.moves.intersectWith(Stepped.valued).count() != 0) {
-        try transit(styles, core, up, step, own, &around, computed, held, shown, need.changes);
+        try transit(styles, arena, core, up, step, own, &around, computed, held, shown, need.changes);
     } else styles.custom_motions.dropValues(core.gpa, step.place.element);
     var moves_anchor = false;
     var each = properties.iterator();
@@ -621,8 +628,9 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
 }
 
 /// Gives each of `shown` that the transitions of `step` move what it is now on
-/// its way to that of `own`, but for those of `held`, which start none.
-fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const CustomMotions.Step, own: []const Value, around: *Around, computed: *const Style, held: Stepped.Set, shown: []Value, changes: bool) Allocator.Error!void {
+/// its way to that of `own`, but for those of `held`, which start none. Reads what
+/// the element had into `arena`.
+fn transit(styles: *Styles, arena: Allocator, core: *const Core, up: *Styles.Parent, step: *const CustomMotions.Step, own: []const Value, around: *Around, computed: *const Style, held: Stepped.Set, shown: []Value, changes: bool) Allocator.Error!void {
     const place = &step.place;
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
@@ -631,14 +639,14 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
     if (motions.values.getPtr(place.element)) |known| if (known.known != own.len) motions.dropValues(gpa, place.element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
         if (!changes) return;
-        break :begun try begin(styles, core, up.element, place, around, computed);
+        break :begun try begin(styles, arena, core, up.element, place, around, computed);
     };
     moving.view = place.view;
     moving.node = place.node;
     moving.stamp = place.stamp;
     const was_moving = moving.isMoving();
     var steps: Steps = .{ .core = core, .up = up, .step = step, .moving = moving, .was_moving = was_moving, .mixer = .of(styles, up, computed) };
-    const before = try moving.all(up.arena, properties);
+    const before = try moving.all(arena, properties);
     // An element that is not drawn, before the change or after it, starts no
     // transition (css-transitions-1 §3), and one that keeps its `display` on the
     // way to `none` is drawn.
@@ -660,6 +668,7 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
     const is_moving = moving.isMoving();
     motions.under_way += @intFromBool(is_moving);
     motions.under_way -= @intFromBool(was_moving);
+    if (!is_moving) moving.runs.clearAndFree(gpa);
     if (!is_moving and !changes) return motions.dropValues(gpa, place.element);
     if (steps.has_changed) try moving.keep(gpa, properties, own);
 }

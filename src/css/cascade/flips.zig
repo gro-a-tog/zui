@@ -11,6 +11,8 @@ const text_decoration = @import("../../scene/text_decoration.zig");
 const Tape = @import("../../Tape.zig");
 const classes = @import("../classes.zig");
 const Style = @import("Style.zig");
+const Property = Style.Property;
+const Value = Style.Value;
 
 /// Has `before`, what `Style.declared` read of the element at `node` of `tape`,
 /// say of each of `Stepped.flips` what the element showed, or what `computed`,
@@ -44,6 +46,27 @@ pub fn setBefore(arena: Allocator, before: *Style, tape: *const Tape, node: u32,
         try before.set(arena, .text_decoration_line, .{ .decoration_lines = entry.declared.line });
         try before.set(arena, .text_decoration_style, .{ .decoration_style = entry.declared.style });
     };
+}
+
+/// `value`, that of `property`, or the empty list for one that gives each layer
+/// what a property that is not set does (css-backgrounds-3 §layering).
+pub fn withoutInitials(property: Property, value: Value) Value {
+    return switch (property) {
+        .background_repeat, .mask_repeat => if (areAll(value.repeats, .{})) .{ .repeats = &.{} } else value,
+        .background_clip, .mask_clip, .mask_origin => if (areAll(value.box_edges, .border_box)) .{ .box_edges = &.{} } else value,
+        .background_origin => if (areAll(value.box_edges, .padding_box)) .{ .box_edges = &.{} } else value,
+        .background_attachment => if (areAll(value.attachments, .scroll)) .{ .attachments = &.{} } else value,
+        .background_blend_mode => if (areAll(value.blends, .normal)) .{ .blends = &.{} } else value,
+        .mask_mode => if (areAll(value.mask_modes, .match_source)) .{ .mask_modes = &.{} } else value,
+        .mask_composite => if (areAll(value.composites, .add)) .{ .composites = &.{} } else value,
+        else => value,
+    };
+}
+
+fn areAll(list: anytype, initial: @typeInfo(@TypeOf(list)).pointer.child) bool {
+    return for (list) |one| {
+        if (!std.meta.eql(one, initial)) break false;
+    } else true;
 }
 
 /// `setBefore` for what `decor`, that of the element, holds.
