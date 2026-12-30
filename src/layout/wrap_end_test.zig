@@ -10,7 +10,7 @@ const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
 
 /// `raise` lifts the box declared last by as many logical pixels.
-const Piece = union(enum) { text: []const u8, open: style.Box, close, raise: i12 };
+const Piece = union(enum) { text: []const u8, open: style.Box, close, raise: f32 };
 
 const empty: style.Box = .{ .display = .@"inline" };
 
@@ -41,7 +41,7 @@ const Page = struct {
                 depth -= 1;
                 ui.close(opened[depth]);
             },
-            .raise => |length| ui.alignInline(.{ .kind = .length, .amount = length * 8 }),
+            .raise => |length| ui.alignInline(.length(length)),
         };
     }
 };

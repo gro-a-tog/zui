@@ -22,6 +22,10 @@ rasterize_calls: usize = 0,
 rasterize_icon_calls: usize = 0,
 /// How many times `rasterizePath` ran.
 rasterize_path_calls: usize = 0,
+/// The share of the size by which each face raises its alphabetic baseline over
+/// the zero of its glyphs, and whether that is any.
+alphabetic: f32 = 0,
+raises_alphabetic: bool = false,
 
 pub const Options = struct {};
 
@@ -61,6 +65,19 @@ pub fn xHeight(stack: *Text, font: text.FontId, px: f32) f32 {
     _ = stack;
     _ = font;
     return px / 2;
+}
+
+/// The mathematical baseline is three tenths of the size, the hanging one six
+/// tenths, and the square of an ideograph goes from an eighth under the zero to
+/// seven eighths over it.
+pub fn baselines(stack: *Text, font: text.FontId, px: f32) text.Baselines {
+    _ = font;
+    return .{
+        .alphabetic = stack.alphabetic * px,
+        .mathematical = 0.3 * px,
+        .hanging = 0.6 * px,
+        .ideographic = .{ -0.125 * px, 0.875 * px },
+    };
 }
 
 /// One glyph for each code point, in visual order: left to right, or right

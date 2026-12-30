@@ -532,9 +532,15 @@ fn repaintCopies(tape: *const Tape, segment: *Segment, n: u32, look: Tape.Paint,
     var is_changed: ?bool = null;
     for (tape.columnScratch().?.cut.copies.items) |copy| {
         if (copy.node != n or copy.to + copy.count > segment.records.items.len) continue;
-        if (is_changed == null) is_changed = scene.repaint(segment, copy.from, tape.nodes.items(.rect)[n], look, shadow, gradient, alpha);
+        if (is_changed == null) {
+            const first = copy.from + scene.laterShadows(segment.records.items[copy.from..][0..copy.count]);
+            is_changed = scene.repaint(segment, @intCast(first), tape.nodes.items(.rect)[n], look, shadow, gradient, alpha);
+        }
         for (0..copy.count) |i| segment.records.items[copy.to + i] = movedBy(segment.records.items[copy.from + i], copy.by);
     }
+    // The generation moves on once more, which has `Window.damageLooks` damage
+    // the segment whole.
+    if (is_changed orelse false) segment.generation +%= 1;
     return is_changed;
 }
 

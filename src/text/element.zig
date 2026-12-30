@@ -24,6 +24,7 @@ const style_text_spacing = @import("../style/text_spacing.zig");
 const writing_mode = @import("../style/writing_mode.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
+const baselines_of = @import("baselines.zig");
 const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const justify = @import("justify.zig");
@@ -1228,50 +1229,24 @@ fn cutsOf(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, n:
     };
 }
 
-/// Moves what follows the font of `made`, the inline box at element `n`, from
-/// where that of `run` with the metrics `before` put it to where that of
-/// `shown`, whose metrics it has, does: the edges of its own `text-box-trim`,
-/// and its baseline in a vertical line.
-pub noinline fn refitBox(
+/// Moves the edges that `text-box-trim` cuts `made`, the inline box at element
+/// `n`, to from where the font of `run` with the metrics `before` has them to
+/// where that of `shown` does, whose metrics it has.
+pub noinline fn retrimBox(
     system: anytype,
     gpa: Allocator,
     tape: *const Tape,
-    paragraphs: *const inline_layout.Scratch,
-    first: u32,
     runs: struct { run: Tape.Text, shown: Tape.Text },
     n: u32,
     scale: f32,
     before: inline_layout.Box,
-    boxes: []const inline_layout.Box,
     made: *inline_layout.Box,
 ) @TypeOf(system.*).Error!void {
-    if (tape.spacings.?.get(runs.run.spacing).text_box.isTrimmed()) {
-        const old = try cutsOf(system, gpa, tape, runs.run, n, scale, before);
-        const new = try cutsOf(system, gpa, tape, runs.shown, n, scale, made.*);
-        made.padding.top += old[0] - new[0];
-        made.padding.bottom += old[1] - new[1];
-    }
-    if (!writingOf(tape, runs.run).mode.isVertical() or inline_layout.isOutOfFlow(tape, n)) return;
-    made.vertical_align = paragraphs.alignmentOf(n);
-    try matchBaseline(system, gpa, tape, runs.shown, first, boxes, scale, made);
-}
-
-/// Moves `made`, an inline box with the font of `run`, to where its baseline
-/// of the kind that the box around it in `boxes` has stands on the baseline of
-/// that box, when its own writing gives it the other kind (css-inline-3 §4.2.1).
-/// `first` is the paragraph's element.
-noinline fn matchBaseline(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, first: u32, boxes: []const inline_layout.Box, scale: f32, made: *inline_layout.Box) @TypeOf(system.*).Error!void {
-    const writing = writingOf(tape, run);
-    if (!writing.mode.isVertical()) return;
-    // A box with no text has the metrics of the box around it.
-    var outer = made.parent;
-    const around = while (outer != 0) : (outer = boxes[outer].parent) {
-        if (boxRun(tape, first + boxes[outer].element)) |found| break found;
-    } else tape.texts.items[tape.nodes.items(.payload)[first + 1]];
-    const is_central = vertical.isCentral(writing);
-    if (is_central == vertical.isCentral(writingOf(tape, around))) return;
-    const drop = vertical.alphabeticDrop(system.fontMetrics(try faceOf(system, gpa, tape, run), run.size * scale));
-    made.vertical_align = made.vertical_align.lowered(if (is_central) -drop else drop, boxes[made.parent], made.line_height, scale);
+    if (!tape.spacings.?.get(runs.run.spacing).text_box.isTrimmed()) return;
+    const old = try cutsOf(system, gpa, tape, runs.run, n, scale, before);
+    const new = try cutsOf(system, gpa, tape, runs.shown, n, scale, made.*);
+    made.padding.top += old[0] - new[0];
+    made.padding.bottom += old[1] - new[1];
 }
 
 /// Whether text `index` of `tape` holds the first formatted line, or the
@@ -1434,10 +1409,12 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     var is_apart = false;
     for (declared.node + 1..ends[declared.node]) |n| {
         const kind = @backingInt(kinds[n]);
-        const place: [2]u32 = .{ ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
+        const declares = paragraphs.placeOf(@intCast(n));
+        const place: [2]u32 = .{ ends[n] - @as(u32, @intCast(n)), @truncate(declares >> 32) };
         // A text, which most elements are, is one value of at most 32 bytes,
-        // the longest that `std.mem.eql` compares in line.
-        if (kinds[n] != .text) try sinkValue(sink, place ++ [_]u32{kind});
+        // the longest that `std.mem.eql` compares in line. It has no vertical
+        // alignment.
+        if (kinds[n] != .text) try sinkValue(sink, place ++ [_]u32{ kind, @truncate(declares) });
         switch (kinds[n]) {
             .text => {
                 const run = &texts[payloads[n]];
@@ -1885,7 +1862,6 @@ fn buildParagraph(
                 if (shown) |run| {
                     if (run.spacing != .none) {
                         try trimBox(system, gpa, tape, run, n, scale, &made);
-                        try matchBaseline(system, gpa, tape, run, first, shaped.boxes.items, scale, &made);
                     }
                 }
                 made.margin_left = own.margin[0] * scale;
@@ -1932,6 +1908,7 @@ fn buildParagraph(
         kept.typographic.letter_glyphs.clearRetainingCapacity();
         if (kept.lines.fits) |fits| fits.close();
     }
+    if (baselines_of.isShown(system, tape, paragraphs, tape.texts.items[declared.anchor])) try baselines_of.alignBoxes(system, gpa, tape, paragraphs, p, scale);
     try resolveLevels(tape, paragraphs, p);
     if (paragraphs.byte_levels.items.len == 0 and startsOnRight(shaped.boxes.items)) try paragraphs.byte_levels.appendNTimes(own_gpa, 0, shaped.text.items.len);
     const byte_levels = paragraphs.byte_levels.items;
@@ -2768,13 +2745,25 @@ fn atomicAscent(
     scale: f32,
 ) @TypeOf(system.*).Error!f32 {
     const writing = writingOf(tape, tape.texts.items[declared.anchor]);
+    const stands = try lineBaseline(system, gpa, tape, paragraphs, kept, declared, n, scale) orelse return if (vertical.isCentral(writing)) height / 2 else height;
+    return if (writing.mode.hasFlippedLines()) height - stands.y else stands.y;
+}
+
+/// `inline_layout.atomicBaseline` of atomic inline `n` in the paragraph
+/// `declared`, or null for one whose lines run across that paragraph's.
+pub fn lineBaseline(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *const inline_layout.Scratch,
+    kept: *const inline_layout.Kept,
+    declared: Tape.Paragraph,
+    n: u32,
+    scale: f32,
+) @TypeOf(system.*).Error!?inline_layout.Stand {
     const own: css_flows.Lines = .of(tape, n);
-    const found = if (own.mode.isOrthogonal(writing.mode))
-        null
-    else
-        try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, declared.node, n, scale);
-    const baseline = found orelse return if (vertical.isCentral(writing)) height / 2 else height;
-    return if (writing.mode.hasFlippedLines()) height - baseline else baseline;
+    if (own.mode.isOrthogonal(writingOf(tape, tape.texts.items[declared.anchor]).mode)) return null;
+    return inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, declared.node, n, scale);
 }
 
 /// Gives each byte of paragraph `p`'s text its embedding level by UAX #9,
@@ -2980,7 +2969,7 @@ inline fn meetsAt(shaped: *const inline_layout.Shaped, edges: []const inline_lay
         const is_right_to_left = offset < levels.len and levels[offset] & 1 == 1;
         const is_left = edge.is_start != is_right_to_left;
         const room = if (is_left) box.margin_left + box.padding.left else box.padding.right + box.margin_right;
-        if (room != 0 or box.vertical_align.kind != .baseline) return false;
+        if (room != 0 or box.vertical_align.isMoving()) return false;
     }
     return true;
 }

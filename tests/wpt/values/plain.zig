@@ -64,8 +64,6 @@ pub fn plainOf(arena: Allocator, from: *const Style, property: Style.Property) A
         .text_emphasis_color => |tint| if (tint) |held| if (held.color == null) return .{ .text_emphasis_color = .{ .color = from.color } },
         // motion-1 §offset-rotate-property.
         .offset_rotate => |turn| if (turn.follows == .reverse) return .{ .offset_rotate = .{ .follows = .auto, .angle = turn.angle + 180 } },
-        // Raised by nothing.
-        .vertical_align => |held| if (held.kind == .length and held.amount == 0) return .{ .vertical_align = .baseline },
         .rule_colors => |list| {
             var plain = list;
             // `currentcolor`, of an element that has a color.

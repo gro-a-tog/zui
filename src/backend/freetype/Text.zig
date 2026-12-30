@@ -117,6 +117,9 @@ icons: Icons = .{},
 paths: Paths = .{},
 /// Whether FreeType darkens stems, as `Options.stem_darkening` asked.
 is_darkened: bool,
+/// Whether a face that was opened puts its alphabetic baseline off the zero of
+/// its glyphs, so that a box in it may stand off its parent's.
+raises_alphabetic: bool = false,
 
 pub const Options = struct {
     /// The names that `text.Family.named` may ask for. `Inter` needs no
@@ -1787,6 +1790,7 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
         .settings = settings,
         .has_han = font.glyph(first_han) != null,
     });
+    if ((font.baseline(.roman) orelse 0) != 0) stack.raises_alphabetic = true;
     if (!settings.size_adjust.isNone() or settings.measured != null) stack.setAdjust(&stack.faces.items[@backingInt(id)]);
     return id;
 }
@@ -2280,6 +2284,29 @@ pub fn capHeight(stack: *Text, font: FontId, px: f32) ?f32 {
 fn capHeightShare(face: *const Face) ?f32 {
     const units = sfnt.capHeight(face.blob.bytes(), faceIndex(face)) orelse return null;
     return (units[0] + face.font.metricVariation("cpht".*)) / units[1];
+}
+
+/// The baselines of `font` at `px` device pixels: those of its `BASE` table,
+/// and for one that has none, the mathematical and the hanging baseline as
+/// css-inline-3's appendix A.2 has them measured.
+pub fn baselines(stack: *Text, font: FontId, px: f32) text.Baselines {
+    const face = &stack.faces.items[@backingInt(font)];
+    face.font.setSize(face.drawnSize(text.GlyphKey.sizeFromPixels(px)));
+    return .{
+        .alphabetic = pixels(face.font.baseline(.roman) orelse 0),
+        .mathematical = pixels(face.font.workedBaseline(.math)),
+        .hanging = pixels(face.font.workedBaseline(.hanging)),
+        .ideographic = square: {
+            const under = face.font.baseline(.ideographic_under);
+            const over = face.font.baseline(.ideographic_over);
+            if (under == null and over == null) break :square null;
+            const em = px * face.adjust;
+            break :square .{
+                if (under) |height| pixels(height) else pixels(over.?) - em,
+                if (over) |height| pixels(height) else pixels(under.?) + em,
+            };
+        },
+    };
 }
 
 /// Where the underline and the strikeout of `font` go at `px` device
@@ -5395,6 +5422,79 @@ fn withPalettes(gpa: Allocator, file: []const u8, glyphs: []const [2]u16, palett
     try w.splatByteAll(0, start - w.end);
     try w.writeAll(file);
     return made.toOwnedSlice();
+}
+
+/// The font of `file` with a table `BASE`, which puts the roman baseline 100 of
+/// 2048 units over the zero of the glyphs, the hanging one 1400, the mathematical
+/// one 800 and the edge of an ideograph 300 below it. The caller owns it.
+fn withBaselines(gpa: Allocator, file: []const u8) ![]u8 {
+    const base = "\x00\x01\x00\x00\x00\x08\x00\x00" ++
+        // The list of the tags, and that of the scripts after it.
+        "\x00\x04\x00\x16" ++ "\x00\x04hangideomathromn" ++ "\x00\x01DFLT\x00\x08" ++
+        // The script, with the first of its values after it, and those.
+        "\x00\x06\x00\x00\x00\x00" ++ "\x00\x03\x00\x04\x00\x0c\x00\x10\x00\x14\x00\x18" ++
+        "\x00\x01\x05\x78" ++ "\x00\x01\xfe\xd4" ++ "\x00\x01\x03\x20" ++ "\x00\x01\x00\x64";
+    var made: std.Io.Writer.Allocating = .init(gpa);
+    defer made.deinit();
+    const w = &made.writer;
+    const count = std.mem.readInt(u16, file[4..6], .big);
+    const tables = 12 + 16 * (@as(u32, count) + 1);
+    const start = std.mem.alignForward(u32, tables + @as(u32, base.len), 4);
+    try w.writeAll(file[0..4]);
+    try w.writeInt(u16, count + 1, .big);
+    try w.writeAll(file[6..12]);
+    try w.writeAll("BASE");
+    for ([_]u32{ 0, tables, @intCast(base.len) }) |field| try w.writeInt(u32, field, .big);
+    for (0..count) |at| {
+        const record = file[12 + 16 * at ..][0..16];
+        try w.writeAll(record[0..8]);
+        try w.writeInt(u32, std.mem.readInt(u32, record[8..12], .big) + start, .big);
+        try w.writeAll(record[12..16]);
+    }
+    try w.writeAll(base);
+    try w.splatByteAll(0, start - w.end);
+    try w.writeAll(file);
+    return made.toOwnedSlice();
+}
+
+test "the baselines of a face are those of its BASE table, and a letter of another face shares the dominant one (css-inline-3 §4.1, §A.2)" {
+    const gpa = testing.allocator;
+    const bytes = try withBaselines(gpa, roboto.bytes);
+    defer gpa.free(bytes);
+    var system: text.System(Text) = try .init(gpa, testing.io, .{ .stack = .{ .system_fonts = false, .files = &.{ roboto, .{ .name = "based.ttf", .bytes = bytes } } } });
+    defer system.deinit(gpa);
+    const stack = &system.stack;
+    _ = try stack.addFamily(.named("Roboto"), &.{.{ .name = "Roboto" }});
+    const plain = try stack.matchFont(.{ .family = .named("Roboto") });
+    const worked = stack.baselines(plain, 512);
+    try testing.expectEqual(0, worked.alphabetic);
+    try testing.expectEqual(null, worked.ideographic);
+    try testing.expect(worked.mathematical > 0 and worked.hanging > worked.mathematical and worked.hanging < 512);
+    try testing.expect(!stack.raises_alphabetic);
+
+    // The last rule draws "A", and the one before it "B".
+    _ = try stack.addFaceRule(.{ .family = "Based", .sources = &.{.{ .url = .{ .name = "Roboto-Subset.ttf" } }}, .ranges = &.{ascii} });
+    _ = try stack.addFaceRule(.{ .family = "Based", .sources = &.{.{ .url = .{ .name = "based.ttf" } }}, .ranges = &.{.{ .first = 'A', .last = 'A' }} });
+    _ = try stack.addFamily(.named("Based"), &.{.{ .name = "Based" }});
+    const font: text.Font = .{ .family = .named("Based") };
+    var found: [2]text.FontId = undefined;
+    for ([_]struct { text.Baseline, f32 }{
+        .{ .auto, 0 },
+        .{ .alphabetic, 25 },
+        .{ .hanging, 350 - worked.hanging },
+        .{ .mathematical, 200 - worked.mathematical },
+    }) |case| {
+        errdefer std.log.err("{t}", .{case[0]});
+        const ref = try system.spacedItem(gpa, "AB", font, 512, &.{}, 0, &.{}, .{ .dominant_baseline = case[0] });
+        const glyphs = system.lines.at(ref).glyphs;
+        try testing.expectEqual(2, glyphs.len);
+        for (glyphs, &found) |glyph, *face| face.* = glyph.font;
+        // How far under the zero of "B" that of "A" is.
+        try testing.expectApproxEqAbs(case[1], glyphs[0].y - glyphs[1].y, 1.0 / 32.0);
+    }
+    try testing.expect(stack.raises_alphabetic);
+    const based = stack.baselines(found[0], 512);
+    try testing.expectEqual(text.Baselines{ .alphabetic = 25, .mathematical = 200, .hanging = 350, .ideographic = .{ -75, 437 } }, based);
 }
 
 test "font-palette draws a color font in a palette of its own or of a sheet, and a glyph in the text's color as coverage" {
