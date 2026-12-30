@@ -7945,6 +7945,9 @@ noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect, segment: 
     for (segment.clips.items, drawn.clips.items) |a, b| {
         if (!std.meta.eql(a, b)) return changes.damage(scene, index, covered);
     }
+    // A text that wraps elsewhere moves the edge of what the segment covers and
+    // most of its glyphs, of which the search below would find too many.
+    if (!std.meta.eql(covered, drawn.covered) and isMostlyChanged(records, before)) return false;
     // A repaint that changed nothing is the common case, a body that ran
     // because its parent did, and finds no record.
     var changed: [max_damaged_records]u32 = undefined;
@@ -7963,6 +7966,21 @@ noinline fn damageEachRecord(scene: *Scene, index: u32, covered: Rect, segment: 
     }
     if (count != 0 and index < scene.effects.items.len) changes.damageRegrouped(scene, index, covered, .{}, changed[0..count]);
     return true;
+}
+
+/// Whether most of a few records spread over `a` differ from those in their
+/// places in `b`, where `a` is so long that then more than `max_damaged_records`
+/// do.
+noinline fn isMostlyChanged(a: []const Record, b: []const Record) bool {
+    const looks = 8;
+    const step = a.len / looks;
+    if (step < max_damaged_records / 2) return false;
+    var count: u32 = 0;
+    for (0..looks) |look| {
+        const at = (look * step) + (step / 2);
+        count += @intFromBool(!std.mem.eql(u8, std.mem.asBytes(&a[at]), std.mem.asBytes(&b[at])));
+    }
+    return count > looks / 2;
 }
 
 /// The first record from `start` on where `a` and `b` differ, or null when
