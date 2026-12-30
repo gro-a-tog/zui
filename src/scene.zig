@@ -8887,7 +8887,7 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         // nothing.
         const has_transform = declared.matrix != null or declared.individual.isSet();
         // At rest it makes a stacking context too, though it has no plane.
-        if (has_transform) ends_early |= ends[declared.node] ^ count;
+        if (has_transform or mayBeContext(declared)) ends_early |= ends[declared.node] ^ count;
         const moves = has_transform or declared.movesTransform();
         declared.rests = moves and !(is_participant and has_transform) and animation.restsFlat(motions, tape, declared);
         const is_transformed = moves and !declared.rests;
@@ -8903,6 +8903,13 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         if (declared.role == .participant) joined = @intCast(i);
     }
     return ends_early != 0;
+}
+
+/// Whether what `declared` says beside a transform may make its element a stacking
+/// context, as `covering` then finds.
+inline fn mayBeContext(declared: *const Tape.Transform) bool {
+    const will = declared.individual.will_change;
+    return declared.is_contained or declared.perspective != null or will.transforms or will.makes_context;
 }
 
 /// The parent of element `node` in the box tree, which has no box of an element
