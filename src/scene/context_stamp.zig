@@ -62,6 +62,7 @@ const Visitor = struct {
         hasher.update(std.mem.asBytes(&[_]u32{ item.segment, segment.generation, item.first, item.len }));
         hasher.update(std.mem.asBytes(&item.matrix));
         hasher.update(std.mem.asBytes(&item.opacity));
+        hasher.update(std.mem.asBytes(&item.letter_shift));
         hasher.update(std.mem.sliceAsBytes(item.half_planes));
         const videos = &visitor.scene.videos;
         if (videos.entries.items.len == 0) return;

@@ -3168,10 +3168,9 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
 fn restingTransform(tape: *const Tape, node: u32) Before.Rest {
     const found = tape.transformOf(node) orelse return .{ .matrix = .identity, .functions = null };
     const record = &tape.declaredTransforms()[found];
-    const box = referenceBox(tape, record);
     const matrix = declaredMatrix(tape, record);
     // The body may set the transform over the sheet's.
-    const functions = if (record.functions) |list| (if (isListOf(list, matrix, .{ .w = box.w, .h = box.h })) list else null) else null;
+    const functions = if (record.functions) |list| (if (isListOf(list, matrix, shareSize(tape, record))) list else null) else null;
     return .{ .matrix = matrix, .functions = functions };
 }
 
@@ -3186,8 +3185,7 @@ fn ownTransform(tape: *const Tape, node: u32) Mat4 {
 fn declaredMatrix(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
     const own = declared.matrix orelse return .identity;
     const sized = declared.sized orelse return own;
-    const box = referenceBox(tape, declared);
-    return sized.matrix(.{ .w = box.w, .h = box.h });
+    return sized.matrix(shareSize(tape, declared));
 }
 
 /// What an item of a transition allows past values that interpolate.
@@ -4031,6 +4029,34 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: *const Tape.Tra
     return individualMatrix(tape, declared).times(transform);
 }
 
+/// Whether an animation or a transition moves the plane of the element whose
+/// 3D record of `tape` is `declared` at the table's clock. One that waits in
+/// its delay, is paused, follows a timeline or has ended leaves it at rest.
+pub fn isUnderWay(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) bool {
+    if (table.entries.count() == 0) return false;
+    const key = tape.nodes.items(.key)[declared.node];
+    const now = table.now;
+    if (declared.transition) |transition| if (transition.movesPlane()) {
+        var planes = Property.planes.iterator();
+        while (planes.next()) |property| {
+            const entry = table.entries.getPtr(.{ .element = key, .property = property }) orelse continue;
+            const run = switch (entry.value) {
+                .transform => |transform| if (transform.running) |*running| &running.run else continue,
+                .property => |moving| if (moving.running) |*running| &running.run else continue,
+                .keyframes, .unmoved => continue,
+            };
+            if (run.isMoving(now)) return true;
+        }
+    };
+    var index: u8 = 1;
+    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        const keyframed = entry.value.keyframes;
+        if (keyframed.paused != null or keyframed.sets.intersectWith(Property.planes).count() == 0) continue;
+        if (keyframed.timing.phaseOf(keyframed.elapsed(now)) == .active) return true;
+    }
+    return false;
+}
+
 /// The transform that the element whose 3D record of `tape` is `declared`
 /// declares, where it rests once no animation and no transition moves it.
 pub fn restOf(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
@@ -4042,8 +4068,7 @@ pub fn restOf(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
 /// The matrix of the individual transforms of the element whose 3D record
 /// of `tape` is `declared`, with their shares of its reference box.
 fn individualMatrix(tape: *const Tape, declared: *const Tape.Transform) Mat4 {
-    const box = referenceBox(tape, declared);
-    const matrix = declared.individual.matrix(.{ .w = box.w, .h = box.h });
+    const matrix = declared.individual.matrix(shareSize(tape, declared));
     const offset = declared.individual.offset orelse return matrix;
     return matrix.times(offsetMatrix(tape, declared, offset));
 }
@@ -4071,8 +4096,8 @@ noinline fn offsetMatrix(tape: *const Tape, declared: *const Tape.Transform, off
         .times(.translation(.{ .x = -anchor.x, .y = -anchor.y, .z = 0 }));
 }
 
-/// The box that the transform origin and the translation shares of the
-/// element whose 3D record is `declared` are of, in the view's coordinates
+/// The box that the transform origin of the element whose 3D record is
+/// `declared` is of, in the view's coordinates
 /// (css-transforms-1 §transform-box).
 pub fn referenceBox(tape: *const Tape, declared: *const Tape.Transform) geometry.Rect {
     const nodes = tape.nodes.slice();
@@ -4087,14 +4112,22 @@ pub fn referenceBox(tape: *const Tape, declared: *const Tape.Transform) geometry
     };
 }
 
+/// The size of `referenceBox` before its edges moved to device pixels, of
+/// which a translation takes its shares.
+fn shareSize(tape: *const Tape, declared: *const Tape.Transform) geometry.Size {
+    const size = layout_position.exactSizeOf(tape, declared.node);
+    if (!declared.individual.box.isContent()) return size;
+    const padding = tape.nodes.items(.layout)[declared.node].padding;
+    return .{ .w = @max(size.w - padding.left - padding.right, 0), .h = @max(size.h - padding.top - padding.bottom, 0) };
+}
+
 /// The matrix of the `transform` alone that the element whose 3D record of
 /// `tape` is `declared` shows, as `shownOf` says.
 fn transformShown(table: *const Table, tape: *const Tape, declared: *const Tape.Transform) Mat4 {
     const own = declaredMatrix(tape, declared);
     if (declared.transition == null and table.entries.count() == 0) return own;
     const key = tape.nodes.items(.key)[declared.node];
-    const box = referenceBox(tape, declared);
-    if (animatedTransform(table, key, own, .{ .w = box.w, .h = box.h })) |matrix| return matrix;
+    if (animatedTransform(table, key, own, shareSize(tape, declared))) |matrix| return matrix;
     const transition = declared.transition orelse return own;
     if (!transition.moves(.transform)) return own;
     const entry = table.entries.getPtr(.{ .element = key, .property = .transform }) orelse return own;
@@ -4135,8 +4168,7 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
         const transform = entry.value.transform;
         transform.plane = declared.plane;
         transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
-        const box = referenceBox(tape, declared);
-        const size: geometry.Size = .{ .w = box.w, .h = box.h };
+        const size = shareSize(tape, declared);
         // A list whose matrix is not the one declared, as when the body sets
         // the transform over the sheet's, says nothing of it.
         const functions = if (transform.declared) |functions| (if (isListOf(functions, target, size)) functions else null) else null;
@@ -4148,7 +4180,7 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
             // the element moves with no transition.
             if (declared.sized != null) {
                 transform.target = target;
-                if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared));
+                if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared), isUnderWay(table, tape, declared));
             }
             continue;
         }
@@ -4156,7 +4188,7 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
         table.follow(found.index);
         // A change that starts no transition jumps, and the paint drew the
         // plane where it was. An animation's value wins over both.
-        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared));
+        if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, shownOf(table, tape, declared), isUnderWay(table, tape, declared));
     }
     if (table.heldOf(index).transforms != found_count) sweep(table, index, stamp);
     count(table);
@@ -4435,7 +4467,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                 };
                 // A paint that failed may have left the plane out, and the next
                 // paint draws it where it shows.
-                if (!scene.setPlane(&core.scene, entry.segment, transform.plane, transform.pre.times(value))) continue;
+                if (!scene.setPlane(&core.scene, entry.segment, transform.plane, transform.pre.times(value), !is_done and running.run.isMoving(now))) continue;
                 if (moved != entry.segment) {
                     if (moved != none) try scene.sortPlanes(&core.scene, moved);
                     moved = entry.segment;
@@ -4718,7 +4750,7 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
         if (table.entries.getPtr(.{ .element = tape.nodes.items(.key)[element.node], .property = .transform })) |entry|
             entry.value.transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
     }
-    if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared))) return null;
+    if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared), isUnderWay(table, tape, declared))) return null;
     return segment;
 }
 

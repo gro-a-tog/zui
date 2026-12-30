@@ -495,6 +495,24 @@ const scenes = struct {
         },
     };
 
+    /// A plane that a map moves down by half a pixel and a half-plane cuts,
+    /// whose letters the offset moves to whole pixels: a glyph, a letter in
+    /// colors of its own, a picture and a quad.
+    pub const lettered: Scene = .{
+        .name = "lettered",
+        .frame = .{ .offset = .{ .x = 0, .y = 0.5 }, .plane = .{
+            .matrix = .translation(.{ .x = 0, .y = 0.5, .z = 0 }),
+            .half_planes = &.{.{ .a = 0, .b = -1, .c = 26.75 }},
+        } },
+        .uploads = &(glyph_uploads ++ image_uploads),
+        .records = &.{
+            .glyph(.{ .x = 20, .y = 24, .w = 4, .h = 4 }, glyph_source, 1, orange),
+            coloredLetter(.{ .x = 30, .y = 24, .w = 2, .h = 2 }),
+            .image(.{ .x = 40, .y = 24, .w = 2, .h = 2 }, image_source, 1, .rgb(0xffffff)),
+            .quad(.{ .rect = .{ .x = 50, .y = 24, .w = 8, .h = 8 }, .background = blue }),
+        },
+    };
+
     /// A card turned away about its middle and seen through a perspective,
     /// with every kind of record on it, and cut by a slanted half-plane.
     pub const turned: Scene = .{
@@ -1156,6 +1174,37 @@ test "through a plane, a quad lands where the map puts it and its edge is smooth
         .{ 30, 8, blue_pixel },
         .{ 30, 27, blue_pixel },
         .{ 30, 28, nothing },
+    });
+}
+
+/// A letter of `image_source`, in colors of its own.
+fn coloredLetter(rect: zui.geometry.Rect) Record {
+    var record: Record = .image(rect, image_source, 1, .rgb(0xffffff));
+    record.padding = Record.letter_flag;
+    return record;
+}
+
+test "the offset of a plane moves its letters alone, and what cuts the plane stays" {
+    const drawing: Drawing = try .init(scenes.lettered);
+    try drawing.expectPixels(&.{
+        // The glyph has its own pixels, a whole one down.
+        .{ 20, 24, nothing },
+        .{ 21, 25, .{ 64, 32, 0, 64 } },
+        .{ 22, 25, .{ 128, 64, 0, 128 } },
+        .{ 23, 25, orange_pixel },
+        .{ 20, 26, orange_pixel },
+        // The half-plane keeps what is above 27.25 on screen.
+        .{ 20, 27, nothing },
+        .{ 20, 28, nothing },
+        .{ 30, 24, nothing },
+        .{ 30, 25, .{ 255, 0, 0, 255 } },
+        .{ 31, 25, .{ 0, 128, 0, 128 } },
+        .{ 30, 26, .{ 0, 0, 255, 255 } },
+        // The picture and the quad stay between two pixels: the picture from
+        // the center of row 24 on, halfway from red to blue in row 25.
+        .{ 40, 25, .{ 128, 0, 128, 255 } },
+        .{ 52, 24, half_blue },
+        .{ 52, 25, blue_pixel },
     });
 }
 

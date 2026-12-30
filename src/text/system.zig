@@ -1724,7 +1724,7 @@ inline fn recordAt(glyph: Atlas.Glyph, left: f32, top: f32, scale: f32, flags: u
         },
         .padding = switch (glyph.format) {
             .a8 => flags,
-            .rgba8 => 0,
+            .rgba8 => scene.Record.letter_flag,
         },
         .page = glyph.page,
     };
@@ -2234,10 +2234,9 @@ test "a color glyph is an image record that takes only the alpha of the text col
 
     const ref = try system.line(gpa, .none, "a\u{1F600}", .{}, 16, null, .{});
     try system.emit(gpa, ref, .{ .color = .rgba(0xff000080) }, &target, &out);
-    try std.testing.expectEqualSlices(scene.Record, &.{
-        .glyph(.{ .x = 0, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xff000080)),
-        .image(.{ .x = 8, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xffffff80)),
-    }, out.items);
+    var face: scene.Record = .image(.{ .x = 8, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xffffff80));
+    face.padding = scene.Record.letter_flag;
+    try std.testing.expectEqualSlices(scene.Record, &.{ .glyph(.{ .x = 0, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xff000080)), face }, out.items);
     try std.testing.expectEqual(scene.AtlasFormat.a8, target.uploads.items[0].format);
     try std.testing.expectEqual(scene.AtlasFormat.rgba8, target.uploads.items[1].format);
 }
