@@ -281,7 +281,12 @@ pub const Display = enum(u5) {
     /// paragraph, or a part of a table, which css-display-3 §2.7 makes a
     /// block where its parent is a flex or a grid container.
     pub inline fn isBlockOrPart(display: Display) bool {
-        return isBetween(display, .block, .table_column);
+        // Not `isBetween`, which costs `flexMain` in `layout.zig` more.
+        const set: std.EnumSet(Display) = comptime .initMany(&.{
+            .block,           .flow_root,          .@"inline",          .inline_block, .table_cell,         .table_caption,
+            .table_row_group, .table_header_group, .table_footer_group, .table_row,    .table_column_group, .table_column,
+        });
+        return set.contains(display);
     }
 
     /// Whether it makes a table: a box whose children `layout/table.zig`
