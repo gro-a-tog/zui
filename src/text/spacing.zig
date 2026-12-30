@@ -65,6 +65,10 @@ pub const Device = struct {
     writing: style.writing_mode.Writing = .{},
     /// The baseline that glyphs of another font than the text's stand on.
     dominant_baseline: text.Baseline = .auto,
+    /// Whether the text was shown with another spacing before. What the stack
+    /// shaped is then kept, since the spacing may change again. It is no part of
+    /// the hash, as it moves no glyph.
+    is_respaced: bool = false,
 
     /// What `spacing` gives a text of `size` logical pixels at `scale`
     /// device pixels to the logical pixel.
@@ -92,6 +96,18 @@ pub const Device = struct {
     pub fn hyphenationOf(spacing: style.TextSpacing) wrapping.Hyphenation {
         var result = spacing.hyphenation;
         if (spacing.wrapping.hyphens != .auto) result.language = .none;
+        return result;
+    }
+
+    /// It for a text of `bytes`: with the initial tab size where they hold no
+    /// tab, so that a tab size that changes leaves the text its line.
+    pub fn over(device: Device, bytes: []const u8) Device {
+        var result = device;
+        const initial: Device = .{};
+        if ((device.tab != initial.tab or !device.tab_spaces) and !needsSpace(bytes)) {
+            result.tab = initial.tab;
+            result.tab_spaces = initial.tab_spaces;
+        }
         return result;
     }
 
@@ -188,6 +204,9 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bi
                 glyph.glyph = space_of.glyph;
                 glyph.font = space_of.font;
             }
+        } else if (unit.len == 1 and unit[0] < 0x80) {
+            // Most units are one such byte, of which only the space separates words.
+            extra = device.letter + if (unit[0] == ' ') device.word else 0;
         } else {
             if (device.letter != 0) extra += device.letter * @as(f32, @floatFromInt(unitsIn(unit)));
             const separators = separatorsIn(unit);

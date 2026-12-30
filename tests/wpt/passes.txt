@@ -2039,6 +2039,7 @@ css/CSS2/linebox/inline-formatting-context-013.xht
 css/CSS2/linebox/inline-formatting-context-015.xht
 css/CSS2/linebox/inline-formatting-context-022.xht
 css/CSS2/linebox/inline-formatting-context-023.xht
+css/CSS2/linebox/inline-negative-margin-001.html # positions
 css/CSS2/linebox/leading-001.xht
 css/CSS2/linebox/line-box-height-002.xht
 css/CSS2/linebox/line-breaking-font-size-zero-001.html
@@ -13967,6 +13968,12 @@ css/css-grid/table-grid-item-dynamic-001.html
 css/css-grid/table-grid-item-dynamic-002.html
 css/css-grid/table-grid-item-dynamic-003.html
 css/css-grid/table-grid-item-dynamic-004.html
+css/css-image-animation/image-animation-body-background-no-propagation-paused.html
+css/css-image-animation/image-animation-img-paused.html
+css/css-image-animation/image-animation-img-stopped.html
+css/css-image-animation/image-animation-root-background-body-paused-no-propagation.html
+css/css-image-animation/image-animation-video-poster-paused.html
+css/css-image-animation/image-animation-video-poster-stopped.html
 css/css-images/color-stop-color-mix-currentcolor-invalidation.html
 css/css-images/color-stop-color-mix-variadic-currentcolor-invalidation.html
 css/css-images/color-stop-color-mix-variadic.html
@@ -15611,6 +15618,7 @@ css/css-overflow/overflow-negative-margin-dynamic.html
 css/css-overflow/overflow-negative-margin.html
 css/css-overflow/overflow-overlay.html
 css/css-overflow/overflow-recalc-001.html
+css/css-overflow/overflow-replaced-element-001.html # positions
 css/css-overflow/overflow-scroll-big-border-small-content.html
 css/css-overflow/overflow-scroll-intrinsic-001.html
 css/css-overflow/overflow-scroll-resize-visibility-hidden.html
@@ -16714,6 +16722,7 @@ css/css-sizing/aspect-ratio/zero-or-infinity-008.html
 css/css-sizing/aspect-ratio/zero-or-infinity-009.html
 css/css-sizing/aspect-ratio/zero-or-infinity-010.html
 css/css-sizing/auto-scrollbar-inside-stf-abspos.html
+css/css-sizing/available-height-for-replaced-content-001.html # positions
 css/css-sizing/block-fit-content-as-initial.html
 css/css-sizing/block-image-percentage-max-height-inside-inline.html
 css/css-sizing/block-size-with-min-or-max-content-1a.html
@@ -16931,6 +16940,7 @@ css/css-sizing/replaced-max-width-with-height-fit-content.html
 css/css-sizing/replaced-max-width-with-height-max-content.html
 css/css-sizing/replaced-max-width-with-height-min-content.html
 css/css-sizing/replaced-min-height-min-content.html
+css/css-sizing/replaced-min-width-greater-than-max-width.html # positions
 css/css-sizing/replaced-min-width-min-content.html
 css/css-sizing/replaced-percent-min-width-max-content.html
 css/css-sizing/shrink-to-fit-sizing-max-width-min-content.html
@@ -17923,6 +17933,7 @@ css/css-text/line-breaking/line-breaking-atomic-024.html
 css/css-text/line-breaking/line-breaking-atomic-025.html
 css/css-text/line-breaking/line-breaking-atomic-026.html
 css/css-text/line-breaking/line-breaking-atomic-027.html
+css/css-text/line-breaking/line-breaking-atomic-nowrap-002.html # positions
 css/css-text/line-breaking/line-breaking-dynamic-text-removal-001.html
 css/css-text/line-breaking/line-breaking-ic-001.html
 css/css-text/line-breaking/line-breaking-ic-002.html
@@ -21216,6 +21227,7 @@ css/motion/offset-rotate-001.html
 css/motion/offset-rotate-002.html
 css/motion/offset-rotate-003.html
 css/motion/offset-rotate-004.html
+css/printing/animated-image-print-image-orientation-none.html
 css/reference/pass_if_filler_text_match_bold.xht
 css/reference/pass_if_filler_text_match_smallcaps.xht
 css/reference/pass_if_filler_text_underlined.html
