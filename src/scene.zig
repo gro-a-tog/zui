@@ -9667,8 +9667,9 @@ pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4, is
     if (index >= scene.spatial.items.len) return false;
     const spatial = &scene.spatial.items[index];
     if (plane >= spatial.planes.items.len) return setFragments(spatial, plane, transform, is_moving);
-    spatial.planes.items[plane].transform = transform;
-    spatial.planes.items[plane].is_moving = is_moving;
+    const held = &spatial.planes.items[plane];
+    held.is_moving = is_moving;
+    held.transform = transform;
     return true;
 }
 
