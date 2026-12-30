@@ -3513,7 +3513,11 @@ noinline fn measureFollowed(scene: *Scene, tape: *Tape, anchors: *const css_anch
 /// Where the content box of slot `slot` of `tape` starts, which is where
 /// the view it mounts has its origin.
 pub fn slotOrigin(tape: *const Tape, slot: u32) Point {
-    const nodes = tape.nodes.slice();
+    return originIn(tape.nodes.slice(), slot);
+}
+
+/// `slotOrigin` for the tape whose elements are `nodes`.
+pub fn originIn(nodes: std.MultiArrayList(Tape.Element).Slice, slot: u32) Point {
     const rect = nodes.items(.rect)[slot];
     const padding = nodes.items(.layout)[slot].padding;
     return .{ .x = rect.x + padding.left, .y = rect.y + padding.top };

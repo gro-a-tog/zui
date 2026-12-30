@@ -23,7 +23,7 @@ pub const Kept = struct {
 
     const View = struct {
         /// What it draws, where that is `past` its slot.
-        extent: Slot.Extent = .nothing,
+        extent: Slot.Extent = undefined,
         /// Where it draws, which is known only while the order of a view around it
         /// goes by that.
         reach: enum { unknown, inside, past } = .unknown,
@@ -67,7 +67,9 @@ const Wanted = union(enum) {
 /// text draws `overhang` past its box at most, which the bounds of its view hold.
 pub noinline fn settle(core: *Core, overhang: f32) Allocator.Error!void {
     const kept = &core.scene.mounted;
-    for (core.repaint.items) |row| try ask(core, row);
+    try ready(core);
+    const views = core.columns;
+    for (core.repaint.items) |row| try askAround(core, &views, row);
     while (kept.asked.pop()) |row| {
         const segment = core.columns.items(.segment)[row];
         kept.views.items[segment].is_asked = false;
@@ -84,9 +86,12 @@ pub noinline fn settle(core: *Core, overhang: f32) Allocator.Error!void {
 
 /// Has the next `settle` look at view `row`, which has painted, and at each view
 /// around it whose order goes by what it draws.
-pub fn ask(core: *Core, row: u32) Allocator.Error!void {
-    const views = core.columns;
+pub noinline fn ask(core: *Core, row: u32) Allocator.Error!void {
     try ready(core);
+    return askAround(core, &core.columns, row);
+}
+
+inline fn askAround(core: *Core, views: *const @FieldType(Core, "columns"), row: u32) Allocator.Error!void {
     const painted = &views.items(.tape)[row];
     if (painted.layout_scratch) |scratch| covering.forgetContexts(scratch);
     if (views.items(.children)[row].items.len != 0 and goesByViews(painted)) try list(core, row);
@@ -97,8 +102,9 @@ pub fn ask(core: *Core, row: u32) Allocator.Error!void {
         at = views.items(.parent)[at];
         const tape = &views.items(.tape)[at];
         if (slot >= tape.nodes.len) return;
-        const clip = clipAround(tape, slot);
         const is_asked = core.scene.mounted.views.items[views.items(.segment)[at]].is_asked;
+        if (is_asked and at == Core.root) return;
+        const clip = clipAround(tape, slot);
         if (!is_asked and goesByViews(tape) and covering.isAfterContext(tape, clip, slot, null)) try list(core, at);
         // Past a clip it shows nowhere.
         if (clip != 0) return;
@@ -150,40 +156,43 @@ fn ready(core: *Core) Allocator.Error!void {
     if (missing != 0) try kept.views.appendNTimes(core.gpa, .{}, missing);
 }
 
-/// What view `row`, whose segment is `segment`, draws, in its own pixels, or null
-/// where that is inside its slot.
-fn extentOf(core: *Core, row: u32, segment: u32, overhang: f32) Allocator.Error!?Slot.Extent {
-    const view = &core.scene.mounted.views.items[segment];
-    if (view.reach == .unknown) {
-        if (core.columns.items(.children)[row].items.len != 0) try noteSlots(core, row, .whole, overhang);
-        view.extent = measure(core, row, segment, overhang);
-        view.reach = if (view.extent.eql(.nothing)) .inside else .past;
-    }
-    return if (view.reach == .past) view.extent else null;
-}
-
-fn measure(core: *const Core, row: u32, segment: u32, overhang: f32) Slot.Extent {
+/// What view `row`, whose segment is `segment` and whose slot is `room` in its own
+/// pixels, draws in those, or null where that is inside `room`.
+noinline fn measure(core: *Core, row: u32, segment: u32, room: Rect, overhang: f32) Allocator.Error!?Slot.Extent {
     const views = core.columns;
     const tape = &views.items(.tape)[row];
-    const around = &views.items(.tape)[views.items(.parent)[row]];
-    const slot = views.items(.slot)[row];
     // One that waits for its layout paints in this frame.
-    if (views.items(.dirty)[row].layout or tape.nodes.len == 0) return .nothing;
-    var room = around.nodes.items(.rect)[slot];
-    const origin = scene.slotOrigin(around, slot);
-    room.x -= origin.x;
-    room.y -= origin.y;
-    // Its planes, and the views in it, draw apart from the bounds of its records.
-    const spatial = core.scene.spatial.items;
-    const has_planes = segment < spatial.len and spatial[segment].gpa != null;
-    if (!has_planes and (tape.layout_scratch == null or tape.layout_scratch.?.passed_slots.items.len == 0)) {
-        const past: f32 = if (tape.texts.items.len != 0) overhang else 0;
-        const bounds = core.scene.segments.items[segment].bounds;
-        const inner: Rect = .{ .x = bounds.x + past, .y = bounds.y + past, .w = bounds.w - 2 * past, .h = bounds.h - 2 * past };
-        if (covering.isNear(inner, room)) return .nothing;
+    if (views.items(.dirty)[row].layout or tape.nodes.len == 0) return null;
+    if (views.items(.children)[row].items.len != 0) {
+        try noteSlots(core, row, .whole, overhang);
+        if (isAlone(core, tape, segment)) {
+            const bounds = core.scene.segments.items[segment].bounds;
+            if (covering.isNear(withoutInk(tape, bounds, overhang), room)) return null;
+            if (isPlain(core, tape, segment)) return .ofRect(bounds);
+        }
     }
     const extent = covering.extentOf(&core.scene, tape, segment);
-    return if (extent.isInside(room)) .nothing else extent;
+    return if (extent.isInside(room)) null else extent;
+}
+
+/// Whether nothing of what `tape`, whose segment is `segment`, draws is apart from its
+/// records, whose bounds then hold it: no plane of it and no view in it.
+fn isAlone(core: *const Core, tape: *const Tape, segment: u32) bool {
+    const spatial = core.scene.spatial.items;
+    if (segment < spatial.len and spatial[segment].gpa != null) return false;
+    return if (tape.layout_scratch) |scratch| scratch.passed_slots.items.len == 0 else true;
+}
+
+/// Whether `tape`, which `isAlone`, draws all that its bounds hold, which more than its
+/// texts do, and in no stacking context.
+fn isPlain(core: *const Core, tape: *const Tape, segment: u32) bool {
+    return tape.texts.items.len == 0 and covering.isPlain(&core.scene, tape, segment);
+}
+
+/// `bounds`, those of `tape`, without the `overhang` that they leave around texts.
+fn withoutInk(tape: *const Tape, bounds: Rect, overhang: f32) Rect {
+    if (tape.texts.items.len == 0) return bounds;
+    return .{ .x = bounds.x + overhang, .y = bounds.y + overhang, .w = bounds.w - 2 * overhang, .h = bounds.h - 2 * overhang };
 }
 
 /// Notes in the tape of view `row` the `wanted` slots whose views draw past them, and
@@ -197,23 +206,60 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
     const noted = &scratch.passed_slots;
     noted.clearRetainingCapacity();
     const with = if (wanted == .with) wanted.with else null;
-    const first = covering.firstContext(tape, with);
     const segments = views.items(.segment);
     const slots = views.items(.slot);
-    for (views.items(.children)[row].items) |child| {
-        if (core.scene.mounted.views.items[segments[child]].reach == .inside) continue;
+    const tapes = views.items(.tape);
+    const dirty = views.items(.dirty);
+    const mounted = views.items(.children);
+    const nodes = tape.nodes.slice();
+    const clips = tape.clips.items;
+    // Most views are declared in order and beside each other, in one clip.
+    var is_ordered = true;
+    var last: u32 = 0;
+    var next_clip: usize = 0;
+    var around: u32 = 0;
+    var clip: u32 = 0;
+    for (mounted[row].items) |child| {
+        const segment = segments[child];
+        const view = &core.scene.mounted.views.items[segment];
+        if (view.reach == .inside) continue;
         const slot = slots[child];
-        if (slot >= tape.nodes.len or (slot < first and wanted != .whole)) continue;
-        const clip = clipAround(tape, slot);
-        if (clip != 0) {
-            // It cuts its own view, or leaves nothing of one for the elements past it.
-            if (clip == slot or slot < first or !covering.isAfterContext(tape, clip, slot, with)) continue;
+        if (slot >= nodes.len) continue;
+        const rect = nodes.items(.rect)[slot];
+        const origin = scene.originIn(nodes, slot);
+        const room: Rect = .{ .x = rect.x - origin.x, .y = rect.y - origin.y, .w = rect.w, .h = rect.h };
+        const inner = &tapes[child];
+        const bounds = core.scene.segments.items[segment].bounds;
+        const is_alone = view.reach == .unknown and mounted[child].items.len == 0 and !dirty[child].layout and isAlone(core, inner, segment);
+        if (is_alone and covering.isNear(withoutInk(inner, bounds, overhang), room)) {
+            view.reach = .inside;
+            continue;
         }
-        const extent = try extentOf(core, child, segments[child], overhang) orelse continue;
-        try noted.append(scratch.gpa, .{ .node = slot, .clip = clip, .extent = extent.from(scene.slotOrigin(tape, slot)) });
+        if (slot < last) {
+            is_ordered = false;
+            next_clip = std.sort.lowerBound(Tape.Clip, clips, slot, covering.orderNode(Tape.Clip));
+        }
+        last = slot;
+        while (next_clip < clips.len and clips[next_clip].node < slot) next_clip += 1;
+        // A clip cuts its own view, and leaves nothing of one for the elements past it.
+        if (slot != 0 and next_clip < clips.len and clips[next_clip].node == slot and clips[next_clip].edge.isPlain()) continue;
+        if (nodes.items(.parent)[slot] != around) {
+            around = nodes.items(.parent)[slot];
+            clip = clipAround(tape, around);
+        }
+        if ((wanted != .whole or clip != 0) and !covering.isAfterContext(tape, clip, slot, with)) continue;
+        if (is_alone and isPlain(core, inner, segment)) {
+            view.extent = .ofRect(bounds);
+            view.reach = .past;
+        } else if (view.reach == .unknown) {
+            const extent = try measure(core, child, segment, room, overhang);
+            view.reach = if (extent == null) .inside else .past;
+            view.extent = extent orelse continue;
+        }
+        try noted.append(scratch.gpa, .{ .node = slot, .clip = clip, .extent = view.extent.from(origin) });
     }
-    // The children of a view are in no order.
-    if (noted.items.len > 1) std.mem.sort(Slot, noted.items, {}, isBefore);
+    // The children of a view may be in any order.
+    if (!is_ordered) std.mem.sort(Slot, noted.items, {}, isBefore);
     if (noted.items.len == scratch.last_passed_slots.items.len) {
         for (noted.items, scratch.last_passed_slots.items) |now, before| {
             if (before.node != now.node or before.clip != now.clip or !before.extent.eql(now.extent)) break;
@@ -225,14 +271,17 @@ fn noteSlots(core: *Core, row: u32, wanted: Wanted, overhang: f32) Allocator.Err
 /// The innermost element that cuts what is in it, of element `node` of `tape` and
 /// those around it, or 0 where none does.
 fn clipAround(tape: *const Tape, node: u32) u32 {
-    const clips = tape.clips.items;
-    if (clips.len == 0) return 0;
+    if (tape.clips.items.len == 0) return 0;
     const parents = tape.nodes.items(.parent);
     var at = node;
-    while (at != 0) : (at = parents[at]) {
-        if (tape.clipOf(at)) |clip| if (clips[clip].edge.isPlain()) return at;
-    }
-    return 0;
+    while (at != 0 and !cuts(tape, at)) at = parents[at];
+    return at;
+}
+
+/// Whether element `node` of `tape` cuts what is in it.
+fn cuts(tape: *const Tape, node: u32) bool {
+    const clip = tape.clipOf(node) orelse return false;
+    return tape.clips.items[clip].edge.isPlain();
 }
 
 fn isBefore(_: void, a: Slot, b: Slot) bool {
