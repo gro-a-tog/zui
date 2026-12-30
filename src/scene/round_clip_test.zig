@@ -191,6 +191,47 @@ test "a border wider than the radius leaves a square padding edge, which no curv
     try testing.expect(!window.core.scene.extras.curves);
 }
 
+/// A round box 40 square that clips and that nothing positions, around a view
+/// whose blue picture is `absolute`, with each edge `past` pixels outside of its
+/// containing block's.
+const Avatar = struct {
+    pub const Props = struct { past: f32 };
+
+    pub fn render(_: *Avatar, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .clip = true, .radius = .all(20) });
+        defer ui.close(box);
+        _ = ui.mount(Picture, .{ .past = props.past }, .{ .width = .fill, .height = .fill });
+    }
+
+    const Picture = struct {
+        pub const Props = struct { past: f32 };
+
+        pub fn render(_: *Picture, ui: *Ui, props: Picture.Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .position = .absolute, .inset = &.all(-props.past), .background = blue }));
+        }
+    };
+};
+
+// A browser looks past the view for the containing block, and leaves out the clip
+// of a box inside that one. A view is laid out without knowing what is around its
+// slot, so the slot is the containing block, which is inside of the clip.
+test "an absolute box of a view with nothing positioned around it fills the slot, and a clip around the slot cuts it" {
+    for ([_]f32{ 0, 15 }) |past| {
+        var window: Window = try .init(testing.allocator, testing.io, Avatar, .{ .past = past }, .{ .size = .{ .w = 60, .h = 60 } });
+        defer window.deinit();
+        window.core.scene.background = white;
+        try window.frame();
+        try expectPixel(&window, 20, 20, blue);
+        try expectPixel(&window, 1, 20, blue);
+        try expectPixel(&window, 38, 20, blue);
+        for ([_][2]usize{ .{ 2, 2 }, .{ 37, 2 }, .{ 2, 37 }, .{ 37, 37 }, .{ 45, 20 }, .{ 20, 45 } }) |at| try expectPixel(&window, at[0], at[1], white);
+    }
+}
+
 test "compose hands a renderer the curve of a rounded clip in window coordinates" {
     var window: Window = try .init(testing.allocator, testing.io, Rounded, .{ .border = 4 }, .{ .size = .{ .w = 60, .h = 60 } });
     defer window.deinit();

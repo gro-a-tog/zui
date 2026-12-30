@@ -902,7 +902,8 @@ pub const Position = union(enum) {
     /// placed by its insets against its containing block, the padding box
     /// of the nearest positioned element around it: section 3.2. Along an
     /// axis where both insets are `auto`, it stays where it would be in
-    /// flow, its static position.
+    /// flow, its static position. Where nothing in its view is positioned
+    /// around it, the containing block is the view's slot.
     absolute,
     /// As `absolute`, against the window, and no scroll moves it.
     fixed,
