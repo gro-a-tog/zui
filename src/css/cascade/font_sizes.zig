@@ -16,7 +16,6 @@ const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const CustomMotions = @import("CustomMotions.zig");
-const float_shape_motions = @import("float_shape_motions.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
@@ -29,7 +28,7 @@ pub fn apply(styles: *Styles, core: *const Core, entries: []const u32, declared:
     const element = step.place.element;
     const end = up.font_size.?;
     const animated = if (step.animations.len == 0 or isImportant(&styles.rules, entries, .font_size)) null else try animatedSize(styles, up, element, step.animations, end, step.now);
-    const transition = if (step.transitions.getPtrConst(.font_size).*) |*timing| timing else {
+    const transition = step.transitions.get(.font_size) orelse {
         styles.custom_motions.dropSize(element);
         return compute(styles, entries, declared, up, styled, animated orelse end, null);
     };
@@ -69,9 +68,7 @@ fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *S
     const settled = styled.computed;
     try Styles.cascade(&styles.rules, resting, &sized, up, &styled.computed);
     const moving = step orelse return;
-    for (float_shape_motions.properties) |property| {
-        if (moving.transitions.getPtrConst(Motions.Stepped.of(property).?).* != null) try keep(&styled.computed, up.arena, &settled, property);
-    }
+    if (styles.rules.features.intersectWith(comptime .initMany(&.{ .float_shape_motions, .value_motions })).count() != 0) try keepStepped(&styled.computed, up.arena, &settled, moving.transitions);
     var moved: style.Animatable.Set = .empty;
     var at = moving.transition;
     while (at) |item| : (at = item.next) moved.setUnion(item.properties);
@@ -80,6 +77,13 @@ fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *S
         const animatable = Motions.animatableOf(property) orelse if (property == .background_position) .background_position_x else continue;
         if (moved.contains(animatable)) try keep(&styled.computed, up.arena, &settled, property);
     }
+}
+
+/// Gives `computed` what `settled` has of each property but the size that
+/// `transitions` move. Out of line, as few sheets move another.
+noinline fn keepStepped(computed: *Style, arena: Allocator, settled: *const Style, transitions: *const Motions.StepTransitions) Allocator.Error!void {
+    var steps = transitions.moves.differenceWith(.initOne(.font_size)).iterator();
+    while (steps.next()) |property| try keep(computed, arena, settled, property);
 }
 
 /// Gives `computed` the value that `settled` has of `property`.
@@ -159,8 +163,8 @@ pub noinline fn forgetUnkept(styles: *Styles, core: *const Core, row: u32) void 
 }
 
 /// Whether something moved at `now` that a property of `element` may follow: a
-/// custom property of its own, a custom property or the font size of an
-/// element around it, or, where `follows_size`, its own font size in an
+/// custom property of its own, a custom property, the font size or another value
+/// that CSS inherits of an element around it, or, where `follows_size`, its own font size in an
 /// animation. Such a change goes along what carries it and starts no
 /// transition of its own, as the after-change style holds none
 /// (css-transitions-1 §3).
@@ -173,7 +177,10 @@ pub fn isCarried(core: *const Core, motions: *const CustomMotions, element: tree
         for (motions.animated.items) |animated| {
             if (animated.element == key and (is_around or animated.moves_customs or (follows_size and animated.moves_size)) and isAt(animated.moved, now)) return true;
         }
-        if (is_around) if (motions.sizes.get(key)) |size| if (isAt(size.moved, now)) return true;
+        if (is_around) {
+            if (motions.sizes.get(key)) |size| if (isAt(size.moved, now)) return true;
+            if (motions.values.getPtr(key)) |moving| if (isAt(moving.moved, now)) return true;
+        }
         is_around = true;
     }
     return false;

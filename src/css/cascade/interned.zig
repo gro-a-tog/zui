@@ -60,11 +60,12 @@ pub fn Interned(comptime T: type) type {
         }
 
         /// As `intern`, for a value whose lists may end with the restyle or
-        /// with another that is held. They are copied where no value held
+        /// with another that is held. They are copied where no copy held
         /// equals it.
         pub fn internCopy(interned: *Self, gpa: Allocator, value: T) Allocator.Error!*const T {
             for (interned.held.items) |held| {
-                if (Style.eqlDeep(held.value.*, value)) return held.value;
+                // The lists of any other may have ended.
+                if (held.is_copy and Style.eqlDeep(held.value.*, value)) return held.value;
             }
             try interned.held.ensureUnusedCapacity(gpa, 1);
             var arena: std.heap.ArenaAllocator = .init(gpa);

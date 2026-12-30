@@ -331,6 +331,18 @@ pub fn ShapeOf(comptime Length: type) type {
             moving.shape = sumInto(Calculated, terms, &moving.lists, &moving.sums);
             return .{ .calculated = &moving.shape };
         }
+
+        /// `sum` with its lists in `arena`.
+        pub fn sumIn(arena: Allocator, terms: []const Term) Allocator.Error!Self {
+            var lists: Lists = .{};
+            var parts: usize = 0;
+            for (terms) |term| {
+                try lists.ensureRoom(arena, term.shape);
+                parts += term.shape.countParts();
+            }
+            try lists.ensureParts(arena, parts);
+            return sum(terms, &lists);
+        }
     };
 }
 
@@ -387,8 +399,16 @@ fn sumInto(comptime R: type, terms: []const Shape.Term, lists: *R.Lists, sums: a
             };
             assert(lists.commands.capacity >= len);
             lists.commands.items.len = len;
-            for (lists.commands.items, 0..) |*command, i| command.* = sumOf(R.Command, terms, Parts.command, i, sums);
-            return .{ .path = .{ .commands = lists.commands.items, .rule = rule, .forms = forms } };
+            const is_data = for (terms) |term| {
+                if (term.shape != .path or !term.shape.path.forms.is_data) break false;
+            } else true;
+            for (lists.commands.items, 0..) |*command, i| {
+                command.* = sumOf(R.Command, terms, Parts.command, i, sums);
+                if (is_data and command.* == .arc) command.arc.radii = lifted(@TypeOf(command.arc.radii), radiiOfData(terms, i));
+            }
+            var written = forms;
+            written.is_data = is_data;
+            return .{ .path = .{ .commands = lists.commands.items, .rule = rule, .forms = written } };
         },
         inline .inset, .circle, .ellipse => |kind| {
             const name = @tagName(kind);
@@ -396,6 +416,19 @@ fn sumInto(comptime R: type, terms: []const Shape.Term, lists: *R.Lists, sums: a
         },
         .calculated => unreachable,
     }
+}
+
+/// The sum of the radii of an arc of SVG's path data, of which one below zero
+/// counts without its sign (SVG 2 §ArcOutOfRangeParameters).
+fn radiiOfData(terms: []const Shape.Term, at: usize) paint.Contour.Radius {
+    var x: f32 = 0;
+    var y: f32 = 0;
+    for (terms) |term| {
+        const radii = &term.shape.path.commands[at].arc.radii;
+        x += term.weight * radii.x.px;
+        y += term.weight * radii.y.px;
+    }
+    return .{ .x = .pixels(@abs(x)), .y = .pixels(@abs(y)) };
 }
 
 /// The parts of a shape that a sum adds one by one.
@@ -765,4 +798,14 @@ test "two shapes of a kind move into each other number by number, and others do 
     try std.testing.expect(!a.eql(b) and a.eql(try lists.hold(gpa, a)));
     const moved = mixed(a, b, 0.5, &lists).path.commands[1].arc;
     try std.testing.expect(moved.degrees == 45 and moved.is_clockwise and !moved.is_large);
+
+    // Path data takes a radius below zero without its sign, and shape() has none.
+    var wide = arc;
+    wide.radii = .{ .x = .pixels(10), .y = .pixels(6) };
+    for ([_]bool{ true, false }, [_]f32{ 2, 0 }) |is_data, expected| {
+        const forms: Forms = .{ .is_data = is_data };
+        const small_arc: Shape = .{ .path = .{ .commands = &.{ .{ .move = .top_left }, .{ .arc = arc } }, .forms = forms } };
+        const wide_arc: Shape = .{ .path = .{ .commands = &.{ .{ .move = .top_left }, .{ .arc = wide } }, .forms = forms } };
+        try std.testing.expectEqual(paint.Contour.Radius{ .x = .pixels(expected), .y = .pixels(2) }, mixed(small_arc, wide_arc, -1, &lists).path.commands[1].arc.radii);
+    }
 }

@@ -239,7 +239,7 @@ pub const MoreLayers = struct {
     border_image_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
     border_image_repeat: classes.ImageRepeats = .{},
     mask_border_source: style.paint.Image = .none,
-    mask_border_slice: classes.Slice = .{ .sides = @splat(.{}) },
+    mask_border_slice: classes.Slice = .none,
     mask_border_width: classes.ImageWidths = @splat(.auto),
     mask_border_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
     mask_border_repeat: classes.ImageRepeats = .{},
@@ -2008,6 +2008,22 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     try s.setRare(arena, .layers, layers);
 }
 
+/// Has the style say of the border's image and of the mask's what `images`, of
+/// a decor that a sheet made, holds of them.
+pub fn setBorderImages(s: *Style, arena: Allocator, images: *const style.Images) Allocator.Error!void {
+    inline for (.{ .{ images.border, "border_image_" }, .{ images.mask_border, "mask_border_" } }) |each| {
+        const held, const name = each;
+        if (held) |image| {
+            try s.set(arena, @field(Property, name ++ "source"), .{ .image = image.source });
+            try s.set(arena, @field(Property, name ++ "slice"), .{ .slice = .{ .sides = image.slice, .shares = image.slice_shares, .fill = image.fill } });
+            try s.set(arena, @field(Property, name ++ "width"), .{ .image_widths = image.width });
+            try s.set(arena, @field(Property, name ++ "outset"), .{ .image_widths = image.outset });
+            try s.set(arena, @field(Property, name ++ "repeat"), .{ .image_repeats = .{ .x = image.repeat_x, .y = image.repeat_y } });
+            if (comptime std.mem.eql(u8, name, "mask_border_")) try s.set(arena, .mask_border_mode, .{ .mask_mode = image.mode });
+        }
+    }
+}
+
 /// The decor of the element at `node` that this style computed, which
 /// paints otherwise than `declared_style`, what its body declared, or null
 /// where only borders that draw nothing make it so. It keeps the picture and
@@ -2692,7 +2708,8 @@ noinline fn putGrid(result: *Style, arena: Allocator, record: *const Tape.Grid) 
             .grid_auto_flow = .{ .flow = template.flow, .is_dense = template.is_dense },
             .grid_lanes_direction = .{ .direction = lanes.direction, .is_fill_reversed = lanes.is_fill_reversed, .is_track_reversed = lanes.is_track_reversed },
             .grid_lanes_pack = if (lanes.is_dense) .dense else .normal,
-            .fit_tolerance = if (template.lanes == null) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = lanes.tolerance.toDistance().distance },
+            .fit_tolerance = if (template.lanes == null or lanes.is_tolerance_normal) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = lanes.tolerance.toDistance().distance },
+            .lanes_em = if (lanes.is_tolerance_normal) lanes.tolerance.fixed else 16,
         });
         result.justify_items = .{ .alignment = template.justify_items };
         result.grid_align_items = template.align_items;
@@ -3464,7 +3481,7 @@ noinline fn containedSize(s: *const Style) style.IntrinsicSize {
 noinline fn offsetOf(gpa: Allocator, rules: *Rules, transforms: *const Transforms, path: *const style.Offset.Path, own: ?*const style.Offset) Allocator.Error!*const style.Offset {
     const offset: style.Offset = .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position };
     if (own) |found| if (std.meta.eql(found.*, offset)) return found;
-    return rules.offsets.intern(gpa, offset);
+    return if (rules.has_moved_lists) rules.offsets.internCopy(gpa, offset) else rules.offsets.intern(gpa, offset);
 }
 
 /// The 3D record of an element of this style, written into `arena`, over
@@ -3628,7 +3645,7 @@ pub fn nextRecords(
             const template = l.template();
             record.subgrid = l.subgrid();
             const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
-            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.templates.intern(gpa, template);
+            record.template = if (own != null and eqlDeep(own.?.*, template)) own else if (rules.has_moved_lists) try rules.templates.internCopy(gpa, template) else try rules.templates.intern(gpa, template);
         }
         if (current.grid) |held| {
             record.role = held.role;
