@@ -185,7 +185,8 @@ pub const Scratch = struct {
     /// before its paint, which the paint compares with what it finds.
     previous: std.ArrayList(Inherits) = .empty,
     /// The views whose slot hands them another visibility than at their
-    /// last paint, which the window paints again.
+    /// last paint, and those that `mounted_reach` lists, which the window
+    /// paints again.
     changed: std.ArrayList(u32) = .empty,
 
     const Declared = struct { end: u32, visibility: Visibility };
@@ -280,9 +281,8 @@ pub fn forget(scratch: *Scratch, segment: u32) void {
     scratch.inherits.items.len = kept;
 }
 
-/// Marks to paint again each view that `Scratch.changed` lists, whose slot
-/// hands it another visibility than at its last paint, as a restyle marks
-/// a view it changed, and empties the list. A view gone since is passed
+/// Marks to paint again each view that `Scratch.changed` lists, as a restyle
+/// marks a view it changed, and empties the list. A view gone since is passed
 /// over.
 pub fn markChanged(core: *Core) Allocator.Error!void {
     const hiding = &core.scene.hiding;

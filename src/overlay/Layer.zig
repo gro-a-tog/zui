@@ -904,6 +904,106 @@ test "a press on an open menu where no element takes it reaches nothing under it
     _ = try driver.find(.{ .id = .named("menu") });
 }
 
+/// A window 200 by 200: a card 100 by 20 that takes clicks and the focus and
+/// lights up under the pointer, by a look of its own or by a sheet, over a page
+/// that fills the rest. What opens in a view inside the card hangs under it, 60 by
+/// 40, over the page, with an item 20 high inside a padding of 10.
+const Card = struct {
+    pub const Props = struct { state: *State };
+
+    const State = struct {
+        shows: enum { popover, dialog },
+        is_classed: bool,
+        item_box: style.Box,
+        clicks: u32 = 0,
+        page_clicks: u32 = 0,
+        is_hovered: bool = false,
+    };
+
+    pub fn render(_: *Card, ui: *Ui, props: Props) !void {
+        const state = props.state;
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        var box: style.Box = .{ .id = .named("card"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true, .cursor = .pointer };
+        if (state.is_classed) {
+            box.classes = comptime &.{.named("card")};
+        } else {
+            box.background = row;
+            box.hover = .{ .background = lit };
+        }
+        const card = ui.open(box);
+        _ = ui.mount(Hanging, .{ .state = state }, .{ .width = .fill, .height = .fill });
+        ui.close(card);
+        if (ui.wasClicked(card)) state.clicks += 1;
+        state.is_hovered = ui.isHovered(card);
+        const page = ui.open(.{ .id = .named("page"), .width = .fill, .height = .fill, .background = page_color, .clickable = true });
+        ui.close(page);
+        if (ui.wasClicked(page)) state.page_clicks += 1;
+    }
+
+    const Hanging = struct {
+        pub const Props = struct { state: *State };
+
+        pub fn render(_: *Hanging, ui: *Ui, props: Hanging.Props) !void {
+            const around = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(around);
+            const box: style.Box = .{ .id = .named("hanging"), .width = .{ .fixed = 60 }, .padding = .all(10), .background = surface };
+            const hanging = switch (props.state.shows) {
+                .popover => ui.open(box.with(.{ .position = .{ .anchored = .{ .to = around, .side = .bottom, .alignment = .start } } })),
+                .dialog => ui.openModal(box, .{}).node,
+            };
+            defer ui.close(hanging);
+            ui.close(ui.open(props.state.item_box.with(.{ .id = .named("item"), .width = .fill, .height = .{ .fixed = 20 } })));
+        }
+    };
+};
+
+test "the elements around a popover are hovered where the pointer is on it and nothing in it takes it, and a press there reaches none of them" {
+    for ([_]style.Box{ .{}, .{ .hover = .{ .background = lit } } }) |item| for ([_]bool{ false, true }) |is_classed| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Card.State = .{ .shows = .popover, .is_classed = is_classed, .item_box = item };
+        var options = window_options;
+        options.sheet = ".card { background-color: #404040 } .card:hover { background-color: #6060ff }";
+        const driver = try harness.openWindow(Card, .{ .state = &state }, options);
+        const Look = struct {
+            fn of(shown: *Harness.Driver) !Color {
+                const records = try shown.records(testing.allocator);
+                defer testing.allocator.free(records);
+                for (records) |record| {
+                    if (std.meta.eql(record.rect, Rect{ .w = 100, .h = 20 })) return record.color;
+                }
+                return error.TestUnexpectedResult;
+            }
+        };
+        for ([_]Point{ .{ .x = 150, .y = 150 }, .{ .x = 5, .y = 55 }, .{ .x = 30, .y = 40 }, .{ .x = 50, .y = 10 }, .{ .x = 5, .y = 55 }, .{ .x = 150, .y = 150 } }, [_]bool{ false, true, true, true, true, false }) |at, is_over| {
+            try driver.act(&.{.{ .pointer_move = at }});
+            try testing.expectEqual(if (is_over) lit else row, try Look.of(driver));
+            try testing.expectEqual(is_over, state.is_hovered);
+        }
+        // The popover's padding.
+        try press(driver, 5, 55);
+        try testing.expectEqual(0, state.clicks);
+        try testing.expectEqual(0, state.page_clicks);
+        try testing.expectEqual(null, driver.window.core.focused);
+        try testing.expectEqual(style.Cursor.default, driver.cursor());
+        try press(driver, 90, 10);
+        try testing.expectEqual(1, state.clicks);
+    };
+}
+
+test "no element around a modal dialog is hovered where the pointer is on the dialog" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Card.State = .{ .shows = .dialog, .is_classed = false, .item_box = .{} };
+    const driver = try harness.openWindow(Card, .{ .state = &state }, window_options);
+    const shown = (try driver.find(.{ .id = .named("hanging") })).rect;
+    for ([_]f32{ 2, 20 }) |inside| {
+        try driver.act(&.{.{ .pointer_move = .{ .x = shown.x + inside, .y = shown.y + inside } }});
+        try testing.expect(!state.is_hovered);
+    }
+}
+
 test "a press outside an open menu dismisses it, and reaches nothing under it" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

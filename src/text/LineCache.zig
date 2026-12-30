@@ -841,21 +841,14 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     zone.value(bytes.len);
     assert(shaped.breaks[shaped.breaks.len - 1].mandatory);
 
-    // Two texts with one hash share a slot, and the later one takes it.
-    if (cache.index.get(key.hash)) |slot| cache.evict(gpa, slot);
-
     try cache.index.ensureUnusedCapacity(gpa, 1);
     if (cache.free == none) try cache.slots.ensureUnusedCapacity(gpa, 1);
-    const kept_text = try gpa.dupe(u8, bytes);
-    errdefer gpa.free(kept_text);
-    const glyphs = try gpa.dupe(text.ShapedGlyph, shaped.glyphs);
-    errdefer gpa.free(glyphs);
-    const breaks = try gpa.dupe(wrap.Break, shaped.breaks);
-    errdefer gpa.free(breaks);
-    const levels = try gpa.dupe(bidi.Level, shaped.levels);
-    errdefer gpa.free(levels);
-    const rows = try gpa.alloc(wrap.Row, breaks.len);
+    const parts: Parts = try .init(gpa, shaped.breaks.len, shaped.glyphs.len, shaped.levels.len, bytes.len);
     errdefer comptime unreachable;
+    @memcpy(parts.breaks, shaped.breaks);
+    @memcpy(parts.glyphs, shaped.glyphs);
+    @memcpy(parts.levels, shaped.levels);
+    @memcpy(parts.text, bytes);
 
     const slot = cache.free;
     const line = if (slot != none) reused: {
@@ -885,20 +878,20 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .generation = line.generation,
         .newer = none,
         .older = none,
-        .bytes = @sizeOf(Line) + kept_text.len + @sizeOf(text.ShapedGlyph) * glyphs.len + levels.len + (@sizeOf(wrap.Break) + @sizeOf(wrap.Row)) * breaks.len,
-        .text = kept_text,
-        .glyphs = glyphs,
-        .levels = levels,
+        .bytes = @sizeOf(Line) + @sizeOf(u32) * parts.len(),
+        .text = parts.text,
+        .glyphs = parts.glyphs,
+        .levels = parts.levels,
         .base_level = shaped.base_level,
-        .breaks = breaks,
+        .breaks = parts.breaks,
         .breaking = shaped.breaking,
-        .rows = rows,
+        .rows = parts.rows,
         .row_count = 0,
         .limit = std.math.nan(f32),
         .rule = .{},
         .wrapped = .{},
         .whole = .{},
-        .content_width = contentWidth(breaks),
+        .content_width = contentWidth(parts.breaks),
         .ellipsis_width = null,
         .line_height = line_height,
         // Half of what the line has beyond the ascent and the descent goes
@@ -915,7 +908,12 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     line.cut(null, .{});
     line.whole = line.wrapped;
 
-    cache.index.putAssumeCapacityNoClobber(key.hash, index);
+    const indexed = cache.index.getOrPutAssumeCapacity(key.hash);
+    if (!indexed.found_existing) indexed.value_ptr.* = index else {
+        // Two texts with one hash share an entry, and the later one takes it.
+        cache.evict(gpa, indexed.value_ptr.*);
+        cache.index.putAssumeCapacityNoClobber(key.hash, index);
+    }
     cache.linkNewest(index);
     cache.bytes += line.bytes;
     while (cache.bytes > cache.budget and cache.oldest != index) cache.evict(gpa, cache.oldest);
@@ -1014,6 +1012,55 @@ fn contentWidth(breaks: []const wrap.Break) f32 {
     return widest;
 }
 
+/// The parts of a line that keep their size, one after the other in one block of
+/// words, so that a line asks the allocator once.
+const Parts = struct {
+    /// First, since a line always has one.
+    breaks: []wrap.Break,
+    rows: []wrap.Row,
+    glyphs: []text.ShapedGlyph,
+    levels: []bidi.Level,
+    text: []u8,
+
+    /// Room for `break_count` breaks and as many rows, and for the rest.
+    fn init(gpa: Allocator, break_count: usize, glyph_count: usize, level_count: usize, text_len: usize) Allocator.Error!Parts {
+        const block = try gpa.alloc(u32, lenOf(break_count, glyph_count, level_count, text_len));
+        var rest = block;
+        const breaks = take(wrap.Break, &rest, break_count);
+        const rows = take(wrap.Row, &rest, break_count);
+        const glyphs = take(text.ShapedGlyph, &rest, glyph_count);
+        const tail = std.mem.sliceAsBytes(rest);
+        return .{ .breaks = breaks, .rows = rows, .glyphs = glyphs, .levels = tail[0..level_count], .text = tail[level_count..][0..text_len] };
+    }
+
+    fn deinit(parts: *const Parts, gpa: Allocator) void {
+        const first = std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(parts.breaks));
+        gpa.free(first.ptr[0..parts.len()]);
+    }
+
+    /// How many words the block has.
+    fn len(parts: *const Parts) usize {
+        return lenOf(parts.breaks.len, parts.glyphs.len, parts.levels.len, parts.text.len);
+    }
+
+    fn lenOf(break_count: usize, glyph_count: usize, level_count: usize, text_len: usize) usize {
+        const tail = std.math.divCeil(usize, level_count + text_len, @sizeOf(u32)) catch unreachable;
+        return (wordsOf(wrap.Break) + wordsOf(wrap.Row)) * break_count + wordsOf(text.ShapedGlyph) * glyph_count + tail;
+    }
+
+    /// The first `n` of `T` in `rest`, which then begins after them.
+    fn take(comptime T: type, rest: *[]u32, n: usize) []T {
+        const end = wordsOf(T) * n;
+        defer rest.* = rest.*[end..];
+        return std.mem.bytesAsSlice(T, std.mem.sliceAsBytes(rest.*[0..end]));
+    }
+
+    fn wordsOf(comptime T: type) comptime_int {
+        comptime assert(@alignOf(T) == @alignOf(u32));
+        return @divExact(@sizeOf(T), @sizeOf(u32));
+    }
+};
+
 fn evict(cache: *LineCache, gpa: Allocator, slot: u32) void {
     const line = &cache.slots.items[slot];
     cache.unlink(slot);
@@ -1034,11 +1081,8 @@ fn evict(cache: *LineCache, gpa: Allocator, slot: u32) void {
 }
 
 fn release(gpa: Allocator, line: *Line) void {
-    gpa.free(line.text);
-    gpa.free(line.glyphs);
-    gpa.free(line.levels);
-    gpa.free(line.breaks);
-    gpa.free(line.rows);
+    const parts: Parts = .{ .breaks = line.breaks, .rows = line.rows, .glyphs = line.glyphs, .levels = line.levels, .text = line.text };
+    parts.deinit(gpa);
     gpa.free(line.records);
     if (line.tops) |tops| gpa.free(tops[0..line.breaks.len]);
     if (line.tall) |tall| destroyTall(gpa, tall);
@@ -1116,7 +1160,7 @@ fn testShaped(comptime glyph_count: u32, comptime soft: []const u32) Shaped {
 /// The bytes one line of `testShaped(glyph_count, &.{})` holds for a text
 /// of `text_len` bytes.
 fn testLineBytes(text_len: usize, glyph_count: usize) usize {
-    return @sizeOf(Line) + text_len + @sizeOf(text.ShapedGlyph) * glyph_count + @sizeOf(wrap.Break) + @sizeOf(wrap.Row);
+    return @sizeOf(Line) + std.mem.alignForward(usize, text_len, @sizeOf(u32)) + @sizeOf(text.ShapedGlyph) * glyph_count + @sizeOf(wrap.Break) + @sizeOf(wrap.Row);
 }
 
 /// Inserts `bytes` in the test font at 16 pixels.
@@ -1176,6 +1220,25 @@ test "the bytes, the font and the size each tell two lines apart" {
     }
 }
 
+test "a line asks the allocator once for its parts" {
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    const gpa = failing.allocator();
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+    _ = try testInsert(&cache, gpa, "first", testShaped(5, &.{}));
+
+    const before = failing.allocations;
+    var shaped = testShaped(6, &.{3});
+    shaped.levels = &.{ 0, 0, 1, 1, 1, 2 };
+    const line = cache.at(try testInsert(&cache, gpa, "second", shaped));
+    try std.testing.expectEqual(before + 1, failing.allocations);
+    try std.testing.expectEqualStrings("second", line.text);
+    try std.testing.expectEqualSlices(bidi.Level, shaped.levels, line.levels);
+    try std.testing.expectEqualSlices(wrap.Break, shaped.breaks, line.breaks);
+    try std.testing.expectEqualSlices(text.ShapedGlyph, shaped.glyphs, line.glyphs);
+    try std.testing.expectEqual(shaped.breaks.len, line.rows.len);
+}
+
 test "two texts with one hash are never taken for each other" {
     const gpa = std.testing.allocator;
     var cache: LineCache = .init(1 << 20);
@@ -1187,7 +1250,7 @@ test "two texts with one hash are never taken for each other" {
     try std.testing.expectEqual(five, cache.find(key, "Count: 5").?);
     try std.testing.expectEqual(null, cache.find(key, "Count: 6"));
 
-    // They share a slot, and the later one takes it.
+    // They share an entry of the index, and the later one takes it.
     const six = try cache.insert(gpa, key, "Count: 6", testShaped(8, &.{}));
     try std.testing.expect(!cache.touch(five));
     try std.testing.expectEqual(six, cache.find(key, "Count: 6").?);

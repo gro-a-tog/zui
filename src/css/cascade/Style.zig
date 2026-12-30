@@ -2100,20 +2100,19 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
 }
 
 /// Whether an element of this style that takes the colors of `other`, which
-/// differs in nothing else, shows them in more than the records of its box and
-/// its first shadow, which a look rewrites.
+/// differs in nothing else, shows them in more than the records that a look
+/// rewrites.
 pub fn recolorsMore(computed: *const Style, other: *const Style) bool {
     if (computed.layers == null) return false;
     var layers: [16]style.Background = undefined;
     var placed: [layers.len]style.paint.ComposedImage = undefined;
     const made = computed.backgroundLayers(&layers, &placed);
     // The record of the box draws a simple one.
-    const simple = classes.simpleGradient(made);
+    if (classes.simpleGradient(made) != null) return false;
     return scene.recolorsMore(
-        if (simple == null) made else &.{},
-        computed.rare(.layers).more_shadows.len,
-        &.{ .background = computed.background, .border = computed.border_color, .gradient = simple orelse computed.gradient },
-        &.{ .background = other.background, .border = other.border_color, .gradient = simple orelse other.gradient },
+        made,
+        .{ .background = computed.background, .border = computed.border_color },
+        .{ .background = other.background, .border = other.border_color },
     );
 }
 

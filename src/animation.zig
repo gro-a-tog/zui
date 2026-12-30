@@ -4958,7 +4958,7 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
         const decor = &tape.decors.items[faded];
         if (decor.opened == Tape.Decor.none or decor.opened == Tape.Decor.apart) {
             // It is a stacking context from the first step on to the last.
-            if ((decor.opened == Tape.Decor.none) != (decor.opacity == 1) and scene.covering.mayReorder(&core.scene, tape, index, element.node)) return false;
+            if ((decor.opened == Tape.Decor.none) != (decor.opacity == 1) and scene.mounted_reach.mayReorder(core, element.view, element.node)) return false;
             apart = faded;
         } else {
             // An opaque element needs no group, which a paint takes away.
@@ -4995,7 +4995,7 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
     if (shown.decor.shadow) |shadow| {
-        if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
+        if (core.scene.holdsBounds(index) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
     if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return segment.effect_looks.items.len == 0 or !recolorsPast(core, element.view, element.node);
     if (segment.effect_looks.items.len == 0) {
@@ -5016,7 +5016,7 @@ noinline fn recolorsPast(core: *Core, view: u32, node: u32) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[view];
     const effect = &tape.decors.items[tape.decorOf(node) orelse return false].effect;
-    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0) return false;
+    if (effect.backgrounds.len == 0) return false;
     const target = tape.targets.items[tape.targetOf(node).?];
     const shown = paintOf(core, tape, node, target, looks.stateOf(core, tape.nodes.items(.key)[node]));
     const segment = &core.scene.segments.items[views.items(.segment)[view]];

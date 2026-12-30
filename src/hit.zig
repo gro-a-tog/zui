@@ -101,6 +101,11 @@ pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
         @branchHint(.unlikely);
         return findOver(core, point, wanted);
     }
+    return findBelow(core, point, wanted);
+}
+
+/// `find` while no anchored element is open.
+pub inline fn findBelow(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
     const views: Views = .of(core);
     return findIn(false, false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
 }
@@ -157,6 +162,24 @@ fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Ta
 pub fn isInOpen(core: *const Core, entry: Layer.Open, point: Point) bool {
     const views: Views = .of(core);
     return findOpen(core, &views, entry, point, .pointer) != .through;
+}
+
+/// The elements around the open anchored element that `point`, in window
+/// coordinates, is on where `find` finds nothing of `Flags.pointer`, or null where
+/// it is on none. HTML makes what is around a modal element inert.
+pub noinline fn aroundOpen(core: *const Core, point: Point) ?Ancestors {
+    const views: Views = .of(core);
+    const open = core.overlays.open.items;
+    var i = open.len;
+    while (i != 0) {
+        i -= 1;
+        const entry = open[i];
+        if (!entry.isPlaced(core) or views.dirty[entry.view].layout or entry.isPreview(core)) continue;
+        if (entry.modal != null) return null;
+        if (findOpen(core, &views, entry, point, .pointer) == .through) continue;
+        return .{ .views = core.columns, .view = entry.view, .node = entry.node };
+    }
+    return null;
 }
 
 /// Where `point`, in window coordinates, falls in the open anchored element
@@ -2226,14 +2249,14 @@ const Hanging = struct {
             defer ui.close(box);
             if (props.has_view) _ = ui.mount(Inner, .{}, .{}) else ui.close(ui.open(.{ .display = .block, .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 }, .classes = classesOf(&.{"inner"}) }));
         }
-        ui.close(ui.open(.{ .id = .named("after"), .display = .block, .width = .{ .fixed = 50 }, .height = .{ .fixed = 60 }, .clickable = true }));
+        ui.close(ui.open(.{ .id = .named("after"), .display = .block, .width = .{ .fixed = 50 }, .height = .{ .fixed = 60 }, .clickable = true, .classes = classesOf(&.{"after"}) }));
     }
 
     const Inner = struct {
         pub const Props = struct {};
 
         pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
-            const root = ui.open(.{ .display = .block, .height = .{ .fixed = 20 } });
+            const root = ui.open(.{ .display = .block, .height = .{ .fixed = 20 }, .classes = classesOf(&.{"port"}) });
             defer ui.close(root);
             ui.close(ui.open(.{ .display = .block, .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 }, .classes = classesOf(&.{"inner"}) }));
         }
@@ -2277,6 +2300,35 @@ test "the pointer on what stands outside an element is on the element, where not
         try window.frame();
         const points = [_]Point{ .{ .x = 30, .y = 10 }, .{ .x = 30, .y = 30 }, .{ .x = 55, .y = 30 }, .{ .x = 55, .y = 50 } };
         for (points, if (has_view) case.in_view orelse case.keys else case.keys) |at, key| {
+            errdefer std.debug.print("at {d}, {d}\n", .{ at.x, at.y });
+            try testing.expectEqual(key, keyAt(&window.core, at.x, at.y));
+        }
+    };
+}
+
+test "the pointer on what is higher than a row, a column, a grid or a block around it is on that element" {
+    const box = named(top, "box");
+    const layouts = [_][]const u8{
+        "",
+        ".root, .box, .port, .inner { display: flex !important; flex-direction: row }",
+        ".root, .box, .port, .inner { display: flex !important; flex-direction: column }",
+        ".root, .box, .port, .inner { display: grid !important }",
+        ".root { display: flex !important; flex-direction: column }",
+    };
+    // Beside the box, under it, and past its corner.
+    const points = [_]Point{ .{ .x = 55, .y = 5 }, .{ .x = 5, .y = 30 }, .{ .x = 55, .y = 30 } };
+    for (layouts) |layout| for ([_][]const u8{ "", ".inner { width: 20px !important }", ".box { overflow: hidden }" }, [_][3]?Tape.Key{
+        .{ box, box, box },
+        .{ null, box, null },
+        .{ null, null, null },
+    }) |size, keys| for ([_]bool{ false, true }) |has_view| {
+        errdefer std.debug.print("{s} {s}{s}\n", .{ layout, size, if (has_view) " in a view" else "" });
+        const sheet = try testing.allocator.print("{s} {s} .inner {{ flex: none }} .after {{ display: none !important }}", .{ layout, size });
+        defer testing.allocator.free(sheet);
+        var window: TestWindow = try .init(testing.allocator, testing.io, Hanging, .{ .has_view = has_view }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for (points, keys) |at, key| {
             errdefer std.debug.print("at {d}, {d}\n", .{ at.x, at.y });
             try testing.expectEqual(key, keyAt(&window.core, at.x, at.y));
         }

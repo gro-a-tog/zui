@@ -183,7 +183,8 @@ fn lookAmong(base: *const Style, full: *const Style, is_short: bool, properties:
         if (base.eqlProperty(full, property)) continue;
         switch (property) {
             .background => look.background = full.background,
-            .border_color => look.border_color = full.border_color,
+            // The table paints the borders that collapse.
+            .border_color => look.border_color = if (full.display.box().mayCollapse()) return null else full.border_color,
             .color => look.color = if (is_short) return null else full.color orelse return null,
             .shadow => {
                 const from = base.shadow orelse return null;

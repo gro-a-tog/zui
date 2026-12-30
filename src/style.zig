@@ -228,6 +228,11 @@ pub const Display = enum(u5) {
         };
     }
 
+    /// Whether it is a table or a part of one whose borders may collapse.
+    pub fn mayCollapse(display: Display) bool {
+        return display != .table_caption and isBetween(display, .table_cell, .inline_table);
+    }
+
     /// Whether it is a block in flow whose margins may collapse with those
     /// of its parent and its children: a `block`, or an `inline` outside a
     /// paragraph, which lays out as one.
@@ -926,7 +931,8 @@ pub const Position = union(enum) {
     /// placed by its insets against its containing block, the padding box
     /// of the nearest positioned element around it: section 3.2. Along an
     /// axis where both insets are `auto`, it stays where it would be in
-    /// flow, its static position.
+    /// flow, its static position. Where nothing in its view is positioned
+    /// around it, the containing block is the view's slot.
     absolute,
     /// As `absolute`, against the window, and no scroll moves it.
     fixed,
