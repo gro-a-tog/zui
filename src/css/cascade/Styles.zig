@@ -5080,9 +5080,29 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
 /// `stepCustoms` on a sheet that moves custom properties, whose declarations
 /// make `target`. Out of line, as few sheets move one.
 noinline fn stepMovingCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map, target: Customs.Map) Allocator.Error!Customs.Map {
+    if (styles.keepsCustoms(core, element, target)) return target;
     // A state's rule says how the element moves only while it matches.
     const applying = if (styles.motions.has_stated) try styles.statedAmong(entries, &.{ .core = core, .element = element }) else entries;
     return styles.followCustomMotions(core, element, applying, outer, target);
+}
+
+/// Whether `element`, whose declarations make `target`, has the custom properties
+/// that it had, moves none and declares no keyframes of one. Its transitions then
+/// start nothing, and need no look.
+fn keepsCustoms(styles: *Styles, core: *const Core, element: tree.Element, target: Customs.Map) bool {
+    if (styles.motions.custom_frames.len != 0) return false;
+    const motions = &styles.custom_motions;
+    const place = styles.placeOf(core, element);
+    if (motions.hasElement(place.element)) return false;
+    const showed = motions.showed.getPtr(place.element) orelse {
+        // Finding an element in the tape of an earlier render walks that tape,
+        // which what it showed then saves the next render.
+        return animation.keptTape(core, element.view) == null and styles.mapBefore(core, element, place.element) == target;
+    };
+    if (showed.map != target) return false;
+    showed.node = place.node;
+    showed.stamp = place.stamp;
+    return true;
 }
 
 /// The custom properties that the declarations of `element` make over its
