@@ -24,6 +24,7 @@ const state_looks = @import("../invalidate/looks.zig");
 const classes = @import("../classes.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
+const anchors = @import("anchors.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const flips = @import("flips.zig");
 const font_sizes = @import("font_sizes.zig");
@@ -478,6 +479,7 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     if (kept != null) for (core.views.items(.tape)[element.view].last_clips.items) |*clip| {
         if (clip.key == key) before.putClip(clip);
     };
+    if (styles.rules.has_anchors) try before.setRare(arena, .anchoring, anchors.before(&core.views.items(.tape)[element.view], node, key, computed));
     if (styles.motions.value_steps.intersectWith(Stepped.flips).count() != 0) try flips.setBefore(arena, &before, tape, node, computed);
     if (tape.decorOf(node)) |decor| {
         const effect = &tape.decors.items[decor].effect;
@@ -538,10 +540,12 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     if (step.transitions.moves.intersectWith(Stepped.valued).count() != 0) {
         try transit(styles, core, up, step, own, &around, computed, held, shown, need.changes);
     } else styles.custom_motions.dropValues(core.gpa, step.place.element);
+    var moves_anchor = false;
     var each = properties.iterator();
     for (own, shown) |value, moved| {
         const property = each.next().?;
         if (eql(value, moved)) continue;
+        if (Stepped.anchoring.contains(property)) moves_anchor = true;
         try computed.set(up.arena, property, switch (moved) {
             .rule_widths => |widths| .{ .rule_widths = try line_snap.snappedList(up.arena, widths, core.scene.scale) },
             .line => |line| .{ .line = try styles.rules.keepLine(core.gpa, line) },
@@ -554,6 +558,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
             else => {},
         }
     }
+    if (moves_anchor) try computed.setRare(up.arena, .anchoring, (try styles.custom_motions.anchorings.internCopy(core.gpa, computed.rare(.anchoring).*)).*);
     // A part of a table that floats is a block (css-display-3 §2.7).
     if (computed.float != .none and computed.display.box().isTablePart()) computed.display = .block;
 }

@@ -429,6 +429,7 @@ pub fn Stage(comptime Backend: type) type {
                     try showImages(arena, &copy.shown, &tape.decors.items[decor]);
                     if (tape.decors.items[decor].effect.images) |images| try copy.shown.setBorderImages(arena, images);
                 }
+                if (tape.anchors()) |declared| if (declared.find(node)) |entry| try copy.shown.setRare(arena, .anchoring, entry.properties);
                 if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 const spacing = core.groups.spacingOf(copy.handed.spacing);

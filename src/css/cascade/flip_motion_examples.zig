@@ -29,6 +29,7 @@ const Shown = struct {
     style: Style,
     columns: Style.Columns = .{},
     lines: ?style.TextDecoration = null,
+    anchoring: Style.Anchoring = .{},
 
     fn of(window: *const TestWindow, arena: std.mem.Allocator) !Shown {
         const tape = &window.core.views.items(.tape)[Core.root];
@@ -40,6 +41,9 @@ const Shown = struct {
         shown.columns.column_em = 0;
         // Those of a side that gets a style move by themselves.
         shown.style.border_widths = .{};
+        if (tape.anchors()) |declared| if (declared.find(node)) |entry| {
+            shown.anchoring = try deep.dupe(arena, entry.properties);
+        };
         const decor = &tape.decors.items[tape.decorOf(node) orelse return shown];
         if (text_decoration.Declared.get(tape, tape.decorOf(node).?)) |entry| shown.lines = entry.declared;
         shown.gradient = decor.gradient;
@@ -110,6 +114,16 @@ const flips = [_]Flip{
     .{ .css = "perspective: 100px; transform-box", .from = "border-box", .to = "content-box" },
     .{ .css = "text-decoration-color: red; text-decoration-line", .from = "none", .to = "underline" },
     .{ .css = "text-decoration: underline red; text-decoration-style", .from = "solid", .to = "wavy" },
+    .{ .css = "anchor-name", .from = "none", .to = "--foo" },
+    .{ .css = "anchor-name", .from = "--foo, --bar", .to = "--bar" },
+    .{ .css = "anchor-scope", .from = "--foo", .to = "all" },
+    .{ .css = "position-anchor", .from = "--foo", .to = "--bar" },
+    .{ .css = "position: absolute; position-area", .from = "none", .to = "span-all left" },
+    .{ .css = "position-try-fallbacks", .from = "none", .to = "flip-block" },
+    .{ .css = "position: absolute; position-try-fallbacks", .from = "--foo, flip-inline", .to = "--bar" },
+    .{ .css = "position-try-order", .from = "normal", .to = "most-width" },
+    .{ .css = "position: absolute; position-area: center; align-self", .from = "anchor-center", .to = "start" },
+    .{ .css = "position: absolute; position-area: center; position-visibility", .from = "always", .to = "no-overflow" },
     .{ .css = "overflow: clip; overflow-clip-margin", .from = "content-box", .to = "20px" },
 };
 
@@ -253,6 +267,70 @@ test "keyframes from no display show the other from their first moment on, and t
             try testing.expectEqual(display, examples.computed(&dial.window, .named("card")).display);
         }
     }
+}
+
+/// Two anchors and a tip that stands below one of them.
+const Tip = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *Tip, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(page);
+        inline for (.{ "first", "second", "tip" }) |name| {
+            ui.close(ui.open(.{ .id = .named(name), .classes = &.{.named(name)}, .clickable = true }));
+        }
+    }
+
+    /// How far right the tip stands in `window`, of any backend.
+    fn placeIn(window: anytype) f32 {
+        return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[examples.find(window, .named("tip"))].x;
+    }
+};
+
+/// Whether the tape of `window`, a `*Core.Window` of any backend, points to the
+/// anchor of the tip in the transition that shows it, which ends before the tape.
+fn isNameOfRun(window: anytype) bool {
+    const core = &window.core;
+    const entry = core.views.items(.tape)[Core.root].anchors().?.find(examples.find(window, .named("tip"))).?;
+    const runs = core.styles.?.custom_motions.values.values()[0].runs.items;
+    return for (runs[0].ends) |end| {
+        if (end.value.position_anchor.name.ptr == entry.properties.position_anchor.name.ptr) break true;
+    } else false;
+}
+
+test "a box goes from one anchor to another half way and stays there, also where its body runs before" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Tip, .{ .renders = &renders }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.page { position: relative; width: 400px; height: 300px }
+        \\.first, .second { position: absolute; top: 0; width: 100px; height: 20px }
+        \\.first { left: 0; anchor-name: --first }
+        \\.second { left: 200px; anchor-name: --second }
+        \\.tip { position: absolute; width: 100px; height: 20px; position-anchor: --first; position-area: bottom; transition: all 1s linear allow-discrete }
+        \\.page:has(.second:hover) .tip { position-anchor: --second }
+        ,
+    });
+    try testing.expectEqual(0, Tip.placeIn(&driver.window));
+    // Back again, with a body that runs before each half and a layout after each end.
+    for ([_]f32{ 250, 50, 250 }, [_][2]f32{ .{ 0, 200 }, .{ 200, 0 }, .{ 0, 200 } }) |x, ends| {
+        try driver.moveTo(.{ .x = x, .y = 10 });
+        for ([_]i64{ 1, 400, 200, 500, 10 }, [_]usize{ 0, 0, 1, 1, 1 }) |more, end| {
+            try harness.advance(.fromMilliseconds(more));
+            try testing.expectEqual(ends[end], Tip.placeIn(&driver.window));
+            if (end != 0) continue;
+            try testing.expect(!isNameOfRun(&driver.window));
+            if (more == 1) driver.window.invalidate();
+        }
+        try driver.window.resize(.{ .w = 400, .h = 300 + ends[1] / 10 }, 1);
+        try harness.advance(.fromMilliseconds(10));
+        try testing.expectEqual(ends[1], Tip.placeIn(&driver.window));
+    }
+    try testing.expectEqual(1 + 3, renders);
+    try testing.expectEqual(0, driver.window.core.styles.?.custom_motions.under_way);
 }
 
 test "a part of a table that keyframes bring to an element that floats is a block (css-display-3 §2.7)" {

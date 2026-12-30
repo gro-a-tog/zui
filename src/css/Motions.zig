@@ -385,7 +385,7 @@ pub const Stepped = struct {
     /// Those of which a motion shows one value or the other, for no value is
     /// between two (web-animations-1 §discrete). A transition moves one only where
     /// it has `allow-discrete` (css-transitions-2 §transition-behavior-property).
-    pub const flips: Set = .initMany(&.{
+    pub const flips: Set = Set.initMany(&.{
         .display,                   .gradient,              .background_image,      .mask_image,               .float,                      .clear,
         .position,                  .box_sizing,            .overflow_x,            .overflow_y,               .direction,                  .reverse,
         .wrap,                      .align_main,            .align_cross,           .align_content,            .align_self,                 .grid_align_items,
@@ -396,7 +396,13 @@ pub const Stepped = struct {
         .mask_composite,            .blend,                 .isolation,             .object_fit,               .backface_visibility,        .transform_style,
         .transform_box,             .text_decoration_line,  .text_decoration_style, .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom,
         .overflow_clip_margin_left,
-    });
+    }).unionWith(anchoring);
+    /// Those of `flips` that say what an element takes from its anchors.
+    pub const anchoring: Set = of_anchors: {
+        var set: Set = .empty;
+        for (@typeInfo(Style.Anchoring).@"struct".field_names) |name| set.insert(@field(Style.Property, name));
+        break :of_anchors set;
+    };
     /// Those that `cascade/value_motions.zig` moves.
     pub const valued: Set = plain.unionWith(flips);
     /// Those of `valued` that CSS inherits.

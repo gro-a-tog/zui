@@ -19,6 +19,7 @@ const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
 const Interned = @import("interned.zig").Interned;
+const Style = @import("Style.zig");
 const value_motions = @import("value_motions.zig");
 const CustomTransition = Motions.CustomTransition;
 const Token = tokenizer.Token;
@@ -63,6 +64,9 @@ shapes: std.array_hash_map.Auto(Tape.Key, float_shape_motions.Moving) = .empty,
 values: std.array_hash_map.Auto(Tape.Key, value_motions.Moving) = .empty,
 /// What `value_motions.zig` gave elements for `clip`.
 clips: Interned(style.ClipPath) = .{},
+/// What it gave them for their anchors, whose names the tapes point to. None
+/// goes, since a value that flips is one that the sheet has.
+anchorings: Interned(Style.Anchoring) = .{},
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
@@ -354,6 +358,7 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.running.deinit(gpa);
     motions.kept_maps.deinit(gpa);
     motions.clips.deinit(gpa);
+    motions.anchorings.deinit(gpa);
     motions.animated.deinit(gpa);
     motions.chains.deinit(gpa);
     for (motions.animating.items) |*animating| freeAnimating(gpa, animating);
