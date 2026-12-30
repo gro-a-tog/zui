@@ -427,6 +427,7 @@ pub fn Stage(comptime Backend: type) type {
                 if (tape.decorOf(node)) |decor| {
                     try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
                     try showImages(arena, &copy.shown, &tape.decors.items[decor]);
+                    try showLayers(arena, &copy.shown, &tape.decors.items[decor]);
                     if (tape.decors.items[decor].effect.images) |images| try copy.shown.setBorderImages(arena, images);
                 }
                 if (tape.anchors()) |declared| if (declared.find(node)) |entry| try copy.shown.setRare(arena, .anchoring, entry.properties);
@@ -472,9 +473,9 @@ pub fn Stage(comptime Backend: type) type {
             }
         }
 
-        /// Has `shown` say how thick the lines of the element at `node` are and
-        /// how far its underline moves, by what it declares or by what the
-        /// nearest element around it does.
+        /// Has `shown` say which lines the element at `node` has, and how far its
+        /// underline moves, by what it declares or by what the nearest element
+        /// around it does.
         fn showLines(arena: Allocator, shown: *Style, tape: *const zui.Tape, node: u32) Allocator.Error!void {
             const parents = tape.nodes.items(.parent);
             const declared = tape.decorations orelse return;
@@ -485,7 +486,11 @@ pub fn Stage(comptime Backend: type) type {
                     const index = tape.decors.items[decor].effect.text_decoration;
                     if (index != 0) {
                         const own = declared.entries.items[index - 1].declared;
-                        if (at == node) try shown.set(arena, .text_decoration_thickness, .{ .decoration_thickness = own.thickness });
+                        if (at == node) {
+                            try shown.set(arena, .text_decoration_line, .{ .decoration_lines = own.line });
+                            try shown.set(arena, .text_decoration_style, .{ .decoration_style = own.style });
+                            try shown.set(arena, .text_decoration_thickness, .{ .decoration_thickness = own.thickness });
+                        }
                         offset = own.underline_offset;
                     }
                 }
@@ -510,11 +515,9 @@ pub fn Stage(comptime Backend: type) type {
                 }
                 if (parents[at] == at) break;
             }
-            try shown.set(arena, .column_width, .{ .distance = columns.column_width });
-            try shown.set(arena, .column_count, .{ .integer = columns.column_count });
-            try shown.set(arena, .column_height, .{ .distance = columns.column_height });
-            try shown.set(arena, .orphans, .{ .level = columns.orphans orelse 2 });
-            try shown.set(arena, .widows, .{ .level = columns.widows orelse 2 });
+            columns.orphans = columns.orphans orelse 2;
+            columns.widows = columns.widows orelse 2;
+            try shown.setRare(arena, .columns, .of(&columns));
         }
 
         /// Has `shown` name the images that `decor` draws.
@@ -528,6 +531,30 @@ pub fn Stage(comptime Backend: type) type {
                 const images = try arena.alloc(paint.Image, of[1].len);
                 for (images, of[1]) |*image, *layer| image.* = layer.unplaced();
                 try shown.set(arena, of[0], .{ .images = images });
+            }
+        }
+
+        /// Has `shown` say of each layer that `decor` draws how it repeats, which
+        /// box it fills and is placed in, and how it blends.
+        fn showLayers(arena: Allocator, shown: *Style, decor: *const zui.Tape.Decor) Allocator.Error!void {
+            const masks: []const paint.Background = if (decor.effect.images) |images| images.mask else &.{};
+            try showParts(arena, shown, decor.effect.backgrounds, .{ .background_clip = .clip, .background_origin = .origin, .background_attachment = .attachment, .background_blend_mode = .blend });
+            try showParts(arena, shown, masks, .{ .mask_clip = .clip, .mask_origin = .origin, .mask_mode = .mode, .mask_composite = .composite });
+            for ([_]Style.Property{ .background_repeat, .mask_repeat }, [_][]const paint.Background{ decor.effect.backgrounds, masks }) |property, layers| {
+                const repeats = try arena.alloc(std.meta.Child(@FieldType(Style.Value, "repeats")), layers.len);
+                for (repeats, layers) |*repeat, *layer| repeat.* = .{ .x = layer.repeat_x, .y = layer.repeat_y };
+                try shown.set(arena, property, .{ .repeats = repeats });
+            }
+        }
+
+        /// Has each property that `parts` names list the field it gives of each of
+        /// `layers`.
+        fn showParts(arena: Allocator, shown: *Style, layers: []const paint.Background, comptime parts: anytype) Allocator.Error!void {
+            inline for (@typeInfo(@TypeOf(parts)).@"struct".field_names) |name| {
+                const field = @tagName(@field(parts, name));
+                const list = try arena.alloc(@FieldType(paint.Background, field), layers.len);
+                for (list, layers) |*part, *layer| part.* = @field(layer, field);
+                try shown.set(arena, @field(Style.Property, name), .of([]const @FieldType(paint.Background, field), list));
             }
         }
 
