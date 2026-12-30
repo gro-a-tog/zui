@@ -4960,13 +4960,19 @@ fn Pass(
         /// theirs.
         fn arrange(pass: Self, comptime axis: Axis, begin: usize, end: usize) Error!void {
             const columns = pass.columns;
-            // Edges round to the right and down on the screen. In lines from the
-            // right that is against the flow, so a negative scale turns the rounding.
-            const scale = if (comptime can_turn and axis == .vertical) (if (isFromRight(frameOf(pass.scratch))) -pass.scale else pass.scale) else pass.scale;
+            const scale = pass.scale;
             // Multiplying by the length of a device pixel is about 7% faster than
             // dividing each edge by the scale.
             const pixel = 1 / scale;
             const corner_column = pass.corner_column;
+            // The kinds of the leaves that keep a corner. A slot keeps one only
+            // where a box may have a vertical writing mode.
+            var cornered: std.EnumSet(Tape.Kind) = .initOne(.text);
+            var half: f32 = 0.5;
+            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) {
+                cornered.insert(.slot);
+                if (axis == .vertical) half = halfOf(frameOf(pass.scratch));
+            }
             if (comptime flexible and corners == .none and keepsWidths(Context) == false and keepsRects(Context) == false) {
                 var n = begin;
                 while (n < end) {
@@ -4974,7 +4980,7 @@ fn Pass(
                     // The leaves that follow need only their pixels, which a
                     // loop that calls nothing gives them with fewer loads.
                     while (true) {
-                        snap(axis, &columns.rect[n], scale, pixel);
+                        snap(axis, &columns.rect[n], scale, pixel, half);
                         n += 1;
                         if (n == end) return;
                         if (columns.end[n] > n + 1) break;
@@ -4982,10 +4988,6 @@ fn Pass(
                 }
                 return;
             }
-            // The kinds of the leaves that keep a corner. A slot keeps one only
-            // where a box may have a vertical writing mode.
-            var cornered: std.EnumSet(Tape.Kind) = .initOne(.text);
-            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) cornered.insert(.slot);
             for (columns.rect[begin..end], columns.layout[begin..end], columns.end[begin..end], begin..) |*rect, *layout, last, n| {
                 if (comptime axis == .horizontal and corners == .none and keepsWidths(Context) != false) {
                     if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
@@ -5021,19 +5023,18 @@ fn Pass(
                     continue;
                 } else if (corners != .none) {
                     const at = axis.position(rect).* * scale;
-                    const snapped = @floor(at + 0.5);
-                    const off = if (comptime can_turn and axis == .vertical) (if (scale < 0) snapped - at else at - snapped) else at - snapped;
+                    const snapped = @floor(at + half);
                     if (corners == .column) {
-                        axis.setCornerPart(&corner_column[n], off);
+                        axis.setCornerPart(&corner_column[n], at - snapped);
                     } else if (cornered.contains(columns.kind[n])) {
                         // Here, so that no other element is asked for its kind.
                         if (comptime axis == .horizontal and keepsWidths(Context) != false) {
                             if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
                         }
-                        axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), off);
+                        axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), at - snapped);
                     }
                     const low = snapped * pixel;
-                    const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + 0.5) * pixel;
+                    const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + half) * pixel;
                     axis.position(rect).* = low;
                     axis.extent(rect).* = high - low;
                     continue;
@@ -5044,7 +5045,7 @@ fn Pass(
                 // nearest device pixel, a half up whatever its sign, as WebKit's
                 // `roundToDevicePixel` rounds it, so that it lands where it
                 // would from any corner a whole number of pixels away.
-                snap(axis, rect, scale, pixel);
+                snap(axis, rect, scale, pixel, half);
             }
         }
 
@@ -6352,7 +6353,7 @@ fn Pass(
                 const pass = sizes.pass;
                 const columns = pass.columns;
                 const node = sizes.nodes[item];
-                if (!is_whole) return snap(.horizontal, &columns.rect[node], pass.scale, 1 / pass.scale);
+                if (!is_whole) return snap(.horizontal, &columns.rect[node], pass.scale, 1 / pass.scale, 0.5);
                 const last = columns.end[node];
                 if (last > node + 1) _ = try pass.measure(.horizontal, node + 1, last, pass.context);
                 try pass.arrange(.horizontal, node, last);
@@ -7225,7 +7226,7 @@ fn Pass(
                 const start = columns.rect[n].x + columns.layout[n].padding.left;
                 rect.x = start + if (isCrossMirrored(.horizontal, own)) inner - at - width else at;
                 rect.w = width;
-                snap(.horizontal, rect, pass.scale, 1 / pass.scale);
+                snap(.horizontal, rect, pass.scale, 1 / pass.scale, 0.5);
             }
         }
 
@@ -9493,7 +9494,7 @@ fn placeParagraphs(
                 const at = rect.y * scale;
                 Axis.vertical.setCornerPart(&kept.corner, at - @floor(at + 0.5));
                 if (cut.isOutside(tape, n)) {
-                    snap(.vertical, &rect, scale, 1 / scale);
+                    snap(.vertical, &rect, scale, 1 / scale, 0.5);
                     rects[n] = rect;
                 }
             };
@@ -10322,17 +10323,20 @@ inline fn atMost(x: f32, most: f32) f32 {
     return if (x > most) most else x;
 }
 
-/// Whether the lines of a flow of `mode` follow each other from the right.
-fn isFromRight(mode: style.WritingMode) bool {
-    return mode == .vertical_rl or mode == .sideways_rl;
+/// What to add to an edge along the vertical axis of a flow of `frame` before it is
+/// cut to a whole device pixel. An edge halfway between two goes to the right one
+/// on the screen, which is the one before where lines follow each other from there.
+fn halfOf(frame: style.WritingMode) f32 {
+    return if (frame == .vertical_rl or frame == .sideways_rl) 0.5 - wrap.tolerance / 2.0 else 0.5;
 }
 
 /// Puts the edges of `rect` along `axis` on device pixels, each `pixel` long.
-inline fn snap(comptime axis: Axis, rect: *geometry.Rect, scale: f32, pixel: f32) void {
+/// `half` is added before each is cut, so it says where one that is halfway goes.
+inline fn snap(comptime axis: Axis, rect: *geometry.Rect, scale: f32, pixel: f32, half: f32) void {
     const start = axis.position(rect).*;
     // As one vector, the two edges take three instructions fewer.
     const edges: Edges = .{ start, start + axis.extent(rect).* };
-    const snapped = @floor(edges * @as(Edges, @splat(scale)) + @as(Edges, @splat(0.5))) * @as(Edges, @splat(pixel));
+    const snapped = @floor(edges * @as(Edges, @splat(scale)) + @as(Edges, @splat(half))) * @as(Edges, @splat(pixel));
     axis.position(rect).* = snapped[0];
     axis.extent(rect).* = snapped[1] - snapped[0];
 }
