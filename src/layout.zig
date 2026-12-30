@@ -5141,13 +5141,13 @@ fn Pass(
                 if (pass.scratch.gaps != null and try pass.whole.arrangeNoted(axis, n, start, inner)) return;
             }
             if (gridded and columns.isGridRoot(n)) {
-                try pass.gridArrange(axis, n, start, inner);
+                try pass.whole.gridArrange(axis, n, start, inner);
             } else if (gridded and columns.isSubgrid(n)) {
                 // The grid it is in placed its children.
-            } else if (flexible and pass.tables != null and try pass.tablePartArrange(axis, n, start, inner)) {
+            } else if (flexible and pass.tables != null and try pass.whole.tablePartArrange(axis, n, start, inner)) {
                 // A table placed its parts, or a part its children.
             } else if (flexible and columns.isBlock(n)) {
-                try pass.blockArrange(axis, n, start, inner);
+                try pass.whole.blockArrange(axis, n, start, inner);
             } else if (flexible and columns.isFlexbox(n)) {
                 if (layout.direction == axis.direction()) {
                     try pass.whole.flexMain(axis, n, start, inner);
@@ -7105,7 +7105,7 @@ fn Pass(
         /// and returns whether it did: a table's parts, a cell's content, and
         /// a caption's. A row, a group and a column hold nothing the table
         /// does not place.
-        fn tablePartArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!bool {
+        fn tablePartArrange(pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!bool {
             switch (pass.tables.?.placeOf(n).role) {
                 .none, .block => return false,
                 .table => try pass.tableArrange(axis, n),
