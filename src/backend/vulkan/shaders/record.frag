@@ -54,6 +54,8 @@ const uint kind_inset = 7;
 const uint kind_corrected = 8;
 // An image whose pixels take the texel nearest to them.
 const uint kind_nearest = 9;
+// As in `scene.Record`.
+const float nearest_bias = 1.0 / 1024.0;
 // An outer shadow that shows only outside the box that casts it.
 const uint kind_cut = 10;
 // The passes of an effect group, as `Effects.zig` numbers them.
@@ -888,8 +890,9 @@ void main() {
     } else {
         vec2 at = clamp(texel, texel_bounds.xy, texel_bounds.zw);
         // At the center of the texel it falls in, a lookup that mixes the
-        // four nearest takes that texel alone.
-        if (record_kind == kind_nearest) at = floor(at) + 0.5;
+        // four nearest takes that texel alone. Between two texels it is the
+        // earlier one.
+        if (record_kind == kind_nearest) at = floor(at - nearest_bias) + 0.5;
         // The atlases have one level, and naming it keeps the lookup free of
         // derivatives, which are undefined inside a branch.
         if (record_kind == kind_glyph || record_kind == kind_corrected) {

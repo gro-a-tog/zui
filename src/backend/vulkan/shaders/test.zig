@@ -358,6 +358,17 @@ const scenes = struct {
         },
     };
 
+    pub const nearest_images: Scene = .{
+        .name = "nearest images",
+        .uploads = &image_uploads,
+        .records = &.{
+            // One and a half, two and a half and a half of its size.
+            Record.image(.{ .x = 10, .y = 10, .w = 3, .h = 3 }, image_source, 1, .rgb(0xffffff)).sampled(true),
+            Record.image(.{ .x = 20, .y = 10, .w = 5, .h = 5 }, image_source, 1, .rgb(0xffffff)).sampled(true),
+            Record.image(.{ .x = 30, .y = 10, .w = 1, .h = 1 }, image_source, 1, .rgb(0xffffff)).sampled(true),
+        },
+    };
+
     pub const cut_images: Scene = .{
         .name = "cut images",
         .uploads = &image_uploads,
@@ -1008,6 +1019,20 @@ test "an image takes its texels from the rgba8 atlas and multiplies them by its 
         .{ 37, 10, .{ 0, 128, 0, 128 } },
         .{ 30, 17, .{ 0, 0, 255, 255 } },
         .{ 37, 17, nothing },
+    });
+}
+
+test "an image by nearest texels takes the earlier of two that a pixel's center is between" {
+    const drawing: Drawing = try .init(scenes.nearest_images);
+    try drawing.expectPixels(&.{
+        .{ 10, 10, .{ 255, 0, 0, 255 } },
+        .{ 11, 11, .{ 255, 0, 0, 255 } },
+        .{ 12, 11, .{ 0, 128, 0, 128 } },
+        .{ 11, 12, .{ 0, 0, 255, 255 } },
+        .{ 22, 12, .{ 255, 0, 0, 255 } },
+        .{ 23, 12, .{ 0, 128, 0, 128 } },
+        .{ 22, 13, .{ 0, 0, 255, 255 } },
+        .{ 30, 10, .{ 255, 0, 0, 255 } },
     });
 }
 

@@ -3106,6 +3106,17 @@ pub fn declaredPositions(tape: *const Tape) []const Position {
     return positions.records.items;
 }
 
+/// How element `n` is placed, by the last layout, which is `static` where the
+/// tape positions nothing.
+pub fn positionOf(tape: *const Tape, n: u32) style.Position {
+    const positions = tape.positionScratch() orelse return .static;
+    // `position.run` does not lay out a tape that positions nothing, whose index is
+    // then as an earlier layout left it.
+    if (positions.records.items.len == 0) return .static;
+    const at = positions.index.items[n];
+    return if (at == position.none) .static else positions.records.items[at].position;
+}
+
 /// Whether `position.run` lays the tape out: an element of it is positioned, or
 /// one was in the last layout, whose notes that takes away.
 pub fn hasPositions(tape: *const Tape) bool {

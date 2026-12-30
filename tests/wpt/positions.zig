@@ -285,8 +285,7 @@ fn Measure(comptime Core: type) type {
 
         /// How element `n` of the tape is placed, by the last layout.
         fn positionOf(measure: *const Self, n: u32) zui.style.Position {
-            const scratch = measure.tape.positionScratch() orelse return .static;
-            return if (scratch.records.items.len == 0) .static else scratch.positionOf(n);
+            return measure.tape.positionOf(n);
         }
 
         /// Whether the borders of element `node`, a table or a part of one, are

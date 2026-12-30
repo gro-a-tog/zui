@@ -363,7 +363,7 @@ fn holdsShown(tape: *const Tape, n: u32, top: u32) bool {
 
 fn isShown(tape: *const Tape, n: u32, top: u32) bool {
     const scratch = tape.positionScratch().?;
-    const around = position.containerAround(scratch, tape, n, scratch.positionOf(n)) orelse return true;
+    const around = position.containerAround(scratch, tape, n, tape.positionOf(n)) orelse return true;
     return around < top;
 }
 

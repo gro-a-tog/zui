@@ -420,6 +420,12 @@ pub const Record = extern struct {
     /// §the-image-rendering, where it would otherwise mix the four nearest.
     pub const nearest_flag: u8 = 0x01;
 
+    /// How far before the place under a pixel's center, in texels, a renderer
+    /// reads an image with `nearest_flag`, so that a center between two texels
+    /// takes the earlier one, as in Chrome. It is more than a graphics card
+    /// rounds by across an atlas page.
+    pub const nearest_bias = 1.0 / 1024.0;
+
     /// The bit of an image's `padding` that says that it is a picture. A letter
     /// in colors of its own is an image without it.
     pub const picture_flag: u8 = 0x02;
@@ -2575,7 +2581,7 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     const axes = vertical.axesOf(lines.mode);
     const reads_left = run.bidi.direction == .right_to_left;
     // One out of flow may stand in a later column than its item starts in.
-    const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
+    const is_out = tape.positionOf(box).isOutOfFlow();
     // The cascade displays an outside marker as an inline block. A float
     // beside its line may leave it inside its item's box.
     const is_inside = !is_out and !inline_layout.isAtomic(tape, box);
@@ -4714,10 +4720,8 @@ inline fn paintHeld(
     var drawn = painted;
     switch (nodes.items(.kind)[n]) {
         .box => if (decor.image) |picture| {
-            const first = segment.records.items.len;
             const look = if (decor.effect.images) |images| (if (images.placesPicture()) images else null) else null;
             if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n, look)) |image_rect| {
-                if (picture.rendering.isNearest()) sampleNearest(segment.records.items[first..]);
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
             } else if (scene.videos.entries.items.len != 0) {
                 @branchHint(.cold);
@@ -11180,6 +11184,49 @@ test "a sheet's image-rendering draws a picture's records by nearest texels" {
     }
     try testing.expectEqual(3, count);
     try testing.expectEqualSlices(bool, &.{ true, true, false }, &nearest);
+}
+
+/// A picture as an image and as a background, each 16 by 16, by nearest
+/// texels and not.
+const ShrunkPictures = struct {
+    pub const Props = struct { backgrounds: *const [1]style.Background };
+
+    pub fn render(_: *ShrunkPictures, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 4 });
+        defer ui.close(page);
+        if (props.backgrounds[0].image != .picture) return;
+        for ([_][]const Tape.Class{ &.{.named("sharp")}, &.{} }) |classes| {
+            _ = ui.image(.{ .handle = props.backgrounds[0].image.picture }, .{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 }, .classes = classes }, .{});
+            ui.close(ui.open(.{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 }, .backgrounds = props.backgrounds, .classes = classes }));
+        }
+    }
+};
+
+test "a picture drawn small by nearest texels takes them from the picture itself, and one that is mixed from a smaller level" {
+    const gpa = testing.allocator;
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    var backgrounds = [_]style.Background{.{ .image = .none, .size = .contain }};
+    const driver = try harness.openWindow(ShrunkPictures, .{ .backgrounds = &backgrounds }, .{ .size = .{ .w = 100, .h = 40 }, .sheet = ".sharp { image-rendering: pixelated }" });
+    const pixels = try gpa.alloc(u8, 32 * 32 * 4);
+    @memset(pixels, 0xff);
+    backgrounds[0].image = .{ .picture = try driver.window.addImage(.{ .width = 32, .height = 32, .pixels = pixels }) };
+    driver.window.invalidate();
+    try driver.settle();
+
+    const records = try driver.records(gpa);
+    defer gpa.free(records);
+    var widths: [4]u16 = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .image) continue;
+        try testing.expectEqual(record.a[2] == 32, record.isNearest());
+        widths[count] = record.a[2];
+        count += 1;
+    }
+    try testing.expectEqual(4, count);
+    try testing.expectEqualSlices(u16, &.{ 32, 32, 16, 16 }, &widths);
 }
 
 /// One element 40 by 20 that the sheet names `swatch`.
