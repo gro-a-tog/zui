@@ -736,7 +736,7 @@ fn runAs(
     // a register there that LLVM copies or loads for every element.
     const ends = whole.columns.end;
     assert(ends[0] == nodes.len);
-    var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, ends[0], context });
+    var content = try @call(.always_inline, P.measure, .{ pass.fresh(), .horizontal, 0, ends[0], context });
     try pass.placeRoot(.horizontal, space.corner.x, space.width, content, space.width);
     // Whether a box laid out along the flow around it is turned in it later,
     // which takes the elements in parts that each start at such a box.
@@ -744,12 +744,12 @@ fn runAs(
     var begin: usize = 0;
     while (true) {
         const end = if (has_mirrored) moveContent(.horizontal, tape, context, begin, pass.scale) else ends[0];
-        try @call(.always_inline, P.arrange, .{ pass, .horizontal, begin, end });
+        try @call(.always_inline, P.arrange, .{ pass.fresh(), .horizontal, begin, end });
         if (!has_mirrored or end == ends[0]) break;
         begin = end;
     }
 
-    content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, ends[0], context });
+    content = try @call(.always_inline, P.measure, .{ pass.fresh(), .vertical, 0, ends[0], context });
     try pass.placeRoot(.vertical, space.corner.y, space.height, content, space.width);
     if (comptime leaf_callback.isNested(@TypeOf(context))) scratch.root_height = whole.columns.rect[0].h;
     // The cut of a tape with columns rounds its heights, and needs the
@@ -762,7 +762,7 @@ fn runAs(
     begin = 0;
     while (true) {
         const end = if (has_mirrored) moveContent(.vertical, tape, context, begin, pass.scale) else ends[0];
-        try @call(.always_inline, P.arrange, .{ pass, .vertical, begin, end });
+        try @call(.always_inline, P.arrange, .{ pass.fresh(), .vertical, begin, end });
         if (!has_mirrored or end == ends[0]) break;
         begin = end;
     }
@@ -2138,6 +2138,13 @@ fn Pass(
         /// Whether the boxes may have a vertical writing mode, which only the
         /// passes that stand in for the program's lay out.
         const can_turn = flexible and leaf_callback.isNested(Context);
+
+        /// A copy for one pass down or up the tape. It comes from memory
+        /// where the pass lies there, so that no register holds a column for
+        /// the pass after this one.
+        inline fn fresh(pass: Self) Self {
+            return if (flexible) pass.whole.* else pass;
+        }
 
         /// The pass going up, over the elements from `begin` up to `end`,
         /// which hold whole subtrees. It leaves in each `rect` the extent
@@ -5141,13 +5148,13 @@ fn Pass(
                 if (pass.scratch.gaps != null and try pass.whole.arrangeNoted(axis, n, start, inner)) return;
             }
             if (gridded and columns.isGridRoot(n)) {
-                try pass.gridArrange(axis, n, start, inner);
+                try pass.whole.gridArrange(axis, n, start, inner);
             } else if (gridded and columns.isSubgrid(n)) {
                 // The grid it is in placed its children.
-            } else if (flexible and pass.tables != null and try pass.tablePartArrange(axis, n, start, inner)) {
+            } else if (flexible and pass.tables != null and try pass.whole.tablePartArrange(axis, n, start, inner)) {
                 // A table placed its parts, or a part its children.
             } else if (flexible and columns.isBlock(n)) {
-                try pass.blockArrange(axis, n, start, inner);
+                try pass.whole.blockArrange(axis, n, start, inner);
             } else if (flexible and columns.isFlexbox(n)) {
                 if (layout.direction == axis.direction()) {
                     try pass.whole.flexMain(axis, n, start, inner);
@@ -7105,7 +7112,7 @@ fn Pass(
         /// and returns whether it did: a table's parts, a cell's content, and
         /// a caption's. A row, a group and a column hold nothing the table
         /// does not place.
-        fn tablePartArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!bool {
+        fn tablePartArrange(pass: *const Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!bool {
             switch (pass.tables.?.placeOf(n).role) {
                 .none, .block => return false,
                 .table => try pass.tableArrange(axis, n),
