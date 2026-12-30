@@ -548,7 +548,8 @@ pub const Sticky = struct {
     inline fn offsetWith(sticky: *const Sticky, offsets: geometry.Edges, port: Rect, scroll: Point, scale: f32) Point {
         const x = shift(.{ sticky.inset.left, sticky.inset.right }, .{ offsets.left, offsets.right }, port.x, port.w, sticky.rect.x - scroll.x, sticky.rect.w, sticky.rect.x, sticky.bounds.x, sticky.bounds.w);
         const y = shift(.{ sticky.inset.top, sticky.inset.bottom }, .{ offsets.top, offsets.bottom }, port.y, port.h, sticky.rect.y - scroll.y, sticky.rect.h, sticky.rect.y, sticky.bounds.y, sticky.bounds.h);
-        return .{ .x = @round(x * scale) / scale, .y = @round(y * scale) / scale };
+        // A half goes to the right and down, as an edge of the element does.
+        return .{ .x = @floor(x * scale + 0.5) / scale, .y = @floor(y * scale + 0.5) / scale };
     }
 
     /// The offset along one axis from its leading and trailing insets and
@@ -802,7 +803,7 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
             if (against != .grids) return padding_box;
             const content_box = inside(exactRect(scratch, nodes, at), nodes.items(.layout)[at].padding);
             if (turnedFlows(tape)) |turned| return turnedArea(turned, tape, n, at, padding_box, content_box, space.scale);
-            return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, content_box, space.scale);
+            return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, content_box, space.scale, .{ 0.5, 0.5 });
         }
     }
     // The window's viewport is the initial containing block of a nested
@@ -833,6 +834,7 @@ noinline fn turnedArea(turned: *const flows.Scratch, tape: *const Tape, n: u32, 
         flows.rectBetween(padding_box, turned.frame, mode, .{}),
         flows.rectBetween(content_box, turned.frame, mode, .{}),
         scale,
+        layout.halvesOf(mode),
     );
     return flows.rectBetween(area, mode, turned.frame, .{});
 }
@@ -979,7 +981,7 @@ noinline fn blockPastSpans(scratch: *Scratch, tape: *const Tape, n: u32, positio
         const rect = exactRect(scratch, nodes, at);
         const padding_box = inside(rect, nodes.items(.paint)[at].border_widths);
         if (tape.grids.items.len == 0) return padding_box;
-        return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, inside(rect, nodes.items(.layout)[at].padding), space.scale);
+        return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, inside(rect, nodes.items(.layout)[at].padding), space.scale, layout.halvesOf(flows.frameOf(tape)));
     }
     if (position == .fixed) {
         scratch.met.has_fixed = true;
@@ -1844,11 +1846,12 @@ fn leadingOff(at: f32, leading: ?f32, trailing: ?f32, margins: [2]?f32, scale: f
     return offPixel(at + lead, scale);
 }
 
-/// What to take from a place down the flow of `tape` before it goes to the
-/// nearest device pixel at `scale`, so that one halfway between two goes where
-/// `layout.halfOf` puts an edge in flow.
-fn leanOf(tape: *const Tape, scale: f32) f32 {
-    return if (frameOf(tape)) |frame| (0.5 - layout.halfOf(frame)) / scale else 0;
+/// What to take from a place in the flow of `tape` before it goes to the nearest
+/// device pixels at `scale`, so that one halfway between two goes where
+/// `layout.halvesOf` puts an edge in flow.
+fn leanOf(tape: *const Tape, scale: f32) Point {
+    const halves = layout.halvesOf(frameOf(tape) orelse return .{});
+    return .{ .x = (0.5 - halves[0]) / scale, .y = (0.5 - halves[1]) / scale };
 }
 
 /// How far `x` stands from the device pixel nearest it at `scale`.
@@ -2257,7 +2260,7 @@ fn placeOut(
         else => {},
     };
     try gather(scratch, tape, n);
-    const lean = if (comptime leaf_callback.isNested(@TypeOf(context))) leanOf(tape, space.scale) else 0;
+    const lean: Point = if (comptime leaf_callback.isNested(@TypeOf(context))) leanOf(tape, space.scale) else .{};
     const cb = switch (against) {
         .boxes, .grids => containingBlock(against, scratch, tape, nodes, n, record.position, space),
         .columns => if (heldOf(scratch)) |taken| taken.block else blockPastSpans(scratch, tape, n, record.position, space),
@@ -2360,8 +2363,8 @@ fn placeOut(
     // size has a part in that, the layout below runs again from there.
     var from = room;
     from.corner = .{
-        .x = leadingOff(cb.x, left, right, .{ margin_left, margin_right }, space.scale),
-        .y = leadingOff(cb.y - lean, top, bottom, .{ margin_top, margin_bottom }, space.scale),
+        .x = leadingOff(cb.x - lean.x, left, right, .{ margin_left, margin_right }, space.scale),
+        .y = leadingOff(cb.y - lean.y, top, bottom, .{ margin_top, margin_bottom }, space.scale),
     };
     _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
     // A width that shrinks to fit is the content's, bounded by the room the
@@ -2400,13 +2403,13 @@ fn placeOut(
         taken.offset(0, .{ left, right }, placed.w, .{ margin_left, margin_right }),
         taken.offset(1, .{ top, bottom }, placed.h, .{ margin_top, margin_bottom }),
     } else .{ null, null };
-    const x = cb.x + if (anchored[0]) |across_by|
+    const x = cb.x - lean.x + if (anchored[0]) |across_by|
         across_by
     else if (!fills[0] and left != null and right != null)
         alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, self_across, containerAround(scratch, tape, n, record.position), true, record.position, n)
     else
         placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, !is_swapped[0], left != null and right != null and isContainerReversed(scratch, tape, n, record.position, comptime leaf_callback.isNested(@TypeOf(context))));
-    const y = cb.y - lean + if (anchored[1]) |down_by|
+    const y = cb.y - lean.y + if (anchored[1]) |down_by|
         down_by
     else if (!fills[1] and top != null and bottom != null)
         alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), containerAround(scratch, tape, n, record.position), false, record.position, n)
@@ -2489,8 +2492,8 @@ fn placeAnchored(
     const placed = scratch.part.nodes.items(.rect)[0];
     const target = rects[anchorOf(tape, n, anchored)];
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
-    const lean = if (comptime leaf_callback.isNested(@TypeOf(context))) leanOf(tape, space.scale) else 0;
-    copyBack(scratch, tape, wayTo(.{ .x = at.x, .y = at.y - lean }, .{ .x = placed.x, .y = placed.y }, space.scale));
+    const lean: Point = if (comptime leaf_callback.isNested(@TypeOf(context))) leanOf(tape, space.scale) else .{};
+    copyBack(scratch, tape, wayTo(.{ .x = at.x - lean.x, .y = at.y - lean.y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     if (!scratch.is_cut) try moveRelative(comptime leaf_callback.isNested(@TypeOf(context)), scratch, tape, n, nodes.items(.end)[n], space);
 }
 
@@ -3187,7 +3190,7 @@ inline fn relativeShift(comptime can_turn: bool, scratch: *const Scratch, tape: 
     const dy = if (prefers_bottom) -bottom.? else top orelse if (bottom) |distance| -distance else 0;
     const Pair = @Vector(2, f32);
     const by = Pair{ dx, dy } * @as(Pair, @splat(space.scale));
-    const whole = @round(by);
+    const whole = @floor(by + @as(Pair, if (can_turn) layout.halvesOf(flows.frameOf(tape)) else .{ 0.5, 0.5 }));
     const rest = by - whole;
     const is_whole = @abs(rest) <= @as(Pair, @splat(wrap.tolerance));
     return .{

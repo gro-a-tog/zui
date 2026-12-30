@@ -4971,7 +4971,9 @@ fn Pass(
             var half: f32 = 0.5;
             if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) {
                 cornered.insert(.slot);
-                if (axis == .vertical) half = halfOf(frameOf(pass.scratch));
+                const halves = halvesOf(frameOf(pass.scratch));
+                // Every edge across follows from this one, so all of them lean with it.
+                if (axis == .vertical) half = halves[1] else columns.rect[begin].x -= (0.5 - halves[0]) * pixel;
             }
             if (comptime flexible and corners == .none and keepsWidths(Context) == false and keepsRects(Context) == false) {
                 var n = begin;
@@ -8511,7 +8513,11 @@ fn sizeFloat(
     const rects = paragraphs.float_part.nodes.items(.rect)[@intFromBool(is_block)..];
     // The root of its part stands at the corner of its margin box, and
     // `Kept.placePart` rounds the box's edge once, from where it stands.
-    if (!is_block) rects[0].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+    if (!is_block) {
+        rects[0].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+        // Its part leaned as every edge along its lines does.
+        if (tape.layout_scratch.?.apart.has_modes) rects[0].x -= (0.5 - halvesOf(tape.modeOf(paragraph))[0]) / scale;
+    }
     for (rects, kept.float_rects.items[n - paragraph - 1 ..][0..rects.len]) |rect, *held| {
         if (std.meta.eql(held.*, rect)) continue;
         // The box may stand on another baseline now, though it is no larger.
@@ -9492,9 +9498,10 @@ fn placeParagraphs(
                 // The passes kept the fractions of its height for the cut,
                 // which puts it on its pixel where it moves it.
                 const at = rect.y * scale;
-                Axis.vertical.setCornerPart(&kept.corner, at - @floor(at + 0.5));
+                const half = halvesOf(css_flows.frameOf(tape))[1];
+                Axis.vertical.setCornerPart(&kept.corner, at - @floor(at + half));
                 if (cut.isOutside(tape, n)) {
-                    snap(.vertical, &rect, scale, 1 / scale, 0.5);
+                    snap(.vertical, &rect, scale, 1 / scale, half);
                     rects[n] = rect;
                 }
             };
@@ -9518,10 +9525,14 @@ fn placeParagraphs(
         const stands = Pair{ off.x, off.y } + Pair{ padding.left, padding.top } * @as(Pair, @splat(scale));
         const whole = @floor(stands + @as(Pair, @splat(0.5)));
         if (comptime keepsCorners(@TypeOf(context))) kept.corner = .fromParts(@floatCast(stands - whole));
-        if (comptime keepsCorners(@TypeOf(context)) and leaf_callback.isNested(@TypeOf(context))) {
+        if (comptime keepsCorners(@TypeOf(context)) and leaf_callback.isNested(@TypeOf(context))) if (tape.layout_scratch.?.apart.has_modes) {
             const lines: css_flows.Lines = .{ .mode = tape.modeOf(n), .frame = css_flows.frameOf(tape) };
             kept.corner = lines.mirroredCorner(kept.corner);
-        }
+            // So that a half pixel of an inline box goes where one of a block does.
+            const halves = halvesOf(lines.mode);
+            kept.corner.x -= @floatCast(0.5 - halves[0]);
+            kept.corner.y -= @floatCast(0.5 - halves[1]);
+        };
         const x = rect.x + whole[0] / scale;
         const y = rect.y + whole[1] / scale;
         kept.inset = .{ .x = x - rects[n].x, .y = y - rects[n].y };
@@ -10323,11 +10334,16 @@ inline fn atMost(x: f32, most: f32) f32 {
     return if (x > most) most else x;
 }
 
-/// What to add to an edge along the vertical axis of a flow of `frame` before it is
-/// cut to a whole device pixel. An edge halfway between two goes to the right one
-/// on the screen, which is the one before where lines follow each other from there.
-pub fn halfOf(frame: style.WritingMode) f32 {
-    return if (frame == .vertical_rl or frame == .sideways_rl) 0.5 - wrap.tolerance / 2.0 else 0.5;
+/// What to add to an edge along each axis of a flow of `frame` before it is cut to a
+/// whole device pixel. An edge halfway between two goes to the right or the lower one
+/// on the screen, which is the one before where the axis runs the other way.
+pub fn halvesOf(frame: style.WritingMode) [2]f32 {
+    const before = 0.5 - wrap.tolerance / 4.0;
+    return switch (frame) {
+        .horizontal_tb, .vertical_lr => .{ 0.5, 0.5 },
+        .vertical_rl, .sideways_rl => .{ 0.5, before },
+        .sideways_lr => .{ before, 0.5 },
+    };
 }
 
 /// Puts the edges of `rect` along `axis` on device pixels, each `pixel` long.
