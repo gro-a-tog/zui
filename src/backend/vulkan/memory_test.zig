@@ -326,6 +326,13 @@ const Pane = struct {
         /// How many boxes as large as the window lie over it, each with a
         /// filter.
         covers: u8 = 0,
+        /// Whether a box is in the pane, over its filter.
+        has_mark: bool = true,
+        /// The color of a box behind the pane, where it has one.
+        swatch: ?u24 = null,
+        /// The radius of the corners of 120 boxes over the pane that clip what
+        /// is in them, where it has them.
+        corners: ?f32 = null,
     };
     const Look = enum { none, backdrop, clipped, menu, small_filter };
 
@@ -340,6 +347,7 @@ const Pane = struct {
     const whole: style.ClipPath = .{ .shape = .{ .inset = .{ .top = .pixels(0), .right = .pixels(0), .bottom = .pixels(0), .left = .pixels(0) } } };
     const all: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } };
     const menu: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 60 } };
+    const foot: style.Inset = .{ .bottom = .{ .fixed = 0 }, .left = .{ .fixed = 0 } };
 
     pub fn render(_: *Pane, ui: *Ui, props: Props) !void {
         const look = props.state.look;
@@ -349,6 +357,7 @@ const Pane = struct {
             ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 30 }, .background = .rgb(0x16a34a), .filter = &small_filter }));
             return;
         }
+        if (props.state.swatch) |color| ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .background = .rgb(color) }));
         const pane = ui.open(.{
             .position = .absolute,
             .inset = &all,
@@ -356,8 +365,17 @@ const Pane = struct {
             .backdrop_filter = if (look != .none) &shell_filter else &.{},
             .clip_path = if (look == .clipped) &whole else null,
         });
-        ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 20 }, .background = .rgb(0x334155) }));
+        if (props.state.has_mark) ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 20 }, .background = .rgb(0x334155) }));
         ui.close(pane);
+        if (props.state.corners) |radius| {
+            const row = ui.open(.{ .position = .absolute, .inset = &foot, .direction = .row });
+            defer ui.close(row);
+            for (0..120) |_| {
+                const box = ui.open(.{ .width = .{ .fixed = 2 }, .height = .{ .fixed = 6 }, .clip = true, .radius = .all(radius) });
+                ui.close(ui.open(.{ .width = .{ .fixed = 12 }, .height = .{ .fixed = 12 }, .background = .rgb(0x16a34a) }));
+                ui.close(box);
+            }
+        }
         for (0..props.state.covers) |_| ui.close(ui.open(.{ .position = .absolute, .inset = &all, .background = .rgba(0x16a34a30), .filter = &dim }));
         if (look != .menu) return;
         ui.close(ui.open(.{ .position = .absolute, .inset = &menu, .width = .{ .fixed = 90 }, .height = .{ .fixed = props.state.menu_height }, .background = .rgba(0xffffff80), .backdrop_filter = &small_filter }));
@@ -411,6 +429,19 @@ fn expectLayer(renderer: *const Renderer, when: []const u8, layer: Effects.Layer
     const size = renderer.effects.sizeOf(layer);
     if (std.mem.eql(u32, &size, &expected)) return;
     std.debug.print("{s}: the {t} layer is {d}x{d}, where {d}x{d} was expected\n", .{ when, layer, size[0], size[1], expected[0], expected[1] });
+    return error.TestUnexpectedResult;
+}
+
+/// Fails, naming `when` and the first byte apart, unless the renderer of `stage`
+/// shows what a new one draws of the scene.
+fn expectDrawnWhole(stage: *PaneStage, when: []const u8) !void {
+    const pixels = try stage.renderer.readPixels(gpa);
+    defer gpa.free(pixels);
+    const expected = try stage.drawnWhole();
+    defer gpa.free(expected);
+    const at = std.mem.findDiff(u8, expected, pixels) orelse return;
+    const w: usize = @intFromFloat(pane_size.w);
+    std.debug.print("{s}: byte {d} of pixel {d}, {d} is {d}, where {d} was expected\n", .{ when, at % 4, (at / 4) % w, (at / 4) / w, pixels[at], expected[at] });
     return error.TestUnexpectedResult;
 }
 
@@ -541,6 +572,61 @@ test "a layer stays as large as it is while the GPU has no room for a smaller on
     const expected = try stage.drawnWhole();
     defer gpa.free(expected);
     try testing.expectEqualSlices(u8, expected, pixels);
+}
+
+test "glass whose picture went with a smaller layer in a draw that presents nothing filters again in the next that does" {
+    var state: Pane.State = .{ .look = .menu, .menu_height = 200 };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    stage.renderer.is_as_shown = true;
+    const w: u32 = @intFromFloat(pane_size.w);
+    const h: u32 = @intFromFloat(pane_size.h);
+    try stage.draw();
+    state.look = .backdrop;
+    try stage.draw();
+    try stage.renderer.waitIdle();
+    try expectLayer(&stage.renderer, "a menu closed", .kept, .{ w, 2 * h });
+    _ = stage.renderer.takePresent();
+    for (0..Effects.release_after) |_| try stage.renderer.draw(&stage.window.core.scene);
+    try stage.renderer.waitIdle();
+    try expectLayer(&stage.renderer, "after release_after draws without the menu", .kept, .{ w, h });
+    if (stage.renderer.takePresent()) return error.TestUnexpectedPresent;
+
+    // A change in front of the glass draws a few pixels, which show the filter.
+    state.has_mark = false;
+    try stage.draw();
+    try expectDrawnWhole(&stage, "after a change in front of the glass");
+}
+
+test "a try of a frame that the GPU had no room for once it was planned filters what changed behind the glass" {
+    // The renderer warns of the lack of room that the test causes.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    var state: Pane.State = .{ .swatch = 0xef4444, .corners = 0 };
+    var stage: PaneStage = undefined;
+    try stage.init(&state);
+    defer stage.deinit();
+    const renderer = &stage.renderer;
+    renderer.first_retry = .fromSeconds(3600);
+    var failures: std.atomic.Value(u32) = .init(0);
+    renderer.buffer_failures = &failures;
+    // Both frames of the renderer get buffers.
+    for (0..3) |_| try stage.draw();
+
+    // The curves of so many round corners need more room in the buffer of planes
+    // than it has at first, and the shapes of the plan before them do not.
+    failures.store(1, .monotonic);
+    state.swatch = 0x22c55e;
+    state.corners = 1;
+    try stage.draw();
+    try expectTries(renderer, "round corners with no room for their curves", 1);
+    try testing.expectEqual(0, failures.load(.monotonic));
+
+    endWait(renderer);
+    try renderer.redraw(&stage.window.core.scene);
+    try expectTries(renderer, "after the try that had room", 0);
+    try expectDrawnWhole(&stage, "after the try that had room");
 }
 
 test "a small filtered box makes layers as small as the box" {
