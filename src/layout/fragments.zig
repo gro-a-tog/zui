@@ -1384,6 +1384,7 @@ const Walk = struct {
             if (own) |m| {
                 const was = walk.state;
                 walk.state.is_whole = true;
+                walk.state.orphans, walk.state.widows = leastLines(walk, i);
                 _ = try walk.columns(m, i, rect.y + shift, k, true);
                 walk.state = was;
                 i = walk.ends[i];
@@ -4362,9 +4363,11 @@ fn noteHeights(walk: *const Walk, out: u32) void {
         if (container.out != out or walk.isTurned(n)) continue;
         // The walk moves what is under a container in a column, but the line
         // or the row that holds one takes its height from layout.
-        if (container.outer != none and walk.scratch.all()[container.outer].out == out and !isInLine(walk, n, walk.scratch.all()[container.outer].node)) continue;
-        if (walk.displayOf(n) == .table_cell) {
-            // The other cells of its row may make it higher than its content.
+        const is_inside = container.outer != none and walk.scratch.all()[container.outer].out == out;
+        if (is_inside and !isInLine(walk, n, walk.scratch.all()[container.outer].node)) continue;
+        // The other cells of its row may make a cell higher than its content,
+        // and the walk has given one inside a container its new height already.
+        if (walk.displayOf(n) == .table_cell or (is_inside and !walk.hasOwnHeight(n))) {
             if (@abs(held - container.laid) > tolerance) walk.scratch.is_changed = true;
             continue;
         }
@@ -4527,15 +4530,19 @@ fn stackedAround(walk: *const Walk, n: u32, around: u32) u32 {
     return found;
 }
 
-/// Whether a line of a flex container or a row of a grid or a table holds
-/// `n`, or a box around it that is inside `around`. CSS makes a table around
-/// a cell or a caption that has none (CSS 2.2 §17.2.1).
+/// Whether layout alone places what goes on beside or under `n` inside
+/// `around`: a line of text or of a flex container or a row of a grid or a
+/// table holds it, a float, or a box that no break goes through. CSS makes a
+/// table around a cell or a caption that has none (CSS 2.2 §17.2.1).
 fn isInLine(walk: *const Walk, n: u32, around: u32) bool {
+    if (walk.recordOf(n)) |record| if (walk.isAtomic(n, record)) return true;
     var at = n;
     while (at != around) {
         if (walk.displayOf(at).isTablePart()) return true;
+        if (walk.floatOf(at) != .none) return true;
         at = walk.parents[at];
         if (!walk.isBlockContainer(walk.displayOf(at)) or walk.isGrid(at)) return true;
+        if (at != around and walk.isMonolithic(at)) return true;
     }
     return false;
 }
@@ -7543,6 +7550,57 @@ test "a text stands in the first part of a box that goes on under it" {
     // two parts is 20 above its first line.
     try testing.expectEqual(1, pieces.len);
     try testing.expectEqual(Point{ .x = 0, .y = 20 }, pieces[0].by);
+}
+
+/// Columns of three lines on a line of a paragraph, and a block under the line,
+/// as a sheet styles them.
+const ColumnsOnLine = struct {
+    pub const Props = struct {
+        /// Whether a box on the line holds the columns.
+        has_box: bool = false,
+    };
+
+    pub fn render(_: *ColumnsOnLine, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(page);
+        const line = ui.openParagraph(.{ .classes = &.{.named("line")} }, .{});
+        defer ui.closeParagraph(line);
+        ui.write("x", .{ .size = 5, .line_height = 5 });
+        {
+            const held = if (props.has_box) ui.open(.{ .classes = &.{.named("held")} }) else null;
+            defer if (held) |box| ui.close(box);
+            const columns = ui.openParagraph(.{ .id = .named("columns"), .classes = &.{.named("columns")} }, .{});
+            defer ui.closeParagraph(columns);
+            ui.write("a\nb\nc", .{ .size = 10, .line_height = 10 });
+        }
+        ui.close(ui.open(.{ .id = .named("after"), .classes = &.{.named("after")} }));
+    }
+};
+
+test "a float whose display is inline and a box on a line of a column hold their own columns (css-multicol-1 §3, css-display-3 §2.7)" {
+    const plain = ".page, .line, .after { display: block; font-size: 5px; line-height: 5px } .after { height: 1px } .held { vertical-align: top } .columns { columns: 3; column-gap: 0; width: 60px; orphans: 1; widows: 1; font-size: 10px; line-height: 10px; vertical-align: top } ";
+    const Case = struct { sheet: []const u8, has_box: bool = false, after: f32 = 10 };
+    inline for ([_]Case{
+        .{ .sheet = ".columns { display: inline-block }" },
+        .{ .sheet = ".columns { display: inline; float: left }", .after = 5 },
+        .{ .sheet = ".columns { display: inline; position: absolute }", .after = 5 },
+        .{ .sheet = ".held { display: inline-flex } .columns { display: inline }", .has_box = true },
+        // In a column that the content does not make high.
+        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline-block }" },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: inline-block } .columns { display: block }", .has_box = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: block; overflow: hidden } .columns { display: block }", .has_box = true, .after = 15 },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: inline-flex } .columns { display: inline }", .has_box = true },
+        .{ .sheet = ".page { columns: 1; height: 100px } .columns { display: inline; float: left } .after { clear: both }" },
+        .{ .sheet = ".page { columns: 1; height: 100px } .held { display: block; float: left } .columns { display: block } .after { clear: both }", .has_box = true },
+        .{ .sheet = ".page { columns: 1; height: 100px; position: absolute } .columns { display: inline-block }" },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case.sheet});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(ColumnsOnLine, .{ .has_box = case.has_box }, .{ .size = .{ .w = 400, .h = 200 }, .sheet = plain ++ case.sheet });
+        try testing.expectEqual(10, (try driver.find(.{ .id = .named("columns") })).rect.h);
+        try testing.expectEqual(case.after, (try driver.find(.{ .id = .named("after") })).rect.y);
+    }
 }
 
 test "columns laid out again as they were allocate nothing" {
