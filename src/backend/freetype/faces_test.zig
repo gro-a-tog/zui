@@ -305,3 +305,126 @@ test "a mark goes with the face it is drawn in, and comes back with it" {
     };
     try testing.expectEqual(widths[0], widths[1]);
 }
+
+/// A text system with Roboto in its one weight: the weights under 600 share its
+/// face, and those from there on that face made bold.
+fn robotoSystem() !text.System(Text) {
+    var system: text.System(Text) = try .init(testing.allocator, testing.io, .{ .stack = .{
+        .system_fonts = false,
+        .files = &.{.{ .name = "Roboto-Subset.ttf", .bytes = @embedFile("testdata/fonts/Roboto-Subset.ttf") }},
+    } });
+    errdefer system.deinit(testing.allocator);
+    _ = try system.stack.addFamily(roboto, &.{.{ .name = "Roboto" }});
+    return system;
+}
+
+const roboto: text.Family = .named("Roboto");
+
+/// What a text may ask besides its font: a spacing, and what chooses a face.
+const devices = [_]text.spacing.Device{
+    .{ .letter = 2 },
+    .{ .letter = 2, .is_respaced = true },
+    .{ .variant = .{ .language = .of("ja") } },
+    .{ .variant = .{ .synthesis = .{ .no_style = true } } },
+    .{ .variant = .{ .synthesis = .{ .no_weight = true } } },
+};
+
+/// The lines of one text of `weight`, plain and with each of `devices`, each as a
+/// text of its own and as a stretch of a paragraph.
+fn weightLines(system: *text.System(Text), weight: f32) ![2 + 2 * devices.len]text.LineRef {
+    const gpa = testing.allocator;
+    const font: text.Font = .{ .family = roboto, .weight = .of(weight) };
+    const words = "Some words";
+    var refs: [2 + 2 * devices.len]text.LineRef = undefined;
+    refs[0] = try system.line(gpa, .none, words, font, 16, null, .{});
+    refs[1] = try system.item(gpa, words, font, 16, &.{}, 0, &.{});
+    for (&devices, 0..) |device, i| {
+        refs[2 + 2 * i] = try system.spacedLine(gpa, words, font, 16, null, .{}, device);
+        refs[3 + 2 * i] = try system.spacedItem(gpa, words, font, 16, &.{}, 0, &.{}, device);
+    }
+    for (refs) |ref| try system.shapeEllipsis(gpa, ref);
+    // A text that kept its line finds it with its own font.
+    try testing.expectEqual(refs[0], try system.line(gpa, refs[0], words, font, 16, null, .{}));
+    return refs;
+}
+
+test "the weights that a family has one face for share what one of them shaped" {
+    const gpa = testing.allocator;
+    var system = try robotoSystem();
+    defer system.deinit(gpa);
+    var refs: [4][2 + 2 * devices.len]text.LineRef = undefined;
+    for ([_]f32{ 500, 400, 900, 800 }, &refs) |weight, *found| {
+        found.* = try weightLines(&system, weight);
+        // Each line and its ellipsis are those of a system that was asked for this
+        // weight alone.
+        var alone = try robotoSystem();
+        defer alone.deinit(gpa);
+        for (try weightLines(&alone, weight), found) |expected_ref, ref| {
+            const expected = alone.lines.at(expected_ref);
+            const line = system.lines.at(ref);
+            try testing.expectEqual(expected.glyphs.len, line.glyphs.len);
+            for (expected.glyphs, line.glyphs) |a, b| try testing.expectEqual([2]f32{ a.x, a.advance }, .{ b.x, b.advance });
+            try testing.expectEqual(expected.ellipsis_width, line.ellipsis_width);
+        }
+    }
+    for (refs[0], refs[1], refs[2], refs[3]) |a, b, c, d| {
+        try testing.expectEqual(a, b);
+        try testing.expectEqual(c, d);
+        try testing.expect(!std.meta.eql(a, c));
+    }
+
+    // With the face of the lighter ones closed, the next to ask shapes again.
+    const heavy: text.Font = .{ .family = roboto, .weight = .of(800) };
+    // The last device gives the heavy ones the face of the light ones.
+    const other_devices = devices[0 .. devices.len - 1];
+    var faces: text.FaceSet = .empty;
+    system.noteMatched(&faces, heavy, &.{});
+    for (other_devices) |*device| system.noteMatched(&faces, heavy, &device.variant);
+    try system.closeFaces(gpa, &faces);
+    for (refs[0]) |ref| try testing.expect(!system.lines.isLive(ref));
+    const others = 2 + 2 * other_devices.len;
+    try testing.expectEqualSlices(text.LineRef, refs[2][0..others], (try weightLines(&system, 900))[0..others]);
+    try testing.expectEqual(try weightLines(&system, 400), try weightLines(&system, 500));
+}
+
+/// A text, a spaced one and a paragraph.
+const Weighing = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Weighing, ui: *zui.Ui, _: Props) !void {
+        const column = ui.open(.{ .width = .{ .fixed = 200 }, .classes = &.{.named("weighing")} });
+        defer ui.close(column);
+        ui.write("A text of its own", .{});
+        const spaced = ui.open(.{ .classes = &.{.named("spaced")} });
+        ui.write("A spaced text", .{});
+        ui.close(spaced);
+        const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.write("A paragraph of more words than one line holds", .{ .wrap = .words });
+    }
+};
+
+test "a weight that moves shapes its texts once for each face it goes through" {
+    var none: void = {};
+    var window: Window = try .initShared(testing.allocator, testing.io, &none, Weighing, .{}, .{ .sheet =
+        \\@keyframes weigh { from { font-weight: 400 } to { font-weight: 800 } }
+        \\.weighing { font-family: Roboto; animation: weigh 2s linear infinite }
+        \\.spaced { letter-spacing: 2px }
+    }, .{ .stack = .{
+        .system_fonts = false,
+        .files = &.{.{ .name = "Roboto-Subset.ttf", .bytes = @embedFile("testdata/fonts/Roboto-Subset.ttf") }},
+    } });
+    defer window.deinit();
+    var held: usize = 0;
+    var weights: std.enums.EnumSet(text.Font.Weight) = .empty;
+    for (0..240) |frame| {
+        try window.runTimers(.fromNanoseconds(@intCast(frame * 16_613_709)));
+        try window.runFrameTimers();
+        try window.frame();
+        if (frame == 0) held = window.text.lines.count();
+        try testing.expect(window.text.lines.count() <= 2 * held);
+        weights.insert(window.core.views.items(.tape)[0].texts.items[0].font.weight);
+    }
+    try testing.expect(held != 0 and window.text.lines.count() == 2 * held);
+    try testing.expect(weights.count() > 90);
+}
