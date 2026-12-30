@@ -7778,20 +7778,10 @@ const Values = struct {
         }
     }
 
-    /// Whether the next token is a color written in a syntax past the
-    /// legacy ones of sRGB, which css-color-4 §12.1 names: hex, a name,
-    /// `rgb()`, `hsl()` and `hwb()`, none of them relative to another color.
+    /// Whether the next token is a color for which `colors.isModern` holds.
     fn isModernColor(v: *Values) bool {
-        const token = v.peek() orelse return false;
-        if (token.tag != .function) return false;
-        v.index += 1;
-        const is_relative = v.isAtKeyword("from");
-        v.index -= 1;
-        if (is_relative) return true;
-        for ([_][]const u8{ "lab(", "lch(", "oklab(", "oklch(", "color(", "color-mix(" }) |name| {
-            if (tokenizer.eqlKeyword(v.textOf(token), name)) return true;
-        }
-        return false;
+        _ = v.peek() orelse return false;
+        return colors.isModern(v.all()[v.index..v.end], v.sheet.source);
     }
 
     /// The rest of a `<color-interpolation-method>` after `in`: a color

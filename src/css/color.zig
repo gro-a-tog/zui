@@ -261,6 +261,30 @@ pub const Parsed = union(enum) {
     context,
 };
 
+/// Whether the value `tokens` holds a color for which `isModern` is true.
+pub fn holdsModern(tokens: []const tokenizer.Token, source: []const u8) bool {
+    return for (0..tokens.len) |i| {
+        if (isModern(tokens[i..], source)) break true;
+    } else false;
+}
+
+/// Whether `tokens` begins with a color in a syntax past the legacy ones of
+/// sRGB: hex, a name, `rgb()`, `hsl()` and `hwb()`, none of them relative to
+/// another color (css-color-4 §12.1). It mixes with any other in Oklab where
+/// nothing names a space.
+pub fn isModern(tokens: []const tokenizer.Token, source: []const u8) bool {
+    if (tokens.len == 0 or tokens[0].tag != .function) return false;
+    const name = tokens[0].loc.slice(source);
+    switch (colorFunction(name[0 .. name.len - 1]) orelse return false) {
+        .lab, .lch, .oklab, .oklch, .color, .color_mix => return true,
+        else => {},
+    }
+    const first = for (tokens[1..]) |token| {
+        if (token.tag != .whitespace) break token;
+    } else return false;
+    return first.tag == .ident and tokenizer.eqlKeyword(first.loc.slice(source), "from");
+}
+
 /// Reads one `<color>`. Returns null when the tokens are not one, having
 /// read what it looked at.
 pub fn parse(r: *Reader, context: Context) ?Parsed {
@@ -1899,6 +1923,34 @@ test "contrast-color() gives white or black, whichever contrasts more" {
     try std.testing.expectEqual(Parsed.context, testParse("contrast-color(currentcolor)", .{}).?);
     try std.testing.expectEqual(Parsed.context, testParse("contrast-color(light-dark(white, black))", .{}).?);
     try expectInvalid("contrast-color(white, black)");
+}
+
+test "a color is modern past the legacy syntaxes of sRGB (css-color-4 §12.1)" {
+    const Case = struct { [:0]const u8, bool };
+    for ([_]Case{
+        .{ "#f00", false },
+        .{ "red", false },
+        .{ "rgb(255 0 0 / 50%)", false },
+        .{ "HSL(0 100% 50%)", false },
+        .{ "var(from, red)", false },
+        .{ "oklch(0.7 0.1 30)", true },
+        .{ "Color(srgb 1 0 0)", true },
+        .{ "color-mix(in srgb, red, blue)", true },
+        .{ "rgb( from red r g b)", true },
+        .{ "0 1px 2px oklab(0.5 0 0), 0 0 red", true },
+        .{ "0 1px 2px #0003, 0 0 red", false },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var tokens: std.ArrayList(tokenizer.Token) = .empty;
+        defer tokens.deinit(std.testing.allocator);
+        var it: tokenizer.Tokenizer = .init(case[0]);
+        while (true) {
+            const token = it.next();
+            if (token.tag == .eof) break;
+            try tokens.append(std.testing.allocator, token);
+        }
+        try std.testing.expectEqual(case[1], holdsModern(tokens.items, case[0]));
+    }
 }
 
 test "a color parses alike at run time and in the compiler" {

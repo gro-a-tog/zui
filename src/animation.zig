@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const line_snap = @import("css/cascade/line_snap.zig");
 const Rules = @import("css/cascade/Rules.zig");
+const color_math = @import("color.zig");
 const geometry = @import("geometry.zig");
 const grid = @import("layout/grid.zig");
 const hit = @import("hit.zig");
@@ -302,6 +303,12 @@ pub const Shown = struct {
         /// border in more than one, which `lengths` alone holds. They move to and
         /// from the numbers of the same property.
         lengths,
+        /// A color that mixes with any other in Oklab: its numbers there after
+        /// those of sRGB, each with the alpha multiplied in.
+        oklab,
+        /// As `oklab`, one that moves so for the sake of the color it comes
+        /// from, and is a `number` again once it rests.
+        oklab_guest,
         /// Filters that no numbers hold, as a `url()` is one or there are too
         /// many, which `filters` alone holds. They move to no other.
         filters,
@@ -450,6 +457,33 @@ pub const Shown = struct {
         return from.class == .lengths or to.class == .lengths or (property == .radius and from.class != to.class);
     }
 
+    /// Whether one of two values of a color mixes with the other in Oklab.
+    fn mixesInOklab(a: Shown, b: Shown) bool {
+        return (a.isOklab() and (b.isOklab() or b.class == .number)) or (b.isOklab() and a.class == .number);
+    }
+
+    fn isOklab(shown: Shown) bool {
+        return shown.class == .oklab or shown.class == .oklab_guest;
+    }
+
+    /// `shown`, a color, as one of the class `class` that moves in Oklab.
+    fn inOklab(shown: Shown, class: Class) Shown {
+        var vector = shown.vector;
+        if (!shown.isOklab()) {
+            const mixed: color_math.Oklab = .fromColor(colorOf(vector, 0));
+            vector = std.simd.extract(vector, 0, 4) ++ @Vector(4, f32){ mixed.l * mixed.alpha, mixed.a * mixed.alpha, mixed.b * mixed.alpha, mixed.alpha };
+        }
+        return .{ .vector = vector, .class = class };
+    }
+
+    /// The color of the class `class` whose numbers in Oklab `vector` holds.
+    /// Out of line, as few colors move there.
+    noinline fn ofOklab(vector: Vector, class: Class) Shown {
+        const alpha = vector[7];
+        const mixed: Color = if (alpha > 0) (color_math.Oklab{ .l = vector[4] / alpha, .a = vector[5] / alpha, .b = vector[6] / alpha, .alpha = alpha }).toColor() else .transparent;
+        return .{ .vector = std.simd.extract(colorShown(mixed).vector, 0, 4) ++ std.simd.extract(vector, 4, 4), .class = class };
+    }
+
     /// One shadow of the class `class`, which `vector` holds.
     fn ofShadow(vector: Vector, class: Class) Shown {
         return .{ .vector = vector, .class = class, .held = .{ .list = null } };
@@ -548,6 +582,7 @@ pub const Moving = struct {
             .fixed => if (shown[1] == 0) .fixed else .percent,
             .shadow, .inset_shadow => |class| return .ofShadow(shown, class),
             .current_shadow => return .ofShadow(shown, if (moving.is_colored) .shadow else .current_shadow),
+            .oklab, .oklab_guest => |class| return .ofOklab(shown, class),
             else => |class| class,
         };
         return .{ .vector = shown, .class = class, .autos = moving.target.autos, .filters = moving.target.filters };
@@ -575,6 +610,29 @@ pub const Moving = struct {
     /// Comes to rest at `after`.
     fn settleAt(moving: *Moving, after: Shown) void {
         moving.target = if (moving.lists) |lists| shadowsShown(lists.keep(.target, after.items().slice())) else after;
+    }
+
+    /// Readies it to move from a color to `next`, where one of the two mixes in
+    /// Oklab and the other does not, and returns `next` as it moves, or null
+    /// where it is there or on its way. Out of line, as few colors do.
+    noinline fn meetInOklab(moving: *Moving, next: Shown, now: Io.Timestamp) ?Shown {
+        const is_running = if (moving.running) |*running| !running.isDone(now) else false;
+        if (moving.target.class == .oklab_guest and next.class == .number) {
+            if (css.eql(moving.target.vector, next.inOklab(.oklab_guest).vector)) return null;
+            // At rest it is a color of sRGB as `next` is.
+            if (!is_running) {
+                moving.target = colorShown(colorOf(moving.target.vector, 0));
+                moving.running = null;
+                return next;
+            }
+        }
+        const class: Shown.Class = if (next.class == .number) .oklab_guest else .oklab;
+        if (is_running and !moving.target.isOklab()) {
+            moving.target = moving.at(now);
+            moving.running = null;
+        }
+        moving.target = moving.target.inOklab(class);
+        return next.inOklab(class);
     }
 
     /// Moves by `lists` from here on, whatever it was moving by, or by what
@@ -1091,6 +1149,8 @@ pub const Stored = struct {
     place: style.paint.AnyPosition = .{},
     /// The lists of shadows of an element that shows more than one.
     shadows: shadows.Lists = .{},
+    /// Whether the colors of the shadows that the element declares mix in Oklab.
+    is_oklab: bool = false,
     /// The clip paths or the border shapes that a motion goes between, copied,
     /// since the sheet or the tape that they come from may go first: two under
     /// way and the one declared since.
@@ -1681,10 +1741,13 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     var needs_line = false;
     // Whether a step rewrites the element's record.
     var steps_record = false;
+    // Whether a color it declares or moves to mixes in Oklab.
+    var has_oklab = false;
     var stores: Property.Set = .empty;
     if (transition) |list| {
         needs_decor = list.moves(.shadow) or list.moves(.opacity) or (!bare.is and wanted.intersectWith(outline_properties).count() != 0);
         needs_line = list.moves(.text_decoration_color);
+        has_oklab = list.oklab.count() != 0;
         if (list.moves(.filter)) stores.insert(.filter);
         if (list.moves(.backdrop_filter)) stores.insert(.backdrop_filter);
         if (list.moves(.clip_path)) stores.insert(.clip_path);
@@ -1699,6 +1762,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         steps_record = steps_record or sets.intersectWith(record_properties).count() != 0;
         if (sets.intersectWith(comptime outline_properties.unionWith(.initMany(&.{ .shadow, .opacity }))).count() != 0) needs_decor = true;
         needs_line = needs_line or sets.contains(.text_decoration_color);
+        has_oklab = has_oklab or item.oklab.count() != 0 or item.keyframes.oklab().count() != 0;
         stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .backdrop_filter, .clip_path, .border_shape, .offset_rotate })));
     }
     if (stores.count() != 0) {
@@ -1752,6 +1816,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     }
     if (wanted.intersectWith(size_properties).count() != 0) if (mixesSizes(animated, &fresh, sizes)) try ensureOffsets(tape, gpa, node);
     if (animated != null and wanted.intersectWith(share_properties).count() != 0) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
+    if (has_oklab) try markOklab(table, gpa, key, transition, animated, wanted, &fresh);
     if (wanted.intersectWith(shadow_properties).count() != 0) try keepShadows(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.contains(.outline_color)) inkOutline(core, row, node, &fresh[@backingInt(Property.outline_color)]);
     if (wanted.contains(.clip_path)) try keepClips(core, row, key, .clip_path, animated, &fresh[@backingInt(Property.clip_path)]);
@@ -1910,6 +1975,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.renders = renders;
         keyframed.runThrough(item.keyframes);
         keyframed.sets = keyframed.sets.intersectWith(wanted.unionWith(.initOne(.transform)));
+        if (has_oklab) keyframed.split.setUnion(item.oklab.unionWith(item.keyframes.oklab()).differenceWith(shadow_properties));
         keyframed.easing = item.easing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
@@ -2332,6 +2398,27 @@ fn listsWith(table: *const Table, gpa: Allocator, key: Tape.Key, property: Prope
     return lists;
 }
 
+/// Has `fresh` hold in Oklab each color of element `key` that `transition` or
+/// `animated` says mixes there, and makes the lists of the shadows that do, which
+/// `keepShadows` fills. Out of line, as few sheets write such a color.
+noinline fn markOklab(table: *Table, gpa: Allocator, key: Tape.Key, transition: ?*const style.Transition, animated: ?*const style.Animation, wanted: Property.Set, fresh: *[property_count]Shown) Allocator.Error!void {
+    var own: Property.Set = if (transition) |list| list.oklab else .empty;
+    var moved: Property.Set = .empty;
+    var at = animated;
+    while (at) |item| : (at = item.next) {
+        own.setUnion(item.oklab);
+        moved.setUnion(item.keyframes.oklab());
+    }
+    var each = own.unionWith(moved).intersectWith(wanted).iterator();
+    while (each.next()) |property| {
+        const shown = &fresh[@backingInt(property)];
+        if (shadow_properties.contains(property)) {
+            try ensureStored(table, gpa, key, property);
+            table.stored.get(.{ .element = key, .property = property }).?.is_oklab = own.contains(property);
+        } else if (own.contains(property) and shown.class == .number) shown.* = shown.inOklab(.oklab);
+    }
+}
+
 /// Makes the lists of each property of `shadow_properties` among `wanted`
 /// that element `key`, at `node` of `tape`, or an animation of `animated`
 /// shows more than one shadow of, and has `fresh` point at what the element
@@ -2364,6 +2451,7 @@ noinline fn keepShadows(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Ke
         const declared = lists.slots.getPtr(.declared);
         try declared.resize(gpa, own);
         readShadows(tape, node, property, declared.items);
+        for (declared.items) |*item| item.is_oklab = table.stored.get(.{ .element = key, .property = property }).?.is_oklab;
         try lists.reserve(gpa, most);
         fresh[@backingInt(property)] = shadowsShown(declared);
         _ = write(table, tape, node, property, fresh[@backingInt(property)]);
@@ -2400,6 +2488,10 @@ fn frameShadows(frame: *const style.Keyframe, property: Property) usize {
 /// Appends those shadows to `out`, one of a text in `currentcolor` with the
 /// color that `currentOf` gives.
 fn appendFrame(out: *shadows.List, frame: *const style.Keyframe, property: Property, tape: *const Tape, node: u32) void {
+    const first = out.items.len;
+    defer if (frame.oklab.contains(property)) for (out.items[first..]) |*item| {
+        item.is_oklab = true;
+    };
     if (property == .shadow) {
         for (frame.shadow.?) |shadow| out.appendAssumeCapacity(.of(shadow));
         return;
@@ -2626,6 +2718,7 @@ fn startingOf(starting: ?*const Starting, property: Property, tape: *const Tape,
     const found = starting orelse return null;
     if (property == .transform or !found.values.sets(property)) return null;
     const shown = encodeKeyframe(&found.values, property, tape, node, list);
+    if (found.values.oklab.contains(property) and shown.class == .number) return shown.inOklab(.oklab);
     return if (found.values.isSplit(property) and declared.class != .discrete) startingSides(&found.values, property, shown, declared, list) else shown;
 }
 
@@ -2840,6 +2933,7 @@ inline fn send(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Key, proper
 /// (css-transitions-2 §transition-behavior).
 fn sendOn(moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows) void {
     if (allows.discrete and (moving.target.autos != after.autos or !moving.target.isInterpolable(after))) {
+        if (moving.target.mixesInOklab(after)) return restart(moving, after, now);
         const shown = moving.at(now);
         const is_there = shown.eql(after);
         moving.flips = if (moving.lists) |lists| shadowsShown(lists.keep(.from, shown.items().slice())) else shown;
@@ -3019,8 +3113,14 @@ fn restart(moving: *Moving, next: Shown, now: Io.Timestamp) void {
     var after = next;
     defer moving.target = after;
     if (!moving.target.isInterpolable(after)) {
-        moving.running = null;
-        return;
+        if (!moving.target.mixesInOklab(after)) {
+            moving.running = null;
+            return;
+        }
+        after = moving.meetInOklab(after, now) orelse {
+            after = moving.target;
+            return;
+        };
     }
     if (moving.target.filters != after.filters) {
         // A list that gains functions goes on from what it shows, since what
@@ -3294,6 +3394,7 @@ fn mixFilters(out: *Stored.FilterLists.Sum, from: []const style.Filter, to: []co
 /// corners alone: each goes between the keyframes that set it, and one that none
 /// sets stays as `base` has it. Out of line, as few keyframes set one side.
 noinline fn keyframeSides(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tape, property: Property, at: f32, base: Shown) Shown {
+    if (!keyframed.keyframes.split().contains(property)) return keyframeColor(keyframed, stored, tape, property, at, base);
     var own = base.lengthsAs(property);
     // The element's record alone holds a function that does not move, such as
     // `anchor()`, on each side that no motion wrote.
@@ -3334,6 +3435,26 @@ noinline fn keyframeSides(keyframed: *const Keyframed, stored: ?*Stored, tape: *
         }
     }
     return if (lists == null) shownIn(&shown.list, property) else .ofLengths(&shown.list);
+}
+
+/// `keyframeValue` for a color of which some keyframe or `base` mixes in Oklab.
+fn keyframeColor(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tape, property: Property, at: f32, base: Shown) Shown {
+    // What a keyframe adds to, and what one after this animation goes over.
+    const own = if (base.isOklab()) colorShown(colorOf(base.vector, 0)) else base;
+    var stops: Stops = undefined;
+    stops.gather(keyframed, property, null);
+    if (stops.len == 0) return own;
+    const interval = stops.around(at);
+    var is_oklab = false;
+    var ends: [2]Shown = undefined;
+    for (&ends, [_]usize{ interval.first, interval.second }) |*end, i| {
+        const frame = stops.frames[i];
+        var list: length_lists.List = undefined;
+        end.* = frameValue(keyframed, stored, tape, property, frame, own, &list);
+        is_oklab = is_oklab or if (frame) |found| found.oklab.contains(property) else base.isOklab();
+    }
+    if (!is_oklab or ends[0].class != .number or ends[1].class != .number) return keyframeValue(keyframed, stored, tape, property, at, own);
+    return colorShown(color_math.extrapolate(colorOf(ends[0].vector, 0), colorOf(ends[1].vector, 0), interval.fraction));
 }
 
 /// How many items of a list hold one side or one corner of `property`: the two
@@ -4789,21 +4910,27 @@ fn lookOver(table: *const Table, tape: *const Tape, node: u32, target: Tape.Targ
     switch (property) {
         .background => {
             paint.background = colorOf(declared.vector, 0);
-            return colorShown(looks.resolve(paint, target, state).background);
+            return lookedColor(declared, paint.background, looks.resolve(paint, target, state).background);
         },
         .border_color => {
             // Sides in colors of their own keep them under a look.
             if (declared.class == .lengths) return declared;
             paint.border_color = colorOf(declared.vector, 0);
-            return colorShown(looks.resolve(paint, target, state).border_color);
+            return lookedColor(declared, paint.border_color, looks.resolve(paint, target, state).border_color);
         },
         .shadow => return lookOverShadow(table, tape, node, target, state, declared),
         .color => {
             if (declared.class == .discrete) return declared;
-            return colorShown(looks.colorOf(target, state) orelse colorOf(declared.vector, 0));
+            return if (looks.colorOf(target, state)) |looked| colorShown(looked) else declared;
         },
         else => return declared,
     }
+}
+
+/// `declared`, which holds the color `own`, where no look puts another over it
+/// than `looked`, or that one.
+inline fn lookedColor(declared: Shown, own: Color, looked: Color) Shown {
+    return if (std.meta.eql(own, looked)) declared else colorShown(looked);
 }
 
 /// `lookOver` for the shadows of an element, of which a look colors the first
@@ -7161,7 +7288,7 @@ fn sizingOf(shown: Shown) style.Sizing {
             .max_content
         else
             .{ .fit_content = .{ .px = v[1], .percent = v[2] } },
-        .shape, .border, .lengths, .filters => unreachable,
+        .shape, .border, .lengths, .filters, .oklab, .oklab_guest => unreachable,
     };
 }
 

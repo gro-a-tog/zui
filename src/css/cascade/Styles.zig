@@ -1223,7 +1223,7 @@ fn noteMotions(styles: *Styles) void {
     if (styles.motions.mayMove(styles.handedDown())) styles.rules.features.insert(.moved_inherited);
     if (styles.motions.follows_flow) styles.rules.features.insert(.flow);
     if (styles.motions.waits) styles.rules.features.insert(.waiting_motions);
-    if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
+    if (styles.motions.has_stated or styles.motions.has_stated_oklab) styles.rules.may_state_unlooked = true;
     styles.matched.marked = if (styles.rules.has_records) &styles.rules.record_rules else null;
 }
 
@@ -3403,6 +3403,9 @@ fn styleOne(
     // does a containment, a motion or a picture in place of the element, so
     // the element follows that state and a change of it restyles it.
     if (styles.rules.may_state_unlooked) {
+        // A look tells a transition nothing of the syntax of its color.
+        if (styles.motions.has_stated_oklab and styled.looks != null and try styles.motions.statesOklab(&styles.rules, entries, up.customs, &.{ .core = core, .element = up.element }))
+            try state_looks.follow(gpa, &styles.rules, entries, conditional, now, declared, up, &styles.scratch, styled);
         for (entries) |entry| {
             const requires = index.entries[entry].requires;
             if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
