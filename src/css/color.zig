@@ -166,9 +166,7 @@ pub const Absolute = struct {
     /// `space` is returned as it is.
     pub fn convert(color: Absolute, space: Space) Absolute {
         if (color.space == space) return color;
-        var start = color;
-        start.markPowerless();
-        const xyz = toXyz(start.space, start.present());
+        const xyz = toXyz(color.space, color.present());
         var result: Absolute = .{ .space = space, .components = fromXyz(space, xyz), .alpha = color.alpha };
         result.missing[3] = color.missing[3];
         result.markPowerless();
@@ -1384,7 +1382,8 @@ fn encodeHlg(v: f64) f64 {
     return std.math.copysign(if (linear <= 1.0 / 12.0) @sqrt(3 * linear) else hlg.a * @log(12 * linear - hlg.b) + hlg.c, v);
 }
 
-/// A color's components in CIE XYZ with the D65 white point.
+/// A color's components in CIE XYZ with the D65 white point. One whose hue is
+/// powerless is a gray, with the epsilons that `markPowerless` has.
 fn toXyz(space: Space, c: [3]f64) [3]f64 {
     return switch (space) {
         .srgb => multiply(linear_srgb_to_xyz, map3(c, srgbDecode)),
@@ -1400,9 +1399,9 @@ fn toXyz(space: Space, c: [3]f64) [3]f64 {
         .xyz_d50 => multiply(d50_to_d65, c),
         .xyz_d65 => c,
         .lab => multiply(d50_to_d65, labToXyz(c)),
-        .lch => multiply(d50_to_d65, labToXyz(polarToRectangular(c))),
+        .lch => multiply(d50_to_d65, labToXyz(polarToRectangular(c, 0.0015))),
         .oklab => oklabToXyz(c),
-        .oklch => oklabToXyz(polarToRectangular(c)),
+        .oklch => oklabToXyz(polarToRectangular(c, 0.000004)),
         .hsl => multiply(linear_srgb_to_xyz, map3(hslToRgb(c), srgbDecode)),
         .hwb => multiply(linear_srgb_to_xyz, map3(hwbToRgb(c), srgbDecode)),
     };
@@ -1487,14 +1486,15 @@ fn rectangularToPolar(lab: [3]f64, epsilon: f64) [3]f64 {
 }
 
 /// L, a and b from L, C and H (§lch-to-lab).
-fn polarToRectangular(lch: [3]f64) [3]f64 {
+fn polarToRectangular(lch: [3]f64, epsilon: f64) [3]f64 {
+    if (@abs(lch[1]) <= epsilon) return .{ lch[0], 0, 0 };
     const radians = std.math.degreesToRadians(lch[2]);
     return .{ lch[0], lch[1] * @cos(radians), lch[1] * @sin(radians) };
 }
 
 /// §hsl-to-rgb, with saturation and lightness from 0 to 100.
 fn hslToRgb(c: [3]f64) [3]f64 {
-    const s = c[1] / 100;
+    const s = if (@abs(c[1]) <= 0.001) 0 else c[1] / 100;
     const l = c[2] / 100;
     var result: [3]f64 = undefined;
     for (&result, [3]f64{ 0, 8, 4 }) |*channel, n| {
@@ -1541,7 +1541,7 @@ fn rgbToHue(c: [3]f64) f64 {
 fn hwbToRgb(c: [3]f64) [3]f64 {
     const w = c[1] / 100;
     const b = c[2] / 100;
-    if (w + b >= 1) {
+    if (c[1] + c[2] >= 99.999) {
         const gray = w / (w + b);
         return .{ gray, gray, gray };
     }

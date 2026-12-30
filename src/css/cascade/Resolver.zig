@@ -138,11 +138,12 @@ pub const Substitution = struct {
 pub const Substituted = struct {
     needs: Rules.Needs,
     digest: u64,
-    /// Whether they hold a color in a syntax that mixes in Oklab.
-    is_modern: bool = false,
+    /// Whether they hold a color in a syntax that mixes in Oklab, or null until
+    /// a motion asks.
+    is_modern: ?bool = null,
 
     fn of(tokens: []const Token, source: []const u8, property: Style.Property) Substituted {
-        return .{ .needs = Rules.needsOf(tokens, source, property), .digest = Customs.hashTokens(source, tokens), .is_modern = css_color.holdsModern(tokens, source) };
+        return .{ .needs = Rules.needsOf(tokens, source, property), .digest = Customs.hashTokens(source, tokens) };
     }
 };
 
