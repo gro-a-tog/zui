@@ -703,7 +703,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // A virtual list that paint found taller, or scrolled while it
     // rendered, declares the rows it shows now. Should it still lack rows,
     // the next frame tries again.
-    if (@as(u8, @bitCast(core.after_paint)) != 0) {
+    if (@as(u16, @bitCast(core.after_paint)) != 0) {
         try core.finishPaint(system, stages);
     } else if (core.columns.items(.dirty)[root].render) {
         try core.paintAgain(system, stages);
@@ -780,7 +780,7 @@ inline fn markStage(stages: anytype, stage: hud.Stages.Stage) void {
 /// What `update` does after paint for a window that asks for more than a
 /// frame, each bit for one feature, so that a window that asks for none
 /// pays one test for all of them.
-pub const AfterPaint = bitpack struct(u8) {
+pub const AfterPaint = bitpack struct(u16) {
     /// A body read where an element stands, which `element_rect.check`
     /// finds again.
     has_rects: bool = false,
@@ -805,6 +805,10 @@ pub const AfterPaint = bitpack struct(u8) {
     /// A body asked for the focus to go to an element that the last render
     /// did not have, which `focus.finishRequest` finds.
     has_focus_request: bool = false,
+    /// A container moved its content after the frame placed the open elements,
+    /// which then hang on elements that stand elsewhere.
+    has_moved: bool = false,
+    _: u7 = 0,
 };
 
 /// The end of `update`'s paint for a window that asks for more, as
@@ -824,6 +828,13 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
         try view_transition.attach(core);
     }
     if (core.after_paint.has_snaps) scroll.resnap(core, core.stats.layouts != 0);
+    if (core.after_paint.has_moved) {
+        core.after_paint.has_moved = false;
+        if (core.overlays.is_active) {
+            try Layer.sync(core);
+            if (core.repaint.items.len != 0) try core.paint(system);
+        }
+    }
     if (core.after_paint.has_bars) try scrollbar.place(core);
     if (core.after_paint.has_selection) try text_selection.finish(core, system);
     if (core.after_paint.has_focus_request) focus.finishRequest(core);
