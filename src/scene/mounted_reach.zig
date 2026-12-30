@@ -165,7 +165,15 @@ fn goesByViews(tape: *const Tape) bool {
 /// `covering.mayReorder` for element `node` of view `row`, also over what the views
 /// in it draw.
 pub noinline fn mayReorder(core: *Core, row: u32, node: u32) bool {
-    if (node == 0 and row != Core.root and mayReorderView(core, row)) return true;
+    if (node == 0 and row != Core.root) return mayReorderFirst(core, row);
+    return mayReorderIn(core, row, node);
+}
+
+noinline fn mayReorderFirst(core: *Core, row: u32) bool {
+    return mayReorderView(core, row) or mayReorderIn(core, row, 0);
+}
+
+inline fn mayReorderIn(core: *Core, row: u32, node: u32) bool {
     const views = core.columns;
     const tape = &views.items(.tape)[row];
     const segment = views.items(.segment)[row];

@@ -3665,8 +3665,11 @@ fn emptyLift(scene: *Scene, index: u32) void {
 
 /// Says that view `index` hands nothing any more, for a paint that does not
 /// walk the steps of `position.plan`.
-fn dropHands(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
-    if (index >= scene.lifted.items.len or scene.lifted.items[index].hands.items.len == 0) return;
+inline fn dropHands(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+    if (index < scene.lifted.items.len and scene.lifted.items[index].hands.items.len != 0) try handNothing(scene, gpa, index);
+}
+
+noinline fn handNothing(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
     try keepUnlifted(scene, gpa, index);
     dropLifts(scene, index);
     scene.is_lift_changed = true;
@@ -3741,7 +3744,7 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
 /// `position.plan` paints. Out of line, as few elements fade.
 noinline fn paintFade(scene: *Scene, gpa: Allocator, tape: *Tape, view: u32, segment: *Segment, at: u32, index: u32, has_look: bool, alpha: *f32) Allocator.Error!bool {
     const decor = &tape.decors.items[index];
-    if (decor.node == 0 and view != root_segment) scene.mounted.is_used = true;
+    if (view != root_segment and decor.node == 0) scene.mounted.is_used = true;
     if (isFirstGroup(tape, index) and try covering.groupsCoverLater(scene, gpa, tape, view, index)) return true;
     if (!fade.isWhole(tape, decor)) return false;
     const faded = alpha.*;
@@ -8979,6 +8982,13 @@ fn stampContext(scene: *Scene, index: u32, record: ?u32) void {
     }
 }
 
+/// Notes whether the first element of `tape`, that of a mounted view, makes a stacking
+/// context by what it declares of 3D space. `paintStacked` and `paintFade` note the rest.
+noinline fn noteFirst(scene: *Scene, tape: *const Tape) void {
+    const declared = tape.declaredTransforms();
+    if (declared.len != 0 and declared[0].node == 0 and position.makesContext(tape, &declared[0])) scene.mounted.is_used = true;
+}
+
 /// `paint` for a tape that declares something of CSS's 3D space. What its
 /// planes hold goes to the view's plane segment, and the view's own segment
 /// keeps a `context` record where each context draws, and a run that holds
@@ -9010,12 +9020,12 @@ noinline fn paintSpatial(
         if (!is_stacked) try tape.markStepped(gpa);
         is_stacked = true;
     }
-    if (index != root_segment and position.rootLevel(tape) != null) scene.mounted.is_used = true;
     if (is_stacked) {
         _ = try readyPositions(tape);
     } else {
         forgetStacking(&scene.segments.items[index]);
         try dropHands(scene, gpa, index);
+        if (index != root_segment) noteFirst(scene, tape);
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
