@@ -179,15 +179,16 @@ fn readWindow(window: *const TestWindow) void {
                 if (keyframed.keyframes.sets(property)) readHeld(keyframed.base[@backingInt(property)]);
             }
         },
-        .transform => |moved| readAll(moved),
+        .transform => |moved| readAll(moved.*),
         .property => |found| {
             // Not all of what a motion of a held value stores is written yet.
-            var moved = found;
+            var moved = found.*;
             if (moved.stored) |stored| readAll(stored.ends);
             moved.stored = null;
             readAll(moved);
             for ([_]?animation.Shown{ moved.declared, moved.target, moved.flips }) |shown| readHeld(shown orelse continue);
         },
+        .unmoved => {},
     };
     for (core.scene.animations.stored.values()) |stored| readAll(stored.own);
     readAll(core.scene.animations.timelines.named.values());
