@@ -185,7 +185,7 @@ pub const Scratch = struct {
     space: layout.Space = .{ .width = std.math.inf(f32), .height = std.math.inf(f32) },
     /// Written by `run`: the inline boxes of paragraphs that are `relative`
     /// and that their insets move, whose runs paint reads the place of from
-    /// the paragraph's lines.
+    /// the paragraph's lines. Sorted by element, each once.
     shifts: std.ArrayList(Shift) = .empty,
     /// Written by `plan`: what the view hands to the view around it, in
     /// the order of the steps `lift_open` and `forward` that name them.
@@ -467,6 +467,10 @@ fn orderNode(node: u32, other: u32) std.math.Order {
 
 fn orderRecord(node: u32, record: Tape.Position) std.math.Order {
     return std.math.order(node, record.node);
+}
+
+fn orderShift(node: u32, shift: Shift) std.math.Order {
+    return std.math.order(node, shift.node);
 }
 
 fn orderParagraph(node: u32, paragraph: Tape.Paragraph) std.math.Order {
@@ -3046,6 +3050,8 @@ fn moveRelative(comptime can_turn: bool, scratch: *Scratch, tape: *Tape, begin: 
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
     const records = scratch.records.items;
+    // What a box out of flow holds moves again once that box has its place.
+    if (scratch.shifts.items.len != 0) forgetShifts(scratch, begin, end);
     var next = std.sort.lowerBound(Tape.Position, records, begin, orderRecord);
     while (findRelativePos(records, next, end)) |i| {
         next = i + 1;
@@ -3055,7 +3061,7 @@ fn moveRelative(comptime can_turn: bool, scratch: *Scratch, tape: *Tape, begin: 
         const shift = relativeShift(can_turn, scratch, tape, record, space);
         if (!shift.rest.eql(.{})) try moveTexts(scratch, tape, n, shift.rest, space.scale);
         if (shift.whole.x == 0 and shift.whole.y == 0) continue;
-        if (isInlineBox(tape, n)) try scratch.shifts.append(scratch.gpa, .{
+        if (isInlineBox(tape, n)) try scratch.shifts.insert(scratch.gpa, std.sort.lowerBound(Shift, scratch.shifts.items, n, orderShift), .{
             .node = n,
             .by = if (frameOf(tape)) |frame| flows.vectorBetween(shift.whole, frame, .horizontal_tb) else shift.whole,
         });
@@ -3064,6 +3070,14 @@ fn moveRelative(comptime can_turn: bool, scratch: *Scratch, tape: *Tape, begin: 
             rect.y += shift.whole.y;
         }
     }
+}
+
+/// Forgets how far the inline boxes from `begin` up to `end` moved.
+noinline fn forgetShifts(scratch: *Scratch, begin: u32, end: u32) void {
+    const shifts = scratch.shifts.items;
+    const first = std.sort.lowerBound(Shift, shifts, begin, orderShift);
+    const last = first + std.sort.lowerBound(Shift, shifts[first..], end, orderShift);
+    scratch.shifts.replaceRangeAssumeCapacity(first, last - first, &.{});
 }
 
 /// Moves where the texts of element `n` start between two device pixels by
@@ -6255,6 +6269,49 @@ test "a relative inline box moves its text, its lines and the static positions i
     // Six letters, two pieces of the background, two of the underline, and
     // the absolute box.
     try testing.expectEqual(11, count);
+}
+
+/// A letter in a relative inline box, inside `depth` absolute boxes.
+const SpanOutOfFlow = struct {
+    pub const Props = struct { depth: u32 };
+
+    pub fn render(_: *SpanOutOfFlow, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        declareIn(ui, props.depth);
+    }
+
+    fn declareIn(ui: *Ui, depth: u32) void {
+        if (depth != 0) {
+            const box = ui.open(.{ .position = .absolute, .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 } });
+            defer ui.close(box);
+            return declareIn(ui, depth - 1);
+        }
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 60 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        const span = ui.open(.{ .display = .@"inline", .position = .relative, .inset = &.{ .top = fixed(3), .left = fixed(5) }, .background = yellow });
+        defer ui.close(span);
+        ui.write("a", .{});
+    }
+};
+
+test "the text of a relative inline box moves once however many boxes out of flow are around it (CSS 2.2 9.4.3)" {
+    var flowing: TestWindow = try .init(testing.allocator, testing.io, SpanOutOfFlow, .{ .depth = 0 }, small);
+    defer flowing.deinit();
+    try flowing.frame();
+    const expected = try flowing.renderer.records(testing.allocator);
+    defer testing.allocator.free(expected);
+    try testing.expectEqual(2, expected.len);
+    for ([_]u32{ 1, 3 }) |depth| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, SpanOutOfFlow, .{ .depth = depth }, small);
+        defer window.deinit();
+        try window.frame();
+        const found = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(found);
+        try testing.expectEqual(expected.len, found.len);
+        for (expected, found) |before, after| try testing.expectEqual(before.rect, after.rect);
+    }
 }
 
 /// A paragraph 96 wide with a box 30 wide and a relative inline box around
