@@ -4362,14 +4362,27 @@ const Planner = struct {
     };
 
     fn step(planner: *Planner, kind: Step.Kind, index: u32) Allocator.Error!void {
-        try planner.scratch.steps.append(planner.scratch.gpa, .{ .kind = kind, .index = index });
+        try planner.append(.{ .kind = kind, .index = index });
     }
 
     fn own(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         scratch.rank.items[n] = planner.next_rank;
         planner.next_rank += 1;
-        try scratch.steps.append(scratch.gpa, .{ .kind = .own, .index = n, .alpha = alpha });
+        try planner.append(.{ .kind = .own, .index = n, .alpha = alpha });
+    }
+
+    /// Appends `made`, for the check alone where the list has room, as it has
+    /// from the second plan of a tape on.
+    inline fn append(planner: *Planner, made: Step) Allocator.Error!void {
+        const steps = &planner.scratch.steps;
+        if (steps.items.len == steps.capacity) try planner.reserveStep();
+        steps.appendAssumeCapacity(made);
+    }
+
+    noinline fn reserveStep(planner: *Planner) Allocator.Error!void {
+        @branchHint(.cold);
+        try planner.scratch.steps.ensureUnusedCapacity(planner.scratch.gpa, 1);
     }
 
     /// Paints stacking context `n`, whose elements outside it are faded by
