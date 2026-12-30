@@ -357,7 +357,11 @@ pub const Stepped = struct {
     /// Those that `cascade/value_motions.zig` steps.
     pub const plain: Set = of_plain: {
         @setEvalBranchQuota(20_000);
-        var set: Set = .initMany(&.{ .line_height, .font_size_adjust, .flex_grow, .flex_shrink, .order, .z_index });
+        var set: Set = .initMany(&.{
+            .line_height,         .font_size_adjust,   .flex_grow,          .flex_shrink,         .order,               .z_index,
+            .border_image_source, .border_image_slice, .border_image_width, .border_image_outset, .border_image_repeat, .mask_border_source,
+            .mask_border_slice,   .mask_border_width,  .mask_border_outset, .mask_border_repeat,  .mask_border_mode,
+        });
         for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Style.Property, name));
         break :of_plain set;
     };

@@ -4,7 +4,9 @@
 const std = @import("std");
 const testing = std.testing;
 const style = @import("../../style.zig");
+const deep = @import("../../style/deep.zig");
 const Tape = @import("../../Tape.zig");
+const Core = @import("../../Window.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
@@ -140,6 +142,93 @@ test "a transition moves each value with no body run, and lays out only in a fra
         try testing.expectEqual(0, core.stats.layouts);
         try testing.expectEqual(restyled, core.styles.?.stats.elements);
     };
+}
+
+/// The slices, the widths and the outsets that a border image goes through, in
+/// a sheet that gives it a gradient.
+const bordered_ways = [_]Way{
+    .{ .css = "border-image-slice", .property = .border_image_slice, .from = "10% 4 fill", .to = "50% 12 fill", .quarter = sliced(0.2, 6), .half = sliced(0.3, 8), .end = sliced(0.5, 12) },
+    .{ .css = "mask-border-slice", .property = .mask_border_slice, .from = "10% 4 fill", .to = "50% 12 fill", .quarter = sliced(0.2, 6), .half = sliced(0.3, 8), .end = sliced(0.5, 12) },
+    .{ .css = "border-image-width", .property = .border_image_width, .from = "4px 1", .to = "8px 3", .quarter = widened(5, 1.5), .half = widened(6, 2), .end = widened(8, 3) },
+    .{ .css = "mask-border-width", .property = .mask_border_width, .from = "4px 1", .to = "8px 3", .quarter = widened(5, 1.5), .half = widened(6, 2), .end = widened(8, 3) },
+    .{ .css = "border-image-outset", .property = .border_image_outset, .from = "4px 1", .to = "8px 3", .quarter = widened(5, 1.5), .half = widened(6, 2), .end = widened(8, 3) },
+    .{ .css = "mask-border-outset", .property = .mask_border_outset, .from = "4px 1", .to = "8px 3", .quarter = widened(5, 1.5), .half = widened(6, 2), .end = widened(8, 3) },
+};
+
+fn sliced(share: f32, px: f32) Value {
+    const across: style.Distance = .share(share);
+    const down: style.Distance = .pixels(px);
+    return .{ .slice = .{ .sides = .{ across, down, across, down }, .shares = .{ true, false, true, false }, .fill = true } };
+}
+
+fn widened(px: f32, times: f32) Value {
+    const length: style.paint.ImageWidth = .{ .length = .pixels(px) };
+    return .{ .image_widths = .{ length, .{ .times = times }, length, .{ .times = times } } };
+}
+
+/// What the element `card` shows of `property` of its border's image or of its
+/// mask's, in `arena`.
+fn borderOf(window: *const TestWindow, arena: std.mem.Allocator, property: Style.Property) !Value {
+    var shown: Style = .{};
+    const tape = &window.core.views.items(.tape)[Core.root];
+    try shown.setBorderImages(arena, tape.decors.items[tape.decorOf(examples.find(window, .named("card"))).?].effect.images.?);
+    return switch (shown.get(property)) {
+        // The window has what an image points at.
+        .image => |image| .{ .image = try deep.dupe(arena, image) },
+        else => |value| value,
+    };
+}
+
+test "a border image and that of a mask move their slices, widths and outsets, and lay out nothing (css-backgrounds-3 §border-images)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for (bordered_ways) |way| for ([_][]const u8{ way.css, "all" }) |name| {
+        errdefer std.debug.print("{s} of {s}\n", .{ name, way.css });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, ".card {{ border: 2px solid; border-image-source: linear-gradient(red, blue); mask-border-source: linear-gradient(red, blue); {s}: {s}; transition: {s} 1s linear }} .on {{ {s}: {s} }}", .{ way.css, way.from, name, way.css, way.to }));
+        defer dial.window.deinit();
+        const core = &dial.window.core;
+        try dial.turn(true);
+        for ([_]struct { i96, Value }{ .{ 250, way.quarter }, .{ 500, way.half }, .{ 1500, way.end } }) |step| {
+            try dial.step(step[0]);
+            try testing.expectEqual(0, core.stats.views_rendered);
+            try testing.expectEqual(0, core.stats.layouts);
+            try testing.expectEqualDeep(step[1], try borderOf(&dial.window, arena.allocator(), way.property));
+        }
+        try testing.expect(!isMoving(&dial.window));
+    };
+}
+
+test "a border image takes another picture, or a value of another kind, half way through keyframes and at once in a transition" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { []const u8, Style.Property, []const u8, []const u8 }{
+        .{ "border-image-source", .border_image_source, "linear-gradient(red, blue)", "linear-gradient(blue, red)" },
+        .{ "border-image-repeat", .border_image_repeat, "round", "space" },
+        .{ "border-image-slice", .border_image_slice, "10%", "10" },
+        .{ "border-image-slice", .border_image_slice, "0%", "10" },
+        .{ "border-image-slice", .border_image_slice, "10 fill", "20" },
+        .{ "border-image-width", .border_image_width, "2px", "3" },
+        .{ "border-image-width", .border_image_width, "auto", "3px" },
+        .{ "mask-border-mode", .mask_border_mode, "alpha", "luminance" },
+    }) |case| {
+        const css, const property, const from, const to = case;
+        errdefer std.debug.print("{s}: {s} to {s}\n", .{ css, from, to });
+        var values: [2]Value = undefined;
+        for ([_]?i96{ null, 400, 600 }) |time| {
+            var buffer: [512]u8 = undefined;
+            var dial: Dial = .{};
+            try dial.init(try std.mem.print(&buffer, "@keyframes go {{ from {{ {s}: {s} }} to {{ {s}: {s} }} }} .card {{ border-image-source: linear-gradient(red, green); mask-border-source: linear-gradient(red, green); {s}: {s}; transition: all 1s linear }} .on {{ {s}: {s}; animation: {s} 1s linear }}", .{ css, from, css, to, css, from, css, to, if (time == null) "none" else "go" }));
+            defer dial.window.deinit();
+            if (time == null) values[0] = try borderOf(&dial.window, arena.allocator(), property);
+            try dial.turn(true);
+            if (time) |at| try dial.step(at);
+            const shown = try borderOf(&dial.window, arena.allocator(), property);
+            if (time == null) values[1] = shown else try testing.expectEqualDeep(values[if (time.? < 500) 0 else 1], shown);
+        }
+        try testing.expect(!Style.eqlDeep(values[0], values[1]));
+    }
 }
 
 test "keyframes move each value over the element's own, which it shows again after them (css-animations-1 §3)" {

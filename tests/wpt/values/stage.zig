@@ -322,6 +322,12 @@ pub fn Stage(comptime Backend: type) type {
         pub fn show(stage: *Self) !void {
             const arena = stage.arena;
             const source = stage.source;
+            if (stage.rules_added.items.len != 0) if (stage.dom.root) |root| {
+                // A sheet of the page, whose urls are relative to it.
+                const sheet = try stage.dom.createElement("style");
+                stage.dom.insert(try stage.dom.createText(stage.rules_added.items), sheet, null) catch return error.NoCopy;
+                stage.dom.insert(sheet, root, null) catch return error.NoCopy;
+            };
             const has_moves = for (stage.copies.items) |*copy| {
                 if (copy.then != null) break true;
             } else false;
@@ -343,7 +349,7 @@ pub fn Stage(comptime Backend: type) type {
             errdefer window.deinit();
             window.core.scene.images.dir = source.root;
             const agent = if (page.has_namespaces) namespaces.html_ua_sheet else run.ua_sheet;
-            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet, "\n", stage.rules_added.items }), null);
+            try window.setSheet(try std.mem.concat(arena, u8, &.{ agent, "\n", page.sheet }), null);
             try stage.settle();
             if (has_moves) {
                 stage.plan = try .init(arena, page);
@@ -408,7 +414,10 @@ pub fn Stage(comptime Backend: type) type {
                 const element: css.tree.Element = .{ .view = 0, .node = node };
                 copy.computed = try compute(arena, styles, core, element);
                 copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
-                if (tape.decorOf(node)) |decor| try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
+                if (tape.decorOf(node)) |decor| {
+                    try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
+                    if (tape.decors.items[decor].effect.images) |images| try copy.shown.setBorderImages(arena, images);
+                }
                 if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 try copy.shown.set(arena, .font_size_adjust, .{ .font_size_adjust = core.groups.spacingOf(copy.handed.spacing).variant.size_adjust });

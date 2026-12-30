@@ -527,7 +527,17 @@ const surroundings = std.StaticStringMap([]const u8).initComptime(.{
     .{ "right", a_place },
     .{ "bottom", a_place },
     .{ "left", a_place },
+    .{ "border-image-slice", a_border },
+    .{ "border-image-width", a_border },
+    .{ "border-image-outset", a_border },
+    .{ "border-image-repeat", a_border },
+    .{ "mask-border-slice", a_border },
+    .{ "mask-border-width", a_border },
+    .{ "mask-border-outset", a_border },
+    .{ "mask-border-repeat", a_border },
+    .{ "mask-border-mode", a_border },
 });
+const a_border = "border-image-source: linear-gradient(red, red); mask-border-source: linear-gradient(red, red)";
 const a_layer = "background-image: linear-gradient(red, red)";
 const a_path = "offset-path: path('M 0 0 L 300 400 L 600 0 Z')";
 const a_place = "position: absolute";

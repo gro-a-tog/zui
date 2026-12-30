@@ -18,6 +18,7 @@ const text = @import("../../text.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const state_looks = @import("../invalidate/looks.zig");
+const classes = @import("../classes.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const CustomMotions = @import("CustomMotions.zig");
@@ -308,7 +309,9 @@ fn valuesBefore(styles: *Styles, core: *const Core, element: tree.Element, key: 
     if (animation.isHidden(tape, node)) return null;
     const arena = styles.rare.allocator();
     const group = core.groups.get(groups[node]);
-    return try valuesOf(arena, styles.motions.value_steps, &try .declared(arena, tape, node), &.of(core, &group));
+    var before: Style = try .declared(arena, tape, node);
+    if (tape.decorOf(node)) |decor| if (tape.decors.items[decor].effect.images) |images| try before.setBorderImages(arena, images);
+    return try valuesOf(arena, styles.motions.value_steps, &before, &.of(core, &group));
 }
 
 /// Steps by `step` what moves the values of the element of `up`, whose style
@@ -422,7 +425,7 @@ fn animate(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles
             // left out as it draws no line of its own.
             if (property == .gap_ink) stops.own = value;
             const is_over = (frame.composition orelse item.composition) == .replace;
-            stops.add(&frame, if (is_over) value else sum(property, shown.*, value));
+            stops.add(&frame, if (is_over) value else try sum(up.arena, property, shown.*, value));
         }
         const interval = stops.between(at) orelse continue;
         if (font_sizes.isImportant(&styles.rules, entries, property)) return false;
@@ -468,6 +471,10 @@ fn isMovable(property: Property, a: Value, b: Value) bool {
         .length => |from| property != .line_height or isHeightMovable(from, b.length),
         .level => |from| from != null and b.level != null,
         .font_size_adjust => |from| !from.?.isNone() and from.?.metric == b.font_size_adjust.?.metric,
+        .slice => |*from| from.isMovable(&b.slice),
+        .image_widths => |from| for (from, b.image_widths) |x, y| {
+            if (!x.isMovable(y)) break false;
+        } else true,
         else => false,
     };
 }
@@ -519,8 +526,16 @@ fn between(arena: Allocator, property: Property, ink: Color, a: Value, b: Value,
         .integer => |from| .{ .integer = integerBetween(from, b.integer, t) },
         .level => |from| .{ .level = integerBetween(from.?, b.level.?, t) },
         .font_size_adjust => |from| .{ .font_size_adjust = .of(from.?.metric, @max(std.math.lerp(from.?.aspect(), b.font_size_adjust.?.aspect(), t), 0)) },
+        .slice => |*from| .{ .slice = from.sum(1 - t, &b.slice, t) },
+        .image_widths => |from| .{ .image_widths = try sumOfWidths(arena, from, 1 - t, b.image_widths, t) },
         else => unreachable,
     };
+}
+
+fn sumOfWidths(arena: Allocator, a: classes.ImageWidths, a_weight: f32, b: classes.ImageWidths, b_weight: f32) Allocator.Error!classes.ImageWidths {
+    var widths: classes.ImageWidths = undefined;
+    for (&widths, a, b) |*width, x, y| width.* = try .sum(arena, x, a_weight, y, b_weight);
+    return widths;
 }
 
 /// The integer nearest to what is `t` of the way from `a` to `b`, the higher of
@@ -532,13 +547,16 @@ fn integerBetween(a: i32, b: i32, t: f32) i32 {
 
 /// `value` of `property` added to the one `under` it where both are numbers of
 /// one kind, and `value` alone where not (css-values-4 §combining-values).
-fn sum(property: Property, under: Value, value: Value) Value {
+/// What it adds lies in `arena`.
+fn sum(arena: Allocator, property: Property, under: Value, value: Value) Allocator.Error!Value {
     if (!isMovable(property, under, value)) return value;
     return switch (value) {
         .length => |length| .{ .length = if (property == .line_height) heightIn(under.length + length, under.length, length) else under.length + length },
         .integer => |integer| .{ .integer = under.integer +| integer },
         .level => |integer| .{ .level = under.level.? +| integer.? },
         .font_size_adjust => |adjust| .{ .font_size_adjust = .of(adjust.?.metric, under.font_size_adjust.?.aspect() + adjust.?.aspect()) },
+        .slice => |*slice| .{ .slice = under.slice.sum(1, slice, 1) },
+        .image_widths => |widths| .{ .image_widths = try sumOfWidths(arena, under.image_widths, 1, widths, 1) },
         else => value,
     };
 }

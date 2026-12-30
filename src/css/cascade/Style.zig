@@ -239,7 +239,7 @@ pub const MoreLayers = struct {
     border_image_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
     border_image_repeat: classes.ImageRepeats = .{},
     mask_border_source: style.paint.Image = .none,
-    mask_border_slice: classes.Slice = .{ .sides = @splat(.{}) },
+    mask_border_slice: classes.Slice = .none,
     mask_border_width: classes.ImageWidths = @splat(.auto),
     mask_border_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
     mask_border_repeat: classes.ImageRepeats = .{},
@@ -2006,6 +2006,22 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     layers.blend = if (effect.blend == .isolate) .normal else effect.blend;
     layers.isolation = if (effect.blend == .isolate) .isolate else .normal;
     try s.setRare(arena, .layers, layers);
+}
+
+/// Has the style say of the border's image and of the mask's what `images`, of
+/// a decor that a sheet made, holds of them.
+pub fn setBorderImages(s: *Style, arena: Allocator, images: *const style.Images) Allocator.Error!void {
+    inline for (.{ .{ images.border, "border_image_" }, .{ images.mask_border, "mask_border_" } }) |each| {
+        const held, const name = each;
+        if (held) |image| {
+            try s.set(arena, @field(Property, name ++ "source"), .{ .image = image.source });
+            try s.set(arena, @field(Property, name ++ "slice"), .{ .slice = .{ .sides = image.slice, .shares = image.slice_shares, .fill = image.fill } });
+            try s.set(arena, @field(Property, name ++ "width"), .{ .image_widths = image.width });
+            try s.set(arena, @field(Property, name ++ "outset"), .{ .image_widths = image.outset });
+            try s.set(arena, @field(Property, name ++ "repeat"), .{ .image_repeats = .{ .x = image.repeat_x, .y = image.repeat_y } });
+            if (comptime std.mem.eql(u8, name, "mask_border_")) try s.set(arena, .mask_border_mode, .{ .mask_mode = image.mode });
+        }
+    }
 }
 
 /// The decor of the element at `node` that this style computed, which
