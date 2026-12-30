@@ -5740,7 +5740,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     c = ends[c];
                     continue;
                 }
-                if (source == .last and css_position.rareLayoutOf(tape, c).display == .table) {
+                if (source == .last and c != n and css_position.rareLayoutOf(tape, c).display == .table) {
                     stand = try tableBaseline(system, gpa, tape, scratch, kept, paragraph, c, source, scale) orelse stand;
                     c = ends[c];
                     continue;
