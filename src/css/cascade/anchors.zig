@@ -117,7 +117,12 @@ pub noinline fn follow(core: *Core) bool {
         const declared = tape.anchors() orelse continue;
         const row: u32 = @intCast(i);
         // A row whose view was destroyed waits on the free list.
-        if (dirty.layout or core.by_key.get(key) != row) continue;
+        if (core.by_key.get(key) != row) continue;
+        // A program's scroll that the layout just made marked it.
+        if (dirty.layout) {
+            has_marked = true;
+            continue;
+        }
         const has_moved = view_anchors.find(core, row);
         // What the last paint moves goes by the layout before it, and a view
         // that paints again takes its place there.

@@ -448,6 +448,26 @@ test "a box waits while a drag past an edge scrolls its anchor, and is measured 
     try expectHigh(driver, "menu", .{ 70, y }, 300 - y);
 }
 
+test "a box is measured in the frame in which a program scrolls a box of overflow: hidden around its anchor (css-anchor-position-1 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const root = pageOf(&.{ leaf("menu", &.{ "box", "fill" }), leaf("chained", &.{ "box", "chained" }) });
+    const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = filling ++
+        \\.list { overflow: hidden }
+        \\.fill { anchor-name: --m }
+        \\.chained { position-anchor: --m; position-area: right span-bottom; align-self: stretch; height: auto }
+    });
+    for ([_]f32{ 20, 35, 0 }) |y| {
+        try jump(driver, "list", .{ 0, y }, .instant);
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        try testing.expectEqual(1, driver.lastFrame().frames);
+        try expectHigh(driver, "menu", .{ 70, 80 - y }, 220 + y);
+        try expectHigh(driver, "chained", .{ 90, 80 - y }, 220 + y);
+        try harness.advance(.fromSeconds(1));
+        try testing.expectEqual(0, driver.lastFrame().frames);
+    }
+}
+
 /// Steps the clock until the list rests, and fails unless the box moved with no
 /// layout until then and fills the page after.
 fn expectCoast(harness: *Harness, driver: *Harness.Driver) !void {
