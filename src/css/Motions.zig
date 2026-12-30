@@ -15,6 +15,7 @@ const logical = @import("logical.zig");
 const properties = @import("properties.zig");
 const Customs = @import("cascade/Customs.zig");
 const keyframe_words = @import("cascade/keyframe_words.zig");
+const Measured = @import("cascade/Measured.zig");
 const OwnMotions = @import("cascade/OwnMotions.zig");
 const Resolver = @import("cascade/Resolver.zig");
 const Rules = @import("cascade/Rules.zig");
@@ -2775,7 +2776,7 @@ const Builder = struct {
         var read: Read = .{ .declaration = d, .important = declaration.important, .sets = .empty, .lists = .initFill(.empty) };
         const is_read = if (std.meta.eql(kind, .{ .longhand = .transform }))
             try b.readTransform(d, &read)
-        else if (b.waits(kind, declaration.value, &read))
+        else if (b.waits(kind, declaration, &read))
             try b.mayCompute(kind, declaration.value, read.needs)
         else
             try b.readValue(kind, declaration.value, &read);
@@ -2798,12 +2799,12 @@ const Builder = struct {
         };
     }
 
-    /// Whether `value`, that of a declaration of `kind`, needs the element it
-    /// applies to, which makes it valid whatever it is (css-values-5
-    /// §resolve-property). `read` then holds what it needs and sets.
-    fn waits(b: *Builder, kind: Kind, value: Sheet.Range, read: *Read) bool {
-        const needs = Rules.needsOf(b.sheet.tokens[value.start..value.end], b.sheet.source, .opacity);
-        read.needs = needs.intersectWith(.initMany(&.{ .customs, .attributes, .siblings }));
+    /// Whether the value of `declaration`, one of `kind`, needs the element it
+    /// applies to. `read` then holds what it needs and sets.
+    fn waits(b: *Builder, kind: Kind, declaration: Sheet.Declaration, read: *Read) bool {
+        const needs = Rules.needsOf(b.sheet.tokens[declaration.value.start..declaration.value.end], b.sheet.source, .opacity);
+        const sizes: Rules.Needs = if (Measured.isReading(declaration.property)) Measured.sizes else .empty;
+        read.needs = needs.intersectWith(sizes.unionWith(.initMany(&.{ .customs, .attributes, .siblings })));
         if (read.needs.count() == 0) return false;
         read.sets = switch (kind) {
             .transition => .initMany(&transition_longhands),
@@ -2815,8 +2816,10 @@ const Builder = struct {
     }
 
     /// Whether `value`, that of a declaration of `kind` which needs `needs`,
-    /// may be valid. One that only counts siblings has the type it has with any
-    /// count (css-values-5 §tree-counting).
+    /// may be valid. One with a substitution may be whatever it is
+    /// (css-values-5 §resolve-property), and one that only counts siblings or
+    /// measures the element has the type it has with any number (css-values-5
+    /// §tree-counting).
     fn mayCompute(b: *Builder, kind: Kind, value: Sheet.Range, needs: Rules.Needs) Allocator.Error!bool {
         if (needs.contains(.customs) or needs.contains(.attributes)) return true;
         var sample: std.Io.Writer.Allocating = .init(b.gpa);

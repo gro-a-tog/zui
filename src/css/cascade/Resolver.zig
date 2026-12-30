@@ -618,7 +618,7 @@ fn aspectOf(tokens: []const Token, source: []const u8, font: css_values.Font) f6
 /// picks is written in its place, with what it needs in turn put in place.
 /// An empty comment keeps apart two tokens that no source holds side by
 /// side (css-syntax-3 §9).
-fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
+pub fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
     const is_font_percent = property == .font_size or property == .line_height;
     var i: usize = 0;

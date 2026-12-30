@@ -14,6 +14,8 @@ const Styles = css.cascade.Styles;
 const meaning = @import("meaning.zig");
 const timelines = zui.animation.timelines;
 const Registry = @FieldType(@FieldType(Styles, "generated"), "counter_styles");
+const Counters = @FieldType(Styles, "counters");
+const OwnMotions = @FieldType(Styles, "own_motions");
 
 /// Whether one of them took declaration `at`.
 pub fn isRead(styles: *const Styles, at: u32) bool {
@@ -45,12 +47,16 @@ pub fn describeLonghand(arena: Allocator, core: anytype, node: u32, at: u32, nam
 
 /// Writes what they took of declaration `at`, of the longhand `only` alone
 /// where one is given.
-fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, form: Form) Writer.Error!void {
+fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, form: Form) (Writer.Error || Allocator.Error)!void {
     const styles: *Styles = core.styles.?;
     const sheet = &styles.rules.sheet;
     const declaration = sheet.declarations[at];
-    for (styles.motions.reads.items) |*read| {
-        if (read.declaration != at) continue;
+    const element: css.tree.Element = .{ .view = 0, .node = node };
+    for (0..styles.motions.reads.items.len) |index| {
+        if (styles.motions.reads.items[index].declaration != at) continue;
+        // The read of one that waits for its element comes before those for each.
+        const waits = styles.motions.reads.items[index].needs.count() != 0;
+        const read = styles.motions.reads.items[if (waits) try OwnMotions.read(core.gpa, core, element, @intCast(index)) else index];
         var it = read.sets.iterator();
         while (it.next()) |longhand| {
             // `transform` is in the style too.
@@ -67,6 +73,7 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, for
             }
             try out.writeAll("; ");
         }
+        if (waits) break;
     }
     for (styles.motions.timelines.reads.items) |*read| {
         if (read.declaration != at) continue;
@@ -76,7 +83,7 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, for
             try out.print("{t}=", .{longhand});
             if (read.inherits) try out.writeAll("inherit");
             const range = read.lists.get(longhand);
-            const units: timelines.Units = .{ .core = core, .element = .{ .view = 0, .node = node } };
+            const units: timelines.Units = .{ .core = core, .element = element };
             for (styles.motions.timelines.items.items[range.start..range.end]) |item| {
                 try out.writeAll(" ");
                 switch (item) {
@@ -107,7 +114,10 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, for
         if (!isNamed(only, name)) continue;
         try out.print("{s}=", .{name});
         if (read.is_inherited) try out.writeAll("inherit ") else switch (read.value) {
-            .reset, .increment, .set => |range| try meaning.write(out, counters.ops.items[range.start..range.end]),
+            .reset, .increment, .set => |own| {
+                const range = if (read.is_substituted) stepOf(counters, node, read.value) else own;
+                try meaning.write(out, counters.ops.items[range.start..range.end]);
+            },
             .marker => |marker| switch (marker) {
                 .style => |style| try writeCounterStyle(out, &generated.counter_styles, style),
                 .string => |range| try meaning.write(out, counters.bytes.items[range.start..range.end]),
@@ -126,8 +136,15 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, for
     }
     for (generated.declarations) |*read| {
         if (read.order != at) continue;
-        try out.print("content={t} ", .{read.content});
-        switch (read.content) {
+        const content = switch (read.content) {
+            .substituted => |range| content: {
+                const tokens = try styles.computeFor(core, element, styles.customsOf(element), sheet.tokens[range.start..range.end]);
+                break :content try generated.compute(core.gpa, sheet, styles.customs.sourceOf(sheet.source), tokens);
+            },
+            else => |own| own,
+        };
+        try out.print("content={t} ", .{content});
+        switch (content) {
             .none, .normal, .inherited => {},
             .text => |range| try meaning.write(out, generated.bytes.items[range.start..range.end]),
             .parts => |range| for (generated.parts.items[range.start..range.end]) |part| switch (part) {
@@ -144,7 +161,7 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, for
                 .quote => |quote| try meaning.write(out, quote),
                 .picture => |picture| try meaning.write(out, generated.pictures.values()[picture].image),
             },
-            .substituted => |range| try writeTokens(out, sheet, range),
+            .substituted => unreachable,
         }
         try out.writeAll("; ");
     }
@@ -179,6 +196,18 @@ fn write(out: *Writer, core: anytype, node: u32, at: u32, only: ?[]const u8, for
         const spacing = core.groups.spacingOf(core.groups.get(styles.groupAt(0, node).?).spacing);
         if (std.mem.eql(u8, name, "hyphenate-character")) try out.writeAll(spacing.hyphenation.character.slice() orelse "auto") else try meaning.write(out, spacing.hyphenation.limits);
     } else if (std.mem.startsWith(u8, name, "view-transition-")) try writeTokens(out, sheet, declaration.value);
+}
+
+/// The counters that the property of `value`, which waits for its element, names
+/// on the element at `node`, as its last restyle left them.
+fn stepOf(counters: *const Counters, node: u32, value: @FieldType(Counters.Declaration, "value")) css.Sheet.Range {
+    for (counters.views.items[0].steps.items) |step| if (step.node == node) return switch (value) {
+        .reset => step.reset,
+        .increment => step.increment,
+        .set => step.set,
+        else => unreachable,
+    };
+    return .empty;
 }
 
 /// Writes what `length` comes to where a percentage of it is of nothing, and of

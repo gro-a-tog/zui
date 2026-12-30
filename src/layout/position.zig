@@ -6396,7 +6396,7 @@ const LineEnds = struct {
         if (props.is_reversed) ui.styleDirection(.right_to_left);
         const p = ui.openParagraph(.{ .width = .{ .fixed = 40 } }, .{});
         defer ui.closeParagraph(p);
-        ui.write("aaaa ", .{});
+        ui.write("aaa-", .{});
         declare(ui, sized(4, 4, green, .{ .position = .absolute }));
         for ([_][]const u8{ "bbbb ", " cccc" }) |word| {
             const span = ui.open(.{ .display = .@"inline", .position = .relative });
@@ -6421,7 +6421,7 @@ test "a box out of flow where a line wraps stands at its end, unless an inline b
             found[count] = .{ .x = record.rect.x, .y = record.rect.y };
             count += 1;
         }
-        // The first is beside "aaaa". The inline box that starts with "bbbb"
+        // The first is beside "aaa-". The inline box that starts with "bbbb"
         // starts on its line, and the one that starts with a space after it.
         try testing.expectEqualSlices(Point, &.{ .{ .x = xs[0], .y = 0 }, .{ .x = xs[1], .y = 16 }, .{ .x = xs[2], .y = 16 } }, found[0..count]);
     }
