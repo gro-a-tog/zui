@@ -1,7 +1,6 @@
-//! A renderer that draws nothing and keeps a pointer to the scene it was
+//! A renderer that draws nothing and keeps the place of the scene it was
 //! handed, so a frame on this backend costs what building the scene costs.
-//! The scene is the window's own, which lives as long as the window stays
-//! where it is.
+//! The scene lies in the window beside the renderer and moves with it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -13,8 +12,9 @@ const Scene = @import("../scene.zig").Scene;
 const intersect = @import("../scene.zig").intersect;
 const Renderer = @This();
 
-/// The scene of the last `draw`.
-scene: ?*const Scene = null,
+/// How many bytes after the renderer the scene of the last `draw` lies, or 0
+/// before the first. No pointer, since a window may move once it has drawn.
+scene_offset: isize = 0,
 /// The size it was last given, in device pixels.
 size: [2]u32,
 /// How many scenes it was handed.
@@ -36,14 +36,20 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
 }
 
 pub fn draw(renderer: *Renderer, scene: *const Scene) !void {
-    renderer.scene = scene;
+    renderer.scene_offset = @bitCast(@intFromPtr(scene) -% @intFromPtr(renderer));
     renderer.draws += 1;
+}
+
+/// The scene of the last `draw`, or null before the first.
+fn lastScene(renderer: *const Renderer) ?*const Scene {
+    if (renderer.scene_offset == 0) return null;
+    return @ptrFromInt(@intFromPtr(renderer) +% @as(usize, @bitCast(renderer.scene_offset)));
 }
 
 /// How many records the views of the last scene draw, leaving out the
 /// scrollbars that the window draws over them, which `bars` has.
 pub fn count(renderer: *const Renderer) usize {
-    const scene = renderer.scene orelse return 0;
+    const scene = renderer.lastScene() orelse return 0;
     var total: usize = 0;
     for (scene.items.items) |item| {
         if (item.segment != scene.bars.segment) total += item.len;
@@ -69,7 +75,7 @@ pub const Placed = struct {
 /// draws them, with its rectangle in window coordinates, its clip and its
 /// opacity. The caller frees the result.
 pub fn placed(renderer: *const Renderer, gpa: Allocator) Allocator.Error![]Placed {
-    const scene = renderer.scene orelse return &.{};
+    const scene = renderer.lastScene() orelse return &.{};
     const result = try gpa.alloc(Placed, renderer.count());
     errdefer gpa.free(result);
     // The alpha of each group open, times those around it.
@@ -98,7 +104,7 @@ pub fn placed(renderer: *const Renderer, gpa: Allocator) Allocator.Error![]Place
 /// draws them, with its rectangle in window coordinates. The caller frees
 /// the result.
 pub fn records(renderer: *const Renderer, gpa: Allocator) Allocator.Error![]Record {
-    const scene = renderer.scene orelse return &.{};
+    const scene = renderer.lastScene() orelse return &.{};
     const result = try gpa.alloc(Record, renderer.count());
     var i: usize = 0;
     for (scene.items.items) |item| {
@@ -126,7 +132,7 @@ pub const Bar = struct {
 /// last scene, in the order a renderer draws them, with its rectangle in
 /// window coordinates. The caller frees the result.
 pub fn bars(renderer: *const Renderer, gpa: Allocator) Allocator.Error![]Bar {
-    const scene = renderer.scene orelse return &.{};
+    const scene = renderer.lastScene() orelse return &.{};
     var total: usize = 0;
     for (scene.items.items) |item| {
         if (item.segment == scene.bars.segment) total += item.len;
@@ -144,4 +150,33 @@ pub fn bars(renderer: *const Renderer, gpa: Allocator) Allocator.Error![]Bar {
         }
     }
     return result;
+}
+
+test "the records of a window that moved after it drew are its own" {
+    const testing = std.testing;
+    const TestWindow = @import("../testing.zig").Window;
+    const Box = struct {
+        pub const Props = struct { width: f32 };
+
+        pub fn render(_: *@This(), ui: *@import("../Ui.zig"), props: Props) !void {
+            ui.close(ui.open(.{ .width = .{ .fixed = props.width }, .height = .{ .fixed = 10 }, .background = .rgb(0xff0000) }));
+        }
+
+        fn drawn(width: f32) !TestWindow {
+            var window: TestWindow = try .init(testing.allocator, testing.io, @This(), .{ .width = width }, .{});
+            errdefer window.deinit();
+            try window.frame();
+            return window;
+        }
+    };
+    var narrow = try Box.drawn(20);
+    defer narrow.deinit();
+    var wide = try Box.drawn(30);
+    defer wide.deinit();
+    inline for (.{ &narrow, &wide }, .{ 20, 30 }) |window, width| {
+        const found = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(found);
+        try testing.expectEqual(1, found.len);
+        try testing.expectEqual(width, found[0].rect.w);
+    }
 }

@@ -10,7 +10,6 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const Kept = inline_layout.Kept;
-const Record = @import("../../scene.zig").Record;
 const style = @import("../../style.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const text = @import("../../text.zig");
@@ -313,17 +312,9 @@ test "a pointer finds the text of a scaled line where it is drawn" {
     try testing.expectEqual(2, try countGlyphs(&window, .rgb(0xff0000)));
 }
 
-/// The records of `window`'s last frame, which the caller frees. The renderer
-/// points to the scene it was handed, where the window stood before `open`
-/// returned it.
-fn recordsOf(window: *TestWindow) ![]Record {
-    window.renderer.scene = &window.core.scene;
-    return window.renderer.records(testing.allocator);
-}
-
 /// How many glyph records of `window`'s last frame are in `color`.
 fn countGlyphs(window: *TestWindow, color: geometry.Color) !usize {
-    const records = try recordsOf(window);
+    const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     var count: usize = 0;
     for (records) |record| count += @intFromBool(record.kind == .glyph and std.meta.eql(record.color, color));
@@ -410,9 +401,9 @@ test "a line at twice its size draws what a font of twice the size does" {
             defer fitted.deinit();
             var large = try open(case[0], case[1] ++ " .p { font-size: 20px }");
             defer large.deinit();
-            const found = try recordsOf(&fitted);
+            const found = try fitted.renderer.records(testing.allocator);
             defer testing.allocator.free(found);
-            const expected = try recordsOf(&large);
+            const expected = try large.renderer.records(testing.allocator);
             defer testing.allocator.free(expected);
             try testing.expectEqual(expected.len, found.len);
             for (expected, found) |want, record| {
@@ -426,7 +417,7 @@ test "a line at twice its size draws what a font of twice the size does" {
 test "each line of a decoration is as thick as the font of its text (css-text-decor-4 §2.4)" {
     var window = try open(wordsOf("aa\nbbbbbbbb"), ".p { width: 40px; white-space: pre-line; text-decoration: underline #ff0000; text-fit: grow per-line-all }");
     defer window.deinit();
-    const records = try recordsOf(&window);
+    const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     var heights: [2]f32 = undefined;
     var count: usize = 0;
