@@ -505,6 +505,6 @@ test "light-dark() takes images and no string for one (css-color-5 §light-dark)
 }
 
 test "a time that counts siblings is a time (css-values-5 §tree-counting)" {
-    try expectTaken(&.{ "animation-duration: calc(1s * sibling-index())", "animation: turn calc(1s * sibling-count()) calc(1s * sibling-index())" });
+    try expectTaken(&.{ "animation-duration: calc(1s * sibling-index())", "animation: turn calc(1s * sibling-count()) calc(1s * sibling-index())", "transition-timing-function: steps(sibling-index(), jump-none)" });
     try expectRefused(&.{ "animation-duration: calc(1px * sibling-index())", "transition-delay: calc(1deg * sibling-index())", "transition: opacity calc(1px * sibling-count())" });
 }

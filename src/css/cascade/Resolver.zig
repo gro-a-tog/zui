@@ -570,7 +570,8 @@ pub fn writeSample(writer: *std.Io.Writer, source: []const u8, tokens: []const T
 pub fn writeSampleOf(writer: *std.Io.Writer, source: []const u8, property: Style.Property, tokens: []const Token) std.Io.Writer.Error!bool {
     const font: css_values.Font = .fallback(16, 15, 20);
     const context: Context = .{ .font = font, .root = font, .viewport = .init(.{ .width = 1000, .height = 1000 }), .color = .transparent, .customs = .empty };
-    return writeValue(writer, source, property, tokens, context, &.{}, .regular);
+    // A property that takes no number under two takes a count held there.
+    return writeValue(writer, source, property, tokens, context, &.{ .siblings = .{ .index = 2, .count = 2 } }, .regular);
 }
 
 /// Writes a sheet of one class that declares `tokens`, which point into
