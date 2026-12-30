@@ -38,6 +38,9 @@ pub const Scratch = struct {
     /// Whether an element of the whole tape lays out in another mode than the
     /// one around it, or than `frame`.
     has_regions: bool = false,
+    /// Whether one of them lies along the flow around it but starts from the
+    /// other end of its lines or of its blocks.
+    has_mirrored: bool = false,
     /// The size on screen of the nearest box around the tape being laid out
     /// that holds what overflows it, which bounds the lines of an orthogonal
     /// flow (css-writing-modes-4 §7.3.1).
@@ -163,6 +166,7 @@ pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, win
     flows.has_regions = for (flows.modes.items, tape.nodes.items(.parent), 0..) |mode, parent, n| {
         if (mode != if (n == 0) frame else flows.modes.items[parent]) break true;
     } else frame.isVertical() and takesAnchors(tape);
+    flows.has_mirrored = false;
     flows.room = window;
     flows.window = window;
     flows.ratios.clearRetainingCapacity();
@@ -331,14 +335,6 @@ pub const Lines = struct {
     pub noinline fn cornerFromTape(lines: Lines, corner: LineCache.Corner) LineCache.Corner {
         const own = vectorBetween(corner.offset(), lines.frame, lines.mode);
         return .fromParts(.{ @floatCast(own.x), @floatCast(own.y) });
-    }
-
-    /// `corner` of a box that the lines run through along the flow of the tape,
-    /// but from another end, as it stands where the lines start.
-    pub fn mirroredCorner(lines: Lines, corner: LineCache.Corner) LineCache.Corner {
-        if (lines.isPlain() or lines.mode.isOrthogonal(lines.frame)) return corner;
-        const own = lines.cornerFromTape(corner).offset();
-        return .fromParts(.{ @floatCast(offPixel(own.x)), @floatCast(offPixel(own.y)) });
     }
 
     /// The corner of `rect`, a box of the tape, where lines in it start.

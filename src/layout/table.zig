@@ -2018,7 +2018,15 @@ pub const Segment = struct {
 };
 
 /// The collapsed borders of a table, as a range of `Scratch.segments`.
-pub const Borders = struct { table: u32, first: u32, end: u32 };
+pub const Borders = struct {
+    table: u32,
+    first: u32,
+    end: u32,
+
+    fn isBefore(_: void, a: Borders, b: Borders) bool {
+        return a.table < b.table;
+    }
+};
 
 /// What layout and paint keep for the tables of a tape. The tables keep
 /// their lists across layouts, so that laying the same tables out again
@@ -2390,6 +2398,8 @@ pub const Scratch = struct {
             }
         }
         for (scratch.late.items) |late| scratch.tables.items[late.table].has_late_columns = true;
+        // Each mode has noted its own tables in their order.
+        std.mem.sortUnstable(Borders, scratch.borders.items, {}, Borders.isBefore);
     }
 
     /// `preparePaint` for the tables of `mode`, whose flow the tape is in, or
