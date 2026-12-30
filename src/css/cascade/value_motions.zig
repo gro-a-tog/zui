@@ -284,7 +284,8 @@ const Around = struct {
     spacing: style.text_spacing.Id,
     /// What `spacing` names, once a value of it was asked for.
     found: ?style.TextSpacing = null,
-    /// A style that sets each property of `spacing`, once another was.
+    /// A style that sets each property of `spacing` and the family, once one was
+    /// asked for.
     texts: ?*const Style = null,
 
     /// For `element`, whose parent hands down `group`.
@@ -304,12 +305,13 @@ const Around = struct {
         return &around.found.?;
     }
 
-    /// What the group of the text has of `property`.
+    /// What the font and the group of the text have of `property`.
     fn ofTexts(around: *Around, arena: Allocator, property: Property) Allocator.Error!Value {
         if (around.texts == null) {
             const texts = try arena.create(Style);
             texts.* = .{};
             try Styles.attachSpacing(texts, arena, around.textSpacing());
+            try texts.set(arena, .font_family, .{ .font_family = around.font.family });
             around.texts = texts;
         }
         return around.texts.?.get(property);

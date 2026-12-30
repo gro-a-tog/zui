@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const style = @import("../../style.zig");
+const text = @import("../../text.zig");
 const deep = @import("../../style/deep.zig");
 const image = @import("../../image.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
@@ -32,14 +33,17 @@ const Shown = struct {
     anchoring: Style.Anchoring = .{},
     /// What the texts inside it and inside the element in it take.
     texts: [2]style.TextSpacing = undefined,
+    families: [2]text.Family = undefined,
 
     fn of(window: *const TestWindow, arena: std.mem.Allocator) !Shown {
         const tape = &window.core.views.items(.tape)[Core.root];
         const node = examples.find(window, .named("card"));
         const computed = examples.computed(window, .named("card"));
         var shown: Shown = .{ .display = computed.display, .style = try deep.dupe(arena, computed) };
-        for (&shown.texts, [_]Tape.Id{ .named("card"), .named("inner") }) |*texts, id| {
-            texts.* = try deep.dupe(arena, window.core.groups.spacingOf(examples.inherited(window, id).spacing));
+        for (&shown.texts, &shown.families, [_]Tape.Id{ .named("card"), .named("inner") }) |*texts, *family, id| {
+            const group = examples.inherited(window, id);
+            texts.* = try deep.dupe(arena, window.core.groups.spacingOf(group.spacing));
+            family.* = group.font.family;
         }
         if (Style.Records.of(tape, node).lengths) |lengths| shown.columns = .of(&lengths.columns);
         // Read by one with columns alone.
@@ -142,6 +146,21 @@ const flips = [_]Flip{
     .{ .css = "text-emphasis-skip", .from = "spaces", .to = "narrow" },
     .{ .css = "text-decoration: underline red; text-underline-position", .from = "auto", .to = "under" },
     .{ .css = "text-decoration: underline red; text-decoration-skip-ink", .from = "auto", .to = "none" },
+    .{ .css = "font-family", .from = "serif", .to = "monospace" },
+    .{ .css = "font-feature-settings", .from = "normal", .to = "'kern' 0" },
+    .{ .css = "font-variant-ligatures", .from = "normal", .to = "no-contextual" },
+    .{ .css = "font-variant-caps", .from = "normal", .to = "small-caps" },
+    .{ .css = "font-variant-numeric", .from = "normal", .to = "tabular-nums ordinal" },
+    .{ .css = "font-variant-east-asian", .from = "normal", .to = "jis78 ruby" },
+    .{ .css = "font-variant-position", .from = "normal", .to = "sub" },
+    .{ .css = "font-variant-emoji", .from = "normal", .to = "text" },
+    .{ .css = "font-variant-alternates", .from = "normal", .to = "historical-forms" },
+    .{ .css = "font-kerning", .from = "auto", .to = "none" },
+    .{ .css = "font-synthesis", .from = "weight", .to = "none" },
+    .{ .css = "font-synthesis-style", .from = "auto", .to = "none" },
+    .{ .css = "font-synthesis-position", .from = "auto", .to = "none" },
+    .{ .css = "font-synthesis-small-caps", .from = "auto", .to = "none" },
+    .{ .css = "font-language-override", .from = "normal", .to = "'SRB '" },
     .{ .css = "anchor-name", .from = "none", .to = "--foo" },
     .{ .css = "anchor-name", .from = "--foo, --bar", .to = "--bar" },
     .{ .css = "anchor-scope", .from = "--foo", .to = "all" },

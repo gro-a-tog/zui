@@ -396,7 +396,7 @@ pub const Stepped = struct {
         .mask_composite,            .blend,                 .isolation,             .object_fit,               .backface_visibility,        .transform_style,
         .transform_box,             .text_decoration_line,  .text_decoration_style, .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom,
         .overflow_clip_margin_left,
-    }).unionWith(anchoring).unionWith(texts);
+    }).unionWith(anchoring).unionWith(texts).unionWith(fonts);
     /// Those of `flips` that say how the lines of a text break and what stands
     /// beside its letters, which CSS inherits.
     const texts: Set = .initMany(&.{
@@ -404,6 +404,12 @@ pub const Stepped = struct {
         .text_align_last,          .text_justify,      .text_transform,  .hanging_punctuation, .text_autospace,         .ruby_position,      .ruby_align,
         .ruby_overhang,            .dominant_baseline, .text_box_edge,   .text_emphasis_style, .text_emphasis_position, .text_emphasis_skip, .text_underline_position,
         .text_decoration_skip_ink,
+    });
+    /// Those of `flips` that choose the font of a text and the features of it.
+    const fonts: Set = .initMany(&.{
+        .font_family,           .font_feature_settings,     .font_variant_ligatures,  .font_variant_caps,    .font_variant_numeric,
+        .font_kerning,          .font_variant_east_asian,   .font_variant_position,   .font_variant_emoji,   .font_variant_alternates,
+        .font_synthesis_weight, .font_synthesis_small_caps, .font_synthesis_position, .font_synthesis_style, .font_language_override,
     });
     /// Those of `flips` that say what an element takes from its anchors.
     pub const anchoring: Set = of_anchors: {
