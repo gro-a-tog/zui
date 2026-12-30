@@ -8779,8 +8779,8 @@ noinline fn paintSpatial(
         if (scene.segments.items[index].stacking.stickyRuns().len != 0) noteStuckContexts(scene, tape, index);
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
-    } else {
-        try paintPlanes(false, scene, gpa, system, frame, tape, index, segments);
+    } else if (try paintPlanes(false, scene, gpa, system, frame, tape, index, segments)) {
+        try paintCoveringPlanes(scene, gpa, system, frame, tape, index, segments);
     }
     if (tape.bullets != null) {
         try paintBullets(scene, gpa, system, tape, index);
@@ -8937,7 +8937,7 @@ noinline fn paintTabledPlanes(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    return paintPlanes(true, scene, gpa, system, frame, tape, index, segments);
+    if (try paintPlanes(true, scene, gpa, system, frame, tape, index, segments)) try paintCoveringPlanes(scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Moves clip `clip` of `tape`, which `paintPlanes` just opened in the view's
@@ -8994,7 +8994,8 @@ noinline fn closeHeldClip(scene: *Scene, gpa: Allocator, tape: *const Tape, inde
 /// with decors, which writes what is inside a plane to the view's plane
 /// segment. A copy of its own, so that the walk of a tape with no plane
 /// pays nothing for planes: two more kinds of run in that walk's switch
-/// cost an instruction for each element.
+/// cost an instruction for each element. Returns whether it ended at an element
+/// that goes over what comes after it, which `paintCoveringPlanes` paints.
 fn paintPlanes(
     comptime tabled: bool,
     scene: *Scene,
@@ -9004,7 +9005,7 @@ fn paintPlanes(
     tape: *Tape,
     index: u32,
     segments: []const u32,
-) @TypeOf(system.*).Error!void {
+) @TypeOf(system.*).Error!bool {
     const spatial = &scene.spatial.items[index];
     const view = &scene.segments.items[index];
     const held = &scene.segments.items[spatial.segment];
@@ -9092,7 +9093,7 @@ fn paintPlanes(
                     .whole => |faded| try openGroup(scene, gpa, tape, out, if (is_held) spatial.segment else index, &tape.decors.items[run.decor], faded),
                     .over => {
                         @branchHint(.cold);
-                        return paintCoveringPlanes(scene, gpa, system, frame, tape, index, segments);
+                        return true;
                     },
                 }
                 continue :paint .decor;
@@ -9174,6 +9175,7 @@ fn paintPlanes(
     spatial.flat_bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
     view.bounds = spatial.flat_bounds;
     held.bounds = .{};
+    return false;
 }
 
 /// What an element of kind `n` of `tape` holds past its quad: the child of

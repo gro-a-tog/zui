@@ -3335,18 +3335,17 @@ fn Pass(
             };
         }
 
-        /// Marks the items of flex container `n`, which `items` walks, as of
-        /// a definite height where `n` lays them out down a definite height
-        /// of its own, as css-flexbox-1 section 9.8 has a post-flexing main
-        /// size. Only a tape with a block container keeps the marks, which
-        /// only a block container reads.
-        fn markDefiniteItems(pass: Self, n: usize, items: Items) void {
-            // Without one, the entries are those of a tape before this one.
-            if (!pass.scratch.has_block_entries) return;
-            const entries = pass.scratch.block.entries.items;
+        /// Marks the items of flex container `n` as of a definite height
+        /// where `n` lays them out down a definite height of its own, as
+        /// css-flexbox-1 section 9.8 has a post-flexing main size. Only a tape
+        /// with a block container keeps the marks, which only a block container
+        /// reads: without one, the entries are those of a tape before this one.
+        /// Out of line, so that `flexMain` holds nothing for it.
+        noinline fn markDefiniteItems(pass: *const Self, n: usize) void {
             if (pass.columns.layout[n].height != .fixed and !pass.isDefiniteLate(n)) return;
-            var each = items;
-            while (each.next()) |c| entries[c].has_definite_height = true;
+            const entries = pass.scratch.block.entries.items;
+            var items: Items = .init(pass.columns, n);
+            while (items.next()) |c| entries[c].has_definite_height = true;
         }
 
         /// Gives each child of block container `n` whose height, or a limit
@@ -5508,7 +5507,7 @@ fn Pass(
                 @branchHint(.unlikely);
                 pass.whole.holdTables(axis, items);
             }
-            if (axis == .vertical) pass.markDefiniteItems(n, items);
+            if (axis == .vertical and pass.scratch.has_block_entries) pass.whole.markDefiniteItems(n);
 
             const is_multi = flexbox.wrap != .nowrap;
             const gap = pass.resolvedGap(n, inner);
@@ -5560,8 +5559,8 @@ fn Pass(
                 if (pass.columns.isFitted(n, c)) break;
             } else return false;
             if (pass.tables != null) pass.holdTables(.vertical, items);
-            // A copy of each, whose one other caller is `flexMain`.
-            @call(.always_inline, markDefiniteItems, .{ pass.*, n, items });
+            if (pass.scratch.has_block_entries) pass.markDefiniteItems(n);
+            // A copy, whose one other caller is `flexMain`.
             const gap = @call(.always_inline, resolvedGap, .{ pass, n, inner });
             try pass.placeRare(.vertical, n, gap, start, inner, false);
             return true;
