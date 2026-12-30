@@ -4,9 +4,13 @@
 
 const std = @import("std");
 const Writer = std.Io.Writer;
+const meaning = @This();
 const zui = @import("zui");
 const Color = zui.geometry.Color;
 const Forms = zui.style.shape.Forms;
+const Anchored = zui.style.anchor.Anchored;
+const Node = std.meta.Elem(@FieldType(Anchored, "nodes"));
+const Index = @FieldType(Node, "first");
 
 /// How far two numbers of one value may be apart.
 pub const Tolerance = struct {
@@ -28,6 +32,11 @@ pub fn isNear(a: anytype, b: @TypeOf(a), tolerance: Tolerance) bool {
     const T = @TypeOf(a);
     if (T == Color) return isNearColor(a, b, tolerance);
     if (T == Forms) return a.areAlike(b);
+    if (T == []const Node) return (Tree{ .nodes = a }).isNear(.{ .nodes = b }, tolerance);
+    if (T == Anchored) {
+        const tree: Tree = .{ .nodes = a.nodes, .functions = a.functions };
+        return tree.isNear(.{ .nodes = b.nodes, .functions = b.functions }, tolerance) and isNear(a.without, b.without, tolerance);
+    }
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             if (info.layout == .@"bitpack") return a == b;
@@ -70,6 +79,54 @@ fn toleranceOf(comptime name: []const u8, tolerance: Tolerance) Tolerance {
     found.absolute /= 100;
     return found;
 }
+
+/// A calculation, whose root is its first node.
+const Tree = struct {
+    nodes: []const Node,
+    /// What its nodes of the tag `anchor` take, by their values.
+    functions: []const zui.style.anchor.Function = &.{},
+
+    /// Whether `a` and `b` compute the same from the same parts. Those of an
+    /// operator that takes them in any order stand in any order.
+    fn isNear(a: Tree, b: Tree, tolerance: Tolerance) bool {
+        if (a.nodes.len == 0 or b.nodes.len == 0) return a.nodes.len == b.nodes.len;
+        return a.isNearAt(@fromBackingInt(0), b, @fromBackingInt(0), tolerance);
+    }
+
+    fn isNearAt(a: Tree, i: Index, b: Tree, j: Index, tolerance: Tolerance) bool {
+        const x = &a.nodes[@backingInt(i)];
+        const y = &b.nodes[@backingInt(j)];
+        if (x.tag != y.tag or x.rounding != y.rounding) return false;
+        switch (x.tag) {
+            .anchor => if (!meaning.isNear(a.functions[@trunc(x.value.value)], b.functions[@trunc(y.value.value)], tolerance)) return false,
+            else => if (!meaning.isNear(x.value, y.value, tolerance)) return false,
+        }
+        const is_ordered = switch (x.tag) {
+            .sum, .product, .min, .max, .hypot => false,
+            else => true,
+        };
+        // Which parts of `b` are taken, each by one of `a`.
+        var taken: std.StaticBitSet(std.math.maxInt(u8)) = .empty;
+        var count: usize = 0;
+        var part = x.first;
+        while (part != .none) : (part = a.nodes[@backingInt(part)].next) {
+            var other = y.first;
+            var at: usize = 0;
+            while (other != .none) : ({
+                other = b.nodes[@backingInt(other)].next;
+                at += 1;
+            }) {
+                if (is_ordered and at != count) continue;
+                if (!taken.isSet(at) and a.isNearAt(part, b, other, tolerance)) break;
+            } else return false;
+            taken.set(at);
+            count += 1;
+        }
+        var left = y.first;
+        while (left != .none) : (left = b.nodes[@backingInt(left)].next) count -%= 1;
+        return count == 0;
+    }
+};
 
 /// Every color with no opacity looks the same.
 fn isNearColor(a: Color, b: Color, tolerance: Tolerance) bool {
@@ -161,6 +218,70 @@ test isNear {
     const Length = union(enum) { px: f32, percent: f32 };
     try std.testing.expect(!isNear(@as(Length, .{ .percent = 0.15 }), .{ .percent = 0.16 }, .of(0.01)));
     try std.testing.expect(isNear(@as(Length, .{ .percent = 0.15 }), .{ .percent = 0.15005 }, .of(0.01)));
+}
+
+test "the parts of a sum are the same in any order, and each counts" {
+    const Numeric = @FieldType(Node, "value");
+    const functions: [3]zui.style.anchor.Function = .{
+        .{ .name = "--a", .takes = .{ .side = .left } },
+        .{ .name = "--b", .takes = .{ .side = .left } },
+        .{ .name = "--a", .takes = .{ .side = .right } },
+    };
+    const Made = struct {
+        nodes: [8]Node = undefined,
+        len: u8 = 0,
+
+        fn add(made: *@This(), tag: Node.Tag, value: Numeric, parts: []const Index) Index {
+            // The first is the root, made last.
+            made.len += 1;
+            made.nodes[made.len] = .{ .tag = tag, .value = value, .first = if (parts.len == 0) .none else parts[0] };
+            for (parts, 0..) |part, i| made.nodes[@backingInt(part)].next = if (i + 1 == parts.len) .none else parts[i + 1];
+            return @fromBackingInt(made.len);
+        }
+
+        fn tree(made: *@This(), root: Index) []const Node {
+            made.nodes[0] = made.nodes[@backingInt(root)];
+            return made.nodes[0 .. made.len + 1];
+        }
+
+        /// `tag(anchor(function, fallback px), percent%)`, or the other way
+        /// around.
+        fn of(made: *@This(), tag: Node.Tag, function: f64, fallback: f64, percent: f64, is_turned: bool) []const Node {
+            const inside = made.add(.value, .init(fallback, .px), &.{});
+            const anchor = made.add(.anchor, .init(function, .number), &.{inside});
+            const share = made.add(.value, .init(percent, .percent), &.{});
+            return made.tree(made.add(tag, .init(0, .number), if (is_turned) &.{ share, anchor } else &.{ anchor, share }));
+        }
+    };
+    var a: Made = .{};
+    const left: Anchored = .{ .nodes = a.of(.sum, 0, 1, 10, false), .functions = &functions, .without = null };
+    for ([_]struct { bool, Node.Tag, f64, f64, f64 }{
+        .{ true, .sum, 0, 1, 10 },
+        // Another anchor, side, fallback, share and operator.
+        .{ false, .sum, 1, 1, 10 },
+        .{ false, .sum, 2, 1, 10 },
+        .{ false, .sum, 0, 2, 10 },
+        .{ false, .sum, 0, 1, 11 },
+        .{ false, .min, 0, 1, 10 },
+    }) |case| for ([_]bool{ false, true }) |is_turned| {
+        var b: Made = .{};
+        const right: Anchored = .{ .nodes = b.of(case[1], case[2], case[3], case[4], is_turned), .functions = &functions, .without = null };
+        try std.testing.expectEqual(case[0], isNear(left, right, .{}));
+        try std.testing.expectEqual(case[0], isNear(right, left, .{}));
+    };
+    // The parts of a range are not.
+    var ranges: [2]Made = .{ .{}, .{} };
+    for (&ranges, [_]bool{ false, true }) |*made, is_turned| _ = made.of(.mod, 0, 1, 10, is_turned);
+    try std.testing.expect(!isNear(Anchored{ .nodes = ranges[0].nodes[0..5], .functions = &functions, .without = null }, .{ .nodes = ranges[1].nodes[0..5], .functions = &functions, .without = null }, .{}));
+    // Two like parts do not stand for one, and one more part counts.
+    var twice: Made = .{};
+    var once: Made = .{};
+    var more: Made = .{};
+    const like = twice.tree(twice.add(.sum, .init(0, .number), &.{ twice.add(.value, .init(1, .px), &.{}), twice.add(.value, .init(1, .px), &.{}) }));
+    const apart = once.tree(once.add(.sum, .init(0, .number), &.{ once.add(.value, .init(1, .px), &.{}), once.add(.value, .init(1, .em), &.{}) }));
+    const longer = more.tree(more.add(.sum, .init(0, .number), &.{ more.add(.value, .init(1, .px), &.{}), more.add(.value, .init(1, .px), &.{}), more.add(.value, .init(1, .em), &.{}) }));
+    for ([_][2][]const Node{ .{ like, apart }, .{ apart, like }, .{ like, longer }, .{ longer, like } }) |pair| try std.testing.expect(!isNear(pair[0], pair[1], .{}));
+    try std.testing.expect(isNear(like, like, .{}));
 }
 
 test write {
