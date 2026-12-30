@@ -501,6 +501,13 @@ pub const AutoFlow = struct {
     is_dense: bool = false,
 };
 
+/// The value of `justify-items`. An element inside that sets none takes one
+/// with `legacy` (css-align-3 §justify-items-property).
+pub const JustifyItems = struct {
+    alignment: grid.SelfAlignment = .normal,
+    is_legacy: bool = false,
+};
+
 /// The value of `grid-lanes-direction`.
 pub const LanesDirection = struct {
     direction: grid.Lanes.Direction = .normal,
@@ -575,7 +582,7 @@ pub const Longhands = struct {
     /// The font size that `fit-tolerance: normal` is, which a declaration
     /// that makes a container of `grid-lanes` reads for it.
     lanes_em: ?f32 = null,
-    justify_items: ?grid.SelfAlignment = null,
+    justify_items: ?JustifyItems = null,
     /// What `align-items`, `justify-content` and `align-content` give a
     /// grid container, beside what they give a flex container.
     grid_align_items: ?grid.SelfAlignment = null,
@@ -979,7 +986,7 @@ pub const Longhands = struct {
             .is_dense = flow.is_dense,
             .column_gap = .ofGap(l.column_gap orelse .{}),
             .row_gap = .ofGap(l.row_gap orelse .{}),
-            .justify_items = l.justify_items orelse .normal,
+            .justify_items = if (l.justify_items) |items| items.alignment else .normal,
             .align_items = l.grid_align_items orelse .normal,
             .justify_content = l.grid_justify_content orelse .normal,
             .align_content = l.grid_align_content orelse .normal,
@@ -3621,12 +3628,11 @@ const Builder = struct {
                 box.align_cross = items.flex;
                 setLonghand(entry, .grid_align_items, items.grid, at);
             },
-            .@"justify-items" => setLonghand(entry, .justify_items, justifyItems(values.alignment() orelse return false) orelse return false, at),
+            .@"justify-items" => setLonghand(entry, .justify_items, values.alignmentOfItems() orelse return false, at),
             .@"place-items" => {
                 const first = values.alignment() orelse return false;
-                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const justify: JustifyItems = if (values.isEnd()) .{ .alignment = justifyItems(first) orelse return false } else values.alignmentOfItems() orelse return false;
                 const items = itemsAlignment(first) orelse return false;
-                const justify = justifyItems(second) orelse return false;
                 box.align_cross = items.flex;
                 setLonghand(entry, .grid_align_items, items.grid, at);
                 setLonghand(entry, .justify_items, justify, at);
@@ -9397,6 +9403,20 @@ const Values = struct {
         };
     }
 
+    /// The value of `justify-items`: an alignment, or `legacy` before or after
+    /// a side or `center`, or alone (css-align-3 §justify-items-property).
+    fn alignmentOfItems(v: *Values) ?JustifyItems {
+        const is_legacy = v.isKeyword("legacy");
+        if (is_legacy and v.isEnd()) return .{ .is_legacy = true };
+        const found = v.alignment() orelse return null;
+        const items: JustifyItems = .{ .alignment = justifyItems(found) orelse return null, .is_legacy = is_legacy or v.isKeyword("legacy") };
+        if (!items.is_legacy) return items;
+        return switch (found.keyword) {
+            .left, .right, .center => if (found.overflow == .auto) items else null,
+            else => null,
+        };
+    }
+
     /// The alignment of one box, whose `normal` takes an overflow position too
     /// (css-align-3 §6.1).
     fn selfAlignment(v: *Values) ?Alignment {
@@ -11282,7 +11302,7 @@ test "order and the alignment of one item, of the lines and of the content" {
     try expectSome(style.AlignSelf, .flow_start, c.align_self);
     try expectSome(grid.SelfAlignment, .end, c.justify_self);
     try expectSome(style.AlignCross, .center_unsafe, c.align_cross);
-    try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
+    try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?.alignment);
     try expectSome(style.AlignContent, .flow_end_auto, c.align_content);
     try expectSome(style.AlignMain, .space_between, c.align_main);
     const e = app.class("e").box;

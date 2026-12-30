@@ -9,6 +9,7 @@ const examples = @import("examples.zig");
 const Color = geometry.Color;
 const Element = examples.Element;
 const classes = examples.classes;
+const grid = @import("../../layout/grid.zig");
 const computed = examples.computed;
 const open = examples.open;
 const textColor = examples.textColor;
@@ -18,6 +19,7 @@ const Style = @import("Style.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const Harness = @import("../../testing/Harness.zig");
 
 /// Whether `@supports` takes `declaration`.
 fn isSupported(declaration: []const u8) !bool {
@@ -404,4 +406,59 @@ test "a calc-size() takes the lengths of a font and is a basis of flex (css-sizi
         .{ "flex: 1 calc-size(10%, size)", "flex: 1 10%" },
     });
     try expectRefused(&.{ "width: calc-size(any, size)", "flex-basis: calc-size(any, 2deg)" });
+}
+
+test "justify-items with legacy goes to the elements inside that set none (css-align-3 §justify-items-property)" {
+    try expectSame(&.{
+        .{ "display: grid; justify-items: legacy center", "display: grid; justify-items: center" },
+        .{ "display: grid; justify-items: right legacy", "display: grid; justify-items: right" },
+        .{ "display: grid; place-items: flex-end legacy left", "display: grid; place-items: flex-end left" },
+        .{ "display: grid; place-items: stretch legacy", "display: grid; place-items: stretch normal" },
+    });
+    try expectRefused(&.{
+        "justify-items: legacy start",       "justify-items: legacy safe center", "justify-items: unsafe left legacy",
+        "justify-items: legacy left legacy", "justify-items: legacy legacy",      "place-items: legacy center",
+        "place-items: left legacy",          "justify-self: legacy center",       "align-items: legacy",
+    });
+    const root: Element = .{ .box = .{ .id = .named("root"), .classes = classes(&.{"root"}) }, .children = &.{
+        .{ .children = &.{
+            .{ .box = .{ .id = .named("none"), .classes = classes(&.{"none"}) } },
+            .{ .box = .{ .id = .named("alone"), .classes = classes(&.{"alone"}) } },
+            .{ .box = .{ .id = .named("initial"), .classes = classes(&.{"initial"}) } },
+            .{ .box = .{ .id = .named("normal"), .classes = classes(&.{"normal"}) }, .children = &.{
+                .{ .box = .{ .id = .named("under"), .classes = classes(&.{"none"}) } },
+            } },
+        } },
+    } };
+    for ([_]struct { []const u8, grid.SelfAlignment, grid.SelfAlignment }{
+        .{ "legacy center", .center, .center },
+        .{ "var(--a)", .right_unsafe, .right_unsafe },
+        .{ "center", .center, .normal },
+        .{ "legacy", .normal, .normal },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const source = try testing.allocator.print(
+            \\.root, .none, .alone, .initial, .normal {{ display: grid }}
+            \\.root {{ --a: right legacy; width: 100px; height: 100px }}
+            \\.root:hover {{ justify-items: {s} }}
+            \\.none {{ width: 40px }}
+            \\.alone {{ justify-items: legacy }}
+            \\.initial {{ justify-items: initial }}
+            \\.normal {{ justify-items: normal }}
+        , .{case[0]});
+        defer testing.allocator.free(source);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 400, .h = 400 }, .sheet = source });
+        const window = &driver.window;
+        for ([_]bool{ true, false }) |is_hovered| {
+            try driver.moveTo(if (is_hovered) .{ .x = 50, .y = 90 } else .{ .x = 300, .y = 300 });
+            try harness.advance(.zero);
+            if (is_hovered) try testing.expectEqual(case[1], computed(window, .named("root")).justify_items.alignment);
+            for ([_]Tape.Id{ .named("none"), .named("alone"), .named("initial") }) |id| {
+                try testing.expectEqual(if (is_hovered) case[2] else grid.SelfAlignment.normal, computed(window, id).justify_items.alignment);
+            }
+            for ([_]Tape.Id{ .named("normal"), .named("under") }) |id| try testing.expectEqual(grid.SelfAlignment.normal, computed(window, id).justify_items.alignment);
+        }
+    }
 }

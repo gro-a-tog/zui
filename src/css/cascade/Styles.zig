@@ -3668,18 +3668,19 @@ pub fn isRestyled(styles: *const Styles, row: u32) bool {
 
 /// Restyles `element` alone, as `restyleAlone` does, and then the elements
 /// inside it that take from it what CSS does not inherit. One whose rules set
-/// what the pictures inside it inherit restyles its view and those under it.
+/// what `Rules.hands_inside` names restyles its view and those under it.
 fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
-    if (styles.rules.hands_look and styles.setsLook(element)) return styles.restyleStale(core, element.view);
+    if (styles.rules.hands_inside and styles.setsInside(element)) return styles.restyleStale(core, element.view);
     try styles.restyleAlone(core, element);
     if (styles.rules.hands_down) try styles.handDown(core, element);
 }
 
-/// Whether a rule of `element` sets `image-rendering` or `image-orientation`,
-/// in whatever state the rule asks for.
-noinline fn setsLook(styles: *const Styles, element: tree.Element) bool {
+/// Whether a rule of `element` sets what `Rules.hands_inside` names, in
+/// whatever state the rule asks for.
+noinline fn setsInside(styles: *const Styles, element: tree.Element) bool {
     for (styles.matched.rulesOf(element)) |entry| for (styles.rules.applicationsOf(entry)) |application| switch (application.property) {
         .image_rendering, .image_orientation => return true,
+        .justify_items => if (styles.rules.hands_legacy) return true,
         else => {},
     };
     return false;
@@ -5527,6 +5528,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
     if (is_rare and rules.hands_look) try inheritLook(rules, parent, computed);
+    if (is_rare and rules.hands_legacy) inheritLegacy(rules, &winners, parent, computed);
     if (is_rare and rules.settles) try settleComputed(rules, entries, declared, parent, computed);
 }
 
@@ -5912,6 +5914,37 @@ noinline fn inheritLook(rules: *const Rules, parent: *Parent, computed: *Style) 
         if (is_own) continue;
         if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
     }
+}
+
+/// Gives an element that a rule names the `justify-items` that one around it
+/// sets with `legacy`, where the element has the initial value, which is
+/// `legacy` alone, and `normal` where none does (css-align-3
+/// §justify-items-property). Out of line, as few sheets write it.
+noinline fn inheritLegacy(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) void {
+    const own = computed.justify_items;
+    if (own.alignment != .normal) return;
+    if (!own.is_legacy and winners.has(.justify_items)) {
+        const value = valueAt(rules, winners.values[@backingInt(Style.Property.justify_items)], parent) orelse return;
+        if (!value.isKeyword()) return;
+    }
+    computed.justify_items = legacyAround(rules, parent) orelse .{};
+}
+
+/// The `justify-items` with `legacy` that the nearest element around the one
+/// of `parent` with a value of its own sets, or null when it sets another.
+fn legacyAround(rules: *const Rules, parent: *Parent) ?classes.JustifyItems {
+    const styles = parent.styles orelse return null;
+    var above = parent.*;
+    while (tree.parent(parent.core, above.element)) |up| {
+        above.element = up;
+        const found = winnerNow(styles, .justify_items, &above) orelse continue;
+        const value = valueAt(rules, found.value, &above) orelse return null;
+        if (value.isKeyword()) continue;
+        const items = value.as(classes.JustifyItems);
+        if (!items.is_legacy) return null;
+        if (items.alignment != .normal) return items;
+    }
+    return null;
 }
 
 /// The value the cascade gives `property`, with its keywords resolved, or
