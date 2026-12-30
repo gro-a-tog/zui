@@ -1622,6 +1622,7 @@ test {
     _ = @import("layout/flex_balance_test.zig");
     _ = @import("layout/float_shape_test.zig");
     _ = @import("layout/flows_test.zig");
+    _ = @import("layout/part_pixels_test.zig");
     _ = @import("layout/scroll_origin_test.zig");
     _ = @import("layout/grid_again_test.zig");
     _ = @import("layout/track_motion.zig");

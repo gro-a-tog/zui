@@ -165,7 +165,7 @@ pub inline fn isKeepingWidths(context: anytype) bool {
 }
 
 /// Whether passes tell a context of type `Context` where each element stands
-/// across before its edges move to device pixels, by its method `keepRect`:
+/// along each axis before its edges move to device pixels, by its method `keepRect`:
 /// one that declares `keeps_rects` as true. Null where `isKeepingRects` tells
 /// it of each context of the type.
 pub fn keepsRects(comptime Context: type) ?bool {
@@ -1675,9 +1675,23 @@ const Items = struct {
 };
 
 /// The four passes are two functions, each run once along each axis.
-const Axis = enum {
+pub const Axis = enum {
     horizontal,
     vertical,
+
+    /// Gives `held` the start and the extent of `rect` along this axis.
+    pub inline fn keep(comptime axis: Axis, held: *geometry.Rect, rect: geometry.Rect) void {
+        switch (axis) {
+            .horizontal => {
+                held.x = rect.x;
+                held.w = rect.w;
+            },
+            .vertical => {
+                held.y = rect.y;
+                held.h = rect.h;
+            },
+        }
+    }
 
     /// The direction whose children follow this axis.
     fn direction(comptime axis: Axis) style.Direction {
@@ -4150,8 +4164,8 @@ fn Pass(
                 band = next;
             }
             const scale = floats.scale;
-            const left = @round(band.left * scale) / scale;
-            const right = @max(@round(band.right * scale) / scale, left);
+            const left = @floor(band.left * scale + 0.5) / scale;
+            const right = @max(@floor(band.right * scale + 0.5) / scale, left);
             height = (try leafSize(pass.context, node, right - left)).h;
             rect.x = left - padding.left;
             rect.w = right - left + padding.left + padding.right;
@@ -5086,7 +5100,7 @@ fn Pass(
                 if (comptime axis == .horizontal and corners == .none and keepsWidths(Context) != false) {
                     if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
                 }
-                if (comptime axis == .horizontal and keepsRects(@TypeOf(pass.context)) != false) pass.context.keepRect(@fromBackingInt(@intCast(n)), rect.*, scale);
+                if (comptime keepsRects(Context) != false) pass.context.keepRect(axis, @fromBackingInt(@intCast(n)), rect.*);
                 if (last > n + 1) {
                     try pass.arrangeChildren(axis, n, rect, layout);
                 } else if (corners == .column and !flexible) {
@@ -8265,6 +8279,7 @@ fn sizeFloats(
             reset = at;
             const count = ends[at] - at - 1;
             try kept.float_rects.resize(paragraphs.gpa, count);
+            try kept.exact_rects.resize(paragraphs.gpa, count);
             // The content was built before any of the new ones had a size.
             if (count > kept.float_extents.items.len) kept.is_shaped = false;
             try kept.float_extents.resize(paragraphs.gpa, count);
@@ -8657,21 +8672,24 @@ fn sizeFloat(
     const beside = if (is_block) kept.beside.of(n - paragraph) else &.{};
     kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, beside, kept.part_limit, scale, context, leafSize);
     const rects = paragraphs.float_part.nodes.items(.rect)[@intFromBool(is_block)..];
-    // The root of its part stands at the corner of its margin box, and
-    // `Kept.placePart` rounds the box's edge once, from where it stands.
-    if (!is_block) {
-        rects[0].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
-        // Its part leaned as every edge along its lines does.
-        if (tape.layout_scratch.?.apart.has_modes) rects[0].x -= (0.5 - halvesOf(tape.modeOf(paragraph))[0]) / scale;
+    const exacts = paragraphs.float_exact.items[@intFromBool(is_block)..];
+    if (tape.layout_scratch.?.apart.has_modes) {
+        @memset(exacts, .{});
+        // The root of its part stands at the corner of its margin box, and
+        // `Kept.placePart` rounds the box's edge once, from where it stands. Its
+        // part leaned as every edge along its lines does.
+        if (!is_block) rects[0].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit) - (0.5 - halvesOf(tape.modeOf(paragraph))[0]) / scale;
     }
-    for (rects, kept.float_rects.items[n - paragraph - 1 ..][0..rects.len]) |rect, *held| {
-        if (std.meta.eql(held.*, rect)) continue;
+    const first = n - paragraph - 1;
+    for (rects, exacts, kept.float_rects.items[first..][0..rects.len], kept.exact_rects.items[first..][0..rects.len]) |rect, exact, *held, *held_exact| {
+        if (std.meta.eql(held.*, rect) and std.meta.eql(held_exact.*, exact)) continue;
         // The box may stand on another baseline now, though it is no larger.
         held.* = rect;
+        held_exact.* = exact;
         kept.is_shaped = false;
     }
     if (tape.layout_scratch.?.has_tables) keepCellInsets(kept, &paragraphs.float_part, n - @intFromBool(is_block) - paragraph);
-    if (is_block) try block_item.keepPlace(kept, paragraphs.gpa, n - paragraph, &paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
+    if (is_block) try block_item.keepPlace(kept, paragraphs.gpa, n - paragraph, &paragraphs.float_part, tape.layout_scratch.?, kept.part_limit, scale);
 }
 
 /// Keeps in `kept` what each table cell in `part` takes below its content, half
@@ -8855,8 +8873,10 @@ fn sizePartIn(
         try part.grids.append(gpa, record);
     }
     try part.copyDirections(gpa, tape, if (is_block) .{ .under = .{ .root = paragraph, .first = base } } else .{ .first = base });
+    try paragraphs.float_exact.resize(gpa, end - base);
+    @memset(paragraphs.float_exact.items, .{});
     const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
-    const own: FloatLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .first = base };
+    const own: FloatLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .first = base, .exact = paragraphs.float_exact.items, .is_whole = tape.layout_scratch.?.columns_use != .running };
     const leaf = leaf_callback.given(&own);
     const Leaf = @TypeOf(leaf);
     const is_turned = has_regions and tape.modeOf(n).isOrthogonal(mode);
@@ -9092,6 +9112,11 @@ pub fn FloatLeaf(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
         first: u32,
+        /// `inline_layout.Scratch.float_exact` of the part.
+        exact: []geometry.Rect,
+        /// Whether the passes move the edges down to device pixels: not in a tape cut
+        /// into columns, whose cut does.
+        is_whole: bool,
 
         pub const Around = Outer.Around;
         const Context = Outer.Context;
@@ -9110,6 +9135,12 @@ pub fn FloatLeaf(comptime Error: type, comptime Outer: type) type {
 
         pub fn sizeAround(leaf: @This(), node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
             return leafSizeAround(Error, leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width, around);
+        }
+
+        pub const keeps_rects = true;
+
+        pub fn keepRect(leaf: @This(), comptime axis: Axis, node: Tape.Node, rect: geometry.Rect) void {
+            if (axis == .horizontal or leaf.is_whole) axis.keep(&leaf.exact[@backingInt(node)], rect);
         }
 
         pub const corner = if (keepsCorners(Context)) cornerOf else {};
@@ -9341,8 +9372,8 @@ pub fn ParagraphLeaf(comptime Error: type, comptime Outer: type) type {
             kept.box_width = @max(@floor((rect.x + rect.w) * scale + 0.5) - @floor(rect.x * scale + 0.5) - extra, 0);
         }
 
-        pub fn keepRect(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
-            leaf.context.keepRect(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, scale);
+        pub fn keepRect(leaf: @This(), comptime axis: Axis, node: Tape.Node, rect: geometry.Rect) void {
+            leaf.context.keepRect(axis, @fromBackingInt(leaf.nodes[@backingInt(node)]), rect);
         }
 
         pub const corner = if (keepsCorners(Context)) cornerOf else {};
@@ -9663,6 +9694,18 @@ fn placeParagraphs(
             const shift = context.shiftOf(kept.shift);
             if (!shift.eql(.{})) kept.corner = shiftedCorner(kept.corner, shift);
         }
+        if (comptime keepsCorners(@TypeOf(context))) if (columns) |cut| if (cut.is_running) {
+            var cut_top: f32 = 0;
+            if (!cut.isOutside(tape, n)) {
+                const top = kept.corner.offset().y;
+                cut_top = top - @floor(top + 0.5);
+                Axis.vertical.setCornerPart(&kept.corner, cut_top);
+            }
+            if (kept.cut_top != cut_top) {
+                kept.cut_top = cut_top;
+                kept.placed_corner.y = std.math.nan(f16);
+            }
+        };
         if (comptime keepsCorners(@TypeOf(context)) and leaf_callback.isNested(@TypeOf(context))) if (tape.layout_scratch.?.apart.has_modes) {
             // From where its lines start, which `moveContent` found.
             if (!found.is_table_part) if (mirroredAt(context, n)) |region| {
@@ -9696,18 +9739,34 @@ fn placeParagraphs(
 /// the paragraph at element `n`, as far as the lines put that box from its
 /// device pixel. A paragraph inside the box moves by its own `Kept.shift`.
 noinline fn shiftTexts(paragraphs: *const inline_layout.Scratch, tape: *const Tape, kept: *const inline_layout.Kept, n: u32, context: anytype) void {
+    const has_modes = tape.layout_scratch.?.apart.has_modes;
     for ([_][]const u32{ kept.atomics.items, kept.floats.items }) |offsets| {
         for (offsets) |offset| {
-            const shift = kept.shifts.items[offset - 1];
-            if (!shift.eql(.{})) moveCorners(paragraphs, tape, n + offset, tape.modeOf(n), shift, context);
+            const shifts = kept.shifts.items[offset - 1 ..];
+            if (has_modes) {
+                if (!shifts[0].eql(.{})) moveCorners(paragraphs, tape, n + offset, tape.modeOf(n), .{ .all = shifts[0] }, context);
+                continue;
+            }
+            for (shifts[0 .. tape.nodes.items(.end)[n + offset] - n - offset]) |shift| {
+                if (!shift.eql(.{})) break;
+            } else continue;
+            moveCorners(paragraphs, tape, n + offset, .horizontal_tb, .{ .each = shifts }, context);
         }
     }
 }
 
-/// Moves the corner of each text in element `n` by `shift` in the flow of
+/// How far `moveCorners` moves the corner of a text.
+pub const Move = union(enum) {
+    /// As far as every other one.
+    all: LineCache.Corner,
+    /// By its element's offset from the outermost one.
+    each: []const LineCache.Corner,
+};
+
+/// Moves the corner of each text in element `n` by `move` in the flow of
 /// `frame`, but for the texts of a paragraph inside it, which the paragraph
 /// places.
-pub fn moveCorners(paragraphs: ?*const inline_layout.Scratch, tape: *const Tape, n: u32, frame: style.WritingMode, shift: LineCache.Corner, context: anytype) void {
+pub fn moveCorners(paragraphs: ?*const inline_layout.Scratch, tape: *const Tape, n: u32, frame: style.WritingMode, move: Move, context: anytype) void {
     const has_modes = if (tape.layout_scratch) |scratch| scratch.apart.has_modes else false;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -9717,6 +9776,10 @@ pub fn moveCorners(paragraphs: ?*const inline_layout.Scratch, tape: *const Tape,
     while (c < end) {
         if (kinds[c] == .text) {
             const corner = leafCorner(context, @fromBackingInt(c));
+            const shift = switch (move) {
+                .all => |all| all,
+                .each => |each| each[c - n],
+            };
             corner.* = shiftedCorner(corner.*, if (has_modes) css_flows.shiftOfText(tape, c, frame, shift) else shift);
         } else if (c + 1 < end and kinds[c + 1] == .text) {
             const anchor = nodes.items(.payload)[c + 1];
@@ -9893,7 +9956,7 @@ noinline fn placeFloats(gpa: Allocator, columns: Columns, floats: *css_float.Scr
         const off = (float.x - floats.starts.items[c]) * scale;
         float.is_between = @abs(off - @round(off)) > wrap.tolerance;
         has_between = has_between or float.is_between;
-        const moved = @round(float.x * scale) / scale - rect.x;
+        const moved = @floor(float.x * scale + 0.5) / scale - rect.x;
         if (!float.is_between and moved != 0) {
             for (columns.rect[c..columns.end[c]]) |*inside| inside.x += moved;
         }
@@ -10071,11 +10134,11 @@ pub fn BoxLeaf(comptime Error: type, comptime Outer: type) type {
             leaf.context.keepWidth(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, padding, scale);
         }
 
-        pub fn keepRect(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+        pub fn keepRect(leaf: @This(), comptime axis: Axis, node: Tape.Node, rect: geometry.Rect) void {
             const at = leaf.nodes[@backingInt(node)];
             // The tape has no element for a box that CSS makes around the
             // parts of a table.
-            if (at != css_table.none) leaf.context.keepRect(@fromBackingInt(at), rect, scale);
+            if (at != css_table.none) leaf.context.keepRect(axis, @fromBackingInt(at), rect);
         }
 
         pub const corner = if (keepsCorners(Context)) cornerOf else {};

@@ -3063,7 +3063,7 @@ pub fn declaredPositions(tape: *const Tape) []const Position {
 /// one was in the last layout, whose notes that takes away.
 pub fn hasPositions(tape: *const Tape) bool {
     const positions = tape.positionScratch() orelse return false;
-    return (positions.records.items.len | positions.noted.exact.items.len) != 0;
+    return (positions.records.items.len | positions.noted.count) != 0;
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in

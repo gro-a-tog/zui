@@ -4558,19 +4558,22 @@ pub const Kept = struct {
     fragment_records: std.ArrayList(u32) = .empty,
     /// For each element inside the paragraph, by its offset less one: for
     /// an element inside a float or a box that is an atomic inline, the
-    /// rectangle layout gave it from the corner of that box's margin box,
-    /// that of the box itself from its exact left margin, and for such a
-    /// box, the size of its margin box. The height of a table cell inside one is
+    /// rectangle layout gave it from the corner of that box's margin box, and
+    /// for such a box, the size of its margin box. The height of a table cell inside one is
     /// what its padding and its border take below its content. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
+    /// The rectangles of `float_rects` before their edges moved to device
+    /// pixels. Zero also for an element inside a paragraph there, which places
+    /// it, and for every one on a tape whose boxes differ in writing mode.
+    exact_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
     /// The floats that each block-level box among the runs was laid out around,
     /// and by the box's offset less one, where it stands in its part.
     beside: block_item.Beside = .{},
     block_places: std.ArrayList(block_item.Place) = .empty,
-    /// For each element inside the paragraph, by its offset less one: how far
-    /// the lines put a float or an atomic inline from the device pixel it
-    /// stands on. Zero elsewhere.
+    /// For each element inside the paragraph, by its offset less one: how much
+    /// further from its device pixel the lines put an element of a float or an
+    /// atomic inline than the layout of that box did. Zero elsewhere.
     shifts: std.ArrayList(LineCache.Corner) = .empty,
     /// Whether layout met a float of the paragraph as it sized floats in
     /// the layout running now.
@@ -4592,6 +4595,10 @@ pub const Kept = struct {
     /// How far down a cell of a table holds its lines, for its
     /// `vertical-align`.
     fall: f32 = 0,
+    /// How far down from its nearest device pixel the element's rectangle stands,
+    /// in device pixels, where a cut into columns moves it there. `corner` counts it
+    /// too.
+    cut_top: f32 = 0,
     /// The border and the padding of a paragraph with floats or atomic
     /// inlines, in logical pixels, which its outside marker stands past.
     padding: geometry.Edges = .{},
@@ -4705,8 +4712,8 @@ pub const Kept = struct {
     /// line: the one that keeps them where they were in the box, whose left
     /// border edge layout had moved to a device pixel.
     pub fn partLeft(kept: *const Kept, offset: u32, scale: f32, x: f32) f32 {
-        const margin = kept.float_rects.items[offset - 1].x * scale;
-        return @floor(x + margin + 0.5) - @round(margin);
+        const margin = kept.exactOf(offset, scale).x * scale;
+        return @floor(x + margin + 0.5) - @floor(margin + 0.5);
     }
 
     /// Puts each element of the float or the atomic inline at `offset` from
@@ -4717,23 +4724,76 @@ pub const Kept = struct {
     /// where it stands on the page.
     pub fn placePart(kept: *Kept, tape: *const Tape, paragraph: u32, offset: u32, scale: f32, corner: geometry.Point) void {
         const ends = tape.nodes.items(.end);
+        const kinds = tape.nodes.items(.kind);
         if (offset - 1 >= kept.float_rects.items.len) return;
-        const y = @floor(corner.y + 0.5) / scale;
-        const box = kept.float_rects.items[offset - 1];
+        const box = kept.exactOf(offset, scale);
+        const spot = kept.spotOf(tape, offset, scale, corner);
         const left = @floor(corner.x + box.x * scale + 0.5);
-        const top = @floor(corner.y + box.y * scale + 0.5);
-        const x = kept.partLeft(offset, scale, corner.x) / scale;
+        const top = if (spot.cut) |down| down + box.y * scale else @floor(corner.y + box.y * scale + 0.5);
+        const x = spot.pixel.x / scale;
+        const y = (spot.cut orelse spot.pixel.y) / scale;
         kept.placed.items[offset - 1] = .{
             .x = left / scale,
             .y = top / scale,
             .w = (@floor(corner.x + (box.x + box.w) * scale + 0.5) - left) / scale,
-            .h = (@floor(corner.y + (box.y + box.h) * scale + 0.5) - top) / scale,
+            .h = if (spot.cut != null) box.h else (@floor(corner.y + (box.y + box.h) * scale + 0.5) - top) / scale,
         };
         for (offset + 1..ends[paragraph + offset] - paragraph) |e| {
             if (e - 1 >= kept.float_rects.items.len) break;
             const rect = kept.float_rects.items[e - 1];
-            kept.placed.items[e - 1] = .{ .x = x + rect.x, .y = y + rect.y, .w = rect.w, .h = rect.h };
+            var steps = kept.stepsOf(@intCast(e), scale, spot);
+            // A text is cut again at the width that its layout gave it.
+            if (kinds[paragraph + e] == .text) steps[2..].* = steps[0..2].*;
+            kept.placed.items[e - 1] = .{
+                .x = x + rect.x + steps[0] / scale,
+                .y = y + rect.y + steps[1] / scale,
+                .w = rect.w + (steps[2] - steps[0]) / scale,
+                .h = rect.h + (steps[3] - steps[1]) / scale,
+            };
         }
+    }
+
+    /// The rectangle of `float_rects` for the element at `offset` before its edges
+    /// moved to device pixels, as far as `exact_rects` has it.
+    pub fn exactOf(kept: *const Kept, offset: u32, scale: f32) geometry.Rect {
+        return css_position.unsnapped(kept.float_rects.items[offset - 1], kept.exact_rects.items[offset - 1], scale);
+    }
+
+    /// Where the lines put a float or an atomic inline, in device pixels.
+    pub const Spot = struct {
+        /// The corner of its margin box.
+        corner: geometry.Point,
+        /// The device pixel that it stands on.
+        pixel: geometry.Point,
+        /// Where columns cut the tape, whose cut moves the edges down to device pixels,
+        /// how far down the corner is from what `Kept.cut_top` says. Null in any other.
+        cut: ?f32,
+    };
+
+    /// The spot of the float or the atomic inline at `offset` in `tape`, whose
+    /// margin box's corner is at `corner`.
+    pub fn spotOf(kept: *const Kept, tape: *const Tape, offset: u32, scale: f32, corner: geometry.Point) Spot {
+        return .{
+            .corner = corner,
+            .pixel = .{ .x = kept.partLeft(offset, scale, corner.x), .y = @floor(corner.y + 0.5) },
+            .cut = if (tape.layout_scratch.?.columns_use == .running) corner.y - kept.cut_top else null,
+        };
+    }
+
+    /// How many device pixels further than the box around it each edge of the
+    /// element at `offset` moves, its left and top one first, where layout moved
+    /// them to pixels in a float or an atomic inline that stands at `spot`. Zero for
+    /// one that `exact_rects` does not have.
+    pub fn stepsOf(kept: *const Kept, offset: u32, scale: f32, spot: Spot) [4]f32 {
+        const Edges = @Vector(4, f32);
+        const rect = kept.exact_rects.items[offset - 1];
+        const edges = Edges{ rect.x, rect.y, rect.x + rect.w, rect.y + rect.h } * @as(Edges, @splat(scale));
+        if (@reduce(.And, edges == @as(Edges, @splat(0)))) return @splat(0);
+        const half: Edges = @splat(0.5);
+        const from: Edges = .{ spot.corner.x, spot.corner.y, spot.corner.x, spot.corner.y };
+        const to: Edges = .{ spot.pixel.x, spot.pixel.y, spot.pixel.x, spot.pixel.y };
+        const steps: [4]f32 = @floor(edges + from + half) - @floor(edges + half) - to;
+        return if (spot.cut == null) steps else .{ steps[0], 0, steps[2], 0 };
     }
 
     /// Stands the outside marker of the paragraph, if it has one, before the
@@ -4849,6 +4909,7 @@ pub const Kept = struct {
         kept.outs.deinit(gpa);
         kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);
+        kept.exact_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
         kept.beside.deinit(gpa);
         kept.block_places.deinit(gpa);
@@ -5012,6 +5073,9 @@ pub const Scratch = struct {
     /// which element of the tape each of its elements is.
     float_part: Tape = .empty,
     float_part_nodes: std.ArrayList(u32) = .empty,
+    /// For each element of `float_part`, its rectangle before its edges moved
+    /// to device pixels, or zero for one the passes did not place.
+    float_exact: std.ArrayList(geometry.Rect) = .empty,
     /// What layout sets aside while it lays out a float or an atomic inline
     /// that holds paragraphs of its own: one for each such box around the
     /// one being laid out, the outermost first, and those a deeper layout
@@ -5028,6 +5092,7 @@ pub const Scratch = struct {
         /// The elements of the box, as `float_part` holds those of a box
         /// with no paragraph.
         part: Tape = .empty,
+        exact: std.ArrayList(geometry.Rect) = .empty,
         /// The `copy`, `copy_nodes`, `before` and `found` of the tape
         /// around the box.
         copy: Tape = .empty,
@@ -5041,6 +5106,7 @@ pub const Scratch = struct {
         /// as `std.mem.swap` exchanges two values.
         fn exchange(level: *Level, scratch: *Scratch) void {
             std.mem.swap(Tape, &level.part, &scratch.float_part);
+            std.mem.swap(std.ArrayList(geometry.Rect), &level.exact, &scratch.float_exact);
             std.mem.swap(Tape, &level.copy, &scratch.copy);
             std.mem.swap(std.ArrayList(u32), &level.copy_nodes, &scratch.copy_nodes);
             std.mem.swap(std.ArrayList(u32), &level.before, &scratch.before);
@@ -5053,6 +5119,7 @@ pub const Scratch = struct {
             assert(level.part.layout_scratch == null);
             assert(level.copy.layout_scratch == null);
             level.part.deinit(gpa);
+            level.exact.deinit(gpa);
             level.copy.deinit(gpa);
             level.copy_nodes.deinit(gpa);
             level.before.deinit(gpa);
@@ -5103,6 +5170,7 @@ pub const Scratch = struct {
         assert(scratch.float_part.layout_scratch == null);
         scratch.float_part.deinit(gpa);
         scratch.float_part_nodes.deinit(gpa);
+        scratch.float_exact.deinit(gpa);
         assert(scratch.depth == 0);
         for (scratch.levels.items) |level| {
             level.deinit(gpa);
@@ -5662,7 +5730,7 @@ noinline fn sourcedBaseline(system: anytype, gpa: Allocator, tape: *const Tape, 
     const is_table = css_position.rareLayoutOf(tape, n).display == .inline_table and !hasNoBaseline(tape, paragraph, n);
     var stand = (if (is_table) try tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, source, scale) else null) orelse
         (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, source, isInlineBlock(tape, n) and hasTables(tape), scale)) orelse return null;
-    if (css_baseline.isScroller(tape, n)) stand.y = heldInside(kept.float_rects.items[n - paragraph - 1], scale, stand.y);
+    if (css_baseline.isScroller(tape, n)) stand.y = heldInside(kept.exactOf(n - paragraph, scale), scale, stand.y);
     return stand;
 }
 
@@ -5708,7 +5776,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
     var c = n;
     while (c < ends[n]) {
         if (c - paragraph - 1 >= kept.float_rects.items.len) break;
-        const rect = kept.float_rects.items[c - paragraph - 1];
+        const rect = kept.exactOf(c - paragraph, scale);
         switch (kinds[c]) {
             .box => {
                 // A float inside is out of flow, and so is a positioned
@@ -5771,7 +5839,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     // item (css-align-3 section 9.1). Browsers take its first
                     // one for an inline block, whose own is its last.
                     if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, source != .last)) |item| {
-                        const own = kept.float_rects.items[item.node - paragraph - 1];
+                        const own = kept.exactOf(item.node - paragraph, scale);
                         var held = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, if (item.takes_first) .first else if (source == .last) .last else .auto, false, scale) orelse
                             Stand{ .y = standInBaseline(tape, scratch, paragraph, own) * scale, .node = item.node, .is_box = true };
                         if (css_baseline.isScroller(tape, c)) held.y = heldInside(rect, scale, held.y);
@@ -5808,7 +5876,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 // the first of its item.
                 const hangs = generated == .marker and up != n;
                 const item = nodes.items(.parent)[up];
-                const top = if (hangs) kept.float_rects.items[item - paragraph - 1].y + layouts[item].padding.top else rect.y;
+                const top = if (hangs) kept.exactOf(item - paragraph, scale).y + layouts[item].padding.top else rect.y;
                 const px = run.size * scale;
                 const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
