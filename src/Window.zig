@@ -2055,10 +2055,18 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         try readyHost(core.gpa, tape);
         if (core.scene.has_damage) try core.keepDrawn(parent, tape, segments[parent]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
-        if (core.scene.has_damage) try core.notePainted(system, tape, segments[parent]);
+        // It is not painted again, so what `paint` does after a view's paint is
+        // done here.
+        if (core.scene.has_damage) {
+            try core.notePainted(system, tape, segments[parent]);
+            const hidden = hiddenOf(tape);
+            if (hidden.len != 0) core.damageHidden(&views, parent, hidden);
+        }
+        if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, parent);
         core.askForGroups();
         views.items(.dirty)[parent].paint = false;
         core.stats.segments_painted += 1;
+        core.checkLists(parent, tape);
         at = parent;
     }
 }

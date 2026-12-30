@@ -1447,6 +1447,62 @@ test "a list that follows its end stays there as rows arrive, stops when scrolle
     try testing.expectEqual(120, bottomOf(try rowRect(log, 24)));
 }
 
+/// A list 120 high of 30 rows, the first 24 of them 10 high and the others
+/// 40, that shows its end. Each row is a view, and row `open` has a
+/// positioned element, which it hands to the list.
+const Handing = struct {
+    pub const Props = struct { open: *const ?usize };
+
+    pub fn render(_: *Handing, ui: *Ui, props: Props) !void {
+        const list = ui.measuredList(.named("log"), .{
+            .count = 30,
+            .estimate = 40,
+            .overscan = 2,
+            .follow = .end,
+            .box = .{ .width = .fill, .height = .fill },
+        });
+        defer ui.close(list.node);
+        for (list.first..list.end) |i| {
+            _ = ui.mount(Row, .{ .height = if (i < 24) 10 else 40, .is_open = props.open.* == i }, .{ .id = .index(i), .width = .fill });
+        }
+    }
+
+    const Row = struct {
+        pub const Props = struct { height: f32, is_open: bool };
+
+        pub fn render(_: *Row, ui: *Ui, props: Row.Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .{ .fixed = props.height } });
+            defer ui.close(root);
+            const more = ui.open(.{ .id = .named("more"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 10 } });
+            ui.close(more);
+            if (props.is_open) ui.close(ui.open(.{ .id = .named("bar"), .position = .absolute, .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 } }));
+        }
+    };
+};
+
+test "a list that follows its end and is scrolled up from it stays there when a view in it hands it a positioned element in the frame that has the list take in a row" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var open: ?usize = null;
+    const window = try harness.openWindow(Handing, .{ .open = &open }, .{ .size = .{ .w = 200, .h = 120 } });
+    const more: Harness.Target = .{ .id = .named("more"), .in = .index(27) };
+    // Up by less than the rows declared, so that the list takes in row 23
+    // only as its body runs next, in the frame that shows the element.
+    try window.scroll(.{ .id = .named("log") }, .{ .y = -30 });
+    const before = (try window.find(more)).rect;
+    open = 27;
+    // As an animation in the row does, so that the row paints before the
+    // list, and has the list paint for the element.
+    const core = &window.window.core;
+    try @import("animation.zig").repaint(core, core.by_key.get((try window.find(more)).view).?);
+    window.window.invalidate();
+    try window.settle();
+    try testing.expectEqual(before, (try window.find(more)).rect);
+    window.window.invalidate();
+    try window.settle();
+    try testing.expectEqual(before, (try window.find(more)).rect);
+}
+
 test "a list that follows its end and is scrolled back there still shows it after its window grows and shrinks" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
