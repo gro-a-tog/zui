@@ -186,20 +186,21 @@ test "a box out of flow goes to the box around it for as long as a rule for the 
 
 test "a box out of flow stays with the box around it while a filter goes from it over time, and only its start and its end lay out" {
     const sheet = ".box { width: 100px; height: 100px; margin: 20px 40px } .inner { width: 20px; height: 10px; background-color: red }\n";
-    // An animation that goes lays its view out in any case.
+    // An animation shows no filter on the frame that starts it, and lays its view
+    // out in any case when it goes.
     const Step = struct { i96, ?bool, f32, ?u32 };
     inline for (.{
         ".box { transition: filter 1s linear } .box:hover { filter: brightness(0.5) }",
         ".box { transition: backdrop-filter 1s linear } .box:hover { backdrop-filter: brightness(0.5) }",
         "@keyframes dim { to { filter: brightness(0.5) } } .box:hover { animation: dim 1s linear forwards }",
-    }, .{ [3]Step{ .{ 1100, false, 40, 1 }, .{ 1600, null, 40, 0 }, .{ 2100, null, 0, 1 } }, [3]Step{ .{ 1100, false, 40, 1 }, .{ 1600, null, 40, 0 }, .{ 2100, null, 0, 1 } }, [3]Step{ .{ 1100, false, 0, null }, .{ 1600, null, 0, 0 }, .{ 2100, null, 0, 0 } } }, .{ 1, 1, 0 }) |rules, gone, starts| {
+    }, .{ [3]Step{ .{ 1100, false, 40, 1 }, .{ 1600, null, 40, 0 }, .{ 2100, null, 0, 1 } }, [3]Step{ .{ 1100, false, 40, 1 }, .{ 1600, null, 40, 0 }, .{ 2100, null, 0, 1 } }, [3]Step{ .{ 1100, false, 0, null }, .{ 1600, null, 0, 0 }, .{ 2100, null, 0, 0 } } }, .{ false, false, true }) |rules, gone, starts_late| {
         errdefer std.debug.print("{s}\n", .{rules});
         for ([_][]const u8{ "", ".inner { position: absolute; left: 0; top: 0 }" }) |position| {
             var buffer: [512]u8 = undefined;
             var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_held = false, .has_view = false }, .{ .sheet = try std.mem.print(&buffer, "{s}{s}{s}", .{ sheet, rules, position }) });
             defer window.deinit();
             try window.frame();
-            for ([_]Step{ .{ 0, true, 0, starts }, .{ 400, null, 40, 1 }, .{ 700, null, 40, 0 }, .{ 1000, null, 40, 0 } } ++ gone) |step| {
+            for ([_]Step{ .{ 0, true, if (starts_late) 0 else 40, @intFromBool(!starts_late) }, .{ 400, null, 40, @intFromBool(starts_late) }, .{ 700, null, 40, 0 }, .{ 1000, null, 40, 0 } } ++ gone) |step| {
                 const ms, const is_over, const left, const layouts = step;
                 errdefer std.debug.print("at {d} ms {s}\n", .{ ms, position });
                 if (is_over) |over| try window.dispatch(if (over) .{ .pointer_move = .{ .x = 90, .y = 90 } } else .pointer_leave);

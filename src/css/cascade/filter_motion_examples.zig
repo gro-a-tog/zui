@@ -41,9 +41,9 @@ test "a list with a url() flips half way in keyframes (filter-effects-1 §interp
         .{ "blur(10px)", "add", "url(#a) sepia(1)", "url(#b) sepia(0.5)", "blur(10px) url(#a) sepia(1)", "blur(10px) url(#b) sepia(0.5)" },
         .{ "url(#a)", "accumulate", "url(#b)", "url(#c)", "url(#b)", "url(#c)" },
         // A function that does nothing holds its place.
-        .{ "blur(10px)", "replace", "grayscale(0) blur(0px)", "blur(10px)", "none", "blur(10px)" },
+        .{ "blur(10px)", "replace", "grayscale(0) blur(0px)", "blur(10px)", "grayscale(0) blur(0px)", "blur(10px)" },
         .{ "blur(10px)", "add", "sepia(0) url(#a)", "url(#a) sepia(0)", "blur(10px) sepia(0) url(#a)", "blur(10px) url(#a) sepia(0)" },
-        .{ "blur(10px)", "accumulate", "blur(40px)", "saturate(1)", "blur(50px)", "none" },
+        .{ "blur(10px)", "accumulate", "blur(40px)", "saturate(1)", "blur(50px)", "saturate(1)" },
         // More numbers than a vector holds.
         .{ "blur(2px) sepia(0.5)", "add", "drop-shadow(4px 4px 4px #ff0000)", "drop-shadow(8px 8px 8px #ff0000)", "blur(2px) sepia(0.5) drop-shadow(5px 5px 5px #ff0000)", "blur(2px) sepia(0.5) drop-shadow(7px 7px 7px #ff0000)" },
         // More functions than there is room for.
