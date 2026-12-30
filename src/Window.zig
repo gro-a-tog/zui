@@ -867,7 +867,6 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
 }
 
@@ -885,7 +884,6 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures) try core.remeasure(system);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
 }
 
 /// Lays out the root view in the window where a view waits for it, after the
@@ -2002,6 +2000,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
         return;
     }
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
