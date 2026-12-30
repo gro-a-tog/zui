@@ -4659,7 +4659,7 @@ noinline fn paintDecorated(
     if (hasOwnEffect(&decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
-        if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
+        if (run.has_look and decor.effect.more_shadows_len != 0) try keepShadowed(gpa, segment, tape, n, decor, scene.scale);
     } else {
         drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     }
@@ -4778,6 +4778,8 @@ noinline fn paintContoured(
         .sides_len = painted.sides_len,
         .geometry = .contoured(decor.effect, element.insets, scene.scale),
         .painted = segment.records.items[painted.quad],
+        .background = element.look.background,
+        .border = element.look.border_color,
         .shadow = painted.shadow,
         .ring = painted.ring,
     });
@@ -4870,8 +4872,52 @@ noinline fn paintPieces(
 /// `segment` and whose decor `paintDecorated` just painted there without
 /// one.
 fn keepLook(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: Tape.Decor, first: usize, scale: f32) Allocator.Error!void {
-    const quad: u32 = @intCast(first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset));
-    try segment.effect_looks.append(gpa, .{ .quad = quad, .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale), .painted = segment.records.items[quad] });
+    const quad = first + laterShadows(segment.records.items[first..]) + @intFromBool(decor.shadow != null and !decor.shadow.?.inset);
+    try keepQuad(gpa, segment, tape, n, &decor, quad, scale);
+}
+
+/// `passLaterShadows` and `keepLook` for element `n`, which has `decor`, casts more
+/// than one shadow and was just painted by `appendEffect`, unless that kept a look:
+/// the colors of one say how its shadows are cut. Out of line, as few elements cast
+/// two.
+noinline fn keepShadowed(gpa: Allocator, segment: *Segment, tape: *Tape, n: usize, decor: *const Tape.Decor, scale: f32) Allocator.Error!void {
+    @branchHint(.cold);
+    passLaterShadows(tape, n, decor.effect);
+    // A border over layers or an inset shadow goes apart, which keeps a look.
+    if (decor.effect.backgrounds.len != 0) return;
+    if (decor.shadow) |cast| if (cast.inset) return;
+    for (decor.effect.moreShadows()) |cast| if (cast.inset) return;
+    // The quad comes right after the shadows.
+    const records = segment.records.items;
+    var quad = records.len;
+    while (records[quad - 1].kind != .shadow) quad -= 1;
+    if (segment.effect_looks.last()) |kept| if (kept.quad == quad) return;
+    try keepQuad(gpa, segment, tape, n, decor, quad, scale);
+}
+
+/// Adds `made`, the look of an element that `appendEffect` painted in the colors of
+/// `look`, to those of `segment`, and the colors with it. Out of line, and `made` comes
+/// by pointer, since `appendEffect` runs for elements with no look, and a read of the
+/// colors or a copy of the look in it costs those too.
+noinline fn appendLook(gpa: Allocator, segment: *Segment, made: *const EffectLook, look: *const Tape.Paint) Allocator.Error!void {
+    try segment.effect_looks.ensureUnusedCapacity(gpa, 1);
+    const kept = segment.effect_looks.addOneAssumeCapacity();
+    kept.* = made.*;
+    kept.background = look.background;
+    kept.border = look.border_color;
+}
+
+/// Keeps a look for element `n`, which has `decor` and whose quad, the record
+/// `quad` of `segment`, draws its border.
+fn keepQuad(gpa: Allocator, segment: *Segment, tape: *const Tape, n: usize, decor: *const Tape.Decor, quad: usize, scale: f32) Allocator.Error!void {
+    const look = &tape.nodes.items(.paint)[n];
+    try segment.effect_looks.append(gpa, .{
+        .quad = @intCast(quad),
+        .geometry = .of(decor.effect, false, tape.nodes.items(.layout)[n].padding, scale),
+        .painted = segment.records.items[quad],
+        .background = look.background,
+        .border = look.border_color,
+    });
 }
 
 /// Appends the records of an element with a decor to `out`, which has room
@@ -5049,7 +5095,7 @@ fn appendEffect(
         }
         try records.ensureTotalCapacity(gpa, records.items.len + 2);
     }
-    if (looked) |found| try segment.effect_looks.append(gpa, found);
+    if (looked) |*made| try appendLook(gpa, segment, made, &look);
     if (effect.outline) |outline| if (appendOutline(records, rect, look.radius, outline)) |outer| {
         drawn = if (drawn) |inside| hull(inside, outer) else outer;
     };
@@ -5529,6 +5575,10 @@ pub const EffectLook = struct {
     /// The quad as the last paint or `repaint` wrote it, which tells it
     /// from a record that a later paint wrote in its place.
     painted: Record,
+    /// The colors that paint drew it in, before what fades them. The ones that
+    /// `repaint` wrote since show the same past the quad, or paint would run.
+    background: Color = undefined,
+    border: Color = undefined,
     /// The radii of an element whose contour paints as `Box.radius` does.
     radii: ?geometry.Corners = null,
     /// What draws the border of an element whose contour cuts it into runs,
@@ -5729,6 +5779,35 @@ pub inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
     if (look.background.a == 255) return true;
     const linear = gradient orelse return false;
     return linear.from.a == 255 and linear.to.a == 255;
+}
+
+/// The colors of the box of an element, its background color under `gradient`.
+pub const BoxColors = struct {
+    background: Color,
+    border: Color,
+    gradient: ?style.Gradient,
+
+    /// `scene.isOpaque` for the background of these.
+    fn isOpaque(colors: *const BoxColors) bool {
+        if (colors.background.a == 255) return true;
+        const linear = colors.gradient orelse return false;
+        return linear.from.a == 255 and linear.to.a == 255;
+    }
+};
+
+/// Whether an element of the layers `backgrounds` and of `later` shadows past
+/// its first shows the change of its colors from `from` to `to` in more than the
+/// records of its box and its first shadow.
+pub noinline fn recolorsMore(backgrounds: []const style.Background, later: usize, from: *const BoxColors, to: *const BoxColors) bool {
+    // An opaque background hides the shadows, which are cut under any other.
+    if (backgrounds.len == 0) return later != 0 and from.isOpaque() != to.isOpaque();
+    // Layers keep inside an opaque border, as `bleedInset` says.
+    if ((from.border.a == 255) != (to.border.a == 255)) return true;
+    return switch (LayerPaint.of(backgrounds)) {
+        .plain, .attached => false,
+        // The color is in the group of the layers.
+        .blended, .clipped_to_text, .clipped_and_blended => !std.meta.eql(from.background, to.background),
+    };
 }
 
 /// `isOpaque` for an element with an effect, a layer of which may cut the
@@ -6318,13 +6397,27 @@ inline fn repaintDecorated(
 /// The index of the effect look of the element whose records start at
 /// `first` in `segment` and whose shadow is `shadow`, when the record of its
 /// quad is still the one that look last wrote, or null.
-fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usize {
+inline fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usize {
     const outer = if (shadow) |cast| !cast.inset else false;
     const quad = first + @intFromBool(outer);
     const looks = segment.effect_looks.items;
     const found = std.sort.binarySearch(EffectLook, looks, quad, EffectLook.orderQuad) orelse return null;
     if (quad >= segment.records.items.len or !std.meta.eql(segment.records.items[quad], looks[found].painted)) return null;
     return found;
+}
+
+/// Whether element `n` of `tape`, whose records start at `first` in `segment`,
+/// shows the colors of `look` in more than its box and its first shadow, which
+/// is `shadow` and which `repaint` rewrites with the box.
+pub noinline fn recolorsPast(segment: *const Segment, first: u32, tape: *const Tape, n: u32, look: *const Tape.Paint, shadow: ?style.Shadow) bool {
+    const held = &segment.effect_looks.items[effectLookOf(segment, first, shadow) orelse return false];
+    const decor = &tape.decors.items[tape.decorOf(n) orelse return false];
+    return recolorsMore(
+        decor.effect.backgrounds,
+        decor.effect.more_shadows_len,
+        &.{ .background = held.background, .border = held.border, .gradient = decor.gradient },
+        &.{ .background = look.background, .border = look.border_color, .gradient = decor.gradient },
+    );
 }
 
 /// Cuts `painted`, the outer shadow `cast` that `appendShadow` made for a
@@ -8482,6 +8575,15 @@ pub const Plane = struct {
         return if (plane.role == .flattened) own.flattened() else own;
     }
 
+    /// The outline by which its context sorts the plane, or null when the
+    /// context has nothing of it to draw. A plane that hides its back is not
+    /// drawn while it shows it, and splits nothing.
+    fn sortedOutline(plane: *const Plane) ?Rect {
+        const outline = if (plane.outline.w > 0 and plane.outline.h > 0) plane.outline else plane.mounted;
+        if (!(outline.w > 0 and outline.h > 0) or plane.isHidden()) return null;
+        return outline;
+    }
+
     /// Whether a plane its context sorts hides, for it is collapsed or its
     /// back faces the viewer, by the test of css-transforms-2 on its
     /// accumulated 3D transformation matrix. The sort has placed it: `placed` is that
@@ -8544,6 +8646,8 @@ pub const Context = struct {
     /// Written by `plane_views.measure`: whether a view in its planes changed
     /// since the last `compose`.
     is_changed: bool = false,
+    /// Written by `openPlane`: whether its root is its only plane.
+    is_lone: bool = true,
 };
 
 /// One piece of a plane, after the sort: the half-planes that cut it from
@@ -8963,7 +9067,19 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) bool {
         if (declared.role != .none) innermost = @intCast(i);
         if (declared.role == .participant) joined = @intCast(i);
     }
-    return ends_early != 0;
+    return ends_early != 0 or endsContext(transforms, ends);
+}
+
+/// Whether an element that what it declares beside a transform may make a stacking
+/// context, as `covering` then finds, ends before the last of `ends` does. Out of
+/// line, since in the loop of `placePlanes` it costs each transform seven
+/// instructions.
+noinline fn endsContext(transforms: []const Tape.Transform, ends: []const u32) bool {
+    for (transforms) |*declared| {
+        const will = declared.individual.will_change;
+        if ((declared.is_contained or declared.perspective != null or will.transforms or will.makes_context) and ends[declared.node] != ends.len) return true;
+    }
+    return false;
 }
 
 /// The parent of element `node` in the box tree, which has no box of an element
@@ -9369,7 +9485,11 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
             spatial.contexts.appendAssumeCapacity(.{ .root = plane, .record = @intCast(view.records.items.len) });
             try view.records.append(gpa, .context(context, .{}, 0));
         },
-        .participant => context = spatial.planes.items[outer].context,
+        .participant => {
+            context = spatial.planes.items[outer].context;
+            // The planes of a context drawn flat into a plane have none.
+            if (context != Plane.none) spatial.contexts.items[context].is_lone = false;
+        },
         .flattened => {
             spatial.may_reach_out = true;
             spatial.reaches_out = true;
@@ -9534,35 +9654,9 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
     const view = &scene.segments.items[index];
     var bounds = spatial.flat_bounds;
     for (spatial.contexts.items, 0..) |*context, which| {
-        const order = &spatial.order;
-        order.clearRetainingCapacity();
-        for (planes, 0..) |plane, p| {
-            if (plane.context != which) continue;
-            const outline = if (plane.outline.w > 0 and plane.outline.h > 0) plane.outline else plane.mounted;
-            if (!(outline.w > 0 and outline.h > 0)) continue;
-            // A plane that hides its back is not drawn while it shows it,
-            // and splits nothing.
-            if (plane.isHidden()) continue;
-            _ = try order.addPlane(gpa, plane.placed, outline, @intCast(p));
-        }
-        try order.sort(gpa);
         context.first_piece = @intCast(spatial.pieces.items.len);
-        var low: @Vector(2, f32) = @splat(std.math.inf(f32));
-        var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
-        for (order.pieces) |piece| {
-            const polygon = order.polygonOf(piece);
-            const halves = order.halfPlanesOf(piece);
-            try spatial.pieces.append(gpa, .{
-                .plane = polygon.paint,
-                .first_half_plane = @intCast(spatial.half_planes.items.len),
-                .half_plane_len = @intCast(halves.len),
-            });
-            try spatial.half_planes.appendSlice(gpa, halves);
-            for (order.bsp.cornersOf(polygon)) |corner| {
-                low = @min(low, @Vector(2, f32){ corner.x, corner.y });
-                high = @max(high, @Vector(2, f32){ corner.x, corner.y });
-            }
-        }
+        const lone = if (context.is_lone) try placeLone(spatial, gpa, context.root) else null;
+        const low, const high = lone orelse try sortContext(spatial, gpa, @intCast(which));
         context.end_piece = @intCast(spatial.pieces.items.len);
         context.stamp +%= 1;
         // The corners are in device pixels, and an edge is smoothed over
@@ -9580,6 +9674,77 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
     }
     view.bounds = bounds;
     spatial.is_sorted = true;
+}
+
+/// The top left and the bottom right corner of a rectangle.
+const Corners = [2]@Vector(2, f32);
+
+const no_corners: Corners = .{ @splat(std.math.inf(f32)), @splat(-std.math.inf(f32)) };
+
+/// Appends the piece of a context whose only plane is `root`, which needs no
+/// sort. Returns what holds the plane on the screen, or null when the viewer may
+/// see a part of it only or its edge, which `sortContext` finds.
+fn placeLone(spatial: *Spatial, gpa: Allocator, root: u32) Allocator.Error!?Corners {
+    const plane = &spatial.planes.items[root];
+    const outline = plane.sortedOutline() orelse return no_corners;
+    const placed = &plane.placed;
+    // Two corners at a time, the upper ones and the lower ones.
+    const V4 = @Vector(4, f32);
+    const right = outline.x + outline.w;
+    const xs: V4 = .{ outline.x, outline.x, right, right };
+    const top: V4 = @splat(outline.y);
+    const bottom: V4 = @splat(outline.y + outline.h);
+    const across: V4 = .{ placed.r0.x, placed.r1.x, placed.r0.x, placed.r1.x };
+    const down: V4 = .{ placed.r0.y, placed.r1.y, placed.r0.y, placed.r1.y };
+    const moved: V4 = .{ placed.r0.w, placed.r1.w, placed.r0.w, placed.r1.w };
+    const last_across: V4 = @splat(placed.r3.x);
+    const last_down: V4 = @splat(placed.r3.y);
+    const last_moved: V4 = @splat(placed.r3.w);
+    const upper_w = @mulAdd(V4, last_across, xs, last_down * top) + last_moved;
+    const lower_w = @mulAdd(V4, last_across, xs, last_down * bottom) + last_moved;
+    const near: V4 = @splat(space.Bsp.near_w);
+    if (!@reduce(.And, upper_w > near) or !@reduce(.And, lower_w > near)) return null;
+    const upper = (@mulAdd(V4, across, xs, down * top) + moved) / upper_w;
+    const lower = (@mulAdd(V4, across, xs, down * bottom) + moved) / lower_w;
+    // The two diagonals of a plane seen edge on lie along each other.
+    const diagonals = @shuffle(f32, lower, undefined, @Vector(4, i32){ 2, 3, 0, 1 }) - upper;
+    if (diagonals[0] * diagonals[3] == diagonals[1] * diagonals[2]) return null;
+    try spatial.pieces.append(gpa, .{ .plane = root, .first_half_plane = @intCast(spatial.half_planes.items.len), .half_plane_len = 0 });
+    const low: [2]@Vector(2, f32) = @bitCast(@select(f32, upper < lower, upper, lower));
+    const high: [2]@Vector(2, f32) = @bitCast(@select(f32, upper > lower, upper, lower));
+    return .{ @select(f32, low[0] < low[1], low[0], low[1]), @select(f32, high[0] > high[1], high[0], high[1]) };
+}
+
+/// Appends the pieces of context `which` back to front, with every split they
+/// need, and returns what holds them on the screen.
+fn sortContext(spatial: *Spatial, gpa: Allocator, which: u32) Allocator.Error!Corners {
+    const order = &spatial.order;
+    order.clearRetainingCapacity();
+    for (spatial.planes.items, 0..) |*plane, p| {
+        if (plane.context != which) continue;
+        const outline = plane.sortedOutline() orelse continue;
+        _ = try order.addPlane(gpa, plane.placed, outline, @intCast(p));
+    }
+    try order.sort(gpa);
+    var low, var high = no_corners;
+    try spatial.pieces.ensureUnusedCapacity(gpa, order.pieces.len);
+    for (order.pieces) |piece| {
+        const polygon = order.polygonOf(piece);
+        const halves = order.halfPlanesOf(piece);
+        spatial.pieces.appendAssumeCapacity(.{
+            .plane = polygon.paint,
+            .first_half_plane = @intCast(spatial.half_planes.items.len),
+            .half_plane_len = @intCast(halves.len),
+        });
+        // Most planes cross no other.
+        if (halves.len != 0) try spatial.half_planes.appendSlice(gpa, halves);
+        for (order.bsp.cornersOf(polygon)) |corner| {
+            const at: @Vector(2, f32) = .{ corner.x, corner.y };
+            low = @select(f32, at < low, at, low);
+            high = @select(f32, at > high, at, high);
+        }
+    }
+    return .{ low, high };
 }
 
 /// `box`, which holds the outlines of the planes that context `which` of
@@ -10749,6 +10914,38 @@ const Card = struct {
         }));
     }
 };
+
+test "a context of one plane places it where a sort would" {
+    const gpa = testing.allocator;
+    var spatial: Spatial = .{};
+    defer spatial.deinit(gpa);
+    const Mat4 = space.Mat4;
+    const moved: Mat4 = .translation(.{ .x = 0.3, .y = 40.7, .z = 9 });
+    const wide: Rect = .{ .x = 3.1, .y = -7.7, .w = 30.3, .h = 11.9 };
+    try spatial.planes.append(gpa, .{ .run = 0, .outer = Plane.none, .role = .participant, .transform = .identity, .origin = .zero, .perspective = .identity, .outline = wide, .context = 0 });
+    const plane = &spatial.planes.items[0];
+    const about: space.Vec3 = .{ .x = 18, .y = -2, .z = 0 };
+    for ([_]Mat4{ .identity, moved, .perspective(100), Mat4.rotationZ(0.4).about(about), moved.times(Mat4.rotationY(1.1).about(about)), .scaling(.{ .x = -2, .y = 0.3, .z = 1 }), Mat4.perspective(100).times(Mat4.rotationX(-1.1).about(about)) }) |matrix| {
+        plane.placed = matrix;
+        spatial.pieces.clearRetainingCapacity();
+        const sorted = try sortContext(&spatial, gpa, 0);
+        try testing.expectEqual(sorted, (try placeLone(&spatial, gpa, 0)).?);
+        try testing.expectEqual(2, spatial.pieces.items.len);
+        try testing.expectEqual(spatial.pieces.items[0], spatial.pieces.items[1]);
+    }
+
+    // The viewer cuts a plane that reaches behind it, and one seen edge on may
+    // have no piece.
+    for ([_]Mat4{ Mat4.perspective(20).times(.rotationY(-1.2)), Mat4.rotationY(std.math.pi / 2.0) }) |matrix| {
+        plane.placed = matrix;
+        try testing.expectEqual(null, try placeLone(&spatial, gpa, 0));
+    }
+    // A context with nothing to show has no piece.
+    plane.outline = .{};
+    spatial.pieces.clearRetainingCapacity();
+    try testing.expectEqual(no_corners, (try placeLone(&spatial, gpa, 0)).?);
+    try testing.expectEqual(0, spatial.pieces.items.len);
+}
 
 test "an element paints its shadow under it and its gradient in place of its background" {
     var runs: u32 = 0;

@@ -4997,15 +4997,30 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     if (shown.decor.shadow) |shadow| {
         if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
-    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return true;
+    if (looks.repaintParts(tape, segment, target, target.record, shown.paint, &shown.decor) != null) return segment.effect_looks.items.len == 0 or !recolorsPast(core, element.view, element.node);
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
         own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)), .fades = fades };
         // A shadow may reach less far than it did.
         if (has_shadow and core.scene.has_damage and index < core.scene.drawn.items.len) damageOwn(&core.scene, index, own.*.?);
-    }
+    } else if (recolorsPast(core, element.view, element.node)) return false;
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
+}
+
+/// `scene.recolorsPast` for the colors that element `node` of the view at row
+/// `view` shows now. Out of line, and it finds the element again, so that
+/// `rewriteRecords` keeps what it holds of it in registers.
+noinline fn recolorsPast(core: *Core, view: u32, node: u32) bool {
+    @branchHint(.cold);
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[view];
+    const effect = &tape.decors.items[tape.decorOf(node) orelse return false].effect;
+    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0) return false;
+    const target = tape.targets.items[tape.targetOf(node).?];
+    const shown = paintOf(core, tape, node, target, looks.stateOf(core, tape.nodes.items(.key)[node]));
+    const segment = &core.scene.segments.items[views.items(.segment)[view]];
+    return scene.recolorsPast(segment, target.record, tape, node, &shown.paint, shown.decor.shadow);
 }
 
 /// What the elements around the element of decor `index` of `tape` fade it by,
@@ -5032,8 +5047,9 @@ fn alphaAround(tape: *const Tape, index: u32) f32 {
 /// Repaints target `found` of the view at row `view`, whose record a plane
 /// of CSS's 3D space holds, or a segment its view hands to the view around
 /// it, as `looks.applyHeld` does. Returns whether that changed the record,
-/// or null where only a paint shows the element: neither holds it, or its
-/// shadow moved, which may leave the box that paint measured for its context.
+/// or null where only a paint shows the element: neither holds it, its colors
+/// reach past its box, or its shadow moved, which may leave the box that paint
+/// measured for its context.
 noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     @branchHint(.cold);
     const views = core.views.slice();
@@ -5043,6 +5059,7 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     const target = tape.targets.items[found];
     const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
     const segment = &core.scene.segments.items[held];
+    if (scene.recolorsPast(segment, record, tape, target.node, &shown.paint, shown.decor.shadow)) return null;
     if (looks.repaintParts(tape, segment, &tape.targets.items[found], record, shown.paint, &shown.decor)) |is_changed| {
         if (is_changed) scene.damageHeld(&core.scene, index, held, null);
         return if (shown.decor.shadow == null) is_changed else null;
@@ -6198,10 +6215,13 @@ fn listOf(shown: *const Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filt
 }
 
 /// Writes the list that the numbers of `shown` hold into `buffer`: each
-/// function that does something, in order.
+/// function that does something, in order, or all of them where none does, since
+/// any list makes the element a stacking context (filter-effects-1
+/// §FilterProperty).
 fn filtersOf(shown: Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) []const style.Filter {
+    const functions = functionsOf(shown, buffer);
     var len: usize = 0;
-    for (functionsOf(shown, buffer)) |filter| {
+    for (functions) |filter| {
         const does_nothing = switch (filter) {
             .color_matrix, .url => false,
             .drop_shadow => |cast| cast.color.a == 0,
@@ -6211,7 +6231,7 @@ fn filtersOf(shown: Shown, buffer: *[@typeInfo(Vector).vector.len]style.Filter) 
         buffer[len] = filter;
         len += 1;
     }
-    return buffer[0..len];
+    return if (len == 0) functions else buffer[0..len];
 }
 
 /// `filtersOf` with the functions that do nothing, which pair with those of
@@ -7063,6 +7083,23 @@ noinline fn writeBorderShape(table: *const Table, tape: *Tape, node: u32, shown:
     return true;
 }
 
+/// Whether element `node` of `tape` has background layers, which keep inside an
+/// opaque border and go under any other.
+noinline fn hasLayers(tape: *const Tape, node: u32) bool {
+    const index = tape.decorOf(node) orelse return false;
+    return tape.decors.items[index].effect.backgrounds.len != 0;
+}
+
+/// Whether the corners of element `node` of `tape` shape more than its box and its
+/// first shadow, whose records a move rewrites.
+noinline fn shapesMore(tape: *const Tape, node: u32) bool {
+    if (tape.clipOf(node) != null) return true;
+    const decor = &tape.decors.items[tape.decorOf(node) orelse return false];
+    const effect = &decor.effect;
+    return decor.image != null or decor.isGroup() or effect.backgrounds.len != 0 or effect.more_shadows_len != 0 or
+        effect.outline != null or effect.images != null or effect.border_colors != null or effect.border_styles.isShaded();
+}
+
 /// `write` for radii that move from or to some that are not one length at each
 /// corner: the decor points at a copy of the element's images that holds those
 /// of now wherever they are not the declared ones. Null where the element's
@@ -7135,13 +7172,15 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .transform => unreachable,
         .background => paint.background = colorOf(v, 0),
         .border_color => {
-            if (table.stored.count() != 0) if (writeSideColors(table, tape, node, shown)) |is_reshaped| return is_reshaped;
-            paint.border_color = colorOf(v, 0);
+            const was_opaque = paint.border_color.a == 255;
+            const is_reshaped = if (table.stored.count() != 0) writeSideColors(table, tape, node, shown) else null;
+            if (is_reshaped == null) paint.border_color = colorOf(v, 0);
+            return (is_reshaped orelse false) or (was_opaque != (paint.border_color.a == 255) and hasLayers(tape, node));
         },
         .radius => {
             if (table.stored.count() != 0 or shown.class != .number) if (writeRadii(table, tape, node, shown)) |is_reshaped| return is_reshaped;
             paint.radius = .{ .top_left = @max(v[0], 0), .top_right = @max(v[1], 0), .bottom_right = @max(v[2], 0), .bottom_left = @max(v[3], 0) };
-            return scene.paintsUnderCells(tape);
+            return scene.paintsUnderCells(tape) or shapesMore(tape, node);
         },
         .shadow => {
             const index = tape.decorOf(node) orelse return false;
@@ -10309,7 +10348,7 @@ test "a filter sent to a longer list and back mid-way goes on from what it shows
     const third = second.addDuration(.fromMilliseconds(500));
     try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 3 }, .{ .brightness = 1.5 } }, filtersOf(moving.at(third), &buffer));
     try testing.expect(moving.target.eql(filterShown(&.{})));
-    try testing.expectEqual(0, filtersOf(moving.at(second.addDuration(.fromSeconds(1))), &buffer).len);
+    try testing.expectEqualDeep(&[_]style.Filter{ .{ .blur = 0 }, .{ .brightness = 1 } }, filtersOf(moving.at(second.addDuration(.fromSeconds(1))), &buffer));
 }
 
 test "a filter that adds goes after the element's own, and one that accumulates adds to it past doing nothing (filter-effects-1 §addition)" {

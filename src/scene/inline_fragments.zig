@@ -179,7 +179,7 @@ const Blocks = struct {
         const room = blocks.kept.lines.unit_rects.items[item.unit];
         if (room.w < 0) return null;
         // Its border box, from the corner of its margin box.
-        const own = blocks.kept.float_rects.items[unit.element - 1];
+        const own = blocks.kept.exactOf(unit.element, blocks.scale);
         const rect = blocks.lines.fromTape(blocks.tape.nodes.items(.rect)[blocks.paragraph + unit.element]);
         const left = blocks.onPixel(rect.x - own.x);
         const right = blocks.onPixel(rect.x + rect.w + room.w / blocks.scale - own.x - own.w);

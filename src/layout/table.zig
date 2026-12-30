@@ -167,6 +167,9 @@ pub const Row = struct {
     starts_span: bool = false,
 };
 
+/// How far right the lines at the two sides of a cell moved to device pixels.
+pub const Moved = struct { left: f32 = 0, right: f32 = 0 };
+
 pub const Cell = struct {
     /// The cell's element, or `none` for one that CSS makes and that has no
     /// box on the tape.
@@ -213,8 +216,8 @@ pub const Cell = struct {
     /// on each side, which stand in for its declared border. Equal to the
     /// declared border in the separated model.
     used: Insets = .{},
-    /// Written by layout: the `takenWidth` that its padding makes up for.
-    taken: f32 = 0,
+    /// Written by layout: the `movedBy` that its padding makes up for.
+    moved: Moved = .{},
 
     /// The least height of its border box: its content's or the one it
     /// declares.
@@ -1350,13 +1353,12 @@ pub const Table = struct {
         return last.offset + last.size - columns[0].offset;
     }
 
-    /// How much narrower cell `i` got as the lines it stands between moved to
-    /// device pixels, less than none where it got wider.
-    pub fn takenWidth(table: *const Table, i: usize) f32 {
+    /// How far the lines that cell `i` stands between moved to device pixels.
+    pub fn movedBy(table: *const Table, i: usize) Moved {
         const cell = table.cells.items[i];
         const columns = table.columns.items;
         const end = cell.column + cell.columns;
-        return columns[cell.column].moved - if (end < columns.len) columns[end].moved else 0;
+        return .{ .left = columns[cell.column].moved, .right = if (end < columns.len) columns[end].moved else 0 };
     }
 
     /// The tracks a cell spans up to the last that shows, since the spacing

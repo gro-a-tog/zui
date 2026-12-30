@@ -200,7 +200,8 @@ fn lookAmong(base: *const Style, full: *const Style, is_short: bool, properties:
             else => return null,
         }
     }
-    return look;
+    const recolors = look.background != null or look.border_color != null or look.gradient != null;
+    return if (recolors and base.recolorsMore(full)) null else look;
 }
 
 /// What an element that holds `base` shows with the looks of `states` over

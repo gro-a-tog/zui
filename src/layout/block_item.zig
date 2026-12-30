@@ -73,10 +73,10 @@ pub const Place = struct {
 /// Keeps in `kept` where the box at `offset` from the paragraph's element
 /// stands in `part`, whose root `open` made `width` wide and which `scratch`
 /// laid out last. The paragraph is built again where that is another place.
-pub noinline fn keepPlace(kept: *Kept, gpa: Allocator, offset: u32, part: *const Tape, scratch: *const Tape.LayoutScratch, width: f32) Allocator.Error!void {
+pub noinline fn keepPlace(kept: *Kept, gpa: Allocator, offset: u32, part: *const Tape, scratch: *const Tape.LayoutScratch, width: f32, scale: f32) Allocator.Error!void {
     const places = &kept.block_places;
     if (places.items.len < kept.float_rects.items.len) try places.appendNTimes(gpa, .{}, kept.float_rects.items.len - places.items.len);
-    const rect = part.nodes.items(.rect)[1];
+    const rect = kept.exactOf(offset, scale);
     var place: Place = .{ .top = rect.y, .height = rect.h };
     // Every copy of the part that layout makes keeps the box right after the
     // root.

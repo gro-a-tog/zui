@@ -18,6 +18,7 @@ const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
+const scene = @import("../../scene.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
 const pictures = @import("../../image.zig");
 const text_shadow = @import("../../scene/text_shadow.zig");
@@ -2095,6 +2096,24 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         decor.effect.outline = null;
     }
     return decor;
+}
+
+/// Whether an element of this style that takes the colors of `other`, which
+/// differs in nothing else, shows them in more than the records of its box and
+/// its first shadow, which a look rewrites.
+pub fn recolorsMore(computed: *const Style, other: *const Style) bool {
+    if (computed.layers == null) return false;
+    var layers: [16]style.Background = undefined;
+    var placed: [layers.len]style.paint.ComposedImage = undefined;
+    const made = computed.backgroundLayers(&layers, &placed);
+    // The record of the box draws a simple one.
+    const simple = classes.simpleGradient(made);
+    return scene.recolorsMore(
+        if (simple == null) made else &.{},
+        computed.rare(.layers).more_shadows.len,
+        &.{ .background = computed.background, .border = computed.border_color, .gradient = simple orelse computed.gradient },
+        &.{ .background = other.background, .border = other.border_color, .gradient = simple orelse other.gradient },
+    );
 }
 
 /// The background layers that a sheet's longhands give, written to `out`, or
