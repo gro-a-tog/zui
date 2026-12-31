@@ -6192,10 +6192,12 @@ fn grownBy(rect: Rect, reach: [2]Point) Rect {
 }
 
 /// Notes how far each run of a sticky element in the view whose segment is
-/// `index` may move the contexts it holds, for `withInner`.
-noinline fn noteStuckContexts(scene: *Scene, tape: *const Tape, index: u32) void {
+/// `index` may move the contexts it holds, for `withInner`, and moves the
+/// perspective of each plane that sticks.
+noinline fn noteStuckContexts(gpa: Allocator, scene: *Scene, tape: *const Tape, index: u32) Allocator.Error!void {
     const view = &scene.segments.items[index];
     const spatial = &scene.spatial.items[index];
+    try scrolled_perspective.note(gpa, scene, tape, index);
     const stickies = view.stacking.stickies orelse return;
     for (stickies.items) |*stuck| {
         stuck.reach = stuck.extremes(tape) orelse continue;
@@ -9105,14 +9107,14 @@ noinline fn paintSpatial(
         try paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
         positions.is_planned = true;
         scene_fragments.endPlanes(tape, spatial);
-        if (scene.segments.items[index].stacking.stickyRuns().len != 0) noteStuckContexts(scene, tape, index);
+        if (scene.segments.items[index].stacking.stickyRuns().len != 0) try noteStuckContexts(gpa, scene, tape, index);
     } else if (is_stacked) {
         const positions = tape.positionScratch().?;
         if (is_covering) spatial.is_covering = true;
         try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
         // As `paintRounded` says.
         if (positions.cuts_pointer or is_covering) positions.is_planned = true;
-        if (scene.segments.items[index].stacking.stickyRuns().len != 0) noteStuckContexts(scene, tape, index);
+        if (scene.segments.items[index].stacking.stickyRuns().len != 0) try noteStuckContexts(gpa, scene, tape, index);
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
     } else if (try paintPlanes(false, scene, gpa, system, frame, tape, index, segments)) {
@@ -10382,6 +10384,9 @@ fn Emitter(comptime Visitor: type) type {
                     .clip, .sticky => {
                         const origin = self.scene.segments.items[self.index].clips.items[inner.index].origin;
                         var shifted = try self.moved(frame, origin, if (inner.kind == .clip) inner.rect else null);
+                        // A participant's own perspective holds the offsets
+                        // of the sticky elements between it and its context.
+                        if (inner.kind == .sticky) shifted.projection = frame.projection;
                         try self.plane(&shifted, next, .paint_order);
                     },
                     .curve => {
