@@ -14,7 +14,7 @@ const Clock = @import("Clock.zig");
 const Made = @import("Made.zig");
 const Sound = @import("Sound.zig");
 const Table = @import("Table.zig");
-const glibc = @import("ffi/glibc.zig");
+const glibc = @import("../ffi/glibc.zig");
 const Player = @This();
 
 const log = std.log.scoped(.video);

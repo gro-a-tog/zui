@@ -216,6 +216,7 @@ pub const Context = struct {
                 built.is_queued = false;
             }
         }
+        const is_cold = if (shared.vulkan) |*made| made.pipeline_cache.isCold(io) else |_| false;
         var is_any_built = false;
         while (queued.popFirst()) |node| {
             const built: *Built = @fieldParentPtr("node", node);
@@ -236,6 +237,9 @@ pub const Context = struct {
         const context = if (shared.vulkan) |*made| made else |_| unreachable;
         context.savePipelineCache(io) catch |err| log.info("the pipeline cache is not saved: {t}", .{err});
         zui.trace.mark("build/saved");
+        // What the driver's compiler took from glibc's heap stays there free.
+        if (is_cold) _ = zui.backend.glibc.trim();
+        zui.trace.mark("build/trimmed");
     }
 };
 
