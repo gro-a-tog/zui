@@ -20,6 +20,7 @@ const Customs = @import("Customs.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
 const font_mixes = @import("font_mixes.zig");
 const Interned = @import("interned.zig").Interned;
+const starting = @import("starting.zig");
 const Style = @import("Style.zig");
 const value_motions = @import("value_motions.zig");
 const CustomTransition = Motions.CustomTransition;
@@ -346,6 +347,10 @@ pub const Step = struct {
     transitions: *const Motions.StepTransitions,
     /// The transition of every other property.
     transition: ?*const style.Transition,
+    /// Whether the element had no style before, as `starting.comes` says, and the
+    /// style that its transitions start from.
+    comes: bool = false,
+    start: ?*const starting.Start = null,
 };
 
 /// The value a property under way shows, as a run of the tokens that
@@ -679,17 +684,22 @@ noinline fn stepLiveAnimations(motions: *CustomMotions, customs: *Customs, first
 
 /// Ends every transition of element `element`, which is gone.
 pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, element: Tape.Key) void {
-    var i = motions.running.items.len;
-    while (i > 0) {
-        i -= 1;
-        if (motions.running.items[i].element != element) continue;
-        motions.remove(gpa, customs, i);
-    }
+    motions.dropCustoms(gpa, customs, element);
     while (motions.chains.get(element)) |chain| motions.removeAnimated(gpa, customs, chain.first);
-    _ = motions.showed.swapRemove(element);
     motions.dropSize(element);
     motions.dropShape(gpa, element);
     motions.dropValues(gpa, element);
+}
+
+/// Ends the transitions of the custom properties of element `element` and forgets
+/// what it showed of them.
+pub fn dropCustoms(motions: *CustomMotions, gpa: Allocator, customs: *Customs, element: Tape.Key) void {
+    var i = motions.running.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (motions.running.items[i].element == element) motions.remove(gpa, customs, i);
+    }
+    _ = motions.showed.swapRemove(element);
 }
 
 /// Ends the transition of the font size of element `element` and forgets

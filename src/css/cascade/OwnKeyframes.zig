@@ -11,9 +11,10 @@ const style = @import("../../style.zig");
 const figure = @import("../../style/figure.zig");
 const animations = @import("../../animation.zig");
 const logical = @import("../logical.zig");
-const Sheet = @import("../Sheet.zig");
 const css_values = @import("../values.zig");
+const Core = @import("../../Window.zig");
 const keyframe_words = @import("keyframe_words.zig");
+const starting_styles = @import("starting.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const Rules = @import("Rules.zig");
@@ -113,14 +114,18 @@ pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *St
 /// `starting`, which `styles.motions` built, or where some of its values need the
 /// element, what they compute to for `resting`, that of `around`. It lives as long
 /// as what `resolve` gives.
-pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, around: *const Styles.Parent, resting: *const keyframe_words.Element, starting: *const animations.Starting) Allocator.Error!*const animations.Starting {
+pub fn resolveStarting(kept: *OwnKeyframes, core: *Core, around: *const Styles.Parent, resting: *const keyframe_words.Element, starting: *const animations.Starting) Allocator.Error!*const animations.Starting {
     const place = starting.place orelse return starting;
     const styles = resting.styles;
+    const gpa = core.gpa;
     var parent = around.*;
     var up = resting.up.*;
     var element = resting.*;
     element.up = &up;
-    try enterStarting(&parent, &element);
+    try enterStarting(core, &parent, &element);
+    // `revert-layer` rolls back to what these rules declare too.
+    const outside = styles.rules.enterStarting();
+    defer styles.rules.leaveStarting(outside);
     const motions = &styles.motions;
     kept.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
@@ -149,41 +154,39 @@ pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, around: *const Style
     return made;
 }
 
-/// Gives `parent`, that of `element`, and `element.up` the custom properties, the
-/// font size and the color that the element has where the rules inside
-/// `@starting-style` apply as well (css-transitions-2
+/// Gives `parent`, that of `element`, and `element.up` what the element knows where
+/// the rules inside `@starting-style` apply as well, and inherits from the
+/// after-change style of the element around it (css-transitions-2
 /// §defining-before-change-style).
-fn enterStarting(parent: *Styles.Parent, element: *const keyframe_words.Element) Allocator.Error!void {
+fn enterStarting(core: *Core, parent: *Styles.Parent, element: *const keyframe_words.Element) Allocator.Error!void {
     const styles = element.styles;
     const rules = &styles.rules;
     const up = element.up;
-    std.mem.swap([]const Sheet.Range, &rules.runs, &rules.starting_runs);
-    std.mem.swap([]const Sheet.Range, &rules.custom_runs, &rules.starting_custom_runs);
-    defer {
-        std.mem.swap([]const Sheet.Range, &rules.runs, &rules.starting_runs);
-        std.mem.swap([]const Sheet.Range, &rules.custom_runs, &rules.starting_custom_runs);
+    const settled = try starting_styles.settledAround(styles, core, up.element);
+    if (settled) |found| {
+        try starting_styles.settle(styles, core, up, found);
+        parent.around = core.groups.get(found.group);
+        parent.color = parent.around.color;
     }
-    for (element.entries) |entry| {
-        if (!rules.starting_rules.isSet(rules.index.entries[entry].rule) or rules.customsOf(entry).len == 0) continue;
-        const view = &styles.views.items[up.element.view];
-        const around = up.core.views.items(.tape)[up.element.view].nodes.items(.parent)[up.element.node];
-        const outer = if (around == up.element.node) view.handed_customs else view.customs.items[around];
-        up.customs = try styles.computeCustoms(up.core, up.element, element.entries, outer);
-        break;
-    }
-    for ([_]Style.Property{ .font_size, .color }) |property| {
-        const winner = Styles.winnerBelow(rules, element.entries, property, .highest, null, up) orelse continue;
-        const rule = Styles.ruleOf(rules, element.entries, property, winner.rank, up).?;
-        if (!rules.starting_rules.isSet(rule)) continue;
-        const value = Styles.resolveFrom(rules, element.entries, property, winner.rank, winner.value, &Style.initial, up, element.ink()) orelse .inherit;
+    if (settled != null or starting_styles.startsCustoms(rules, element.entries)) up.customs = try starting_styles.customsOf(styles, core, up.element, element.entries);
+    const outside = rules.enterStarting();
+    defer rules.leaveStarting(outside);
+    for ([_]Style.Property{ .font_size, .line_height, .color }) |property| {
+        const winner = Styles.winnerBelow(rules, element.entries, property, .highest, null, up);
+        const is_starting = if (winner) |found| rules.starting_rules.isSet(Styles.ruleOf(rules, element.entries, property, found.rank, up).?) else false;
+        // The rest is as the element shows it.
+        if (!is_starting and (settled == null or (winner == null and element.own.get(property) != .inherit))) continue;
+        const value = if (winner) |found| Styles.resolveFrom(rules, element.entries, property, found.rank, found.value, &Style.agent, up, element.ink()) orelse .inherit else .inherit;
         switch (property) {
             .font_size => up.font_size = if (value == .inherit) up.around.size else value.length,
+            .line_height => up.line_height = if (value == .inherit) up.around.line_height else value.length,
             else => up.own_color = if (value == .inherit) up.around.color else value.color,
         }
     }
     if (up.failure) |err| return err;
     parent.customs = up.customs;
     parent.font_size = up.font_size;
+    parent.line_height = up.line_height;
     parent.own_color = up.own_color;
 }
 

@@ -26,7 +26,7 @@ pub const Word = struct {
 
     /// Whether it leaves the element what its rules give it.
     fn isOwn(word: Word) bool {
-        return word.value == .revert_rule or (word.value == .revert_layer and word.layer == null);
+        return word.layer == null and (word.value == .revert_rule or word.value == .revert_layer);
     }
 
     fn initialOf(word: Word, property: Property, ink: Color) Value {
@@ -199,10 +199,15 @@ pub const Element = struct {
             .initial => word.initialOf(property, element.ink()),
             .inherit => if (property == .color) .{ .color = up.around.color } else Styles.inheritedByName(rules, property, up),
             .unset => element.valueOf(property, if (property.isInherited()) .inherit else .initial, word),
-            .revert, .revert_layer => reverted: {
-                const ceiling = if (keyword == .revert) Styles.lowest_author else rules.layerStart(word.layer.?);
+            .revert, .revert_layer, .revert_rule => reverted: {
+                const ceiling: Rules.Rank = switch (keyword) {
+                    .revert => Styles.lowest_author,
+                    .revert_layer => rules.layerStart(word.layer.?),
+                    // The declaration that wins is the one with `word`.
+                    else => .highest,
+                };
                 if (Styles.winnerBelow(rules, element.entries, property, ceiling, null, up)) |below| {
-                    const found = Styles.resolveFrom(rules, element.entries, property, below.rank, below.value, &Style.initial, up, element.ink()) orelse .inherit;
+                    const found = Styles.resolveFrom(rules, element.entries, property, below.rank, below.value, &Style.agent, up, element.ink()) orelse .inherit;
                     break :reverted if (found == .inherit) element.valueOf(property, .inherit, word) else found;
                 }
                 break :reverted element.valueOf(property, .unset, word);

@@ -24,6 +24,9 @@ const Row = struct {
     around: []const u8,
     /// Its initial value, written out.
     initial: []const u8,
+    /// What zui's own origin gives it, where that is another (css-cascade-5
+    /// §cascade-origin).
+    agent: ?[]const u8 = null,
     /// What the other keyframe gives it.
     to: []const u8,
     /// What both elements declare beside it.
@@ -81,7 +84,7 @@ const rows = [_]Row{
     .{ .name = "background-position-y", .own = "8px", .around = "40px", .initial = "0%", .to = "100px", .beside = "background-image: linear-gradient(red, blue)" },
     .{ .name = "background-size", .own = "8px 4px", .around = "min(40px, 10%) auto, cover", .initial = "auto", .to = "100px 60px", .beside = "background-image: linear-gradient(red, blue)" },
     .{ .name = "object-position", .own = "8px 4px", .around = "40px 10%", .initial = "50% 50%", .to = "100px 60px" },
-    .{ .name = "border", .own = "8px solid #0a141e", .around = "40px solid #c86432", .initial = "medium none currentcolor", .to = "100px solid #64c8fa" },
+    .{ .name = "border", .own = "8px solid #0a141e", .around = "40px solid #c86432", .initial = "medium none currentcolor", .agent = "0 solid currentcolor", .to = "100px solid #64c8fa" },
     .{ .name = "outline", .own = "8px solid #0a141e", .around = "40px dotted #c86432", .initial = "medium none currentcolor", .to = "100px solid #64c8fa" },
     .{ .name = "background", .own = "#0a141e", .around = "#c86432", .initial = "none", .to = "#64c8fa" },
     .{ .name = "border-inline-width", .own = "8px", .around = "40px", .initial = "medium", .to = "100px", .beside = "border-style: solid" },
@@ -112,8 +115,9 @@ const Word = enum {
         return switch (word) {
             .initial => row.initial,
             .inherit => row.around,
-            .unset, .revert => if (row.is_inherited) row.around else row.initial,
-            .@"revert-layer" => if (!is_start) row.own else if (row.is_inherited) row.around else row.initial,
+            .unset => if (row.is_inherited) row.around else row.initial,
+            .revert => if (row.is_inherited) row.around else if (is_start) row.agent orelse row.initial else row.initial,
+            .@"revert-layer" => if (is_start) Word.valueOf(.revert, row, true) else row.own,
             .@"revert-rule" => row.own,
         };
     }

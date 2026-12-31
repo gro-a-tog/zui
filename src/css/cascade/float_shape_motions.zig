@@ -206,7 +206,7 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     const moving = motions.shapes.getPtr(place.element) orelse started: {
-        const before = shapeBefore(styles, core, up.element, place.element) orelse own.*;
+        const before = if (step.start) |start| start.computed.rare(.float_shape).* else (if (step.comes) null else shapeBefore(styles, core, up.element, place.element)) orelse own.*;
         // An element with no shape has nothing to move.
         if (Style.eqlDeep(before, Style.FloatShape{}) and Style.eqlDeep(own.*, Style.FloatShape{})) return;
         var started: Moving = .{
@@ -229,7 +229,7 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
         motions.under_way += @intFromBool(moving.isMoving());
         motions.under_way -= @intFromBool(was_moving);
     }
-    const is_carried = font_sizes.isCarried(core, motions, up.element, true, now);
+    const is_carried = !step.comes and font_sizes.isCarried(core, motions, up.element, true, now);
     for (properties) |property| {
         const change: Change = if (held.contains(property))
             .jumps

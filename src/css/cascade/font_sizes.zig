@@ -35,7 +35,7 @@ pub fn apply(styles: *Styles, core: *const Core, entries: []const u32, declared:
     // Neither does an element that is not drawn start a transition
     // (css-transitions-1 §3).
     const is_held = animated != null or styled.computed.display == .none;
-    const moved = try transit(styles, core, up.element, step.place, end, transition, is_held, step.now);
+    const moved = try transit(styles, core, up.element, step, end, transition, is_held);
     try compute(styles, entries, declared, up, styled, animated orelse moved, if (animated == null) step else null);
 }
 
@@ -102,18 +102,20 @@ pub fn isImportant(rules: *const Rules, entries: []const u32, property: Style.Pr
     return false;
 }
 
-/// The size in pixels that `element`, at `place`, shows at `now` on its way
-/// to `end`, which its declarations make. A change of that starts or changes
-/// a transition along `timing`, and none while `is_held`.
-fn transit(styles: *Styles, core: *const Core, element: tree.Element, place: CustomMotions.Place, end: f32, timing: *const Motions.StepTransition, is_held: bool, now: Io.Timestamp) Allocator.Error!f32 {
+/// The size in pixels that `element` shows in `step` on its way to `end`, which
+/// its declarations make. A change of that starts or changes a transition along
+/// `timing`, and none while `is_held`.
+fn transit(styles: *Styles, core: *const Core, element: tree.Element, step: *const CustomMotions.Step, end: f32, timing: *const Motions.StepTransition, is_held: bool) Allocator.Error!f32 {
     const motions = &styles.custom_motions;
+    const place = &step.place;
+    const now = step.now;
     const found = try motions.sizes.getOrPut(core.gpa, place.element);
     const size = found.value_ptr;
     const before: CustomMotions.Size = if (found.found_existing) size.* else .{
         .view = place.view,
         .node = place.node,
         .stamp = place.stamp,
-        .end = sizeBefore(styles, core, element, place.element) orelse end,
+        .end = if (step.start) |start| start.up.font_size.? else (if (step.comes) null else sizeBefore(styles, core, element, place.element)) orelse end,
     };
     var next = before.transition;
     if (next) |running| if (is_held or running.isDone(now)) {
@@ -121,7 +123,7 @@ fn transit(styles: *Styles, core: *const Core, element: tree.Element, place: Cus
     };
     if (!is_held and before.end != end) {
         const to: motion.css.Vector = @splat(end);
-        if (isCarried(core, motions, element, false, now)) {
+        if (!step.comes and isCarried(core, motions, element, false, now)) {
             if (next) |*running| running.to = to;
         } else {
             next = if (next) |running| running.change(to, now, timing.timing, timing.delay) else .init(@splat(before.end), to, now, timing.timing, timing.delay);
