@@ -4747,7 +4747,7 @@ inline fn stepKeyframes(core: *Core, element: Tape.Key, keyframed: *Keyframed, c
         const tape = &core.views.items(.tape)[keyframed.view];
         const shown = stacked(table, tape, element, property, keyframed.base[@backingInt(property)], now);
         // Those that begin now found nothing to hand a color to before.
-        const giver: ?text_color.Giver = if (!keyframed.has_views) null else if (keyframed.applied) .step else .take_in;
+        const giver: ?text_color.Giver = if (!keyframed.has_views) null else if (keyframed.applied) .step else .begin;
         if (inherits and inherited.contains(property)) try moveInherited(core, keyframed.view, keyframed.node, property, shown, giver) else move(core, keyframed.view, keyframed.node, property, shown);
     }
     const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
@@ -5520,9 +5520,9 @@ pub noinline fn restoreOwn(core: *Core, row: u32, node: u32) void {
 /// Writes what the motions of element `node` of the view at row `row` show over
 /// its `parts` that `ink` drew in `currentcolor`, and returns whether its records
 /// no longer show it. A transition that only the color it inherits started ends
-/// where it is, as `currentcolor` computes to what it did, and one at rest starts
-/// from what was drawn.
-pub noinline fn showInked(core: *Core, row: u32, node: u32, parts: ink.Parts) Allocator.Error!bool {
+/// where it is, in the take-in that started it, as `currentcolor` computes to what
+/// it did, and one at rest starts from what was drawn.
+pub noinline fn showInked(core: *Core, row: u32, node: u32, parts: ink.Parts, when: ink.When) Allocator.Error!bool {
     const table = &core.scene.animations;
     if (table.entries.count() == 0) return false;
     const tape = &core.views.items(.tape)[row];
@@ -5536,16 +5536,21 @@ pub noinline fn showInked(core: *Core, row: u32, node: u32, parts: ink.Parts) Al
         const moving = entry.value.property;
         if (inked.contains(property)) {
             var list: length_lists.List = undefined;
-            const drawn = afterChange(core, tape, node, key, property, read(tape, node, property, &list));
+            var drawn = afterChange(core, tape, node, key, property, read(tape, node, property, &list));
+            if (moving.target.isOklab() and drawn.class == .number) drawn = drawn.inOklab(moving.target.class);
             // What holds lists of its own starts from what it declares.
             const is_plain = !drawn.mayHold() and drawn.class != .discrete;
-            if (moving.running) |*running| {
-                if (running.run.start.nanoseconds >= table.now.nanoseconds and (!is_plain or moving.at(table.now).eql(drawn))) moving.running = null;
-            }
+            if (when == .take_in) if (moving.running) |*running| {
+                // A negative delay puts its start before now.
+                const since = running.run.start.nanoseconds - table.now.nanoseconds;
+                if (if (is_plain) since >= @min(0, moving.delay.nanoseconds) and moving.at(running.run.start).eql(drawn) else since >= 0) {
+                    moving.running = null;
+                    table.follow(at);
+                }
+            };
             if (moving.running == null) {
-                if (is_plain) moving.settleAt(drawn);
-                table.follow(at);
                 if (!is_plain) continue;
+                moving.settleAt(drawn);
             }
         } else if (moving.running == null or !entry.is_restored) continue;
         entry.is_restored = false;

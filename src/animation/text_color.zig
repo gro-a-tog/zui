@@ -47,6 +47,8 @@ pub const Giver = enum {
     take_in,
     /// Another take-in, for the views that changed since they had it.
     refresh,
+    /// A step in which keyframes begin, before which nothing had it.
+    begin,
     /// A step, which rewrites their records, or paints them where it cannot.
     step,
     /// A look, which rewrites their records and allocates nothing.
@@ -189,7 +191,7 @@ fn handInside(core: *Core, view: u32, node: u32, first: u32, handed: Handed) All
         if (giver != .refresh or marks.layout or marks.paint) {
             const is_changed = animation.writeTextColor(table, tape, 0, 0, color);
             switch (giver) {
-                .take_in, .refresh => if (is_changed) try animation.repaint(core, child),
+                .take_in, .refresh, .begin => if (is_changed) try animation.repaint(core, child),
                 .step => if (is_changed and !animation.recolorInside(core, child, 0, 0)) try animation.repaint(core, child),
                 // The look gave the records its own color before.
                 .look => _ = animation.recolorTexts(core, child, 0, 0),
@@ -241,7 +243,7 @@ fn inkElement(core: *Core, view: u32, node: u32, styles: *Styles, parts: ink.Par
             colored.by = handed.by;
             colored.parts = if (source == .own) animation.ownInk(core, view, node) else ink.partsOf(styles, .{ .view = view, .node = node });
         }
-        const change = try ink.draw(styles, core, .{ .view = view, .node = node }, colored.parts, source);
+        const change = try ink.draw(styles, core, .{ .view = view, .node = node }, colored.parts, source, .step);
         if (change != .none) try animation.noteInked(core, view, node, change == .reshaped);
         return;
     }
@@ -251,7 +253,7 @@ fn inkElement(core: *Core, view: u32, node: u32, styles: *Styles, parts: ink.Par
     // Only what changed since it was drawn last is drawn again.
     const marks = views.items(.dirty)[view];
     if (handed.giver == .refresh and !marks.layout and !marks.paint) return;
-    if (try ink.draw(styles, core, .{ .view = view, .node = node }, parts, source) != .none) try animation.repaint(core, view);
+    if (try ink.draw(styles, core, .{ .view = view, .node = node }, parts, source, if (handed.giver == .begin) .step else .take_in) != .none) try animation.repaint(core, view);
 }
 
 /// Whether no element from element `node` of the view at row `row` out to the one
@@ -292,10 +294,13 @@ fn isReached(core: *const Core, view: u32, slot: u32, node: u32) bool {
 pub noinline fn takeDeclared(core: *Core) Allocator.Error!void {
     const table = &core.scene.animations;
     var hands_color = false;
-    // A transition that the color alone started ends here, and leaves its place
-    // to the last, which this walk back from the end has been to.
+    // A `hand` ends each transition that the color alone started, and the last
+    // of the list takes its place. That one was visited, or moves down to where
+    // this walk back from the end still comes.
     var i = table.active.items.len;
-    while (i != 0) {
+    while (true) {
+        i = @min(i, table.active.items.len);
+        if (i == 0) break;
         i -= 1;
         const at = table.active.items[i];
         const entry = &table.entries.values()[at];
@@ -327,7 +332,7 @@ pub noinline fn takeDeclared(core: *Core) Allocator.Error!void {
         if (!key.is_view) {
             const element: tree.Element = .{ .view = colored.row, .node = colored.node };
             const inked = styles orelse continue;
-            if (try ink.draw(inked, core, element, colored.parts, .declared) != .none) try animation.repaint(core, colored.row);
+            if (try ink.draw(inked, core, element, colored.parts, .declared, .take_in) != .none) try animation.repaint(core, colored.row);
             continue;
         }
         if (setsColor(core, colored.row, 0)) continue;

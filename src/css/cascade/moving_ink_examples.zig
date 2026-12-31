@@ -232,15 +232,16 @@ test "what an element draws in its own color moves with it" {
 
 test "a transition of an element inside that only the color of its currentcolor starts does not run" {
     for ([_][]const u8{
-        ".box { border: 2px solid; transition: border-color 0.2s linear }",
+        ".box { border: 2px solid; transition: border-color 3s linear }",
         ".box { background: currentcolor; transition: background-color 3s linear }",
-        ".box { background: color-mix(in srgb, currentcolor 50%, #ffffff); transition: background-color 0.2s linear }",
-        ".box { outline: 2px solid; transition: outline-color 0.2s linear }",
-        ".box { box-shadow: 1px 2px; transition: box-shadow 0.2s linear }",
-        ".box { box-shadow: 1px 2px, 0 0 0 1px #00ff00; transition: box-shadow 0.2s linear }",
-        ".outer { border-left: 3px solid; border-bottom: 2px dashed #ff0000; transition: border-color 0.2s linear }",
-        ".outer { display: flex; flex-direction: column; gap: 6px; row-rule: 2px solid; transition: row-rule-color 0.2s linear }",
-        ".box { border: 3px solid transparent; border-image: linear-gradient(currentcolor, #ffffff) 1; transition: border-image-source 0.2s linear }",
+        ".box { background: currentcolor; transition: background-color 3s linear -1s }",
+        ".box { background: color-mix(in srgb, currentcolor 50%, #ffffff); transition: background-color 3s linear }",
+        ".box { outline: 2px solid; transition: outline-color 3s linear }",
+        ".box { box-shadow: 1px 2px; transition: box-shadow 3s linear }",
+        ".box { box-shadow: 1px 2px, 0 0 0 1px #00ff00; transition: box-shadow 3s linear }",
+        ".outer { border-left: 3px solid; border-bottom: 2px dashed #ff0000; transition: border-color 3s linear }",
+        ".outer { display: flex; flex-direction: column; gap: 6px; row-rule: 2px solid; transition: row-rule-color 3s linear }",
+        ".box { border: 3px solid transparent; border-image: linear-gradient(currentcolor, #ffffff) 1; transition: border-image-source 3s linear }",
     }) |rules| try expectFollows(rules);
 }
 
@@ -460,8 +461,12 @@ test "an element whose color moves inside another gives its own to what draws in
 }
 
 test "the borders of a table that collapse show a color that moves" {
-    const rules = ".outer { display: table; border-collapse: collapse } .box { display: table-cell; border: 4px solid }";
-    try expectFollows(rules);
+    for ([_][]const u8{
+        ".outer { display: table; border-collapse: collapse } .box { display: table-cell; border: 4px solid }",
+        ".outer { display: table; border-collapse: collapse } .box { display: table-cell; border: 4px solid; background: #ff0000 }",
+        ".outer { display: table; border-collapse: collapse; border: 4px solid; background: #ff0000 } .box { display: table-cell; border: 2px dotted }",
+        ".card { columns: 2; height: 40px } .outer { display: table; border-collapse: collapse; width: 60px; height: 70px } .box { display: table-cell; border: 4px solid; background: #ff0000 }",
+    }) |rules| try expectFollows(rules);
 }
 
 test "a sheet that takes the place of another while a color moves draws in what it shows" {
@@ -621,4 +626,92 @@ test "an element that gains a transition of its color as those before it go is n
         const tape = &window.core.views.items(.tape)[Core.root];
         try testing.expectEqual(Color.rgb(0x6080a0), tape.nodes.items(.paint)[1].border_color);
     }
+}
+
+/// A card with a view of three boxes inside it, which takes the row of a view
+/// that went and so one before that of the card.
+const Reused = struct {
+    pub const Props = struct { stage: *const Stage };
+
+    const Stage = enum { filled, free, whole, on };
+
+    pub fn render(_: *Reused, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = examples.classes(&.{"page"}) });
+        defer ui.close(page);
+        const stage = props.stage.*;
+        if (stage == .filled) _ = ui.mount(Boxes, .{}, .{ .id = .named("filler") });
+        _ = ui.mount(Card, .{ .stage = stage }, .{ .id = .named("card") });
+    }
+
+    const Card = struct {
+        pub const Props = struct { stage: Stage };
+
+        pub fn render(_: *Card, ui: *Ui, props: Card.Props) !void {
+            const card = ui.open(.{ .classes = if (props.stage == .on) examples.classes(&.{ "card", "on" }) else examples.classes(&.{"card"}) });
+            defer ui.close(card);
+            if (props.stage == .whole or props.stage == .on) _ = ui.mount(Boxes, .{}, .{ .id = .named("boxes") });
+        }
+    };
+
+    const Boxes = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Boxes, ui: *Ui, _: Boxes.Props) !void {
+            const all = ui.open(.{});
+            defer ui.close(all);
+            for (0..3) |_| ui.close(ui.open(.{ .classes = examples.classes(&.{"box"}) }));
+        }
+    };
+
+    /// The view of the boxes of `window`, and that of the card.
+    fn rowsOf(window: *const TestWindow) [2]u32 {
+        const parents = window.core.views.items(.parent);
+        return for (parents, 0..) |parent, row| {
+            if (parent != Core.root) break .{ @intCast(row), parent };
+        } else unreachable;
+    }
+};
+
+test "a color that moves ends every transition that it alone started inside it, also those taken in before its own" {
+    var stage: Reused.Stage = .filled;
+    var with = options;
+    with.sheet = ".card { color: #204060; transition: color 1s linear } .on { color: #6080a0 } .box { height: 4px; background: color-mix(in srgb, currentcolor 50%, #ffffff); transition: background-color 3s linear }";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Reused, .{ .stage = &stage }, with);
+    defer window.deinit();
+    for ([_]Reused.Stage{ .filled, .free, .whole, .on }) |next| {
+        stage = next;
+        window.invalidate();
+        try window.frame();
+    }
+    const boxes, const card = Reused.rowsOf(&window);
+    try testing.expect(boxes < card);
+    try testing.expectEqual(1, window.core.scene.animations.active.items.len);
+
+    var rest: Reused.Stage = .on;
+    var still: TestWindow = try .init(testing.allocator, testing.io, Reused, .{ .stage = &rest }, with);
+    defer still.deinit();
+    try still.frame();
+    for ([_]i96{ 500, 1000 }) |ms| {
+        try window.runTimers(.fromNanoseconds(ms * std.time.ns_per_ms));
+        try window.runFrameTimers();
+        try window.frame();
+        const ends = still.core.views.items(.tape)[Reused.rowsOf(&still)[0]].nodes.items(.paint)[1..4];
+        for (ends, window.core.views.items(.tape)[boxes].nodes.items(.paint)[1..4]) |*end, *moved| {
+            try testing.expectEqual(ms == 1000, std.meta.eql(end.background, moved.background));
+        }
+    }
+}
+
+test "a transition that waits for its delay to end goes on where a color that moves passes its start" {
+    const rules = ".box { background: #406080; transition: background-color 1s linear 1s }";
+    var shown: Shown = .{};
+    try shown.init(size ++ moves ++ rules ++ " .page:hover .box { background: currentcolor }");
+    defer shown.deinit();
+    try shown.turn(.hover, true);
+    for ([_]i96{ 0, 250, 500, 750, 1000 }) |ms| {
+        try shown.stepTo(ms);
+        try shown.expectSheet(&.{ size, ".box { background: #406080 }" });
+    }
+    try shown.stepTo(1500);
+    try shown.expectSheet(&.{ size, ".box { background: #507090 }" });
 }

@@ -135,9 +135,13 @@ pub const Source = union(enum) {
     own: Color,
 };
 
+/// When an element is drawn. Only a take-in ends a transition, for a step walks
+/// those that run.
+pub const When = enum { take_in, step };
+
 /// Draws `parts` of `element` in the color of `source`. Leaves alone what its
 /// own motions show, and the rest of its style.
-pub noinline fn draw(styles: *Styles, core: *Core, element: tree.Element, parts: Parts, source: Source) Allocator.Error!Change {
+pub noinline fn draw(styles: *Styles, core: *Core, element: tree.Element, parts: Parts, source: Source, when: When) Allocator.Error!Change {
     const gpa = core.gpa;
     const row = element.view;
     const node = element.node;
@@ -207,7 +211,7 @@ pub noinline fn draw(styles: *Styles, core: *Core, element: tree.Element, parts:
     }
     if (up.failure) |err| return err;
     const change = try write(styles, core, element, parts, &styled.computed, &declared_style, declared.decor, Styles.currentOf(rules, &styled.computed, &up));
-    return if (try animation.showInked(core, row, node, parts)) .reshaped else change;
+    return if (try animation.showInked(core, row, node, parts, when)) .reshaped else change;
 }
 
 /// Writes `parts` of `computed`, the style of `element`, into its columns.
