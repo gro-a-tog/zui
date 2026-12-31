@@ -4390,7 +4390,7 @@ test "a transition straight inside a group rule nested in a style rule is read b
     try testing.expectEqual(std.Io.Duration.fromSeconds(2), built.transition.?.timing.eased.duration);
 }
 
-test "a transform is read as its functions only in a sheet that declares a transition, and a value of no list wins with none" {
+test "a transform is read as its functions only in a sheet that declares a transition, and one that needs its element waits for it" {
     {
         var rules: Rules = undefined;
         var points: LinearPoints = .{};
@@ -4415,8 +4415,8 @@ test "a transform is read as its functions only in a sheet that declares a trans
     const a = try motions.resolve(testing.allocator, &rules, of_rule[0..1], null);
     const list = a.transform.?;
     try testing.expectEqualDeep(&[_]style.TransformFunction{ .{ .translate = .{ .x = .pixels(5) } }, .{ .rotate = .{ .angle = 360 } } }, list.functions);
-    // A length in `em` wins over the rule below it, and gives no list.
-    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2], null)).transform);
+    // A length in `em` wins over the rule below it, and waits for its element.
+    try testing.expect(motions.waiting_transforms.contains((try motions.resolve(testing.allocator, &rules, of_rule[0..2], null)).transform.?));
     // Where a transition of the sheet may move the transform later, an element
     // hands the list it would start from.
     const c = try motions.resolve(testing.allocator, &rules, of_rule[2..3], null);

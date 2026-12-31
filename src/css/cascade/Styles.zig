@@ -1328,51 +1328,6 @@ noinline fn endCascade(styles: *Styles, core: *Core, entries: []const u32, decla
     if (measures) styles.measureAt(up, computed, extent);
     settleFloat(computed);
     if (!stepsProperties(styles.rules.features)) return;
-    if (!styles.movesLook()) return styles.stepElement(core, entries, declared, up, styled, extent);
-    const resting = computed.rare(.more_layers).*;
-    try styles.stepElement(core, entries, declared, up, styled, extent);
-    try styles.keepLook(core, up.element, &resting, computed.rare(.more_layers), extent);
-}
-
-/// Keeps how a picture looks that `shown`, what the motions of `element` made of
-/// `resting`, says otherwise than its rules, for `inheritedFrom`.
-fn keepLook(styles: *Styles, core: *const Core, element: tree.Element, resting: *const Style.MoreLayers, shown: *const Style.MoreLayers, extent: Measured.Extent) Allocator.Error!void {
-    const motions = &styles.custom_motions;
-    const place = styles.placeOf(core, element);
-    const look: CustomMotions.Look = .{
-        .view = place.view,
-        .stamp = place.stamp,
-        .image_rendering = if (shown.image_rendering != resting.image_rendering) shown.image_rendering else null,
-        .image_orientation = if (shown.image_orientation != resting.image_orientation) shown.image_orientation else null,
-    };
-    const is_new = if (look.image_rendering == null and look.image_orientation == null) motions.looks.swapRemove(place.element) else is_new: {
-        const found = try motions.looks.getOrPut(core.gpa, place.element);
-        defer found.value_ptr.* = look;
-        break :is_new !found.found_existing or found.value_ptr.image_rendering != look.image_rendering or found.value_ptr.image_orientation != look.image_orientation;
-    };
-    if (!is_new) return;
-    motions.has_new_look = true;
-    if (extent == .element) styles.rules.reaches_inside = true;
-}
-
-/// What a motion of `element` shows of `property`, one of how a picture looks, or
-/// null where its rules say.
-noinline fn lookShown(styles: *const Styles, core: *const Core, element: tree.Element, property: Style.Property) ?Style.Value {
-    const look = styles.custom_motions.looks.getPtr(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]) orelse return null;
-    // A restyle of the view that found no motion of the element forgets it last.
-    if (look.stamp < styles.views.items[element.view].pass) return null;
-    return switch (property) {
-        .image_rendering => .{ .rendering = look.image_rendering orelse return null },
-        .image_orientation => .{ .turn = look.image_orientation orelse return null },
-        else => null,
-    };
-}
-
-/// Steps what moves the properties of `Motions.Stepped` of the element of `up`, as
-/// `endCascade` says.
-fn stepElement(styles: *Styles, core: *Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled, extent: Measured.Extent) Allocator.Error!void {
-    const computed = &styled.computed;
-    const measures = styles.rules.features.contains(.measures);
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     // `CustomMotions.follow` steps the animations in a sheet whose custom
@@ -1390,8 +1345,9 @@ fn stepElement(styles: *Styles, core: *Core, entries: []const u32, declared: *co
     if (!is_moved) {
         const has_animated = steps_animations and motions.animated.items.len != 0;
         const drops_values = motions.values.count() != 0 and !(styles.rules.features.contains(.value_motions) and need.stepping.values);
-        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0 and !drops_values) return;
+        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0 and motions.looks.count() == 0 and !drops_values) return;
         const place = styles.placeOf(core, up.element);
+        if (motions.looks.count() != 0) styles.dropLook(place.element, extent);
         if (has_animated) try motions.stepAnimations(gpa, &styles.customs, place, &.{}, now);
         if (motions.sizes.count() != 0) motions.dropSize(place.element);
         if (motions.shapes.count() != 0) motions.dropShape(gpa, place.element);
@@ -1401,6 +1357,7 @@ fn stepElement(styles: *Styles, core: *Core, entries: []const u32, declared: *co
     const place = styles.placeOf(core, up.element);
     const built = try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = up.element });
     if (boxless_cascade.isInside(core, up.element) or (computed.display == .none and !boxless_cascade.isLeaving(styles, core, up.element, &built))) {
+        if (motions.looks.count() != 0) styles.dropLook(place.element, extent);
         return motions.dropElement(gpa, &styles.customs, place.element);
     }
     const animations = if (built.custom_animations.len == 0) built.custom_animations else try motions.placed(gpa, place, built.custom_animations);
@@ -1424,7 +1381,55 @@ fn stepElement(styles: *Styles, core: *Core, entries: []const u32, declared: *co
     }
     // A shape and a value may be in `em` of the size that moves.
     if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
-    if (styles.rules.features.contains(.value_motions)) try value_motions.apply(styles, core, entries, up, styled, &step, &need);
+    if (!styles.rules.features.contains(.value_motions)) return;
+    if (styles.movesLook()) return styles.stepLook(core, entries, up, styled, &step, &need, extent);
+    try value_motions.apply(styles, core, entries, up, styled, &step, &need);
+}
+
+/// `value_motions.apply` in a sheet that moves how a picture looks: keeps what the
+/// element of `up` shows of that otherwise than its rules say, for `inheritedFrom`.
+/// Out of line, as few sheets move it.
+noinline fn stepLook(styles: *Styles, core: *Core, entries: []const u32, up: *Parent, styled: *state_looks.Styled, step: *CustomMotions.Step, need: *const value_motions.Need, extent: Measured.Extent) Allocator.Error!void {
+    const resting = styled.computed.rare(.more_layers).*;
+    try value_motions.apply(styles, core, entries, up, styled, step, need);
+    const shown = styled.computed.rare(.more_layers);
+    const look: CustomMotions.Look = .{
+        .view = step.place.view,
+        .stamp = step.place.stamp,
+        .image_rendering = if (shown.image_rendering != resting.image_rendering) shown.image_rendering else null,
+        .image_orientation = if (shown.image_orientation != resting.image_orientation) shown.image_orientation else null,
+    };
+    if (look.image_rendering == null and look.image_orientation == null) return styles.dropLook(step.place.element, extent);
+    const found = try styles.custom_motions.looks.getOrPut(core.gpa, step.place.element);
+    const is_new = !found.found_existing or found.value_ptr.image_rendering != look.image_rendering or found.value_ptr.image_orientation != look.image_orientation;
+    found.value_ptr.* = look;
+    if (is_new) styles.handLook(extent);
+}
+
+/// Forgets what a motion showed of how a picture looks on the element of `key`,
+/// which nothing moves any more.
+fn dropLook(styles: *Styles, key: Tape.Key, extent: Measured.Extent) void {
+    if (styles.custom_motions.looks.swapRemove(key)) styles.handLook(extent);
+}
+
+/// Has the pictures inside the element that the restyle of `extent` under way
+/// computes take a look that changed.
+fn handLook(styles: *Styles, extent: Measured.Extent) void {
+    styles.custom_motions.has_new_look = true;
+    if (extent == .element) styles.rules.reaches_inside = true;
+}
+
+/// What a motion of `element` shows of `property`, one of how a picture looks, or
+/// null where its rules say.
+noinline fn lookShown(styles: *const Styles, core: *const Core, element: tree.Element, property: Style.Property) ?Style.Value {
+    const look = styles.custom_motions.looks.getPtr(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]) orelse return null;
+    // A restyle of the view that found no motion of the element forgets it last.
+    if (look.stamp < styles.views.items[element.view].pass) return null;
+    return switch (property) {
+        .image_rendering => .{ .rendering = look.image_rendering orelse return null },
+        .image_orientation => .{ .turn = look.image_orientation orelse return null },
+        else => null,
+    };
 }
 
 /// Makes a block of a part of a table that floats (css-display-3 §2.7).

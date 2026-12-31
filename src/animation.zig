@@ -3090,7 +3090,8 @@ fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property, list
 
 /// What element `key` showed of `property` in the tape that the window kept
 /// while the view's body ran: none when the element was not there or not
-/// displayed, and null with no kept tape. A text color is read from the view's tape, which holds the texts.
+/// displayed, and null with no kept tape. A text color is read from the view's
+/// tape, which holds the texts.
 fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property, list: *length_lists.List) ?Before.Showed {
     const old = core.keptTape(row) orelse return null;
     const node = nodeOf(old, key) orelse return .none;
@@ -3129,8 +3130,8 @@ pub fn nodeOf(tape: *const Tape, key: Tape.Key) ?u32 {
 }
 
 /// Whether element `node` of `tape`, or one around it, there or in the views
-/// around it, declares `display: none`, and so makes no box. A tape's rare layout records need
-/// not follow its elements, so this walks them.
+/// around it, declares `display: none`, and so makes no box. A tape's rare layout
+/// records need not follow its elements, so this walks them.
 pub fn isHidden(tape: *const Tape, node: u32) bool {
     if (!tape.mayHide()) return false;
     if (tape.lasting.is_boxless) return true;
