@@ -25,8 +25,8 @@ owners: std.ArrayList(Owner) = .empty,
 /// often looks for, since elements take their pairs in the order the cascade
 /// reaches them.
 hint: u32 = 0,
-/// How many pairs may be taken, and how many lists `Rules.painted` may
-/// hold, before `isFull`.
+/// How many pairs may be taken, and how many lists and groups `Rules.painted`
+/// and `Rules.images` may hold, before `isFull`.
 limits: Limits = .{},
 
 pub const Limits = struct { pairs: usize = 256, painted: usize = 256 };
@@ -216,7 +216,7 @@ fn keep(rules: *Rules, gpa: Allocator, layers: []const Background) Allocator.Err
 /// find some that no element paints: an element that goes, or whose body
 /// runs, leaves its lists behind.
 pub fn isFull(moving: *const MovingLayers, rules: *const Rules) bool {
-    return moving.count() >= moving.limits.pairs or rules.painted.items.len >= moving.limits.painted;
+    return moving.count() >= moving.limits.pairs or rules.painted.items.len + rules.images.items.len >= moving.limits.painted;
 }
 
 /// Starts a sweep. The caller then calls `name` for each decor of the window,
@@ -270,8 +270,16 @@ pub fn forgetUnnamed(moving: *MovingLayers, gpa: Allocator, rules: *Rules) void 
             i += 1;
             continue;
         }
-        rules.images.swapRemove(i).deinit(gpa);
+        const freed = rules.images.swapRemove(i);
+        rules.spare_images.ensureUnusedCapacity(gpa, 1) catch {
+            freed.deinit(gpa);
+            continue;
+        };
+        var arena = freed.arena.promote(gpa);
+        _ = arena.reset(.retain_capacity);
+        rules.spare_images.appendAssumeCapacity(arena.state);
     }
     const least: Limits = .{};
-    moving.limits = .{ .pairs = @max(least.pairs, 2 * moving.count()), .painted = @max(least.painted, 2 * rules.painted.items.len) };
+    moving.limits = .{ .pairs = @max(least.pairs, 2 * moving.count()), .painted = @max(least.painted, 2 * (rules.painted.items.len + rules.images.items.len)) };
+    while (rules.spare_images.items.len > moving.limits.painted) rules.spare_images.pop().?.promote(gpa).deinit();
 }

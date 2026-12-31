@@ -1415,18 +1415,18 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.rules.has_control_colors) text_field.blinkCaret(core);
 }
 
-/// Whether values that moved left so many lists of layers, grid templates,
-/// shapes of floats, motion paths, clips or radii that a sweep may find some that
-/// no element has.
+/// Whether values that moved left so many lists of layers, of filters or of
+/// shadows, grid templates, shapes of floats, motion paths, clips or radii that a
+/// sweep may find some that no element has.
 fn isCrowded(styles: *const Styles) bool {
     const rules = &styles.rules;
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull() or styles.custom_motions.clips.isFull();
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull() or styles.custom_motions.clips.isFull() or styles.resolver.lists.isFull();
 }
 
-/// Lets go of the lists of layers, the grid templates, the shapes of floats,
-/// the motion paths, the clips and the radii that no element of the window has:
-/// those that an element had before its values moved on, before its body ran, or
-/// before it went.
+/// Lets go of the lists of layers, of filters and of shadows, the grid templates,
+/// the shapes of floats, the motion paths, the clips and the radii that no element
+/// of the window has: those that an element had before its values moved on, before
+/// its body ran, or before it went.
 noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
     const clips = &styles.custom_motions.clips;
@@ -1436,6 +1436,8 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.gap_rules.beginSweep();
     rules.offsets.beginSweep();
     clips.beginSweep();
+    styles.resolver.forgetPassing();
+    styles.resolver.lists.beginSweep();
     const has_radii = rules.corner_radii.hasComputed();
     if (has_radii) {
         styles.resolver.forgetNumbers();
@@ -1445,19 +1447,22 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     for (core.spares.items) |spare| {
         if (spare.tape) |tape| styles.nameHeld(tape, has_radii);
     }
-    core.scene.animations.nameHeld(rules);
+    core.scene.animations.nameHeld(rules, &styles.resolver.lists);
+    if (core.transition) |transition| for (transition.marks.items) |*mark| styles.resolver.lists.filters.nameList(mark.original);
     rules.moving.forgetUnnamed(core.gpa, rules);
     rules.templates.forgetUnnamed(core.gpa);
     rules.float_shapes.forgetUnnamed(core.gpa);
     rules.gap_rules.forgetUnnamed(core.gpa);
     rules.offsets.forgetUnnamed(core.gpa);
     clips.forgetUnnamed(core.gpa);
+    styles.resolver.lists.forgetUnnamed(core.gpa);
     if (has_radii) rules.corner_radii.forgetUnnamed(core.gpa);
 }
 
 /// Names for the sweep under way what the elements of `tape` have.
 fn nameHeld(styles: *Styles, tape: *const Tape, has_radii: bool) void {
     const rules = &styles.rules;
+    styles.resolver.lists.name(tape);
     for (tape.decors.items) |*decor| {
         rules.moving.name(rules, &decor.effect);
         if (decor.effect.clip_path) |clip| if (clip.is_clip) styles.custom_motions.clips.name(clip);
@@ -1499,6 +1504,7 @@ pub fn followTimelines(styles: *Styles, core: *Core) Allocator.Error!bool {
 /// calls it once, so that the registers of its loop do not depend on what
 /// else the frame does.
 noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
+    styles.customs.beginStep();
     const motions = &styles.custom_motions;
     const readers = &styles.live_readers;
     const gpa = core.gpa;
@@ -1535,6 +1541,7 @@ noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
 /// `followRunning` for the elements whose custom properties an animation
 /// moves.
 noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
+    styles.customs.beginStep();
     const motions = &styles.custom_motions;
     const gpa = core.gpa;
     var i: u32 = 0;
@@ -4847,6 +4854,7 @@ pub const Parent = struct {
             parent.failure = err;
             return null;
         };
+        if (styles.resolver.lends_lists) styles.rules.has_moved_lists = true;
         if (styles.live_readers.is_noting) {
             const built: ?Style.Value = if (styles.resolver.filled != filled) outcome.value else null;
             styles.live_readers.note(parent.core.gpa, rules, index, built) catch |err| {
@@ -5240,7 +5248,9 @@ pub fn computeCustoms(styles: *Styles, core: *const Core, element: tree.Element,
         }
     }
     const reads_attributes = try styles.gatherCustoms(core, element, outer);
+    const before = styles.customs.tokens.items;
     const map = try styles.customs.step(gpa, rules.sheet.source, outer, styles.own_customs.items);
+    styles.customs.rebase(styles.own_customs.items, before);
     if (is_findable and !reads_attributes) try styles.customs.keep(gpa, outer, key.items, map);
     return map;
 }
@@ -5361,7 +5371,7 @@ noinline fn readAttributes(styles: *Styles, core: *const Core, element: tree.Ele
         has_attribute = true;
         const before = styles.customs.tokens.items;
         const run = try attributes.substitute(core.gpa, styles.rare.allocator(), &styles.customs, sheet, declared, value);
-        rebase(styles.own_customs.items, before, styles.customs.tokens.items);
+        styles.customs.rebase(styles.own_customs.items, before);
         own.value = if (run) |found| styles.customs.tokensOf(found) else null;
     }
     return has_attribute;
@@ -5422,10 +5432,12 @@ fn followCustomMotions(styles: *Styles, core: *Core, element: tree.Element, entr
         if (styles.has_own_customs) {
             // Keeping the values shown may have moved the tokens of the
             // values the body declared.
-            rebase(styles.own_customs.items, tokens_before, styles.customs.tokens.items);
+            styles.customs.rebase(styles.own_customs.items, tokens_before);
         } else _ = try styles.gatherCustoms(core, element, outer);
         for (shown) |*one| try styles.showCustom(gpa, one);
+        const before = styles.customs.tokens.items;
         map = try styles.customs.step(gpa, sheet_source, outer, styles.own_customs.items);
+        styles.customs.rebase(styles.own_customs.items, before);
     }
     if (built.customs.len != 0) try motions.noteShowed(gpa, place, map, if (was_moving) core.scene.animations.now else null);
     return map;
@@ -5445,20 +5457,6 @@ pub fn showCustom(styles: *Styles, gpa: Allocator, shown: *const CustomMotions.S
     // §cascade-origin).
     if (shown.is_animated and styles.own_ranks.items[at].rank.band == .important) return;
     styles.own_customs.items[at].value = value;
-}
-
-/// Points each value of `own` that pointed into `before` at the same
-/// tokens of `after`, where `Customs.declare` moved them.
-fn rebase(own: []Customs.Own, before: []const Token, after: []const Token) void {
-    if (before.ptr == after.ptr) return;
-    const start = @intFromPtr(before.ptr);
-    const end = start + before.len * @sizeOf(Token);
-    for (own) |*one| {
-        const value = one.value orelse continue;
-        const at = @intFromPtr(value.ptr);
-        if (value.len == 0 or at < start or at >= end) continue;
-        one.value = after[(at - start) / @sizeOf(Token) ..][0..value.len];
-    }
 }
 
 /// Whether the elements of `tape` may declare custom properties.

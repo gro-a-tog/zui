@@ -9,6 +9,7 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const line_snap = @import("css/cascade/line_snap.zig");
+const MovingLists = @import("css/cascade/MovingLists.zig");
 const Rules = @import("css/cascade/Rules.zig");
 const color_math = @import("color.zig");
 const geometry = @import("geometry.zig");
@@ -1056,16 +1057,18 @@ pub const Table = struct {
         eased.easing = .{ .linear_points = .{ .points = points } };
     }
 
-    /// Names, for a sweep of `rules` under way, the images, the motion paths, the
-    /// grid templates and the background layers that an element takes back once
-    /// what moves it ends.
-    pub fn nameHeld(table: *const Table, rules: *Rules) void {
+    /// Names, for a sweep of `rules` and of `lists` under way, the images, the
+    /// motion paths, the grid templates, the background layers, the filters and
+    /// the clip paths that an element takes back once what moves it ends.
+    pub fn nameHeld(table: *const Table, rules: *Rules, lists: *MovingLists) void {
         for (table.stored.values()) |stored| switch (stored.own) {
             .offset => |own| if (own) |offset| rules.offsets.name(offset),
             .images => |own| if (own) |images| rules.moving.name(rules, &.{ .images = images }),
             .template => |own| if (own) |template| rules.templates.name(template),
             .layers => |own| rules.moving.name(rules, &.{ .backgrounds = own.list }),
-            .filters, .clip, .border => {},
+            .filters => |own| lists.filters.nameList(own),
+            .clip => |own| if (own) |clip| lists.clips.name(clip),
+            .border => {},
         };
     }
 

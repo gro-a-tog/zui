@@ -3502,7 +3502,7 @@ pub noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *con
 noinline fn recordShape(s: *const Style, gpa: Allocator, rules: *Rules, declared_lengths: ?*const style.Lengths) Allocator.Error!?*const style.FloatShape {
     const shape = s.rare(.float_shape).declared(s, rules) orelse return null;
     if (declared_lengths) |found| if (found.float_shape) |own| if (eqlDeep(own.*, shape)) return own;
-    if (rules.features.contains(.float_shape_motions)) return try rules.float_shapes.internCopy(gpa, shape);
+    if (rules.features.contains(.float_shape_motions) or rules.has_moved_lists) return try rules.float_shapes.internCopy(gpa, shape);
     return try rules.float_shapes.intern(gpa, shape);
 }
 

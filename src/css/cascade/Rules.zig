@@ -309,6 +309,8 @@ painted: std.ArrayList(MovingLayers.List) = .empty,
 /// The groups of images that styles composed, each once, whose masks are
 /// lists of `painted` and `moving`, and which are kept as long.
 images: std.ArrayList(Images) = .empty,
+/// The rooms of groups that a sweep freed, which the next ones take.
+spare_images: std.ArrayList(std.heap.ArenaAllocator.State) = .empty,
 /// The radii of the corners that are more than one length, which a corner
 /// of `Style.radius` names by a number below zero (`internRadius`).
 corner_radii: Radii = .{},
@@ -2103,6 +2105,8 @@ inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.painted.deinit(gpa);
     for (rules.images.items) |kept| kept.deinit(gpa);
     rules.images.deinit(gpa);
+    for (rules.spare_images.items) |spare| spare.promote(gpa).deinit();
+    rules.spare_images.deinit(gpa);
     rules.corner_radii.deinit(gpa);
     rules.moving.deinit(gpa);
     if (rules.one_class) |*one| one.deinit(gpa);
@@ -2165,7 +2169,7 @@ pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocato
         if (held.mask.ptr == group.mask.ptr and held.mask.len == group.mask.len and deep.eql(held.*, group)) return held;
     }
     try rules.images.ensureUnusedCapacity(gpa, 1);
-    var arena: std.heap.ArenaAllocator = .init(gpa);
+    var arena: std.heap.ArenaAllocator = if (rules.spare_images.pop()) |spare| spare.promote(gpa) else .init(gpa);
     errdefer arena.deinit();
     const made = try arena.allocator().create(style.Images);
     made.* = group;

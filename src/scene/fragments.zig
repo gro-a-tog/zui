@@ -586,11 +586,10 @@ pub noinline fn repeatPlanes(gpa: Allocator, tape: *const Tape, scratch: *positi
     cut.shown = null;
     cut.turned = 0;
     cut.turns.clearRetainingCapacity();
-    const steps = try gpa.dupe(position.Step, scratch.steps.items);
-    defer gpa.free(steps);
+    std.mem.swap(std.ArrayList(position.Step), &scratch.steps, &cut.steps);
     scratch.steps.clearRetainingCapacity();
-    const repeater: Repeater = .{ .gpa = gpa, .tape = tape, .columns = columns, .steps = steps, .made = &scratch.steps };
-    try repeater.walk(0, steps.len, null);
+    const repeater: Repeater = .{ .gpa = gpa, .tape = tape, .columns = columns, .steps = cut.steps.items, .made = &scratch.steps };
+    try repeater.walk(0, cut.steps.items.len, null);
     // Each plane has two turns.
     const count = cut.turns.items.len / 2;
     try spatial.planes.ensureTotalCapacity(gpa, count);
