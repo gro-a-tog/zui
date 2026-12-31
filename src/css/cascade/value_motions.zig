@@ -51,7 +51,7 @@ pub const Moving = struct {
     /// What the element's declarations made last of each of
     /// `Motions.value_steps`: the values of `held` in the order of the set, which
     /// point into `arena`, and the initial one of each other.
-    last: []const Value = &.{},
+    last: []Value = &.{},
     held: Stepped.Set = .empty,
     /// How many `Motions.value_steps` were then.
     known: usize = 0,
@@ -75,8 +75,8 @@ pub const Moving = struct {
         return moving.runs.items.len != 0;
     }
 
-    /// Holds a copy of `values`, those of `properties`, which may point into those
-    /// it held.
+    /// Holds a copy of `values`, those of `properties`, none of which points into
+    /// those it held.
     fn keep(moving: *Moving, gpa: Allocator, properties: Stepped.Set, values: []const Value) Allocator.Error!void {
         var held: Stepped.Set = .empty;
         var each = properties.iterator();
@@ -85,22 +85,25 @@ pub const Moving = struct {
             // Its initial value is that of the element around it.
             if (property.isInherited() or !eql(value, Style.initial.get(property))) held.insert(property);
         }
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        errdefer arena.deinit();
-        const copy = try gpa.alloc(Value, held.count());
-        errdefer gpa.free(copy);
+        // The next values take the room of the last, so that one that changes in
+        // every frame soon allocates nothing.
+        moving.known = 0;
+        if (held.count() != moving.last.len) {
+            gpa.free(moving.last);
+            moving.last = &.{};
+            moving.last = try gpa.alloc(Value, held.count());
+        }
+        var arena = moving.arena.promote(gpa);
+        defer moving.arena = arena.state;
+        _ = arena.reset(.retain_capacity);
         var i: usize = 0;
         each = properties.iterator();
         for (values) |value| if (held.contains(each.next().?)) {
-            copy[i] = try dupe(arena.allocator(), value);
+            moving.last[i] = try dupe(arena.allocator(), value);
             i += 1;
         };
-        gpa.free(moving.last);
-        moving.arena.promote(gpa).deinit();
-        moving.last = copy;
         moving.held = held;
         moving.known = values.len;
-        moving.arena = arena.state;
     }
 
     /// What the element's declarations made last of each of `properties`, which

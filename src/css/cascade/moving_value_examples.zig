@@ -60,7 +60,10 @@ const page: examples.Element = page: {
 
 test "a warm frame of values that take what an animation moves allocates nothing, whether an element moves it itself or inherits it" {
     const runs = "{ animation: move 100s linear infinite } ";
-    for ([_][]const u8{ comptime registered("false") ++ ".a " ++ runs, comptime registered("true") ++ ".page " ++ runs }) |motion| {
+    for ([_][]const u8{
+        comptime registered("false") ++ ".a " ++ runs ++ ".a:nth-child(odd) { transition: all 1s } ",
+        comptime registered("true") ++ ".page " ++ runs ++ ".a:nth-child(even) { transition: all 1s } ",
+    }) |motion| {
         var sheet: std.Io.Writer.Allocating = .init(testing.allocator);
         defer sheet.deinit();
         try sheet.writer.print("{s}{s}.a {{ width: 40px; height: 40px }} ", .{ move, motion });
@@ -104,6 +107,26 @@ const Lists = struct {
         };
     }
 };
+
+test "a length that a math function gives moves on in each frame to where a moving property has it, as a plain one does" {
+    const sheet = comptime registered("true") ++ "@keyframes long { to { --l: 4000px } } .page { animation: long 10s linear infinite alternate } " ++
+        ".a { height: 10px; transition: width 1s linear } .plain { width: var(--l) } .calculated { width: max(var(--l), 1%) }";
+    const root: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .id = .named("plain"), .classes = examples.classes(&.{ "a", "plain" }) } },
+        .{ .box = .{ .id = .named("calculated"), .classes = examples.classes(&.{ "a", "calculated" }) } },
+    } };
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, examples.Page, .{ .root = &root }, .{ .sheet = sheet });
+    defer window.deinit();
+    var allocations: usize = 0;
+    for (0..warm) |step| {
+        if (step == warm / 2) allocations = failing.allocations;
+        try stepTo(&window, @intCast(step * 16));
+        // No further off than the property moves in three frames.
+        try testing.expectApproxEqAbs(examples.rect(&window, .named("plain")).w, examples.rect(&window, .named("calculated")).w, 19.2);
+    }
+    try testing.expectEqual(allocations, failing.allocations);
+}
 
 test "an element keeps the lists of values that rest while those of others are swept" {
     const lists = "filter: blur(var(--l)); backdrop-filter: blur(var(--l)) sepia(1); clip-path: inset(var(--l)); width: min(var(--l), 50%); " ++
