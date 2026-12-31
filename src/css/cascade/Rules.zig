@@ -255,6 +255,8 @@ may_state_unlooked: bool = false,
 /// where a box may draw in the color of an element around it, which no look
 /// of that element reaches.
 states_ink: bool = false,
+/// What `inkOf` found.
+ink: Ink = .unknown,
 /// Whether a declaration sets how an element stands or shows in 3D space.
 has_transforms: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
@@ -1936,44 +1938,76 @@ fn statesColor(rules: *const Rules) bool {
 /// names `currentcolor` in another property or in a custom one, or that
 /// gives a shadow, an outline, a column rule or a border no color.
 pub fn drawsInColor(rules: *const Rules) bool {
-    const sheet = &rules.sheet;
     for (rules.contextual) |contextual| {
         if (contextual.property != .color and contextual.needs.contains(.color)) return true;
     }
-    for (rules.custom_applications) |custom| {
-        if (needsOf(sheet.tokens[custom.value.start..custom.value.end], sheet.source, .background).contains(.color)) return true;
-    }
+    if (customsHoldCurrent(rules)) return true;
     for (rules.runs) |run| {
-        var is_drawn = false;
-        var has_width = false;
-        var has_none = false;
-        var is_colored = false;
-        var is_uncolored = false;
-        var has_outline = true;
-        var is_bare = false;
-        for (rules.applications[run.start..run.end]) |application| {
-            switch (application.property) {
-                // `border: none` sets the width too, which is `medium`.
-                .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => if (rules.isNoLine(application.value)) {
-                    has_none = true;
-                } else {
-                    is_drawn = true;
-                },
-                .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => has_width = true,
-                .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => if (rules.isInitial(application.value)) {
-                    is_uncolored = true;
-                } else {
-                    is_colored = true;
-                },
-                .outline_style => has_outline = !rules.isNoLine(application.value),
-                .outline_color => is_bare = application.value & (contextual_value | scaled_value) == 0 and rules.values[application.value] == .side_color and rules.values[application.value].side_color == null,
-                else => {},
-            }
-        }
-        if (is_bare and has_outline) return true;
-        if (is_drawn or (has_width and !has_none)) if (is_uncolored or !is_colored) return true;
+        const lines = rules.uncoloredIn(rules.applications[run.start..run.end]);
+        if (lines.border or lines.outline) return true;
     }
     return false;
+}
+
+/// Whether the rules of a sheet draw an element in its `color`.
+pub const Ink = enum {
+    unknown,
+    none,
+    /// No custom property puts `currentcolor` into a value.
+    direct,
+    customs,
+};
+
+/// What `drawsInColor` says, found once a motion of `color` first asks.
+pub fn inkOf(rules: *Rules) Ink {
+    if (rules.ink == .unknown) rules.ink = if (customsHoldCurrent(rules)) .customs else if (drawsInColor(rules)) .direct else .none;
+    return rules.ink;
+}
+
+/// Whether a rule of `rules` gives a custom property a value in `currentcolor`.
+fn customsHoldCurrent(rules: *const Rules) bool {
+    const sheet = &rules.sheet;
+    return for (rules.custom_applications) |custom| {
+        if (needsOf(sheet.tokens[custom.value.start..custom.value.end], sheet.source, .background).contains(.color)) break true;
+    } else false;
+}
+
+/// The lines that a rule may draw and gives no color, which then have that of
+/// the element.
+pub const Uncolored = struct { border: bool = false, outline: bool = false };
+
+/// Which lines the rule that sets `applications` leaves without a color.
+pub fn uncoloredIn(rules: *const Rules, applications: []const Application) Uncolored {
+    var is_drawn = false;
+    var has_width = false;
+    var has_none = false;
+    var is_colored = false;
+    var is_uncolored = false;
+    var has_outline = true;
+    var is_bare = false;
+    for (applications) |application| {
+        switch (application.property) {
+            // `border: none` sets the width too, which is `medium`.
+            .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => if (rules.isNoLine(application.value)) {
+                has_none = true;
+            } else {
+                is_drawn = true;
+            },
+            .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => has_width = true,
+            .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => if (rules.isInitial(application.value)) {
+                is_uncolored = true;
+            } else {
+                is_colored = true;
+            },
+            .outline_style => has_outline = !rules.isNoLine(application.value),
+            .outline_color => is_bare = application.value & (contextual_value | scaled_value) == 0 and rules.values[application.value] == .side_color and rules.values[application.value].side_color == null,
+            else => {},
+        }
+    }
+    return .{
+        .border = (is_drawn or (has_width and !has_none)) and (is_uncolored or !is_colored),
+        .outline = is_bare and has_outline,
+    };
 }
 
 /// Whether `value` of a border's or an outline's style draws no line.
