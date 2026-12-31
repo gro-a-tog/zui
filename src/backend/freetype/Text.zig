@@ -4259,6 +4259,7 @@ const hello = "Hello";
 test {
     _ = Icons;
     _ = Paths;
+    _ = fontconfig;
     _ = @import("faces_test.zig");
 }
 
