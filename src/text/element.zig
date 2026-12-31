@@ -753,7 +753,7 @@ pub fn assignDirectionsFrom(tape: *Tape, base: bidi.Direction) void {
         const run = &tape.texts.items[payloads[n]];
         if (run.bidi.direction == direction) continue;
         run.bidi.direction = direction;
-        tape.has_turned_text = true;
+        tape.lasting.has_turned_text = true;
         // The shaped line and the size were for the other direction.
         run.line = .none;
         run.used = 0;

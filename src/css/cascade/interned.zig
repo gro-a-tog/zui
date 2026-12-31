@@ -13,6 +13,10 @@ pub fn Interned(comptime T: type) type {
         const Self = @This();
 
         held: std.ArrayList(Held) = .empty,
+        /// The rooms of copies that a sweep freed, `limit` at most, which the next
+        /// copies take, so that a value that changes in every frame soon allocates
+        /// nothing.
+        spares: std.ArrayList(std.heap.ArenaAllocator.State) = .empty,
         /// How many values may be held before `isFull`.
         limit: usize = least_limit,
 
@@ -27,8 +31,13 @@ pub fn Interned(comptime T: type) type {
 
             fn deinit(held: Held, gpa: Allocator) void {
                 if (!held.is_copy) return gpa.destroy(held.value);
+                held.roomOf().promote(gpa).deinit();
+            }
+
+            /// The arena that `value`, that of a `Copy`, lies in.
+            fn roomOf(held: Held) std.heap.ArenaAllocator.State {
                 const copy: *const Copy = @fieldParentPtr("value", held.value);
-                copy.arena.promote(gpa).deinit();
+                return copy.arena;
             }
         };
 
@@ -41,6 +50,8 @@ pub fn Interned(comptime T: type) type {
         pub fn deinit(interned: *Self, gpa: Allocator) void {
             for (interned.held.items) |held| held.deinit(gpa);
             interned.held.deinit(gpa);
+            for (interned.spares.items) |spare| spare.promote(gpa).deinit();
+            interned.spares.deinit(gpa);
             interned.* = undefined;
         }
 
@@ -68,7 +79,7 @@ pub fn Interned(comptime T: type) type {
                 if (held.is_copy and Style.eqlDeep(held.value.*, value)) return held.value;
             }
             try interned.held.ensureUnusedCapacity(gpa, 1);
-            var arena: std.heap.ArenaAllocator = .init(gpa);
+            var arena: std.heap.ArenaAllocator = if (interned.spares.pop()) |spare| spare.promote(gpa) else .init(gpa);
             errdefer arena.deinit();
             const made = try arena.allocator().create(Copy);
             made.value = try Holes.copy(.float_shape, arena.allocator(), value);
@@ -98,7 +109,17 @@ pub fn Interned(comptime T: type) type {
             }
         }
 
-        /// Ends a sweep: frees each value that no element named, and lets
+        /// `name` for the value that is the list `list`.
+        pub fn nameList(interned: *Self, list: T) void {
+            if (list.len == 0) return;
+            for (interned.held.items) |*held| {
+                if (held.value.ptr != list.ptr) continue;
+                held.is_named = true;
+                return;
+            }
+        }
+
+        /// Ends a sweep: lets go of each value that no element named, and lets
         /// twice what is left come before the next sweep.
         pub fn forgetUnnamed(interned: *Self, gpa: Allocator) void {
             var i: usize = 0;
@@ -106,10 +127,20 @@ pub fn Interned(comptime T: type) type {
                 if (interned.held.items[i].is_named) {
                     i += 1;
                 } else {
-                    interned.held.swapRemove(i).deinit(gpa);
+                    interned.release(gpa, interned.held.swapRemove(i));
                 }
             }
             interned.limit = @max(least_limit, 2 * interned.held.items.len);
+            while (interned.spares.items.len > interned.limit) interned.spares.pop().?.promote(gpa).deinit();
+        }
+
+        /// Frees `held`, or keeps its room for a next copy.
+        fn release(interned: *Self, gpa: Allocator, held: Held) void {
+            if (!held.is_copy or interned.spares.items.len >= interned.limit) return held.deinit(gpa);
+            interned.spares.ensureUnusedCapacity(gpa, 1) catch return held.deinit(gpa);
+            var arena = held.roomOf().promote(gpa);
+            _ = arena.reset(.retain_capacity);
+            interned.spares.appendAssumeCapacity(arena.state);
         }
     };
 }

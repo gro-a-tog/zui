@@ -1750,7 +1750,7 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
         // Each text takes the direction its elements hand down, which only a
         // view that declares one has to work out, so the texts of the rest
         // store nothing.
-        if (ran.has_turned_text) text_element.forgetTurnedLines(ran);
+        if (ran.lasting.has_turned_text) text_element.forgetTurnedLines(ran);
         if (ui.directions != directions_before) text_element.assignDirections(ui.tapeOfCurrent());
         core.endRender(index);
     } else if (stale_views.is_compiled) stale_views.endBody(core, index, @typeName(V), ui.depth - 1);

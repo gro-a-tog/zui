@@ -15,6 +15,7 @@ const Core = @import("../../Window.zig");
 const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
+const boxless = @import("boxless.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
@@ -32,10 +33,7 @@ pub fn apply(styles: *Styles, core: *const Core, entries: []const u32, declared:
         styles.custom_motions.dropSize(element);
         return compute(styles, entries, declared, up, styled, animated orelse end, null);
     };
-    // Neither does an element that is not drawn start a transition
-    // (css-transitions-1 §3).
-    const is_held = animated != null or styled.computed.display == .none;
-    const moved = try transit(styles, core, up.element, step, end, transition, is_held);
+    const moved = try transit(styles, core, up.element, step, end, transition, animated != null);
     try compute(styles, entries, declared, up, styled, animated orelse moved, if (animated == null) step else null);
 }
 
@@ -146,12 +144,12 @@ fn transit(styles: *Styles, core: *const Core, element: tree.Element, step: *con
 /// restyle, which its first transition starts from, or null where it made no
 /// box or nothing kept it.
 fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, key: Tape.Key) ?f32 {
-    const kept = animation.keptTape(core, element.view);
+    const kept = core.keptTape(element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
     const view = &styles.views.items[element.view];
     const groups = view.groups.items;
-    if (groups.len != tape.nodes.len or animation.isHidden(tape, node)) return null;
+    if (groups.len != tape.nodes.len or animation.isHidden(tape, node) or boxless.wasIn(styles, core, element)) return null;
     const size = core.groups.get(groups[node]).size;
     // The groups hold sizes that the zoom of that restyle multiplied.
     return if (node < view.zooms.items.len) size / view.zooms.items[node] else size;
@@ -161,7 +159,7 @@ fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, k
 /// the window kept no tape that says which elements they were of. Out of
 /// line, as few sheets move a property of `Motions.Stepped`.
 pub noinline fn forgetUnkept(styles: *Styles, core: *const Core, row: u32) void {
-    if (animation.keptTape(core, row) == null) styles.views.items[row].groups.clearRetainingCapacity();
+    if (core.keptTape(row) == null) styles.views.items[row].groups.clearRetainingCapacity();
 }
 
 /// Whether something moved at `now` that a property of `element` may follow: a

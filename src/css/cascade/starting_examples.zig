@@ -369,11 +369,9 @@ test "an element that was there and gains its first transition in a render start
         defer stage.window.deinit();
         try stage.show(comptime .{ .children = &.{box("a", &.{ "a", "on" }, &.{})} });
         try stepTo(&stage.window, 500);
-        // The window keeps what the element showed only while an event runs the
-        // body.
-        try stage.expect("a", .order, .{ .integer = if (is_event) 4 else 8 });
-        try testing.expectApproxEqAbs(@as(f32, if (is_event) 0.5 else 1), examples.computed(&stage.window, .named("a")).opacity, 0.001);
-        try testing.expectApproxEqAbs(@as(f32, if (is_event) 4 else 8), examples.inherited(&stage.window, .named("a")).size, 0.001);
+        try stage.expect("a", .order, .{ .integer = 4 });
+        try testing.expectApproxEqAbs(0.5, examples.computed(&stage.window, .named("a")).opacity, 0.001);
+        try testing.expectApproxEqAbs(4, examples.inherited(&stage.window, .named("a")).size, 0.001);
     }
 }
 
@@ -395,9 +393,9 @@ test "every property starts anew each time an element comes back, in the middle 
         try testing.expectApproxEqAbs(15, examples.inherited(&stage.window, .named("a")).size, 0.001);
         try testing.expectApproxEqAbs(10, examples.computed(&stage.window, .named("a")).rare(.float_shape).shape_margin.distance.px, 0.001);
         try stage.show(comptime .{ .children = &.{box("a", &.{ "a", "gone" }, &.{})} });
-        // A custom property moves on out of sight.
         const motions = &stage.window.core.styles.?.custom_motions;
-        try testing.expectEqual(motions.running.items.len, motions.under_way);
+        try testing.expectEqual(0, motions.running.items.len);
+        try testing.expectEqual(0, motions.under_way);
         try stepTo(&stage.window, start + 1000);
         try stage.show(one);
     }
@@ -631,6 +629,22 @@ test "a warm frame on the way from a starting style allocates nothing" {
     try testing.expectEqual(1, window.core.styles.?.starting.count);
 }
 
+test "an element inside one with no display is as still as another, though a rule inside @starting-style matches it" {
+    const page: Element = comptime .{ .children = &.{box("a", &.{"gone"}, &.{box("in", &.{"a"}, &.{})})} };
+    var stage: Stage = .{ .root = page };
+    try stage.open(
+        \\@property --size { syntax: "<number>"; inherits: false; initial-value: 0; }
+        \\.gone { display: none } .a { --size: 8; transition: --size 1s linear } @starting-style { .a { --size: 0 } }
+    );
+    defer stage.window.deinit();
+    const styles = stage.window.core.styles.?;
+    const looked = styles.stats.looked;
+    styles.pass +%= 1;
+    try styles.restyleAll(&stage.window.core);
+    try testing.expectEqual(looked, styles.stats.looked);
+    try testing.expect(!stage.isMoving());
+}
+
 test "a sheet without @starting-style keeps nothing for it, and an element with no display starts nothing" {
     const page: Element = comptime .{ .children = &.{box("a", &.{ "a", "gone" }, &.{box("in", &.{"a"}, &.{})})} };
     const sheet = ".a { order: 8; --size: 8; transition: all 1s linear } .gone { display: none }";
@@ -640,7 +654,6 @@ test "a sheet without @starting-style keeps nothing for it, and an element with 
         try stage.open(source);
         defer stage.window.deinit();
         const kept = &stage.window.core.styles.?.starting;
-        try testing.expectEqual(starts, kept.hidden.capacity() != 0);
         try testing.expectEqual(0, kept.count);
         try testing.expect(!stage.isMoving());
         try stage.show(comptime .{ .children = &.{box("a", &.{"a"}, &.{box("in", &.{"a"}, &.{})})} });

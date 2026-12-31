@@ -12,6 +12,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const tree = @import("../tree.zig");
+const boxless = @import("boxless.zig");
 const Customs = @import("Customs.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
@@ -28,13 +29,11 @@ pub const Start = struct {
 /// What `Styles` keeps from one element of a restyle to the next, and from one
 /// restyle to the next.
 pub const Kept = struct {
-    /// The elements that the last restyle of their view left with a `display` of
-    /// `none`, each with the key of the view.
-    hidden: std.array_hash_map.Auto(Tape.Key, Tape.Key) = .empty,
-    /// The elements that came since the layout `came_at` and that a rule inside
-    /// `@starting-style` matches, for a restyle of the whole view before the next
-    /// layout, and for a container whose size that layout changes.
-    came: std.array_hash_map.Auto(Tape.Key, void) = .empty,
+    /// The elements that came since the layout `came_at` or in the one before, each
+    /// with that layout, and that a rule inside `@starting-style` matches: for a
+    /// restyle of the whole view before the next layout, and for a container whose
+    /// size that layout changes.
+    came: std.array_hash_map.Auto(Tape.Key, u32) = .empty,
     came_at: u32 = 0,
     /// The view that is restyled whole, whether its body ran since it was last,
     /// and whether `Styles.keys` holds the elements it declared then.
@@ -50,18 +49,8 @@ pub const Kept = struct {
     shown: ?struct { element: tree.Element, pass: u32, customs: Customs.Map } = null,
 
     pub fn deinit(kept: *Kept, gpa: Allocator) void {
-        kept.hidden.deinit(gpa);
         kept.came.deinit(gpa);
         kept.* = undefined;
-    }
-
-    /// Forgets the elements of the view whose key is `view`.
-    pub fn forgetView(kept: *Kept, view: Tape.Key) void {
-        var i = kept.hidden.count();
-        while (i > 0) {
-            i -= 1;
-            if (kept.hidden.values()[i] == view) kept.hidden.swapRemoveAt(i);
-        }
     }
 };
 
@@ -89,7 +78,7 @@ pub noinline fn comesBeside(styles: *Styles, core: *const Core, element: tree.El
     if (motions.sizes.getPtr(key)) |size| if (size.stamp == styles.pass) return false;
     if (motions.shapes.getPtr(key)) |shape| if (shape.stamp == styles.pass) return false;
     if (motions.values.getPtr(key)) |moving| if (moving.stamp == styles.pass) return false;
-    if (computed.display == .none or !try isNew(styles, core, element) or isInHidden(core, element)) return false;
+    if (computed.display == .none or !try isNew(styles, core, element) or boxless.isInside(core, element)) return false;
     motions.dropSize(key);
     motions.dropShape(core.gpa, key);
     motions.dropValues(core.gpa, key);
@@ -100,8 +89,6 @@ pub noinline fn comesBeside(styles: *Styles, core: *const Core, element: tree.El
 /// or was not rendered.
 fn isNew(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!bool {
     const kept = &styles.starting;
-    const nodes = core.views.items(.tape)[element.view].nodes.slice();
-    const keys = nodes.items(.key);
     if (kept.whole == element.view and kept.has_run) {
         // `Declared.take` replaces them after the restyle.
         const last = styles.views.items[element.view].declared.elements.items;
@@ -112,51 +99,46 @@ fn isNew(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Er
             for (last, 0..) |*record, i| styles.keys.putAssumeCapacity(record.key, @intCast(i));
             kept.has_keys = true;
         }
-        if (!styles.keys.contains(keys[element.node])) return true;
+        if (!styles.keys.contains(core.views.items(.tape)[element.view].nodes.items(.key)[element.node])) return true;
     }
-    if (kept.hidden.count() == 0) return false;
-    const parents = nodes.items(.parent);
-    var at = element.node;
-    while (!kept.hidden.contains(keys[at])) : (at = parents[at]) if (parents[at] == at) return false;
-    return true;
+    return boxless.wasIn(styles, core, element);
 }
 
-/// Notes that `element` came.
-fn noteCame(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!void {
+/// Notes that `element` came, if a rule inside `@starting-style` matches it.
+pub fn noteCame(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!void {
+    if (!isMatched(styles, element)) return;
     const kept = &styles.starting;
-    if (kept.came_at != core.scene.layouts) kept.came.clearRetainingCapacity();
-    kept.came_at = core.scene.layouts;
-    try kept.came.put(core.gpa, core.views.items(.tape)[element.view].nodes.items(.key)[element.node], {});
+    const layouts = core.scene.layouts;
+    if (kept.came_at != layouts) {
+        // A container that the last layout measured may still ask for those that
+        // came before it.
+        var i = kept.came.count();
+        while (i > 0) {
+            i -= 1;
+            if (kept.came.values()[i] +% 1 != layouts) kept.came.swapRemoveAt(i);
+        }
+        kept.came_at = layouts;
+    }
+    try kept.came.put(core.gpa, core.views.items(.tape)[element.view].nodes.items(.key)[element.node], layouts);
 }
 
 /// Whether `noteCame` noted `element` since the last layout.
 fn hasCome(styles: *const Styles, core: *const Core, element: tree.Element) bool {
-    const kept = &styles.starting;
-    return kept.came_at == core.scene.layouts and kept.came.contains(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]);
+    const came = styles.starting.came.get(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]) orelse return false;
+    return came == core.scene.layouts;
 }
 
 /// Readies `element` for a restyle that a container asks for. One that came in the
 /// frame under way comes again, since the style before the frame is what counts
 /// (css-transitions-1 §style-change-event).
 pub noinline fn comeAgain(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
-    const kept = &styles.starting;
     const views = core.views.slice();
     const key = views.items(.tape)[element.view].nodes.items(.key)[element.node];
-    if (kept.came_at +% 1 != core.scene.layouts or !kept.came.contains(key)) return;
-    try kept.hidden.put(core.gpa, key, views.items(.key)[element.view]);
+    const came = styles.starting.came.get(key) orelse return;
+    if (came +% 1 != core.scene.layouts) return;
+    try styles.boxless.elements.put(core.gpa, key, views.items(.key)[element.view]);
+    boxless.turn(styles, element);
     try animation.startAgain(core, element.view, element.node);
-}
-
-/// Whether an element around `element`, in its view, has no `display`.
-fn isInHidden(core: *const Core, element: tree.Element) bool {
-    const tape = &core.views.items(.tape)[element.view];
-    const parents = tape.nodes.items(.parent);
-    var at = element.node;
-    while (parents[at] != at) {
-        at = parents[at];
-        if (tape.hasNoDisplay(at)) return true;
-    }
-    return false;
 }
 
 /// Computes in `start` the style that the element of `up` starts from, whose
@@ -287,16 +269,16 @@ pub noinline fn comesWithCustoms(styles: *Styles, core: *const Core, element: tr
     const key = tape.nodes.items(.key)[element.node];
     const motions = &styles.custom_motions;
     if (motions.showed.getPtr(key)) |showed| if (showed.stamp == styles.pass) return false;
-    if (!try isNew(styles, core, element) or isInHidden(core, element)) return false;
+    if (!try isNew(styles, core, element) or boxless.isInside(core, element)) return false;
     var up: Styles.Parent = .init(styles, core, element, .{}, customs);
-    if (try takesDisplay(&styles.rules, entries, &up) orelse tape.hasNoDisplay(element.node)) return false;
+    if (try takesDisplay(&styles.rules, entries, &up) orelse styles.declaresNoDisplay(core, element)) return false;
     motions.dropCustoms(core.gpa, &styles.customs, key);
     return true;
 }
 
 /// Whether the rules `entries` give the element of `up` a `display` of `none`, or
 /// null where they give it none at all.
-fn takesDisplay(rules: *const Rules, entries: []const u32, up: *Styles.Parent) Allocator.Error!?bool {
+pub fn takesDisplay(rules: *const Rules, entries: []const u32, up: *Styles.Parent) Allocator.Error!?bool {
     const winner = Styles.winnerBelow(rules, entries, .display, .highest, null, up) orelse return null;
     const value = Styles.resolveFrom(rules, entries, .display, winner.rank, winner.value, &Style.agent, up, .transparent) orelse return null;
     if (up.failure) |err| return err;
@@ -380,14 +362,12 @@ fn customsAround(styles: *Styles, core: *Core, element: tree.Element) Allocator.
 }
 
 /// Readies `styles` for a restyle of the whole view at `row`.
-pub fn beginView(styles: *Styles, core: *const Core, row: u32) Allocator.Error!void {
+pub fn beginView(styles: *Styles, core: *const Core, row: u32) void {
     const kept = &styles.starting;
     kept.whole = row;
     kept.around = null;
     kept.has_run = styles.views.items[row].renders != core.views.items(.renders)[row];
     kept.has_keys = false;
-    // A sheet before this one may have hidden these.
-    if (!kept.has_run) try noteHidden(styles, core, row);
 }
 
 /// Ends what `beginView` began, and leaves no element that had a style before to
@@ -400,52 +380,14 @@ pub fn endView(styles: *Styles, core: *const Core, row: u32) Allocator.Error!voi
     }
     if (styles.rules.gates.has_container) for (styles.views.items[row].queried.items) |record| {
         const element: tree.Element = .{ .view = row, .node = record.node };
-        if (isMatched(styles, element) and try isNew(styles, core, element)) try noteCame(styles, core, element);
+        if (try isNew(styles, core, element)) try noteCame(styles, core, element);
     };
     kept.whole = null;
     kept.around = null;
-    kept.forgetView(core.views.items(.key)[row]);
-    try noteHidden(styles, core, row);
-}
-
-/// Keeps which elements of the view at `row` have no `display`.
-fn noteHidden(styles: *Styles, core: *const Core, row: u32) Allocator.Error!void {
-    const tape = &core.views.items(.tape)[row];
-    const keys = tape.nodes.items(.key);
-    for (tape.rare_layouts.items) |*record| {
-        if (record.display == .none) try styles.starting.hidden.put(core.gpa, keys[record.node], core.views.items(.key)[row]);
-    }
-}
-
-/// Follows a restyle of `element` alone that may have taken its `display` away or
-/// given it one, after which each element inside it that a rule inside
-/// `@starting-style` matches starts anew.
-pub noinline fn follow(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
-    const hidden = &styles.starting.hidden;
-    const tape = &core.views.items(.tape)[element.view];
-    if (element.node >= tape.nodes.len or styles.isRestyled(element.view)) return;
-    const key = tape.nodes.items(.key)[element.node];
-    if (tape.hasNoDisplay(element.node)) return hidden.put(core.gpa, key, core.views.items(.key)[element.view]);
-    if (!hidden.contains(key)) return;
-    if (isMatched(styles, element)) try noteCame(styles, core, element);
-    const end = tape.nodes.items(.end)[element.node];
-    for (element.node + 1..end) |node| {
-        const inside: tree.Element = .{ .view = element.view, .node = @intCast(node) };
-        switch (tape.nodes.items(.kind)[node]) {
-            .text, .icon => continue,
-            .box, .slot => if (isMatched(styles, inside)) {
-                try noteCame(styles, core, inside);
-                try styles.restyleElement(core, inside);
-            },
-        }
-        // `endView` kept what is hidden now.
-        if (styles.isRestyled(element.view)) return;
-    }
-    _ = hidden.swapRemove(key);
 }
 
 /// Whether a rule inside `@starting-style` matches `element`.
-fn isMatched(styles: *const Styles, element: tree.Element) bool {
+pub fn isMatched(styles: *const Styles, element: tree.Element) bool {
     const rules = &styles.rules;
     return for (styles.matched.rulesOf(element)) |entry| {
         if (rules.starting_rules.isSet(rules.index.entries[entry].rule)) break true;

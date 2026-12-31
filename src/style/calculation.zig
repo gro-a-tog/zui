@@ -138,6 +138,10 @@ pub const Calculation = union(enum) {
         calculations: std.ArrayList(Calculation) = .empty,
         parts: std.ArrayList(values.Weighted) = .empty,
 
+        /// How many trees a sum adds at most. A length that moves on from where it
+        /// is, to another in each frame, would else add one more each time.
+        const max_parts = 32;
+
         pub fn deinit(sums: *Sums, gpa: Allocator) void {
             sums.calculations.deinit(gpa);
             sums.parts.deinit(gpa);
@@ -164,6 +168,7 @@ pub const Calculation = union(enum) {
             var is_over: Over = .length;
             const first = sums.parts.items.len;
             for (terms) |term| {
+                const others = sums.parts.items.len - first;
                 const calculation = term.of.calculation orelse {
                     base.px += term.weight * term.of.distance.px;
                     base.percent += term.weight * term.of.distance.percent;
@@ -171,13 +176,13 @@ pub const Calculation = union(enum) {
                 };
                 if (term.weight != 0 and calculation.over() != .length) is_over = calculation.over();
                 switch (calculation.*) {
-                    .nodes, .of_content => |nodes| sums.addPart(first, .{ .nodes = nodes, .weight = term.weight }),
+                    .nodes, .of_content => |nodes| sums.addPart(first, others, .{ .nodes = nodes, .weight = term.weight }),
                     .mix => |*mix| {
                         base.px += term.weight * mix.px;
                         base.percent += term.weight * mix.percent;
-                        for (mix.parts) |part| sums.addPart(first, .{ .nodes = part.nodes, .weight = term.weight * part.weight });
+                        for (mix.parts) |part| sums.addPart(first, others, .{ .nodes = part.nodes, .weight = term.weight * part.weight });
                     },
-                    .stretch => sums.addPart(first, .{ .nodes = content.of_content, .weight = term.weight }),
+                    .stretch => sums.addPart(first, others, .{ .nodes = content.of_content, .weight = term.weight }),
                     .limit, .anchored => unreachable,
                 }
             }
@@ -193,15 +198,32 @@ pub const Calculation = union(enum) {
             return .{ .calculation = mixed };
         }
 
-        /// Adds `part` to the parts from `first` on, where an equal tree counts
-        /// as often as both say.
-        fn addPart(sums: *Sums, first: usize, part: values.Weighted) void {
+        /// Adds `part` to the parts from `first` on, where a tree equal to one of
+        /// the `others` first of them, those of the terms before, counts as often
+        /// as both say.
+        fn addPart(sums: *Sums, first: usize, others: usize, part: values.Weighted) void {
             if (part.weight == 0) return;
-            for (sums.parts.items[first..]) |*held| if (deep.eql(held.nodes, part.nodes)) {
-                held.weight += part.weight;
+            const held = sums.parts.items[first..];
+            for (held[0..@min(others, held.len)]) |*other| if (deep.eql(other.nodes, part.nodes)) {
+                other.weight += part.weight;
                 return;
             };
+            if (held.len == max_parts) sums.foldPart(first);
             sums.parts.appendAssumeCapacity(part);
+        }
+
+        /// Shares the weight of the lightest part from `first` on among the two beside
+        /// it, which a motion left before it and after it.
+        fn foldPart(sums: *Sums, first: usize) void {
+            const held = sums.parts.items[first..];
+            var at: usize = 0;
+            for (held[0 .. held.len - 1], 0..) |*part, i| {
+                if (@abs(part.weight) < @abs(held[at].weight)) at = i;
+            }
+            const before = if (at == 0) 0 else held[at].weight / 2;
+            if (at != 0) held[at - 1].weight += before;
+            held[at + 1].weight += held[at].weight - before;
+            _ = sums.parts.orderedRemove(first + at);
         }
     };
 
