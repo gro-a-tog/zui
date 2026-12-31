@@ -16466,6 +16466,8 @@ css/css-position/sticky/position-sticky-bottom-006.html
 css/css-position/sticky/position-sticky-column-reverse-flex.html
 css/css-position/sticky/position-sticky-contained-by-display-table.html
 css/css-position/sticky/position-sticky-continuation-crash.html # crash
+css/css-position/sticky/position-sticky-escape-scroller-001.html
+css/css-position/sticky/position-sticky-escape-scroller-003.html
 css/css-position/sticky/position-sticky-fixed-ancestor-002.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-fixed-ancestor-004.html
