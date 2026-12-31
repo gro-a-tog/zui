@@ -1267,6 +1267,43 @@ test "the pipelines that draw a video come from the file that another context sa
     }
 }
 
+test "a program that plays a video keeps its pipelines where one with other shaders starts and saves beside it" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try Io.Dir.path.join(gpa, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer gpa.free(dir);
+    var saved: usize = 0;
+    for (0..2) |_| {
+        var context: Context = try .initOptions(gpa, io, .{ .pipeline_cache_dir = dir });
+        defer context.deinit();
+        try testing.expectEqual(saved, context.pipeline_cache.saved_len);
+        var other: Context = try .init(gpa, io);
+        defer other.deinit();
+        const cache: Renderer.PipelineCache = try .init(gpa, io, other.device, other.pipeline_cache.identity, 0, dir);
+        other.pipeline_cache.deinit(gpa, other.device);
+        other.pipeline_cache = cache;
+
+        const player = try Player.createMade(gpa, io, .{ .width = 80, .height = 40, .count = 8 });
+        defer player.destroy();
+        var turn: f32 = 0;
+        var window: zui.testing.Window = try .init(gpa, io, Turning, .{ .player = player, .turn = &turn }, .{ .size = .{ .w = 140, .h = 100 }, .background = paper });
+        defer window.deinit();
+        var renderer: Renderer = try .init(gpa, io, &context, .headless, .{ 140, 100 });
+        defer renderer.deinit();
+        try window.frame();
+        try renderer.draw(&window.core.scene);
+        try renderer.waitIdle();
+        try context.savePipelineCache(io);
+        if (saved != 0) try testing.expectEqual(saved, context.pipeline_cache.saved_len);
+        saved = context.pipeline_cache.saved_len;
+
+        var beside: Renderer = try .init(gpa, io, &other, .headless, .{ 8, 8 });
+        defer beside.deinit();
+        try other.savePipelineCache(io);
+    }
+}
+
 test "a video in a plane draws on the GPU as the software renderer draws it, turned, tilted and made larger" {
     for ([_]f32{ 1, 2 }) |scale| try expectViewAsSoftware(Tilted, scale, &.{ 10, 50 });
 }

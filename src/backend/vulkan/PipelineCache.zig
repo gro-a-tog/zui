@@ -1,8 +1,9 @@
-//! The pipeline cache of a context's renderers, kept in a file every zui
-//! program on the machine reads, so that a new build skips the shader
-//! compile, about 400 ms on an RTX 2060. A header of length and CRC-32
-//! rejects a short or foreign file, and a save renames a whole file over
-//! the old one, so that none is torn.
+//! The pipeline cache of a context's renderers, kept in a file that every
+//! zui program with the same shaders reads, so that a new build skips the
+//! shader compile, about 400 ms on an RTX 2060. A header of length and
+//! CRC-32 rejects a short or foreign file, and a save renames a whole file
+//! over the old one, so that none is torn. A save also deletes the files
+//! that no program reads any more.
 
 const PipelineCache = @This();
 
@@ -22,6 +23,8 @@ path: ?[]u8,
 /// program knows: what it read, or what it last wrote. A save writes only
 /// when the cache holds more. Guarded by `lock`.
 saved_len: usize,
+/// The largest file that `save` writes, header and data.
+limit: usize = max_len,
 lock: Io.Mutex = .init,
 
 /// What makes a cache's data valid for a device.
@@ -42,7 +45,7 @@ pub const Identity = struct {
         };
     }
 
-    /// The name of the file that holds the cache of the device, in hex.
+    /// What the name of a file that holds a cache of the device starts with, in hex.
     pub fn format(identity: Identity, w: *Io.Writer) Io.Writer.Error!void {
         try w.print("{x:0>4}-{x:0>4}-{x:0>8}-{s}", .{ identity.vendor_id, identity.device_id, identity.driver_version, &std.fmt.bytesToHex(identity.uuid, .lower) });
     }
@@ -85,12 +88,19 @@ comptime {
 /// for the next save to replace.
 pub const max_len = 16 * 1024 * 1024;
 
-/// Makes the cache for the device of `identity`, which starts with the data
-/// of its file in `dir` when that file is there and whole. The file is
-/// written to `dir` by `save`. A null `dir` keeps the cache in memory only.
-pub fn init(gpa: Allocator, io: Io, device: vk.Device, identity: Identity, dir: ?[]const u8) !PipelineCache {
-    var name_buffer: [64]u8 = undefined;
-    const name = std.mem.print(&name_buffer, "{f}", .{identity}) catch unreachable;
+/// How long a file stays after a program last read it.
+pub const max_age: Io.Duration = .fromSeconds(30 * std.time.s_per_day);
+
+/// How old the time of a file is when a program that reads it sets it anew.
+const refresh_age: Io.Duration = .fromSeconds(std.time.s_per_day);
+
+/// Makes the cache for the device of `identity` and the shaders whose hash is
+/// `shaders`, which starts with the data of its file in `dir` when that file is
+/// there and whole. The file is written to `dir` by `save`. A null `dir` keeps
+/// the cache in memory only.
+pub fn init(gpa: Allocator, io: Io, device: vk.Device, identity: Identity, shaders: u64, dir: ?[]const u8) !PipelineCache {
+    var name_buffer: [max_name_len]u8 = undefined;
+    const name = std.mem.print(&name_buffer, "{f}-{x:0>16}", .{ identity, shaders }) catch unreachable;
     const path: ?[]u8 = if (dir) |given| try Io.Dir.path.join(gpa, &.{ given, name }) else null;
     errdefer if (path) |owned| gpa.free(owned);
     const bytes: ?[]u8 = if (path) |owned| try readFile(gpa, io, owned) else null;
@@ -115,8 +125,10 @@ pub fn deinit(cache: *PipelineCache, gpa: Allocator, device: vk.Device) void {
 }
 
 /// Writes the cache to its file when it holds more than the file did, which
-/// happens when the driver compiled a pipeline that the file lacked. Does
-/// nothing for a cache in memory.
+/// happens when the driver compiled a pipeline that the file lacked, and then
+/// deletes the files beside it that no program has read for `max_age`. Deletes
+/// its own where the cache is past `limit`, so that the next program starts one
+/// with what it draws with. Does nothing for a cache in memory.
 ///
 /// Threadsafe.
 pub fn save(cache: *PipelineCache, gpa: Allocator, io: Io, device: vk.Device) !void {
@@ -128,18 +140,28 @@ pub fn save(cache: *PipelineCache, gpa: Allocator, io: Io, device: vk.Device) !v
     // Another thread may compile a pipeline between the two calls.
     const data = while (true) {
         const len = try cache.cache.len(device);
-        if (len <= cache.saved_len or @sizeOf(Header) + len > max_len) return;
+        if (len <= cache.saved_len) return;
+        if (@sizeOf(Header) + len > cache.limit) {
+            log.info("the pipeline cache {s} is full, so the next program starts it anew", .{path});
+            // This program writes none again, which would be as large.
+            cache.saved_len = std.math.maxInt(usize);
+            return Io.Dir.cwd().deleteFile(io, path) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => |e| return e,
+            };
+        }
         bytes = try gpa.realloc(bytes, @sizeOf(Header) + len);
         break try cache.cache.read(device, bytes[@sizeOf(Header)..]) orelse continue;
     };
     try writeFile(io, path, cache.identity, bytes[0 .. @sizeOf(Header) + data.len]);
     cache.saved_len = data.len;
+    deleteUnused(io, Io.Dir.path.dirname(path).?) catch |err| log.info("the pipeline caches beside {s} stay: {t}", .{ path, err });
 }
 
 /// The bytes of the file at `path`, or null when there is none or it cannot
-/// be read, or it is larger than `max_len`.
+/// be read, or it is larger than `max_len`. Has `deleteUnused` keep the file.
 fn readFile(gpa: Allocator, io: Io, path: []const u8) Allocator.Error!?[]u8 {
-    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_len)) catch |err| switch (err) {
+    return readUsed(gpa, io, path) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         error.FileNotFound => null,
         else => |e| {
@@ -147,6 +169,56 @@ fn readFile(gpa: Allocator, io: Io, path: []const u8) Allocator.Error!?[]u8 {
             return null;
         },
     };
+}
+
+fn readUsed(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
+    var file = try Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    if (isOlder((try file.stat(io)).mtime, refresh_age, io)) {
+        file.setTimestampsNow(io) catch |err| log.info("the pipeline cache {s} keeps its time: {t}", .{ path, err });
+    }
+    var reader = file.reader(io, &.{});
+    return reader.interface.allocRemaining(gpa, .limited(max_len)) catch |err| switch (err) {
+        error.ReadFailed => return reader.err.?,
+        error.OutOfMemory, error.StreamTooLong => |e| return e,
+    };
+}
+
+fn isOlder(time: Io.Timestamp, age: Io.Duration, io: Io) bool {
+    return time.durationTo(.now(io, .real)).nanoseconds > age.nanoseconds;
+}
+
+/// Deletes each pipeline cache in the directory `path`, of any device, driver and
+/// shaders, that no program has read for `max_age`.
+fn deleteUnused(io: Io, path: []const u8) !void {
+    var dir = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+    defer dir.close(io);
+    var entries = dir.iterateAssumeFirstIteration();
+    while (try entries.next(io)) |entry| {
+        if (!isName(entry.name)) continue;
+        // Another program may delete it first.
+        const stat = dir.statFile(io, entry.name, .{ .follow_symlinks = false }) catch continue;
+        if (stat.kind != .file or !isOlder(stat.mtime, max_age, io)) continue;
+        dir.deleteFile(io, entry.name) catch |err| log.info("the pipeline cache {s} is not deleted: {t}", .{ entry.name, err });
+    }
+}
+
+const max_name_len = "ffffffff-ffffffff-ffffffff-".len + 2 * Identity.uuid_len + "-ffffffffffffffff".len;
+
+/// Whether `name` is one that `init` gives a file, or is that without the hash of
+/// the shaders, which was the name before.
+fn isName(name: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, name, '-');
+    // The least and the most digits of each part.
+    for ([_][2]usize{ .{ 4, 8 }, .{ 4, 8 }, .{ 8, 8 }, @splat(2 * Identity.uuid_len) }) |lens| {
+        if (!isHex(parts.next() orelse return false, lens)) return false;
+    }
+    const shaders = parts.next() orelse return true;
+    return isHex(shaders, .{ 16, 16 }) and parts.next() == null;
+}
+
+fn isHex(digits: []const u8, lens: [2]usize) bool {
+    return digits.len >= lens[0] and digits.len <= lens[1] and std.mem.findNone(u8, digits, "0123456789abcdef") == null;
 }
 
 /// Writes `bytes`, which leave room for the header, as the file at `path`
@@ -300,6 +372,22 @@ test "a missing file reads as none" {
     const path = try Io.Dir.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path, "none" });
     defer testing.allocator.free(path);
     try testing.expectEqual(null, try readFile(testing.allocator, testing.io, path));
+}
+
+test "a program that reads a file a day old sets its time, and one that reads a younger file does not" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeTestFile(tmp, test_identity);
+    defer testing.allocator.free(path);
+    const now: Io.Timestamp = .now(io, .real);
+    for ([_]i64{ 23, 25, 24 * 40 }) |hours| {
+        const old = now.subDuration(.fromSeconds(hours * std.time.s_per_hour));
+        try Io.Dir.cwd().setTimestamps(io, path, .{ .modify_timestamp = .{ .new = old } });
+        testing.allocator.free((try readFile(testing.allocator, io, path)).?);
+        const stat = try Io.Dir.cwd().statFile(io, path, .{});
+        try testing.expectEqual(hours < 24, isOlder(stat.mtime, .fromSeconds(std.time.s_per_hour), io));
+    }
 }
 
 test "a save replaces the file whole" {

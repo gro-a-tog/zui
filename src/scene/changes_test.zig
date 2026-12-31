@@ -411,6 +411,57 @@ test "a box that a view hands on through a cut damages nothing while it stays, a
     };
 }
 
+/// A view of a list that scrolls, each of whose rows is a view, in an element that a
+/// sheet gives an effect.
+const Listed = struct {
+    pub const Props = struct { len: *const u32 };
+
+    pub fn render(_: *Listed, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xffffff) });
+        defer ui.close(page);
+        const around = ui.open(.{ .width = .fill, .height = .fill, .min_height = .zero, .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(List, .{ .len = props.len.* }, .{ .width = .fill, .height = .fill, .min_height = .zero });
+    }
+
+    const List = struct {
+        pub const Props = struct { len: u32 };
+
+        pub fn render(_: *List, ui: *Ui, props: List.Props) !void {
+            const list = ui.open(.{ .width = .fill, .height = .fill, .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            for (0..props.len) |i| _ = ui.mount(Row, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 10 } });
+        }
+    };
+
+    const Row = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Row, ui: *Ui, _: Row.Props) !void {
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x336699), .classes = classesOf(&.{"row"}) }));
+        }
+    };
+};
+
+test "a row that comes out of sight in a list inside an effect damages nothing" {
+    for ([_][]const u8{ "opacity: 0.5", "backdrop-filter: blur(4px)" }) |effect| for ([_][]const u8{ "", "transform: translateX(0)", "position: relative; z-index: 1" }) |row| {
+        errdefer std.debug.print("{s} around {s}\n", .{ effect, row });
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ ".around { ", effect, " } .list { overflow: hidden } .row { ", row, " }" });
+        defer testing.allocator.free(sheet);
+        var len: u32 = 20;
+        var window: Kept = try .init(testing.allocator, testing.io, Listed, .{ .len = &len }, .{ .size = .{ .w = 100, .h = 100 }, .has_damage = true, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for ([_]u32{ 30, 15 }) |next| {
+            len = next;
+            window.core.scene.damage.clear();
+            window.invalidate();
+            try window.frame();
+            try testing.expectEqualSlices(PixelRect, &.{}, window.core.scene.damage.rects());
+        }
+    };
+}
+
 /// Rows of one pixel each, one over the other.
 const Rows = struct {
     pub const Props = struct { len: *const u16 };
