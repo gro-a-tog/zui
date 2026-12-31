@@ -22,6 +22,13 @@ const Fake = struct {
     pub const Text = TestBackend.Text;
 };
 
+/// The platform of `Fake` with the renderer that draws on the CPU.
+pub const Software = struct {
+    pub const Platform = FakePlatform;
+    pub const Renderer = @import("../software/root.zig").Renderer;
+    pub const Text = TestBackend.Text;
+};
+
 const FakePlatform = struct {
     gpa: Allocator,
     /// The wakes still to come. Each is the events one `wait` returns.
@@ -359,5 +366,40 @@ test "a selection in a pop-up shows in the pop-up's window, also where that reac
         const drawn = &app.windows.items[0].popups.list.items[0].renderer.?;
         try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 40, .h = 20 }, (try findColor(drawn, selected_color)).?);
         try testing.expectEqual(null, try findColor(&window.content.renderer, selected_color));
+    }
+}
+
+/// A menu in a pop-up that holds a turned box with an effect, in a window with no
+/// other.
+const Turned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Turned, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const menu = ui.open(.{ .id = .named("menu"), .position = .{ .anchored = .{ .to = page, .side = .bottom } }, .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 } });
+        defer ui.close(menu);
+        ui.popOut(menu);
+        ui.close(ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 }, .background = .rgb(0x3060a0), .transform = .rotationZ(0.3), .filter = &.{.{ .brightness = 0.5 }} }));
+    }
+};
+
+test "a pop-up draws the effect of a turned box in it, also when nothing else in the window has one" {
+    var app: App(Software) = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const size: geometry.Size = .{ .w = 100, .h = 80 };
+    const window = try app.openWindow(Turned, .{}, .{ .size = size });
+    app.platform.wakes = &.{&.{ envelope(0, .{ .resize = .{ .size = size, .scale = 1 } }), envelope(0, .frame_ready) }};
+    try app.poll(.none);
+    const popup = app.platform.popups.items[0];
+    app.platform.wakes = &.{&.{ envelope(@backingInt(popup.id()), .{ .resize = .{ .size = popup.placement.size, .scale = 1 } }), envelope(0, .frame_ready) }};
+    try app.poll(.none);
+    for (0..3) |_| {
+        const renderer = &app.windows.items[0].popups.list.items[0].renderer.?;
+        const middle = (20 * renderer.size[0] + 30) * 4;
+        try testing.expectEqualSlices(u8, &.{ 0x18, 0x30, 0x50, 0xff }, renderer.pixels()[middle..][0..4]);
+        window.invalidate();
+        app.platform.wakes = &.{&.{ envelope(@backingInt(popup.id()), .frame_ready), envelope(0, .frame_ready) }};
+        try app.poll(.none);
     }
 }
