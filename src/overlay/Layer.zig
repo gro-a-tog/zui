@@ -471,8 +471,9 @@ pub fn popupPlacement(core: *const Core, entry: Open) ?@import("../backend.zig")
     if (!entry.isPlaced(core)) return null;
     const tape = &core.views.items(.tape)[entry.view];
     const rects = tape.nodes.items(.rect);
+    const spacing = position.spacingOf(tape.positionScratch() orelse return null, tape, entry.node, .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h });
     return .{
-        .anchor = anchorRect(core, tape, entry),
+        .anchor = anchor.spaced(anchorRect(core, tape, entry), entry.anchored, spacing),
         .size = .{ .w = rects[entry.node].w, .h = rects[entry.node].h },
         .side = entry.anchored.side,
         .alignment = entry.anchored.alignment,

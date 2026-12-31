@@ -4,10 +4,14 @@
 
 const std = @import("std");
 const testing = std.testing;
+const anchor = @import("anchor.zig");
 const App = @import("../app.zig").App;
+const Core = @import("../Window.zig");
 const geometry = @import("../geometry.zig");
 const input = @import("../input.zig");
+const Layer = @import("Layer.zig");
 const scene = @import("../scene.zig");
+const style = @import("../style.zig");
 const TestBackend = @import("../testing.zig").Backend;
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
@@ -254,4 +258,71 @@ test "a pop-up draws the effect of a turned box in it, also when nothing else in
         app.platform.wakes = &.{&.{ envelope(@backingInt(popup.id()), .frame_ready), envelope(0, .frame_ready) }};
         try app.poll(.none);
     }
+}
+
+/// A trigger with a menu that keeps `margin` from it.
+const Spaced = struct {
+    pub const Props = struct { trigger: geometry.Rect, side: style.Anchor.Side, alignment: style.Anchor.Alignment, margin: style.Margin, is_popup: bool };
+
+    pub fn render(_: *Spaced, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const trigger = ui.open(.{
+            .position = .absolute,
+            .inset = &.{ .left = .{ .fixed = props.trigger.x }, .top = .{ .fixed = props.trigger.y } },
+            .width = .{ .fixed = props.trigger.w },
+            .height = .{ .fixed = props.trigger.h },
+        });
+        ui.close(trigger);
+        const menu = ui.open(.{
+            .position = .{ .anchored = .{ .to = trigger, .side = props.side, .alignment = props.alignment, .gap = 4 } },
+            .margin = props.margin,
+            .width = .{ .fixed = 60 },
+            .height = .{ .fixed = 40 },
+        });
+        defer ui.close(menu);
+        if (props.is_popup) ui.popOut(menu);
+    }
+
+    fn open(app: *TestApp, props: Props, size: geometry.Size, scale: f32) !*const Core {
+        const window = try app.openWindow(Spaced, props, .{ .size = size });
+        try wake(app, &.{ envelope(0, .{ .resize = .{ .size = size, .scale = scale } }), envelope(0, .frame_ready) });
+        return &window.content.core;
+    }
+};
+
+test "a system that knows no margins places a pop-up where the element goes inside a larger window" {
+    const margins = [_]style.Margin{
+        .{},
+        .auto,
+        .{ .left = .{ .fixed = -12 } },
+        .{ .right = .{ .fixed = -12 } },
+        .{ .top = .{ .fixed = 8 }, .bottom = .{ .fixed = 4 } },
+        // Less than nothing is left of the trigger.
+        .{ .top = .{ .fixed = -30 }, .right = .{ .fixed = 50 }, .bottom = .{ .fixed = -30 }, .left = .{ .fixed = 50 } },
+    };
+    const window: geometry.Size = .{ .w = 200, .h = 120 };
+    // One at each edge of the window. Every place is a whole device pixel at
+    // both scales, where the window moves the element to the nearest one.
+    const triggers = [_]Point{ .{ .x = 0, .y = 50 }, .{ .x = 160, .y = 50 }, .{ .x = 80, .y = 0 }, .{ .x = 80, .y = 100 } };
+    const spots = [_]struct { style.Anchor.Side, style.Anchor.Alignment }{ .{ .bottom, .start }, .{ .top, .end }, .{ .right, .center }, .{ .left, .end } };
+    const larger: Point = .{ .x = 300, .y = 200 };
+    for ([_]f32{ 1, 1.5 }) |scale| for (margins) |margin| for (triggers) |at| for (spots) |spot| {
+        const side, const alignment = spot;
+        var popped: TestApp = try .init(testing.allocator, testing.io, .{ .scale = scale });
+        defer popped.deinit();
+        _ = try Spaced.open(&popped, .{ .trigger = .{ .x = at.x, .y = at.y, .w = 40, .h = 20 }, .side = side, .alignment = alignment, .margin = margin, .is_popup = true }, window, scale);
+        const placement = popped.platform.popups.items[0].placement;
+        const everywhere: geometry.Rect = .{ .x = -10_000, .y = -10_000, .w = 20_000, .h = 20_000 };
+        const placed = anchor.place(placement.anchor, placement.size, .{ .to = .root, .side = placement.side, .alignment = placement.alignment, .gap = placement.gap }, everywhere);
+
+        var inside: TestApp = try .init(testing.allocator, testing.io, .{ .scale = scale });
+        defer inside.deinit();
+        const core = try Spaced.open(&inside, .{ .trigger = .{ .x = larger.x + at.x, .y = larger.y + at.y, .w = 40, .h = 20 }, .side = side, .alignment = alignment, .margin = margin, .is_popup = false }, .{ .w = 800, .h = 600 }, scale);
+        try testing.expectEqual(0, inside.platform.popups.items.len);
+        const wanted = Layer.placedAt(core, core.overlays.open.items[0]);
+        errdefer std.log.err("{any} {t} {t} at {any}, scale {d}", .{ margin, side, alignment, at, scale });
+        try testing.expectEqual(Point{ .x = wanted.x - larger.x, .y = wanted.y - larger.y }, placed);
+        try testing.expect(placement.anchor.w >= 1 and placement.anchor.h >= 1);
+    };
 }

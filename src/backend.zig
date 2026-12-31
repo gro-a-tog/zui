@@ -214,6 +214,8 @@ pub fn startDrag(window: anytype, offer: input.Event.Offer, bytes: []const u8) A
 /// and `gap` away. The platform asks the system to keep it on the display,
 /// which may flip or slide it, and says where it went.
 pub const PopupPlacement = struct {
+    /// What the element stands against, with its insets and margins taken off
+    /// each edge. It may reach outside the window.
     anchor: geometry.Rect,
     size: geometry.Size,
     side: style.Anchor.Side = .bottom,

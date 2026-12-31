@@ -69,6 +69,54 @@ fn cornerSpaced(anchor: Rect, size: Size, side: Anchor.Side, alignment: Anchor.A
     return .{ .x = at.x + margin.left, .y = at.y + margin.top };
 }
 
+/// The rectangle to give a system in the place of `anchor`, where the system
+/// places the box and knows neither insets nor margins: against it a box stands
+/// where `placeSpaced` puts one that keeps `spacing` from `anchor`. Its opposite
+/// edges move alike, so that this holds where the system flips the box. Neither
+/// length goes under one pixel, or under that of an `anchor` smaller than one.
+pub fn spaced(anchor: Rect, spec: Anchor, spacing: Spacing) Rect {
+    const inset = spacing.inset;
+    const margin = spacing.margin;
+    const kept: geometry.Edges = .{
+        .top = inset.top + margin.top,
+        .right = inset.right + margin.right,
+        .bottom = inset.bottom + margin.bottom,
+        .left = inset.left + margin.left,
+    };
+    const across: Span = .{ .start = anchor.x, .length = anchor.w };
+    const down: Span = .{ .start = anchor.y, .length = anchor.h };
+    const x: Span, const y: Span = switch (spec.side) {
+        .top => .{ across.within(kept.left, kept.right, spec.alignment), down.within(-kept.bottom, -kept.bottom, .start) },
+        .bottom => .{ across.within(kept.left, kept.right, spec.alignment), down.within(-kept.top, -kept.top, .end) },
+        .left => .{ across.within(-kept.right, -kept.right, .start), down.within(kept.top, kept.bottom, spec.alignment) },
+        .right => .{ across.within(-kept.left, -kept.left, .end), down.within(kept.top, kept.bottom, spec.alignment) },
+    };
+    return .{ .x = x.start, .y = y.start, .w = x.length, .h = y.length };
+}
+
+/// One axis of a rectangle.
+const Span = struct {
+    start: f32,
+    length: f32,
+
+    /// The part of it that a box lines up with by `alignment` when it keeps
+    /// `lead` from its start or `trail` from its end.
+    fn within(span: Span, lead: f32, trail: f32, alignment: Anchor.Alignment) Span {
+        const least = @min(span.length, 1);
+        switch (alignment) {
+            .start => return .{ .start = span.start + lead, .length = @max(least, span.length - 2 * lead) },
+            .center => {
+                const length = @max(least, span.length - lead - trail);
+                return .{ .start = span.start + (span.length + lead - trail - length) / 2, .length = length };
+            },
+            .end => {
+                const length = @max(least, span.length - 2 * trail);
+                return .{ .start = span.start + (span.length - trail - length), .length = length };
+            },
+        }
+    }
+};
+
 /// `bounds` shrunk by the insets on the far side of the area that `side`
 /// and `alignment` give: the edge of the window across from the anchor,
 /// and along the side, the edge the box lines up away from.
@@ -186,4 +234,36 @@ test placeSpaced {
     const low: Rect = .{ .x = 100, .y = 260, .w = 40, .h = 20 };
     try testing.expectEqual(Point{ .x = 108, .y = 218 }, placeSpaced(low, menu, below, window, spacing));
     try testing.expectEqual(place(button, menu, below, window), placeSpaced(button, menu, below, window, .{}));
+}
+
+test spaced {
+    const button: Rect = .{ .x = 100, .y = 100, .w = 40, .h = 20 };
+    const menu: Size = .{ .w = 60, .h = 30 };
+    const spacings = [_]Spacing{
+        .{},
+        .{ .margin = .{ .right = -12 } },
+        .{ .margin = .{ .left = -12, .bottom = 3 } },
+        .{ .margin = .{ .top = 3, .right = 2, .bottom = 5, .left = 1 }, .inset = .{ .top = 1, .right = 4, .bottom = 2, .left = 6 } },
+        // What keeps more than the button is long, and what takes as much away.
+        .{ .margin = .{ .top = 50, .right = 50, .bottom = 40, .left = 30 } },
+        .{ .margin = .{ .top = -30, .right = -30, .bottom = -40, .left = -50 } },
+    };
+    for (spacings, 0..) |spacing, index| for (std.enums.values(Anchor.Side)) |side| for (std.enums.values(Anchor.Alignment)) |alignment| {
+        const spec: Anchor = .{ .to = .root, .side = side, .alignment = alignment, .gap = 4 };
+        const rect = spaced(button, spec, spacing);
+        try testing.expect(rect.w >= 1 and rect.h >= 1);
+        try testing.expectEqual(cornerSpaced(button, menu, side, alignment, spec.gap, spacing), corner(rect, menu, side, alignment, spec.gap));
+        // A flip finds the opposite edges as far away, unless nothing was left
+        // between them.
+        if (index >= 4) continue;
+        const flips: style.anchor.Flips = .of(if (alignment == .center) &.{if (side == .top or side == .bottom) .block else .@"inline"} else &.{ .block, .@"inline" });
+        const turned = spec.flipped(flips);
+        try testing.expectEqual(
+            cornerSpaced(button, menu, turned.side, turned.alignment, spec.gap, spacing.flipped(flips)),
+            corner(rect, menu, turned.side, turned.alignment, spec.gap),
+        );
+    };
+    try testing.expectEqual(button, spaced(button, .{ .to = .root, .side = .left, .alignment = .end }, .{}));
+    const point: Rect = .{ .x = 7, .y = 9 };
+    try testing.expectEqual(point, spaced(point, .{ .to = .root }, .{}));
 }
