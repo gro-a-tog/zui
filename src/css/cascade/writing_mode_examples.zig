@@ -412,13 +412,14 @@ test "an inset that moves a box half a pixel puts it where a margin would (css-p
 }
 
 test "a sticky box that its inset moves half a pixel goes to the right one of two device pixels, or the lower (css-position-3 §3.4)" {
-    const root = framed(&.{plain_box});
+    const space: Element = comptime .{ .box = .{ .classes = classes(&.{"space"}) } };
+    const root = framed(&.{ space, plain_box });
     const Case = struct { []const u8, []const u8, geometry.Point };
     for ([_]Case{
         .{ "horizontal-tb", "inset-block-start: 5.5px", .{ .x = 0, .y = 6 } },
-        .{ "horizontal-tb", "margin-block-start: 40px; inset-block-end: 5.5px", .{ .x = 0, .y = -5 } },
+        .{ "horizontal-tb", "inset-block-end: 5.5px } .space { block-size: 40px", .{ .x = 0, .y = -5 } },
         .{ "vertical-rl", "inset-block-start: 5.5px", .{ .x = -5, .y = 0 } },
-        .{ "vertical-rl", "margin-block-start: 80px; inset-block-end: 5.5px", .{ .x = 6, .y = 0 } },
+        .{ "vertical-rl", "inset-block-end: 5.5px } .space { block-size: 80px", .{ .x = 6, .y = 0 } },
         .{ "vertical-lr", "inset-block-start: 5.5px", .{ .x = 6, .y = 0 } },
         .{ "vertical-lr", "inset-inline-start: 5.5px", .{ .x = 0, .y = 6 } },
         .{ "sideways-lr", "inset-inline-start: 5.5px", .{ .x = 0, .y = -5 } },
@@ -426,7 +427,7 @@ test "a sticky box that its inset moves half a pixel goes to the right one of tw
         const mode, const css, const expected = case;
         errdefer std.debug.print("{s} in {s}\n", .{ css, mode });
         const sheet = try testing.allocator.printSentinel(
-            ".root, .around, .box {{ display: block }} .around {{ overflow: hidden; width: 100px; height: 60px; writing-mode: {s} }} .box {{ position: sticky; block-size: 20px; inline-size: 20px; {s} }}",
+            ".root, .around, .space, .box {{ display: block }} .around {{ overflow: hidden; width: 100px; height: 60px; writing-mode: {s} }} .box {{ position: sticky; block-size: 20px; inline-size: 20px; {s} }}",
             .{ mode, css },
             0,
         );
