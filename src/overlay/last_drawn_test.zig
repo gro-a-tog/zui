@@ -74,7 +74,7 @@ const Page = struct {
         const blurred = ui.open(placed(50, 30, 30, 20).with(.{ .filter = &.{.{ .blur = 3 }} }));
         ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = state.blurred }));
         ui.close(blurred);
-        _ = ui.mount(Turned, .{ .color = state.turned }, placed(86, 40, 20, 14));
+        ui.close(ui.open(placed(86, 40, 20, 14).with(.{ .transform = .rotationZ(0.5), .background = state.turned })));
         if (state.inside) |source| _ = ui.image(source, placed(10, 40, 20, 10), .{});
         if (state.player) |player| if (state.is_playing_inside) ui.video(player, placed(40, 40, 40, 20), .{});
         const words = ui.open(placed(10, 70, 90, 20));
@@ -82,15 +82,6 @@ const Page = struct {
         if (state.has_more) ui.write("more", .{ .size = 10, .color = .rgb(0xf0f0f0) });
         ui.write(state.words, .{ .size = 10, .color = .rgb(0xf0f0f0) });
     }
-
-    /// A view of its own, since a paint of a view draws its 3D contexts again.
-    const Turned = struct {
-        pub const Props = struct { color: Color };
-
-        pub fn render(_: *Turned, ui: *Ui, props: Turned.Props) !void {
-            ui.close(ui.open(.{ .width = .fill, .height = .fill, .transform = .rotationZ(0.5), .background = props.color }));
-        }
-    };
 
     const Line = struct {
         pub const Props = struct { color: Color };
