@@ -35,6 +35,8 @@ pub const Kept = struct {
     is_active: bool = false,
     /// Whether the cascade moves something, or has a starting style.
     moves_in_cascade: bool = false,
+    /// Whether the sheet may give an element a `display` of `none`.
+    hides: bool = false,
 
     pub fn deinit(kept: *Kept, gpa: Allocator) void {
         kept.elements.deinit(gpa);
@@ -57,7 +59,8 @@ pub fn noteSheet(styles: *Styles) void {
     const kept = &styles.boxless;
     kept.moves_in_cascade = styles.moves_customs or styles.motions.custom_frames.len != 0 or styles.motions.stepping.len != 0 or
         styles.rules.features.contains(.starting_styles);
-    kept.is_active = kept.moves_in_cascade or hides(&styles.rules);
+    kept.hides = hides(&styles.rules);
+    kept.is_active = kept.moves_in_cascade or kept.hides;
     if (kept.is_active) styles.rules.hands_to_views = true;
 }
 
@@ -164,6 +167,7 @@ pub fn wasIn(styles: *const Styles, core: *const Core, element: tree.Element) bo
 /// Whether `element`, whose declarations `built` move something, makes no box, before
 /// the cascade computed its style of `entries` and of its custom properties `customs`.
 pub noinline fn isHiding(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, customs: Customs.Map, built: *const Motions.Built) Allocator.Error!bool {
+    if (!styles.boxless.hides and !core.views.items(.tape)[element.view].mayHide()) return false;
     if (isInside(core, element)) return true;
     var up: Styles.Parent = .init(styles, core, element, .{}, customs);
     const has_none = try starting.takesDisplay(&styles.rules, entries, &up) orelse
