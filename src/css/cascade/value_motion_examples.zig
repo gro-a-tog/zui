@@ -9,6 +9,7 @@ const text_decoration = @import("../../scene/text_decoration.zig");
 const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const deep = @import("../../style/deep.zig");
+const text = @import("../../text.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const TestWindow = @import("../../testing.zig").Window;
@@ -58,12 +59,14 @@ fn shownOf(window: *const TestWindow, id: Tape.Id, property: Style.Property) Val
     switch (property) {
         .line_height => return .{ .length = group.line_height },
         .font_weight => return .{ .weight = group.font.weight },
-        .font_style, .font_stretch, .font_size_adjust, .letter_spacing, .word_spacing, .text_indent, .tab_size => {
+        .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_variation_settings, .letter_spacing, .word_spacing, .text_indent, .tab_size => {
             const spacing = window.core.groups.spacingOf(group.spacing);
             return switch (property) {
                 .font_style => .{ .font_style = .{ .italic = group.font.italic, .oblique = spacing.variant.oblique } },
                 .font_stretch => .{ .font_stretch = spacing.variant.stretch },
                 .font_size_adjust => .{ .font_size_adjust = spacing.variant.size_adjust },
+                .font_palette => .{ .font_palette = spacing.variant.palette },
+                .font_variation_settings => .{ .font_variation_settings = .{ .list = spacing.variant.variations } },
                 .letter_spacing => .{ .word_spacing = spacing.letterSpacing() },
                 .word_spacing => .{ .word_spacing = spacing.word_spacing },
                 .text_indent => .{ .text_indent = spacing.text_indent },
@@ -144,6 +147,17 @@ fn weighed(weight: f32) Value {
     return .{ .weight = .of(weight) };
 }
 
+/// `font-variation-settings` of the axes `slnt` and `wght`.
+fn varied(slant: f32, weight: f32) Value {
+    return .{ .font_variation_settings = .{ .list = .of(&.{ .{ .variation = .{ .tag = "slnt".*, .value = slant } }, .{ .variation = .{ .tag = "wght".*, .value = weight } } }) } };
+}
+
+/// A palette of which `percentage` is of `to`, and the rest of `from`.
+fn mixed(from: text.Palette, to: text.Palette, percentage: f64) Value {
+    const mix: text.PaletteMix = .{ .parts = &.{ .{ .palette = from, .percentage = 100 - percentage }, .{ .palette = to, .percentage = percentage } } };
+    return .{ .font_palette = mix.palette() };
+}
+
 fn slanted(degrees: f32) Value {
     return .{ .font_style = .ofAngle(degrees) };
 }
@@ -156,6 +170,8 @@ const ways = [_]Way{
     .{ .css = "line-height", .property = .line_height, .from = "10px", .to = "30px", .quarter = .{ .length = 15 }, .half = .{ .length = 20 }, .end = .{ .length = 30 } },
     .{ .css = "line-height", .property = .line_height, .from = "1", .to = "2", .quarter = number(1.25), .half = number(1.5), .end = number(2) },
     .{ .css = "font-size-adjust", .property = .font_size_adjust, .from = "0.4", .to = "0.8", .quarter = adjusted(0.5), .half = adjusted(0.6), .end = adjusted(0.8) },
+    .{ .css = "font-palette", .property = .font_palette, .from = "light", .to = "--ours", .quarter = mixed(.light, .named("--ours"), 25), .half = mixed(.light, .named("--ours"), 50), .end = .{ .font_palette = .named("--ours") } },
+    .{ .css = "font-variation-settings", .property = .font_variation_settings, .from = "'wght' 200, 'slnt' 0", .to = "'slnt' -8, 'wght' 600", .quarter = varied(-2, 300), .half = varied(-4, 400), .end = varied(-8, 600) },
     .{ .css = "font-weight", .property = .font_weight, .from = "normal", .to = "800", .quarter = weighed(500), .half = weighed(600), .end = weighed(800) },
     .{ .css = "font-style", .property = .font_style, .from = "normal", .to = "oblique 20deg", .quarter = slanted(5), .half = slanted(10), .end = slanted(20) },
     .{ .css = "font-style", .property = .font_style, .from = "oblique -20deg", .to = "oblique 20deg", .quarter = slanted(-10), .half = slanted(0), .end = slanted(20) },
@@ -184,6 +200,7 @@ const ways = [_]Way{
     .{ .css = "border-spacing", .property = .border_spacing, .from = "0px 10px", .to = "20px 30px", .quarter = apart(5, 15), .half = apart(10, 20), .end = apart(20, 30) },
     .{ .css = "vertical-align", .property = .vertical_align, .from = "-2px", .to = "6px", .quarter = .{ .vertical_align = .length(0) }, .half = .{ .vertical_align = .length(2) }, .end = .{ .vertical_align = .length(6) } },
     .{ .css = "vertical-align", .property = .vertical_align, .from = "10%", .to = "50%", .quarter = .{ .vertical_align = .percent(20) }, .half = .{ .vertical_align = .percent(30) }, .end = .{ .vertical_align = .percent(50) } },
+    .{ .css = "baseline-shift", .property = .baseline_shift, .from = "-2px", .to = "6px", .quarter = .{ .vertical_align = .length(0) }, .half = .{ .vertical_align = .length(2) }, .end = .{ .vertical_align = .length(6) } },
 };
 
 fn extent(px: f32, is_auto: bool) Value {
@@ -311,6 +328,41 @@ test "a clip and a mask that move for many frames keep a bounded number of value
         try testing.expect(styles.rules.images.items.len <= 257);
     }
     try testing.expect(shownOf(&dial.window, .named("card"), .clip).clip_path.?.shape.?.inset.top.px > 6);
+}
+
+test "an axis goes past the ends of its motion with an easing that does, to the number that a person reckons, and a palette does not" {
+    var names: []const []const u8 = &.{"bar"};
+    var window = try Bars.open(&names,
+        \\@keyframes go { from { font-variation-settings: 'wght' 150; font-palette: light } to { font-variation-settings: 'wght' 250; font-palette: dark } }
+        \\.bar { animation: go 1s linear(-0.3, -0.3) -0.5s paused }
+    );
+    defer window.deinit();
+    const weight: text.Variation = .{ .tag = "wght".*, .value = 120 };
+    try testing.expectEqual(text.FeatureList.of(&.{.{ .variation = weight }}), shownOf(&window, .index(0), .font_variation_settings).font_variation_settings.?.list);
+    try testing.expectEqual(text.Palette.light, shownOf(&window, .index(0), .font_palette).font_palette.?);
+}
+
+test "a text stack is told each mix of palettes and of axes that a motion shows, which stay few (css-fonts-4 §9.1, §8.2)" {
+    var dial: Dial = .{};
+    try dial.init(".card { --to: 'wght' 900; font-variation-settings: 'wght' 100; font-palette: normal; transition: all 2s linear } .on { font-variation-settings: var(--to); font-palette: palette-mix(in srgb, light, dark) }");
+    defer dial.window.deinit();
+    try dial.turn(true);
+    const styles = dial.window.core.styles.?;
+    const end = (text.PaletteMix{ .method = .{ .space = .srgb }, .parts = &.{ .{ .palette = .light, .percentage = 50 }, .{ .palette = .dark, .percentage = 50 } } }).palette();
+    for (1..1500) |i| {
+        try dial.step(@intCast(i));
+        const named = &styles.resolver.named.?;
+        try testing.expect(named.nameCount() <= 70);
+        try testing.expect(styles.custom_motions.axes.lists.count() <= 3);
+        const shown = shownOf(&dial.window, .named("card"), .font_variation_settings).font_variation_settings.?.list;
+        const palette = shownOf(&dial.window, .named("card"), .font_palette).font_palette.?;
+        try testing.expect(palette != .normal and palette != end);
+        const lists = named.feature_lists.items;
+        const mixes = named.mixes.items;
+        try testing.expectEqual(shown, lists[lists.len - 1].list);
+        try testing.expectEqual(palette, mixes[mixes.len - 1].palette());
+        try testing.expectApproxEqAbs(100 + 0.4 * @as(f32, @floatFromInt(i)), lists[lists.len - 1].entries[0].variation.value, 0.01);
+    }
 }
 
 test "a value of another kind takes the place of a ratio, a count, a clip or a raise half way through keyframes and at once in a transition" {
@@ -821,6 +873,8 @@ test "a value of no kind that moves changes at once, and half way where the tran
         .{ "line-height", .line_height, "20px", "2", .{ .length = 20 }, number(2) },
         .{ "font-size-adjust", .font_size_adjust, "none", "0.5", .{ .font_size_adjust = .none }, adjusted(0.5) },
         .{ "font-size-adjust", .font_size_adjust, "0.4", "cap-height 0.5", adjusted(0.4), .{ .font_size_adjust = .of(.cap_height, 0.5) } },
+        .{ "font-variation-settings", .font_variation_settings, "normal", "'wght' 5, 'slnt' 6", .{ .font_variation_settings = .normal }, varied(6, 5) },
+        .{ "font-variation-settings", .font_variation_settings, "'wght' 5, 'slnt' 6", "normal", varied(6, 5), .{ .font_variation_settings = .normal } },
         .{ "font-style", .font_style, "normal", "italic", slanted(0), .{ .font_style = .{ .italic = true } } },
         .{ "font-style", .font_style, "italic", "oblique 20deg", .{ .font_style = .{ .italic = true } }, slanted(20) },
         .{ "text-indent", .text_indent, "0px", "5px hanging", .{ .text_indent = .{} }, indented(5) },
@@ -894,6 +948,9 @@ test "a number of a keyframe adds to the one under it, and a keyword takes what 
         .{ "font-weight: 200", "font-weight: 500", "add", .font_weight, weighed(700) },
         .{ "font-weight: 700", "font-weight: 600", "add", .font_weight, weighed(1000) },
         .{ "font-weight: 200", "font-weight: bolder", "replace", .font_weight, weighed(700) },
+        .{ "font-variation-settings: 'wght' 200, 'slnt' 1", "font-variation-settings: 'wght' 50, 'slnt' 2", "add", .font_variation_settings, varied(3, 250) },
+        .{ "font-variation-settings: 'wght' 200", "font-variation-settings: 'wght' 50, 'slnt' 2", "add", .font_variation_settings, varied(2, 50) },
+        .{ "font-palette: light", "font-palette: dark", "add", .font_palette, .{ .font_palette = .dark } },
         .{ "font-style: oblique 10deg", "font-style: oblique 20deg", "add", .font_style, slanted(30) },
         .{ "font-style: italic", "font-style: oblique 20deg", "add", .font_style, slanted(20) },
         .{ "font-stretch: 50%", "font-stretch: 75%", "accumulate", .font_stretch, stretched(125) },
@@ -1223,6 +1280,17 @@ const inheriting_sheet = still_sheet ++
     \\
 ;
 
+/// `inheriting_sheet` with values that flip where a transition allows it.
+const flipping_sheet = inheriting_sheet ++
+    \\.page { hyphens: auto; font-family: monospace; cursor: pointer }
+    \\.other { display: flex; justify-content: center; background-image: none; position: relative }
+    \\
+;
+
+/// The transitions of every property, that of a sheet that allows no flip and
+/// that of one that does.
+const all_moves = [_][]const u8{ ".bar { transition: all 1s linear }", ".bar { transition: all 1s linear allow-discrete }" };
+
 /// How many of forty bars of the classes `name` take the style of another in
 /// `sheet`, the first time and the next.
 fn sharedIn(name: []const u8, sheet: []const u8) ![2]u64 {
@@ -1241,22 +1309,42 @@ fn sharedIn(name: []const u8, sheet: []const u8) ![2]u64 {
 }
 
 test "`transition: all` that changes no value shares styles as a sheet without it does, and keeps nothing of an element that sets none" {
-    const moves = ".bar { transition: all 1s linear }";
-    const moving = still_sheet ++ moves;
-    for ([_][]const u8{ "bar", "bar other" }) |name| {
-        try testing.expectEqual(try sharedIn(name, still_sheet), try sharedIn(name, moving));
-        try testing.expectEqual(try sharedIn(name, inheriting_sheet), try sharedIn(name, inheriting_sheet ++ moves));
+    inline for (all_moves) |moves| {
+        const moving = still_sheet ++ moves;
+        for ([_][]const u8{ "bar", "bar other" }) |name| {
+            try testing.expectEqual(try sharedIn(name, still_sheet), try sharedIn(name, moving));
+            try testing.expectEqual(try sharedIn(name, inheriting_sheet), try sharedIn(name, inheriting_sheet ++ moves));
+            try testing.expectEqual(try sharedIn(name, flipping_sheet), try sharedIn(name, flipping_sheet ++ moves));
+        }
     }
     var names: []const []const u8 = &.{ "bar", "bar other", "bar" };
-    var window = try Bars.open(&names, moving);
+    var window = try Bars.open(&names, still_sheet ++ all_moves[0]);
     defer window.deinit();
     const styles = window.core.styles.?;
     try testing.expect(styles.rules.features.contains(.value_motions));
     try testing.expectEqual(1, styles.custom_motions.values.count());
 }
 
+test "elements that a transition may move share the room in which a restyle reads their values" {
+    var rooms: [2]usize = undefined;
+    var list: usize = undefined;
+    inline for (&rooms, .{ 1, 100 }) |*room, count| {
+        var names: []const []const u8 = &@as([count][]const u8, @splat("bar other"));
+        var window = try Bars.open(&names, flipping_sheet ++ all_moves[1]);
+        defer window.deinit();
+        window.invalidate();
+        try window.frame();
+        const styles = window.core.styles.?;
+        try testing.expectEqual(count, styles.custom_motions.values.count());
+        room.* = styles.rare.queryCapacity() + styles.custom_motions.scratch.promote(testing.allocator).queryCapacity();
+        list = styles.motions.value_steps.count() * @sizeOf(Value);
+    }
+    // One list for each element would take that much more.
+    try testing.expect(rooms[1] - rooms[0] < 99 * list / 4);
+}
+
 test "a warm frame of `transition: all` that changes no value lays out, restyles and allocates nothing" {
-    inline for (.{ still_sheet, inheriting_sheet }) |sheet| try expectWarm(sheet);
+    inline for (.{ still_sheet, inheriting_sheet, flipping_sheet }) |sheet| inline for (all_moves) |moves| try expectWarm(sheet ++ moves);
 }
 
 /// Checks that frames in which only a color of a sheet with `transition: all`
@@ -1264,7 +1352,7 @@ test "a warm frame of `transition: all` that changes no value lays out, restyles
 fn expectWarm(comptime sheet: []const u8) !void {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var names: []const []const u8 = &.{ "bar", "bar other", "bar" };
-    var window: TestWindow = try .init(failing.allocator(), testing.io, Bars, .{ .names = &names }, .{ .sheet = sheet ++ ".bar { transition: all 1s linear }" });
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Bars, .{ .names = &names }, .{ .sheet = sheet });
     defer window.deinit();
     const core = &window.core;
     const styles = core.styles.?;

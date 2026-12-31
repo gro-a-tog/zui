@@ -235,7 +235,7 @@ fn Judged(comptime Backend: type) type {
             if (surroundings.get(measured)) |declarations| if (try judged.surrounded.fetchPut(arena, declarations, {}) == null) {
                 try stage.rules_added.print(arena, ":where(.target) {{ {s} }}\n", .{declarations});
             };
-            const element = if (std.mem.eql(u8, measured, "object-position")) "canvas" else "div";
+            const element = if (std.mem.startsWith(u8, measured, "object-") or std.mem.startsWith(u8, measured, "image-")) "canvas" else "div";
             const needs_text = std.mem.eql(u8, measured, "color");
             const none = try stage.movingOf(element, needs_text, before, null);
             const right = try stage.movingOf(element, needs_text, try declarationOf(arena, before, measured, check.expected[0]), null);
@@ -521,6 +521,13 @@ const surroundings = std.StaticStringMap([]const u8).initComptime(.{
     .{ "background-position", a_layer },
     .{ "background-position-x", a_layer },
     .{ "background-position-y", a_layer },
+    .{ "background-repeat", a_layer },
+    .{ "background-clip", a_layer },
+    .{ "background-origin", a_layer },
+    .{ "background-attachment", a_layer },
+    .{ "background-blend-mode", a_layer },
+    .{ "text-decoration-style", "text-decoration-line: underline" },
+    .{ "justify-items", "display: grid" },
     .{ "offset-distance", a_path },
     .{ "offset-rotate", a_path },
     .{ "offset-anchor", a_path },

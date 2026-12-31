@@ -93,7 +93,21 @@ pub noinline fn note(source: *const Source, tape: *Tape, computed: *const Style)
 /// Ends the restyle of a view that `begin` started, and returns what it must
 /// do again: lay out, when what its elements give changed.
 pub fn finish(tape: *const Tape) inherit.Change {
-    return if (tape.anchors().?.isUnchanged()) .none else .layout;
+    const declared = tape.anchors().?;
+    declared.is_filling = false;
+    return if (declared.isUnchanged()) .none else .layout;
+}
+
+/// What the element at `node` of `tape`, whose key is `key`, set of its anchors
+/// before this restyle. An entry tells that, and what makes none is that of
+/// `computed`, its style now.
+pub fn before(tape: *const Tape, node: u32, key: Tape.Key, computed: *const Style) Style.Anchoring {
+    if (tape.anchors()) |declared| if (declared.entryBefore(node, key)) |entry| return entry.properties;
+    const own = computed.rare(.anchoring);
+    var unset: Style.Anchoring = .{ .position_visibility = own.position_visibility };
+    if (own.align_anchored.keyword != .anchor_center) unset.align_anchored = own.align_anchored;
+    if (own.justify_anchored.keyword != .anchor_center) unset.justify_anchored = own.justify_anchored;
+    return unset;
 }
 
 /// Gives the element of `source` in `tape`, restyled alone, what `computed`

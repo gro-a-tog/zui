@@ -1047,13 +1047,25 @@ fn ensureRoom(customs: *Customs, gpa: Allocator) Allocator.Error!void {
 /// The CSS-wide keyword that `tokens`, which point into `source`, are
 /// alone, or null for any other value.
 pub fn keywordOf(tokens: []const Token, source: []const u8) ?Style.Value {
+    return Style.Value.keyword(wordOf(tokens, source) orelse return null);
+}
+
+/// Whether `tokens`, a value of `property`, are the `match-parent` that aligns a
+/// text as the element around it does (css-text-3 §text-align-property).
+pub fn isMatchParent(property: Style.Property, tokens: []const Token, source: []const u8) bool {
+    if (property != .text_align and property != .text_align_last) return false;
+    return tokenizer.eqlKeyword(wordOf(tokens, source) orelse return false, "match-parent");
+}
+
+/// The identifier that `tokens` are alone, or null.
+fn wordOf(tokens: []const Token, source: []const u8) ?[]const u8 {
     var only: ?Token = null;
     for (tokens) |token| {
         if (token.tag == .whitespace) continue;
         if (token.tag != .ident or only != null) return null;
         only = token;
     }
-    return Style.Value.keyword((only orelse return null).loc.slice(source));
+    return (only orelse return null).loc.slice(source);
 }
 
 /// `tokens` without the whitespace at either end, as `values.Substitution`

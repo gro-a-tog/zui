@@ -88,6 +88,51 @@ test "an effect around another shows what the views inside both draw" {
     );
 }
 
+/// A box around another of class `cut` that holds what `declareInside` declares, the
+/// last two each in a view of their own where it `is_split`.
+const Cut = struct {
+    pub const Props = struct { is_split: bool };
+
+    pub fn render(_: *Cut, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        if (props.is_split) {
+            _ = ui.mount(Split, .{}, .{});
+        } else {
+            const cut = ui.open(.{ .classes = classesOf(&.{"cut"}) });
+            defer ui.close(cut);
+            declareInside(ui);
+        }
+    }
+
+    const Split = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Split, ui: *Ui, _: Split.Props) !void {
+            const cut = ui.open(.{ .classes = classesOf(&.{"cut"}) });
+            defer ui.close(cut);
+            _ = ui.mount(Inside(0), .{}, .{});
+        }
+    };
+};
+
+test "an effect shows what a clip larger than its element leaves of a view" {
+    inline for (.{ "opacity: 0.5", "filter: blur(2px)", "transform: translate(5px, 5px); opacity: 0.5" }) |effect| inline for (.{ "", "transform: translateX(0)", "position: relative; z-index: 1" }) |inside| {
+        errdefer std.debug.print("{s} around {s}\n", .{ effect, inside });
+        const sheet = ".around { position: absolute; left: 30px; top: 20px; width: 20px; height: 20px; display: block; " ++ effect ++ " } " ++
+            ".cut { display: block; width: 40px; height: 30px; overflow: hidden } .inside { display: block; background: green; width: 60px; height: 50px; " ++ inside ++ " }";
+        var plain: Window = try .init(testing.allocator, testing.io, Cut, .{ .is_split = false }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+        defer plain.deinit();
+        try plain.frame();
+        var split: Window = try .init(testing.allocator, testing.io, Cut, .{ .is_split = true }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
+        defer split.deinit();
+        try split.frame();
+        try testing.expectEqualSlices(u8, plain.renderer.pixels(), split.renderer.pixels());
+    };
+}
+
 /// `Inside` in a box that keeps its size, in a box of its own around it.
 const Boxed = struct {
     pub const Props = struct {};
