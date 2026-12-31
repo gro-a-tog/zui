@@ -164,19 +164,25 @@ fn insideOf(scene: *Scene, index: u32, groups: []const scenes.Group, i: usize) R
     return inside;
 }
 
-/// Where child `child` of `segment` and the views inside it draw, or null for
-/// one that draws nothing or that stands in a clip that record `opened`
-/// precedes, whose element holds what shows of it. `room` is what the element of
-/// the group around it covers, in the pixels of `segment`.
-fn shownIn(scene: *Scene, segment: *const scenes.Segment, child: u32, opened: u32, room: Rect) ?Rect {
+/// Where child `child` of `segment` and the views inside it draw, or null for one
+/// that draws nothing. One in a clip counts as all of the clip, which stays the same
+/// while what it cuts changes, or as nothing where record `opened` opens a group
+/// around the clip, since that group holds the clip's element by itself. `room` is
+/// what the element of the group around it covers, in the pixels of `segment`.
+fn shownIn(scene: *Scene, segment: *const scenes.Segment, child: u32, opened: ?u32, room: Rect) ?Rect {
     const mounted = segment.children.items[child];
-    var origin = mounted.origin;
+    var moved: geometry.Point = .{};
     for (segment.clips.items) |run| {
-        if (run.first <= opened or child < run.first_child or child >= run.end_child) continue;
-        if (!std.meta.eql(run.rect, scenes.everywhere)) return null;
-        origin.x += run.origin.x;
-        origin.y += run.origin.y;
+        if (child < run.first_child or child >= run.end_child) continue;
+        if (opened) |record| if (run.first <= record) continue;
+        if (!std.meta.eql(run.rect, scenes.everywhere)) {
+            if (opened != null or !(run.rect.w > 0 and run.rect.h > 0)) return null;
+            return .{ .x = moved.x + run.rect.x, .y = moved.y + run.rect.y, .w = run.rect.w, .h = run.rect.h };
+        }
+        moved.x += run.origin.x;
+        moved.y += run.origin.y;
     }
+    const origin: geometry.Point = .{ .x = mounted.origin.x + moved.x, .y = mounted.origin.y + moved.y };
     const bounds = boundsOf(scene, mounted.segment, .{ .x = room.x - origin.x, .y = room.y - origin.y, .w = room.w, .h = room.h });
     if (!(bounds.w > 0 and bounds.h > 0)) return null;
     return .{ .x = origin.x + bounds.x, .y = origin.y + bounds.y, .w = bounds.w, .h = bounds.h };
@@ -193,7 +199,7 @@ fn boundsOf(scene: *Scene, index: u32, room: Rect) Rect {
     var bounds = segment.bounds;
     for (0..segment.children.items.len) |child| {
         if (isInGroup(groups, @intCast(child))) continue;
-        const rect = shownIn(scene, segment, @intCast(child), 0, room) orelse continue;
+        const rect = shownIn(scene, segment, @intCast(child), null, room) orelse continue;
         bounds = if (bounds.w > 0 and bounds.h > 0) scenes.hull(bounds, rect) else rect;
     }
     return bounds;
