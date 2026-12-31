@@ -120,6 +120,11 @@ const Popped = PoppedOn(Popping);
 
 /// An app on `Backend` whose `Page` has its menu in a pop-up.
 fn PoppedOn(comptime Backend: type) type {
+    return PoppedOf(Backend, Page);
+}
+
+/// As `PoppedOn`, for a `View` that has a menu as `Page` has.
+fn PoppedOf(comptime Backend: type, comptime View: type) type {
     return struct {
         app: TestApp,
         window: *TestApp.Window,
@@ -130,7 +135,7 @@ fn PoppedOn(comptime Backend: type) type {
         fn init(popped: *Self, state: *const Page.State) !void {
             popped.app = try .init(testing.allocator, testing.io, .{});
             errdefer popped.app.deinit();
-            popped.window = try popped.app.openWindow(Page, .{ .state = state }, .{ .size = size });
+            popped.window = try popped.app.openWindow(View, .{ .state = state }, .{ .size = size });
             try popped.wake(&.{ envelope(0, .{ .resize = .{ .size = size, .scale = 1 } }), envelope(0, .frame_ready) });
             const popup = popped.app.platform.popups.items[0];
             popup.at = place;
@@ -236,6 +241,11 @@ test "a pop-up draws what changed and shows what a new one does, with and withou
             if (change.most != 0) try testing.expect(@as(f32, @floatFromInt(popped.renderer().pixels_drawn)) <= change.most);
             try popped.expectFresh(&state);
             try popped.ready();
+            // A body that says the same again asks for nothing.
+            const drawn = popped.draws();
+            popped.window.invalidate();
+            try popped.ready();
+            try testing.expectEqual(drawn, popped.draws());
         }
     }
 }
@@ -338,4 +348,59 @@ test "a pop-up takes its next frame with its present, and draws all of it again 
     try testing.expectEqual(draws + 2, renderer.draws());
     const drawn = &popped.app.windows.items[0].popups.list.items[0].drawn;
     try testing.expect(drawn.damage.holds(.{ .w = menu_size.w, .h = menu_size.h }));
+}
+
+/// Lines that scroll under a menu in a pop-up.
+const Lines = struct {
+    pub const Props = Page.Props;
+
+    pub fn render(_: *Lines, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x102030) });
+        defer ui.close(page);
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill });
+        for (0..60) |index| ui.close(ui.open(.{ .id = .index(index), .width = .fill, .height = .{ .fixed = 20 }, .background = if (index % 2 == 0) red else blue }));
+        ui.close(list);
+        const menu = ui.open(props.state.look.with(.{
+            .id = .named("menu"),
+            .position = .{ .anchored = .{ .to = page, .side = .bottom } },
+            .width = .{ .fixed = menu_size.w },
+            .height = .{ .fixed = menu_size.h },
+        }));
+        ui.close(menu);
+        ui.popOut(menu);
+    }
+};
+
+test "a pop-up draws nothing in a frame where a scroll moves the lines under it by less than a pixel" {
+    const state: Page.State = .{};
+    var popped: PoppedOf(Popping, Lines) = undefined;
+    try popped.init(&state);
+    defer popped.deinit();
+    const window = &popped.app.windows.items[0].content;
+    const at: Point = .{ .x = 40, .y = 40 };
+    var now: Io.Timestamp = .fromNanoseconds(0);
+    popped.app.now = now;
+    try popped.ready();
+    for (0..6) |index| {
+        now = now.addDuration(.fromMilliseconds(10));
+        popped.app.now = now;
+        try popped.wake(&.{envelope(0, .{ .scroll_from = .{ .position = at, .delta = .{ .y = 9 }, .source = .finger, .time = @intCast(10 * index) } })});
+        try popped.ready();
+    }
+    // The fingers lift, and the list coasts to rest.
+    try popped.wake(&.{envelope(0, .{ .scroll_from = .{ .position = at, .source = .finger, .has_ended = true, .time = 55 } })});
+    var moved: u32 = 0;
+    var stood: u32 = 0;
+    while (window.hasFrameTimers()) {
+        try testing.expect(moved + stood < 1000);
+        now = now.addDuration(.fromMilliseconds(16));
+        popped.app.now = now;
+        const draws = popped.draws();
+        try popped.ready();
+        // Where no line moves by a pixel, the window draws its bar at most.
+        const is_moved = window.renderer.pixels_drawn > size.w * size.h / 2;
+        try testing.expectEqual(draws + @intFromBool(is_moved), popped.draws());
+        if (is_moved) moved += 1 else stood += 1;
+    }
+    try testing.expect(moved > 10 and stood > 10);
 }
