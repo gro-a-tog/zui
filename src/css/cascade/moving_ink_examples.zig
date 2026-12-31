@@ -469,6 +469,31 @@ test "the borders of a table that collapse show a color that moves" {
     }) |rules| try expectFollows(rules);
 }
 
+test "a border shows over what is under it as the color that it takes comes from transparent or goes there" {
+    const card = ".card { color: #204060; transition: color 1s linear } .page:hover .card { color: #20406000 } .box { border: 4px solid }";
+    const own = ".box { border: 4px solid #204060; transition: border-color 1s linear } .page:hover .box { border-color: #20406000 }";
+    for ([_][]const u8{
+        " .box { background: linear-gradient(#ff000080, #00ff0080), linear-gradient(90deg, #0000ff, #ffffff) }",
+        " .box { background: #ff0000; box-shadow: inset 0 0 0 6px #00ff00 }",
+        " .box { background: linear-gradient(#ff0000, #00ff00); border-style: dotted }",
+    }) |under| for ([_][]const u8{ card, own }) |rules| {
+        errdefer std.debug.print("{s}{s}\n", .{ rules, under });
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ size, rules, under });
+        defer testing.allocator.free(sheet);
+        var shown: Shown = .{};
+        try shown.init(sheet);
+        defer shown.deinit();
+        const alphas: [5][]const u8 = .{ "ff", "bf", "80", "40", "00" };
+        for ([_]bool{ true, false }) |is_on| {
+            try shown.turn(.hover, is_on);
+            for (0..alphas.len) |i| {
+                try shown.stepTo(@intCast((if (is_on) i else 4 + i) * 250));
+                try shown.expectSheet(&.{ size, ".box { border: 4px solid #204060", alphas[if (is_on) i else 4 - i], " }", under });
+            }
+        }
+    };
+}
+
 test "a sheet that takes the place of another while a color moves draws in what it shows" {
     const first = size ++ moves ++ ".box { background: currentcolor }";
     var shown: Shown = .{};

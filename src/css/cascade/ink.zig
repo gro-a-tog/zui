@@ -228,9 +228,7 @@ fn write(styles: *Styles, core: *Core, element: tree.Element, parts: Parts, comp
         change = .recolored;
     }
     if (parts.contains(.border) and !std.meta.eql(paint.border_color, next.border_color)) {
-        // What the layers of the background show below a border depends on it,
-        // and the table paints the borders that collapse.
-        const is_apart = computed.display.box().mayCollapse() or (if (tape.decorOf(node)) |at| tape.decors.items[at].effect.backgrounds.len != 0 else false);
+        const is_apart = animation.showsUnderBorder(tape, node, paint.border_color.a, next.border_color.a);
         paint.border_color = next.border_color;
         change = change.max(if (is_apart) .reshaped else .recolored);
     }

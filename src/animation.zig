@@ -7369,11 +7369,22 @@ noinline fn writeBorderShape(table: *const Table, tape: *Tape, node: u32, shown:
     return true;
 }
 
-/// Whether element `node` of `tape` has background layers, which keep inside an
-/// opaque border and go under any other.
-noinline fn hasLayers(tape: *const Tape, node: u32) bool {
-    const index = tape.decorOf(node) orelse return false;
-    return tape.decors.items[index].effect.backgrounds.len != 0;
+/// Whether only a paint shows the border of element `node` of `tape` as its alpha
+/// goes from `was` to `now`. Background layers keep inside an opaque border and go
+/// under any other, and one drawn over them has no record while it is transparent.
+pub inline fn showsUnderBorder(tape: *const Tape, node: u32, was: u8, now: u8) bool {
+    return was != now and (was == 255 or now == 255 or was == 0 or now == 0) and paintsUnderBorder(tape, node);
+}
+
+/// Whether element `node` of `tape` paints its border apart from its box, over
+/// background layers, an inset shadow or a gradient.
+noinline fn paintsUnderBorder(tape: *const Tape, node: u32) bool {
+    const decor = &tape.decors.items[tape.decorOf(node) orelse return false];
+    const effect = &decor.effect;
+    if (effect.backgrounds.len != 0) return true;
+    if (decor.shadow) |cast| if (cast.inset) return true;
+    for (effect.moreShadows()) |cast| if (cast.inset) return true;
+    return decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null);
 }
 
 /// Whether the corners of element `node` of `tape` shape more than its box and its
@@ -7460,10 +7471,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .transform => unreachable,
         .background => paint.background = colorOf(v, 0),
         .border_color => {
-            const was_opaque = paint.border_color.a == 255;
+            const was = paint.border_color.a;
             const is_reshaped = if (table.stored.count() != 0) writeSideColors(table, tape, node, shown) else null;
             if (is_reshaped == null) paint.border_color = colorOf(v, 0);
-            return (is_reshaped orelse false) or (was_opaque != (paint.border_color.a == 255) and hasLayers(tape, node));
+            return (is_reshaped orelse false) or showsUnderBorder(tape, node, was, paint.border_color.a);
         },
         .radius => {
             if (table.stored.count() != 0 or shown.class != .number) if (writeRadii(table, tape, node, shown)) |is_reshaped| return is_reshaped;
