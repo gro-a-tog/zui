@@ -53,9 +53,20 @@ pub fn finish(writer: *Writer) void {
     writer.* = undefined;
 }
 
-/// What comes next is of source `index`.
+/// What comes next is of source `index`, on a line of its own.
 pub fn next(writer: *Writer, index: usize) Allocator.Error!void {
+    writer.startLine();
+    try writer.enter(index);
+}
+
+/// What comes next stands on a line of its own.
+pub fn startLine(writer: *Writer) void {
     writer.is_joined = false;
+}
+
+/// What comes next is of source `index`, on the line under way but where a table
+/// parts it from the source before.
+pub fn enter(writer: *Writer, index: usize) Allocator.Error!void {
     while (writer.breaks.len != 0 and writer.breaks[0].source <= index) : (writer.breaks = writer.breaks[1..]) switch (writer.breaks[0].kind) {
         .cell => writer.tabs += 1,
         .row => {
@@ -82,30 +93,60 @@ pub fn block(writer: *Writer, bytes: []const u8) Allocator.Error!void {
 }
 
 /// Writes the bytes from `part[0]` up to `part[1]` of `bytes`, the text that
-/// `source` shows, with the name of each picture among them and nothing of what
-/// is hidden.
-pub fn writePart(writer: *Writer, source: Source, bytes: []const u8, part: [2]u32) Allocator.Error!void {
-    if (source.is_picture) return if (part[0] < part[1]) writer.writePicture(source);
+/// source `index` shows, with the name of each picture among them, nothing of
+/// what is hidden, and what stands around a block among them on other lines.
+pub fn writePart(writer: *Writer, index: usize, bytes: []const u8, part: [2]u32) Allocator.Error!void {
+    if (part[0] >= part[1]) return;
+    const source = writer.core.selection.sources.items[index];
+    if (source.is_picture) return writer.writePicture(source);
     writer.picture = null;
     var at = part[0];
     const tape = &writer.core.columns.items(.tape)[source.view];
+    var end = part[1];
     if (tape.paragraphScratch()) |scratch| if (scratch.paragraphOfNode(source.node)) |p| {
+        const kept = &scratch.kept.items[p];
+        var blocks = kept.lines.blocks.items;
         var last: ?u32 = null;
-        for (scratch.kept.items[p].shaped.units.items) |unit| {
-            if (unit.text_start >= part[1]) break;
+        for (kept.shaped.units.items, 0..) |unit, u| {
+            const is_block = blocks.len != 0 and blocks[0].unit == u;
+            if (is_block) blocks = blocks[1..];
+            if (unit.text_start >= end) {
+                if (is_block and unit.text_start == end and at < end) end -= @intFromBool(bytes[end - 1] == '\n');
+                break;
+            }
             const is_shown = source.shows(writer.core, source.node + unit.element);
-            if (is_shown and (!unit.is_atomic or unit.text_start < at)) continue;
-            if (unit.text_start > at) try writer.write(bytes[at..unit.text_start]);
-            at = @max(at, @min(unit.text_end, part[1]));
-            if (!is_shown) continue;
+            const is_past = unit.text_start < at;
+            if (is_shown and (!unit.is_atomic or (is_past and !(is_block and unit.text_end == at)))) continue;
+            // The breaks around a block stand for the lines it starts and ends.
+            const to = unit.text_start - @intFromBool(is_block and unit.text_start > at and bytes[unit.text_start - 1] == '\n');
+            if (to > at) try writer.write(bytes[at..to]);
+            at = @max(at, @min(unit.text_end, end));
+            if (is_block) {
+                writer.startLine();
+                if (at < end and bytes[at] == '\n') at += 1;
+            }
+            if (!is_shown or is_past) continue;
             const picture = pictureAround(tape, source.node, source.node + unit.element) orelse continue;
             // One element may show its picture with several boxes.
             if (picture.node == last) continue;
             last = picture.node;
+            if (writer.holdsText(index, unit.text_start)) continue;
             try writer.write(tape.accessibleName(picture) orelse "");
+            if (is_block) writer.startLine();
         }
     };
-    try writer.write(bytes[at..@max(at, part[1])]);
+    if (at < end) try writer.write(bytes[at..end]);
+}
+
+/// Whether a source that a person can select stands at `offset` of source
+/// `index`, whose text goes before the name of the box it is in.
+fn holdsText(writer: *const Writer, index: usize, offset: u32) bool {
+    const sources = writer.core.selection.sources.items;
+    for (sources[index + 1 ..][0..sources[index].held]) |source| {
+        const inside = source.inside orelse continue;
+        if (inside.source == index and inside.offset == offset and source.used != .none) return true;
+    }
+    return false;
 }
 
 /// Writes the name of the picture `source`, which stands in no line. The names

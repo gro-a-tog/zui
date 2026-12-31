@@ -127,7 +127,7 @@ fn holderUnder(core: *const Core, source: Source, before: ?Before, point: Point)
             } else {
                 // What is around an annotation in its paragraph holds the base as
                 // well, which is the paragraph's.
-                if (source.annotated != null) return null;
+                if (source.isAnnotation()) return null;
                 const parent = views.items(.tape)[at.view].nodes.items(.parent)[at.node];
                 if (parent != at.node) {
                     at.node = parent;
@@ -141,7 +141,7 @@ fn holderUnder(core: *const Core, source: Source, before: ?Before, point: Point)
         inside = .of(core, at.view, point);
         // What the clips around the view cut away is not under the point.
         if (found != null and !inside.isInSlot(at.node)) {
-            if (source.annotated != null) return null;
+            if (source.isAnnotation()) return null;
             found = null;
         }
     }
