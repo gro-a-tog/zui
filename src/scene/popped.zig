@@ -32,6 +32,80 @@ pub fn isShown(scene: *const Scene, index: u32, record: u32) bool {
     } else false;
 }
 
+/// The rectangle around all that top run `top` draws inside `within`, or null
+/// where it draws nothing there. Both are in window coordinates.
+pub fn reachOf(scene: *const Scene, top: scenes.Top, within: Rect) ?Rect {
+    const clips = scene.segments.items[top.segment].clips.items;
+    // A paint that failed may have left the run out.
+    if (top.run >= clips.len) return null;
+    const run = clips[top.run];
+    var reach: Reach = .{ .scene = scene };
+    reach.addRun(top.segment, run, top.run + 1, .{ .offset = .{ .x = top.offset.x + run.origin.x, .y = top.offset.y + run.origin.y }, .clip = within });
+    return reach.held;
+}
+
+const Reach = struct {
+    scene: *const Scene,
+    held: ?Rect = null,
+
+    /// Adds what `run` of segment `index` draws at `place`, whose inner runs start
+    /// at `first_clip`.
+    fn addRun(reach: *Reach, index: u32, run: Segment.Clip, first_clip: u32, place: Place) void {
+        if (!(place.clip.w > 0 and place.clip.h > 0)) return;
+        const segment = &reach.scene.segments.items[index];
+        var record = run.first;
+        var child = run.first_child;
+        var at = first_clip;
+        while (at < run.end_clip) {
+            const inner = segment.clips.items[at];
+            reach.addRecords(index, record, inner.first, place);
+            reach.addChildren(index, child, inner.first_child, place);
+            reach.addRun(index, inner, at + 1, .{ .offset = place.moved(inner.origin), .clip = place.cut(inner.rect) });
+            record = inner.end;
+            child = inner.end_child;
+            at = inner.end_clip;
+        }
+        reach.addRecords(index, record, run.end, place);
+        reach.addChildren(index, child, run.end_child, place);
+    }
+
+    fn addRecords(reach: *Reach, index: u32, first: u32, end: u32, place: Place) void {
+        for (reach.scene.segments.items[index].records.items[first..end]) |record| {
+            // The mark of a group says how far its filter carries what it holds,
+            // and holds what a clip inside it cuts without one.
+            if (record.groupOf()) |mark| {
+                if (mark.part != .open or reach.scene.effects.items[index].groups.items[mark.index].filter.len == 0) continue;
+            } else if (record.isCurve()) continue;
+            reach.add(place.cut(scenes.drawnRect(record)));
+        }
+    }
+
+    fn addChildren(reach: *Reach, index: u32, first: u32, end: u32, place: Place) void {
+        for (reach.scene.segments.items[index].children.items[first..end]) |child| {
+            const held = &reach.scene.segments.items[child.segment];
+            reach.addRun(child.segment, wholeOf(held), 0, .{ .offset = place.moved(child.origin), .clip = place.clip });
+        }
+    }
+
+    fn add(reach: *Reach, shown: Rect) void {
+        if (!(shown.w > 0 and shown.h > 0)) return;
+        reach.held = if (reach.held) |held| scenes.hull(held, shown) else shown;
+    }
+};
+
+/// All of `segment` as one run.
+fn wholeOf(segment: *const Segment) Segment.Clip {
+    return .{
+        .first = 0,
+        .end = @intCast(segment.records.items.len),
+        .first_child = 0,
+        .end_child = @intCast(segment.children.items.len),
+        .end_clip = @intCast(segment.clips.items.len),
+        .origin = .{},
+        .rect = scenes.everywhere,
+    };
+}
+
 /// Where a run draws.
 const Place = struct {
     offset: Point,
@@ -68,17 +142,7 @@ const Sought = struct {
             for (segment.clips.items[first_clip..run.end_clip]) |inner| {
                 if (at >= inner.first_child and at < inner.end_child) place = .{ .clip = place.cut(inner.rect), .offset = place.moved(inner.origin) };
             }
-            const held = &scene.segments.items[child.segment];
-            const whole: Segment.Clip = .{
-                .first = 0,
-                .end = @intCast(held.records.items.len),
-                .first_child = 0,
-                .end_child = @intCast(held.children.items.len),
-                .end_clip = @intCast(held.clips.items.len),
-                .origin = .{},
-                .rect = scenes.everywhere,
-            };
-            if (sought.isIn(scene, child.segment, whole, 0, .{ .offset = place.moved(child.origin), .clip = place.clip })) break true;
+            if (sought.isIn(scene, child.segment, wholeOf(&scene.segments.items[child.segment]), 0, .{ .offset = place.moved(child.origin), .clip = place.clip })) break true;
         } else false;
     }
 };

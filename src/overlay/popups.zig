@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const backend = @import("../backend.zig");
+const geometry = @import("../geometry.zig");
 const input = @import("../input.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
@@ -38,6 +39,8 @@ pub fn Popups(comptime Backend: type) type {
             view_key: Tape.Key,
             key: Tape.Key,
             popup: *Platform.Popup,
+            /// How far its surface reaches past the element.
+            outset: geometry.Edges,
             /// Made once the platform has placed the pop-up.
             renderer: ?Renderer = null,
             /// What it draws: the window's scene, with its own lists.
@@ -110,11 +113,12 @@ pub fn Popups(comptime Backend: type) type {
             }
             for (core.overlays.open.items) |open| {
                 if (!open.is_popup or popups.find(open.view_key, open.key) != null) continue;
-                const placement = Layer.popupPlacement(core, open) orelse continue;
+                var placement = Layer.popupPlacement(core, open) orelse continue;
+                placement.outset = if (topOf(core, open)) |top| outsetOf(core, open, top) else .{};
                 try popups.list.ensureUnusedCapacity(gpa, 1);
                 const entry = try gpa.create(Entry);
                 errdefer gpa.destroy(entry);
-                entry.* = .{ .view_key = open.view_key, .key = open.key, .popup = try platform.openPopup(parent, placement) };
+                entry.* = .{ .view_key = open.view_key, .key = open.key, .popup = try platform.openPopup(parent, placement), .outset = placement.outset };
                 // The pop-up's renderer has none of the texels the others have,
                 // and the atlas keeps none of them.
                 content.text.atlas.clear();
@@ -197,7 +201,13 @@ pub fn Popups(comptime Backend: type) type {
             }
             if (entry.pace != .ready or !(entry.needs_draw or must_draw)) return;
             const open = findOpen(core, entry.view_key, entry.key) orelse return;
-            const run = topRun(core, open) orelse return;
+            const shown = topOf(core, open) orelse return;
+            if (grownTo(entry.outset, outsetOf(core, open, shown))) |outset| {
+                entry.outset = outset;
+                entry.popup.setOutset(outset);
+                entry.last.forget();
+                if (entry.renderer) |*renderer| try renderer.resize(deviceSize(entry.popup));
+            }
             if (entry.renderer == null) {
                 const surface = entry.popup.surface();
                 entry.renderer = if (Content.RendererContext == void)
@@ -205,8 +215,8 @@ pub fn Popups(comptime Backend: type) type {
                 else
                     try .init(gpa, io, contexts, surface, deviceSize(entry.popup));
             }
-            const at = entry.popup.position();
-            const backdrop = Under.Backdrop.of(core, open, run);
+            const at = cornerOf(entry.popup.position(), entry.outset, core.scene.scale);
+            const backdrop = Under.Backdrop.of(core, open, shown.run);
             if (backdrop != null) try popups.readyUnder(gpa, &core.scene, &entry.under) else entry.under.segment = Under.none;
             var drawn = core.scene;
             drawn.viewport = entry.popup.size();
@@ -226,7 +236,7 @@ pub fn Popups(comptime Backend: type) type {
             drawn.curves.clearRetainingCapacity();
             drawn.placement_curves.clearRetainingCapacity();
             drawn.damage.clear();
-            const top: scene.Top = .{ .segment = core.views.items(.segment)[open.view], .run = run, .offset = .{ .x = open.origin.x - at.x, .y = open.origin.y - at.y } };
+            const top: scene.Top = .{ .segment = shown.segment, .run = shown.run, .offset = .{ .x = shown.offset.x - at.x, .y = shown.offset.y - at.y } };
             try drawn.top_layer.append(gpa, top);
             entry.drawn = drawn;
             const is_filtered = if (backdrop) |found| try entry.under.compose(gpa, &core.scene, &entry.drawn, found, top, at) else false;
@@ -359,13 +369,62 @@ fn findOpen(core: *const Core, view_key: Tape.Key, key: Tape.Key) ?Layer.Open {
     return null;
 }
 
-/// The run of its view's segment that paint wrote for the element of
-/// `open`, or null before paint wrote one.
-fn topRun(core: *const Core, open: Layer.Open) ?u32 {
+/// The run that paint wrote for the element of `open`, where it stands in the
+/// window, or null before paint wrote one.
+fn topOf(core: *const Core, open: Layer.Open) ?scene.Top {
     if (!open.isPlaced(core)) return null;
     const scratch = core.views.items(.tape)[open.view].positionScratch() orelse return null;
     for (scratch.tops.items) |top| {
-        if (top.node == open.node) return top.run;
+        if (top.node == open.node) return .{ .segment = core.views.items(.segment)[open.view], .run = top.run, .offset = open.origin };
     }
     return null;
+}
+
+/// How far a pop-up shows what its element draws past itself, in logical pixels.
+/// A shadow reaches less far, and what a body puts farther out it wants unseen.
+const farthest = 256;
+
+/// How far `top`, the run of the element of `open`, draws past each side of the
+/// element, in whole logical pixels.
+fn outsetOf(core: *const Core, open: Layer.Open, top: scene.Top) geometry.Edges {
+    const at = Layer.placedAt(core, open);
+    const node = core.views.items(.tape)[open.view].nodes.items(.rect)[open.node];
+    const reach = scene.popped.reachOf(&core.scene, top, .{ .x = at.x - farthest, .y = at.y - farthest, .w = node.w + 2 * farthest, .h = node.h + 2 * farthest }) orelse return .{};
+    const scale = core.scene.scale;
+    return .{
+        .top = wholePast(at.y - reach.y, scale),
+        .right = wholePast(reach.x + reach.w - at.x - node.w, scale),
+        .bottom = wholePast(reach.y + reach.h - at.y - node.h, scale),
+        .left = wholePast(at.x - reach.x, scale),
+    };
+}
+
+/// The whole logical pixels that hold each device pixel which `length` past an
+/// edge reaches into. Paint puts a box on whole device pixels, and so up to half
+/// of one past where it stands.
+fn wholePast(length: f32, scale: f32) f32 {
+    if (length * scale <= 0.5) return 0;
+    // With a scale that is no whole number, the size of the surface and the
+    // place of the element in it each round by half a device pixel.
+    const rounded: f32 = if (scale == @trunc(scale)) 0 else 1;
+    return @ceil((@ceil(length * scale) + rounded) / scale);
+}
+
+/// The outset that holds `held` and `wanted`, or null where `held` does. A side
+/// grows in steps, since each makes the surface's buffers anew, and a shadow may
+/// grow a little in every frame.
+fn grownTo(held: geometry.Edges, wanted: geometry.Edges) ?geometry.Edges {
+    const step = 16;
+    var grown = held;
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        if (@field(wanted, side) > @field(held, side)) @field(grown, side) = @ceil(@field(wanted, side) / step) * step;
+    }
+    return if (std.meta.eql(grown, held)) null else grown;
+}
+
+/// Where the top-left corner of the surface is in the window, for an element at
+/// `at` that `outset` lies around: a whole number of device pixels before it, so
+/// that the element stands on them as it does in the window.
+fn cornerOf(at: geometry.Point, outset: geometry.Edges, scale: f32) geometry.Point {
+    return .{ .x = at.x - @round(outset.left * scale) / scale, .y = at.y - @round(outset.top * scale) / scale };
 }

@@ -17,6 +17,7 @@ pub const tooltip = @import("tooltip.zig");
 test {
     std.testing.refAllDecls(@This());
     _ = @import("last_drawn_test.zig");
+    _ = @import("outset_test.zig");
     _ = @import("popup_test.zig");
     _ = @import("under_test.zig");
 }

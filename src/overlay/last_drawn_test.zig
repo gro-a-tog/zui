@@ -41,6 +41,9 @@ const Page = struct {
         caret: Color = blue,
         blurred: Color = blue,
         turned: Color = blue,
+        /// The color of a box past the menu's edge, of which a clip leaves what
+        /// its blur carries into the menu.
+        hidden: Color = blue,
         words: []const u8 = "words",
         has_more: bool = false,
         opacity: f32 = 1,
@@ -77,6 +80,9 @@ const Page = struct {
         ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = state.blurred }));
         ui.close(blurred);
         ui.close(ui.open(placed(86, 40, 20, 14).with(.{ .transform = .rotationZ(0.5), .background = state.turned })));
+        const clip = ui.open(placed(menu_size.w - 20, 60, 20, 20).with(.{ .clip = true }));
+        ui.close(ui.open(placed(21, 0, 10, 20).with(.{ .filter = &.{.{ .blur = 3 }}, .background = state.hidden })));
+        ui.close(clip);
         if (state.inside) |source| _ = ui.image(source, placed(10, 40, 20, 10), .{});
         if (state.player) |player| if (state.is_playing_inside) ui.video(player, placed(40, 40, 40, 20), .{});
         const words = ui.open(placed(10, 70, 90, 20));
@@ -223,6 +229,11 @@ test "a pop-up draws what changed and shows what a new one does, with and withou
                 break :blk next;
             }, .most = all },
             .{ .name = "back", .state = start, .most = all },
+            .{ .name = "hidden", .state = blk: {
+                var next = start;
+                next.hidden = red;
+                break :blk next;
+            }, .most = all },
         };
         for (changes) |change| {
             errdefer std.debug.print("{s}, glass {}: drew {any}\n", .{ change.name, is_glass, popped.renderer().areas_drawn.rects() });

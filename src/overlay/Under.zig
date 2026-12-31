@@ -122,6 +122,8 @@ pub fn compose(under: *Under, gpa: Allocator, window: *const Scene, drawn: *Scen
         if (moved.parent != scenes.Curve.none) moved.parent += first_curve;
         drawn.curves.appendAssumeCapacity(moved);
     }
+    // The filter reads nothing past the element, and the surface may reach there.
+    const read: Rect = .{ .x = offset.x + group.box.x, .y = offset.y + group.box.y, .w = group.box.w, .h = group.box.h };
     for (window.placements.items, 0..) |placement, index| {
         var moved = placement;
         moved.offset = .{ .x = placement.offset.x - at.x, .y = placement.offset.y - at.y };
@@ -144,7 +146,13 @@ pub fn compose(under: *Under, gpa: Allocator, window: *const Scene, drawn: *Scen
                     .close => open_groups -= 1,
                 }
             }
-        } else if (open_groups == 0 and !shows(window, item, .{ .x = at.x, .y = at.y, .w = whole.w, .h = whole.h })) continue;
+        } else if (open_groups == 0 and !shows(window, item, .{ .x = at.x + read.x, .y = at.y + read.y, .w = read.w, .h = read.h })) {
+            continue;
+        } else if (open_groups == 0) {
+            // A group of the window's reads past what shows of it.
+            const clip = &drawn.placements.items[item.placement + 2].clip;
+            clip.* = scenes.intersect(clip.*, read);
+        }
         drawn.items.appendAssumeCapacity(.{ .segment = item.segment, .first = item.first, .len = item.len, .placement = item.placement + 2 });
     }
     drawn.items.appendAssumeCapacity(.{ .segment = under.segment, .first = @intCast(after), .len = @intCast(last - after), .placement = 1 });

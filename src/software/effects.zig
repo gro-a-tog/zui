@@ -29,6 +29,11 @@ pub const Layer = struct {
         return layer.pixels[row * layer.width + column];
     }
 
+    /// `len` pixels of row `index` from column `start`.
+    fn rowOf(layer: Layer, index: usize, start: usize, len: usize) []const Color {
+        return layer.pixels[index * layer.width + start ..][0..len];
+    }
+
     /// The pixel at a column and a row of the window, or nothing past the
     /// layer's edges.
     pub fn sample(layer: *const Layer, column: i32, row: i32) Color {
@@ -112,82 +117,387 @@ pub const Edge = enum {
 
 /// Blurs `layer` by a Gaussian of standard deviation `deviation` device
 /// pixels, as `blur()` does, with `edge` past its edges. `scratch` must hold
-/// `blurLength` colors. It runs across each row, keeping the rows within the
-/// kernel's radius in a `Ring`, then down each column back into the layer.
+/// `blurLength` colors.
 pub fn blur(layer: *Layer, deviation: f32, edge: Edge, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
     if (!(deviation > 0) or layer.pixels.len == 0) return;
     const width: usize = layer.width;
-    const height: usize = layer.height;
-    const taps: Taps = try .init(kernel, gpa, deviation, edge, width, height);
-    const radius = taps.down.len / 2;
-    var ring: Ring = .init(scratch, width, height, radius);
-    for (0..height) |row| {
-        while (ring.next < @min(height, row + radius + 1)) {
-            blurAcross(taps.across, edge, layer.pixels[ring.next * width ..][0..width], ring.take());
-        }
-        ring.blurDown(taps.down, edge, height, row, 0, layer.pixels[row * width ..][0..width]);
-    }
+    var rows: RowBlur = try .init(scratch, kernel, gpa, deviation, edge, width, layer.height, 0, width);
+    for (0..layer.height) |row| rows.blurRow(layer.*, row, layer.pixels[row * width ..][0..width]);
 }
 
-/// How many colors of scratch `blur` takes for a layer `width` by
-/// `height` and a deviation of `deviation` device pixels: the rows of its
-/// ring.
+/// How many colors of scratch a blur of `deviation` device pixels takes for a
+/// layer `width` by `height`: the rows of its ring, and those between it and
+/// the rows of the layer.
 pub fn blurLength(width: usize, height: usize, deviation: f32) usize {
     if (!(deviation > 0)) return 0;
-    return Ring.rowsOf(height, radiusOf(deviation)) * width;
+    const across: Side = .init(width, deviation, .transparent);
+    const down: Side = .init(height, deviation, .transparent);
+    const lines = if (Side.cellOf(deviation) == 1) 0 else RowBlur.Averages.length(across.count(), across.count());
+    return Ring.rowsOf(down.count(), down.radius) * across.count() + lines;
 }
 
 /// The widest standard deviation of a blur, in device pixels, which is what
 /// a pass of the Vulkan renderer holds. A wider one draws as this one does.
 const max_deviation = 65535.0 / 64.0;
 
-/// How many pixels a blur of `deviation` device pixels reaches on each
-/// side: three deviations, rounded up.
-pub fn radiusOf(deviation: f32) usize {
+/// How many pixels the Gaussian of a blur of `deviation` device pixels has on
+/// each side: three deviations, rounded up.
+fn radiusOf(deviation: f32) usize {
     return @trunc(@ceil(3 * std.math.clamp(deviation, 0, max_deviation)));
 }
 
-/// The weights of a blur's taps along a row and down a column, each from
-/// the farthest one before the pixel, which is half of them away.
-pub const Taps = struct {
-    across: []const f32,
-    down: []const f32,
+/// How many pixels away a pixel may be that a blur of `deviation` device
+/// pixels reads for another, along a row or down a column.
+pub fn reachOf(deviation: f32) usize {
+    const cell = Side.cellOf(deviation);
+    // A pixel goes into cells up to one away from it and comes from such.
+    return radiusOf(deviation) + if (cell == 1) 0 else 2 * cell;
+}
 
-    /// The weights of a Gaussian of standard deviation `deviation` device
-    /// pixels, which add up to one, for a layer `width` by `height`, in
-    /// `kernel`. A layer mirrored at its edges repeats after twice its size,
-    /// so the taps that reach farther fold into those that do not.
-    pub fn init(kernel: *std.ArrayList(f32), gpa: Allocator, deviation: f32, edge: Edge, width: usize, height: usize) Allocator.Error!Taps {
-        const radius = radiusOf(deviation);
-        const shown = std.math.clamp(deviation, 0, max_deviation);
-        const len = 2 * radius + 1;
-        const folds: [2]bool = .{ edge == .mirror and len > 2 * width, edge == .mirror and len > 2 * height };
-        kernel.clearRetainingCapacity();
-        try kernel.ensureTotalCapacity(gpa, len + @as(usize, if (folds[0]) 2 * width else 0) + @as(usize, if (folds[1]) 2 * height else 0));
-        var total: f32 = 0;
-        for (0..len) |i| {
-            const x = @as(f32, @floatFromInt(i)) - @as(f32, @floatFromInt(radius));
-            const weight = @exp(-(x * x) / (2 * shown * shown));
-            kernel.appendAssumeCapacity(weight);
-            total += weight;
-        }
-        for (kernel.items) |*weight| weight.* /= total;
-        const whole = kernel.items[0..len];
+/// One side of a layer that blurs, `len` pixels in `cells` equal parts from
+/// one edge to the other. A narrow blur has a cell for each pixel. A wide one
+/// leaves nothing as fine as a pixel, so it runs over larger cells: a pixel
+/// goes into the cells whose centers are less than a cell away, by how near
+/// they are, and comes back from the blurred ones in the same way. Whatever
+/// the layer holds, that is at most 0.7/255 for each side from what a cell for
+/// each pixel gives, where filter-effects-1 §feGaussianBlurElement lets three
+/// box blurs stand in for a Gaussian.
+const Side = struct {
+    len: usize,
+    cells: usize,
+    /// How many cells the blur has past each edge, for what the pixels at an
+    /// edge that is transparent give to them and get back.
+    margin: usize = 0,
+    /// The deviation and the reach of the Gaussian that runs over the cells,
+    /// in cells.
+    deviation: f32,
+    radius: usize,
+    /// How many pixels long a cell is, and how many cells a part of `Place`.
+    step: f32 = 1,
+    part: f32 = undefined,
+
+    fn init(len: usize, deviation: f32, edge: Edge) Side {
+        const cell = cellOf(deviation);
+        if (cell == 1) return .whole(len, deviation);
+        const cells = (len + cell - 1) / cell;
+        const step = @as(f32, @floatFromInt(len)) / @as(f32, @floatFromInt(cells));
+        const shown = @min(deviation, max_deviation);
         return .{
-            .across = if (folds[0]) folded(kernel, whole, width) else whole,
-            .down = if (folds[1]) folded(kernel, whole, height) else whole,
+            .len = len,
+            .cells = cells,
+            .margin = if (edge == .transparent) 1 else 0,
+            // The way into the cells and the way back blur too, each by a
+            // variance of `step * step / 6 + 1 / 12` pixels.
+            .deviation = @sqrt(shown * shown - step * step / 3 - 1.0 / 6.0) / step,
+            .radius = radiusOf(deviation) * cells / len,
+            .step = step,
+            .part = 1 / @as(f32, @floatFromInt(2 * len)),
         };
     }
 
-    /// `whole`, appended to `kernel` as the weights of `2 * size` taps, each
-    /// the sum of those a multiple of `2 * size` apart.
-    fn folded(kernel: *std.ArrayList(f32), whole: []const f32, size: usize) []const f32 {
-        const taps = kernel.addManyAsSliceAssumeCapacity(2 * size);
+    /// A side with a cell for each pixel.
+    fn whole(len: usize, deviation: f32) Side {
+        return .{ .len = len, .cells = len, .deviation = std.math.clamp(deviation, 0, max_deviation), .radius = radiusOf(deviation) };
+    }
+
+    /// How many pixels long the cells of a blur of `deviation` device pixels
+    /// are, or a little less, so that a number of them fills a side.
+    fn cellOf(deviation: f32) usize {
+        if (deviation < 6) return 1;
+        if (deviation < 16) return 2;
+        return if (deviation < 40) 4 else 8;
+    }
+
+    /// How many cells the blur runs over, with those past the edges.
+    fn count(side: *const Side) usize {
+        return side.cells + 2 * side.margin;
+    }
+
+    /// The pixels that go into the cells from `first` to `last`.
+    fn pixelsOf(side: *const Side, first: usize, last: usize) RowBlur.Range {
+        // From one center to another, in halves of a cell.
+        const from = 2 * (first -| side.margin) -| 1;
+        const to = 2 * last + 3 - 2 * side.margin;
+        const start = side.len * from / (2 * side.cells);
+        const end = @min(side.len, (side.len * to + 2 * side.cells - 1) / (2 * side.cells));
+        return .{ .start = start, .len = end - start };
+    }
+
+    /// Where a pixel starts among the centers of the cells: `part` parts of
+    /// `2 * len` of a cell past the one before cell `after`.
+    const Place = struct {
+        after: usize,
+        part: usize,
+
+        fn of(side: *const Side, pixel: usize) Place {
+            const start = 2 * pixel * side.cells + side.len;
+            return .{ .after = start / (2 * side.len), .part = start % (2 * side.len) };
+        }
+
+        /// Moves on to the next pixel, which is less than a cell farther.
+        fn next(place: *Place, side: *const Side) void {
+            place.part += 2 * side.cells;
+            if (place.part < 2 * side.len) return;
+            place.part -= 2 * side.len;
+            place.after += 1;
+        }
+
+        /// Whether the center of a cell is inside the pixel, which then has
+        /// three cells less than one away.
+        fn holdsCenter(place: Place, side: *const Side) bool {
+            return place.part + 2 * side.cells > 2 * side.len;
+        }
+
+        /// Those cells, as the blur counts them, or the second one twice.
+        /// Past a mirrored edge the first and the last come again.
+        fn near(place: Place, side: *const Side) [3]usize {
+            const third = place.after + @intFromBool(place.holdsCenter(side));
+            if (side.margin == 1) return .{ place.after, place.after + 1, third + 1 };
+            return .{ place.after -| 1, @min(place.after, side.cells - 1), @min(third, side.cells - 1) };
+        }
+
+        /// How near they are on average over the pixel, from 0 for a cell away
+        /// to 1, which add up to one.
+        fn shares(place: Place, side: *const Side) [3]f32 {
+            if (!place.holdsCenter(side)) {
+                const share = @as(f32, @floatFromInt(place.part + side.cells)) * side.part;
+                return .{ 1 - share, share, 0 };
+            }
+            const before = @as(f32, @floatFromInt(2 * side.len - place.part)) * side.part;
+            const after = @as(f32, @floatFromInt(place.part + 2 * side.cells - 2 * side.len)) * side.part;
+            const first = before * before * side.step / 2;
+            const third = after * after * side.step / 2;
+            return .{ first, 1 - first - third, third };
+        }
+    };
+};
+
+/// The weights of a blur's taps along a row and down a column, each from
+/// the farthest one before the pixel, which is half of them away.
+const Taps = struct {
+    across: []const f32,
+    down: []const f32,
+
+    /// The weights of the Gaussians of `across` and `down`, each of which add
+    /// up to one, in `kernel`. A layer mirrored at its edges repeats after
+    /// twice its size, so the taps that reach farther fold into those that do
+    /// not.
+    fn init(kernel: *std.ArrayList(f32), gpa: Allocator, edge: Edge, across: *const Side, down: *const Side) Allocator.Error!Taps {
+        kernel.clearRetainingCapacity();
+        const is_same = across.deviation == down.deviation and across.radius == down.radius;
+        const len = 2 * across.radius + 1 + if (is_same) 0 else 2 * down.radius + 1;
+        try kernel.ensureTotalCapacity(gpa, len + foldedLength(edge, across) + foldedLength(edge, down));
+        const wide = gaussian(kernel, across);
+        const tall = if (is_same) wide else gaussian(kernel, down);
+        return .{ .across = folded(kernel, wide, edge, across), .down = folded(kernel, tall, edge, down) };
+    }
+
+    fn gaussian(kernel: *std.ArrayList(f32), side: *const Side) []const f32 {
+        const weights = kernel.addManyAsSliceAssumeCapacity(2 * side.radius + 1);
+        var total: f32 = 0;
+        for (weights, 0..) |*weight, i| {
+            const x = @as(f32, @floatFromInt(i)) - @as(f32, @floatFromInt(side.radius));
+            weight.* = @exp(-(x * x) / (2 * side.deviation * side.deviation));
+            total += weight.*;
+        }
+        for (weights) |*weight| weight.* /= total;
+        return weights;
+    }
+
+    /// How many weights those along `side` fold into, or 0 where they do not.
+    fn foldedLength(edge: Edge, side: *const Side) usize {
+        return if (edge == .mirror and side.radius >= side.cells) 2 * side.cells else 0;
+    }
+
+    /// `whole`, or the weights it folds into in `kernel`, each the sum of those
+    /// a multiple of their number apart.
+    fn folded(kernel: *std.ArrayList(f32), whole: []const f32, edge: Edge, side: *const Side) []const f32 {
+        const size = side.cells;
+        const taps = kernel.addManyAsSliceAssumeCapacity(foldedLength(edge, side));
+        if (taps.len == 0) return whole;
         @memset(taps, 0);
         // The middle one stays in the middle.
         const before = 2 * size - (whole.len / 2 - size) % (2 * size);
         for (whole, before..) |weight, at| taps[at % taps.len] += weight;
         return taps;
+    }
+};
+
+/// A blur that draws a layer a row at a time, from the top. The rows of cells
+/// within the kernel's radius go across into a `Ring`, and each row comes down
+/// from there, so no plane of the layer is kept.
+pub const RowBlur = struct {
+    edge: Edge,
+    across: Side,
+    down: Side,
+    taps: Taps,
+    ring: Ring,
+    /// The first pixel that a drawn row has.
+    start: usize,
+    /// The cells that the drawn pixels come from, and those that go across for
+    /// them.
+    used: Range,
+    gone: Range,
+    /// The pixels that go into those that go across.
+    reads: Range,
+    /// Null where each cell is one pixel.
+    averages: ?Averages,
+
+    const Range = struct { start: usize, len: usize };
+
+    /// What goes on between the rows of a layer and rows of larger cells.
+    const Averages = struct {
+        /// The next row of the layer, and the one before it in cells, with two
+        /// more at each end for what goes into cells that do not go across.
+        next: usize = 0,
+        row: []Color,
+        /// The row of cells that went across last. It and the two after it, as
+        /// far as the rows of the layer went into them, are in `sums`, row `i`
+        /// in `i % 3`.
+        cell: ?usize = null,
+        sums: [3][]Color,
+        /// The rows of cells that came down last, each in the place of the one
+        /// three before it, and a mix of them.
+        came: [3]Came,
+        mix: []Color,
+
+        const Came = struct { cell: ?usize = null, colors: []Color };
+
+        /// How many colors these rows take where `gone` cells go across for
+        /// `used` ones.
+        fn length(gone: usize, used: usize) usize {
+            return gone + 4 + 3 * gone + 4 * used;
+        }
+
+        fn init(scratch: []Color, gone: usize, used: usize) Averages {
+            const sums = scratch[gone + 4 ..][0 .. 3 * gone];
+            const came = scratch[4 * gone + 4 ..][0 .. 4 * used];
+            return .{
+                .row = scratch[0 .. gone + 4],
+                .sums = .{ sums[0..gone], sums[gone..][0..gone], sums[2 * gone ..] },
+                .came = .{ .{ .colors = came[0..used] }, .{ .colors = came[used..][0..used] }, .{ .colors = came[2 * used ..][0..used] } },
+                .mix = came[3 * used ..],
+            };
+        }
+    };
+
+    /// A blur of `deviation` device pixels of a layer `width` by `height`, of
+    /// whose rows it draws `len` pixels, at least one, from column `start`.
+    /// `scratch` must hold `blurLength` colors, and `kernel` takes the weights.
+    pub fn init(scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator, deviation: f32, edge: Edge, width: usize, height: usize, start: usize, len: usize) Allocator.Error!RowBlur {
+        const across: Side = .init(width, deviation, edge);
+        const down: Side = .init(height, deviation, edge);
+        const taps: Taps = try .init(kernel, gpa, edge, &across, &down);
+        const is_whole = Side.cellOf(deviation) == 1;
+        const first = if (is_whole) start else Side.Place.of(&across, start).near(&across)[0];
+        const last = if (is_whole) start + len - 1 else Side.Place.of(&across, start + len - 1).near(&across)[2];
+        const used: Range = .{ .start = first, .len = last + 1 - first };
+        const radius = taps.across.len / 2;
+        const from = first -| radius;
+        const gone: Range = .{ .start = from, .len = @min(across.count(), last + 1 + radius) - from };
+        const ring: Ring = .init(scratch, gone.len, down.count(), taps.down.len / 2);
+        return .{
+            .edge = edge,
+            .across = across,
+            .down = down,
+            .taps = taps,
+            .ring = ring,
+            .start = start,
+            .used = used,
+            .gone = gone,
+            .reads = if (is_whole) gone else across.pixelsOf(from, from + gone.len - 1),
+            .averages = if (is_whole) null else .init(scratch[ring.colors.len..], gone.len, used.len),
+        };
+    }
+
+    /// Blurs row `row` of the layer, below the one before it, into `out`, the
+    /// pixels to draw. `source.rowOf(index, start, len)` gives the pixels of a
+    /// row, which is asked for once and never after it was drawn, so a layer
+    /// may take what is drawn.
+    pub fn blurRow(blurred: *RowBlur, source: anytype, row: usize, out: []Color) void {
+        const averages = if (blurred.averages) |*averages| averages else return blurred.comeDown(source, row, out);
+        const place: Side.Place = .of(&blurred.down, row);
+        @memset(averages.mix, @splat(0));
+        for (place.near(&blurred.down), place.shares(&blurred.down)) |cell, share| {
+            if (share == 0) continue;
+            const came = &averages.came[cell % 3];
+            if (came.cell != cell) blurred.comeDown(source, cell, came.colors);
+            came.cell = cell;
+            addRows(1, averages.mix, .{came.colors}, .{share});
+        }
+        blurred.spread(averages.mix, out);
+    }
+
+    /// Blurs row `cell` of the cells down into `out`, the used ones, once all
+    /// rows it takes went across.
+    fn comeDown(blurred: *RowBlur, source: anytype, cell: usize, out: []Color) void {
+        const taps = blurred.taps;
+        const radius = taps.down.len / 2;
+        const count = blurred.down.count();
+        const ring = &blurred.ring;
+        ring.skipTo(cell -| radius);
+        while (ring.next < @min(count, cell + radius + 1)) {
+            const colors = if (blurred.averages != null) blurred.average(source, ring.next) else source.rowOf(ring.next, blurred.reads.start, blurred.reads.len);
+            blurAcross(taps.across, blurred.edge, colors, ring.take());
+        }
+        ring.blurDown(taps.down, blurred.edge, count, cell, blurred.used.start - blurred.gone.start, out);
+    }
+
+    /// Row `cell` of the cells, made of the rows of the layer around it.
+    fn average(blurred: *RowBlur, source: anytype, cell: usize) []const Color {
+        const averages = &blurred.averages.?;
+        const down = &blurred.down;
+        if (averages.cell == null or averages.cell.? + 1 != cell) {
+            averages.next = down.pixelsOf(cell, cell).start;
+            for (averages.sums) |sums| @memset(sums, @splat(0));
+        } else {
+            @memset(averages.sums[(cell + 2) % 3], @splat(0));
+        }
+        averages.cell = cell;
+        // A pixel weighs one in all, and a cell has as many as fit in it.
+        const fit = blurred.across.step * down.step;
+        while (averages.next < down.len) : (averages.next += 1) {
+            const place: Side.Place = .of(down, averages.next);
+            const near = place.near(down);
+            if (near[0] > cell) break;
+            blurred.averageAcross(source.rowOf(averages.next, blurred.reads.start, blurred.reads.len));
+            for (near, place.shares(down)) |at, share| {
+                if (at < cell or share == 0) continue;
+                addRows(1, averages.sums[at % 3], .{averages.row[2..][0..blurred.gone.len]}, .{share / fit});
+            }
+        }
+        return averages.sums[cell % 3];
+    }
+
+    /// Adds up the pixels `from` of a row in its cells.
+    fn averageAcross(blurred: *const RowBlur, from: []const Color) void {
+        const side = &blurred.across;
+        const to = blurred.averages.?.row;
+        const start = blurred.gone.start;
+        @memset(to, @splat(0));
+        var place: Side.Place = .of(side, blurred.reads.start);
+        for (from) |color| {
+            const near = place.near(side);
+            const shares = place.shares(side);
+            to[near[0] + 2 - start] += color * @as(Color, @splat(shares[0]));
+            to[near[1] + 2 - start] += color * @as(Color, @splat(shares[1]));
+            if (shares[2] != 0) to[near[2] + 2 - start] += color * @as(Color, @splat(shares[2]));
+            place.next(side);
+        }
+    }
+
+    /// Mixes each pixel of `out` from the cells near it.
+    fn spread(blurred: *const RowBlur, cells: []const Color, out: []Color) void {
+        const side = &blurred.across;
+        const start = blurred.used.start;
+        var place: Side.Place = .of(side, blurred.start);
+        for (out) |*color| {
+            const near = place.near(side);
+            const shares = place.shares(side);
+            color.* = cells[near[0] - start] * @as(Color, @splat(shares[0])) + cells[near[1] - start] * @as(Color, @splat(shares[1]));
+            if (shares[2] != 0) color.* += cells[near[2] - start] * @as(Color, @splat(shares[2]));
+            place.next(side);
+        }
     }
 };
 
@@ -249,6 +559,19 @@ inline fn block(colors: []const Color, at: usize) Block {
     return @bitCast(colors[at..][0..block_len].*);
 }
 
+/// Adds each of `rows` times its weight to `out`, in their order.
+fn addRows(comptime len: usize, out: []Color, rows: [len][]const Color, weights: [len]f32) void {
+    var column: usize = 0;
+    while (column + block_len <= out.len) : (column += block_len) {
+        var sum = block(out, column);
+        inline for (rows, weights) |colors, weight| sum += block(colors, column) * @as(Block, @splat(weight));
+        out[column..][0..block_len].* = @bitCast(sum);
+    }
+    while (column < out.len) : (column += 1) {
+        for (rows, weights) |colors, weight| out[column] += colors[column] * @as(Color, @splat(weight));
+    }
+}
+
 /// The rows a blur ran across, in a ring of `rows` rows of `width` colors:
 /// row `i` is in slot `i % rows` until row `i + rows` takes the slot. As tall
 /// as the kernel, or as the layer when that is shorter. A row moves to the
@@ -304,19 +627,6 @@ pub const Ring = struct {
         return colors;
     }
 
-    /// Adds each of `across` times its weight to `out`, in their order.
-    fn addRows(out: []Color, across: [rows_len][]const Color, weights: [rows_len]f32) void {
-        var column: usize = 0;
-        while (column + block_len <= out.len) : (column += block_len) {
-            var sum = block(out, column);
-            inline for (across, weights) |colors, weight| sum += block(colors, column) * @as(Block, @splat(weight));
-            out[column..][0..block_len].* = @bitCast(sum);
-        }
-        while (column < out.len) : (column += 1) {
-            for (across, weights) |colors, weight| out[column] += colors[column] * @as(Color, @splat(weight));
-        }
-    }
-
     /// Blurs row `row` of a layer `height` rows tall down by `kernel` into
     /// `out`, from the columns of the rows across that start at `start`.
     /// Each pixel adds the rows from the top, so that a pixel gets the sum a
@@ -335,7 +645,7 @@ pub const Ring = struct {
         while (added + rows_len <= weights.len) : (added += rows_len) {
             var across: [rows_len][]const Color = undefined;
             for (&across) |*colors| colors.* = ring.pass(&slot, start, out.len);
-            addRows(out, across, weights[added..][0..rows_len].*);
+            addRows(rows_len, out, across, weights[added..][0..rows_len].*);
         }
         for (weights[added..]) |weight| {
             for (out, ring.pass(&slot, start, out.len)) |*sum, color| sum.* += color * @as(Color, @splat(weight));
@@ -783,7 +1093,7 @@ test "a blur keeps what it spreads and spreads it as a Gaussian" {
 fn blurPlane(layer: *Layer, deviation: f32, edge: Edge, plane: []Color, kernel: *std.ArrayList(f32)) !void {
     const w = layer.width;
     const h = layer.height;
-    const taps: Taps = try .init(kernel, testing.allocator, deviation, .transparent, w, h);
+    const taps: Taps = try .init(kernel, testing.allocator, .transparent, &.whole(w, deviation), &.whole(h, deviation));
     const radius = taps.across.len / 2;
     for (0..h) |row| {
         for (0..w) |column| {
@@ -854,7 +1164,7 @@ test "a blur that keeps a ring of rows gives the bits that a blur over a plane g
     var kernel: std.ArrayList(f32) = .empty;
     defer kernel.deinit(gpa);
     for ([_][2]u32{ .{ 7, 3 }, .{ 30, 40 }, .{ 64, 9 }, .{ 13, 100 } }) |size| {
-        for ([_]struct { f32, Edge }{ .{ 0.4, .transparent }, .{ 1, .transparent }, .{ 2.5, .transparent }, .{ 6, .transparent }, .{ 0.4, .mirror }, .{ 2.5, .mirror }, .{ 6, .mirror }, .{ 30, .mirror } }) |pair| {
+        for ([_]struct { f32, Edge }{ .{ 0.4, .transparent }, .{ 1, .transparent }, .{ 2.5, .transparent }, .{ 5.9, .transparent }, .{ 0.4, .mirror }, .{ 2.5, .mirror }, .{ 5.9, .mirror } }) |pair| {
             const deviation, const edge = pair;
             const count = size[0] * size[1];
             const pixels = try gpa.alloc(Color, count);
@@ -884,5 +1194,43 @@ test "a blur that keeps a ring of rows gives the bits that a blur over a plane g
             }
             if (size[1] > 2 * radiusOf(deviation) + 1) try testing.expect(ring.len < count);
         }
+    }
+}
+
+test "a wide blur, which runs over larger cells, is within 1/255 of the Gaussian of every pixel" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(0x63656c6c);
+    const random = prng.random();
+    var kernel: std.ArrayList(f32) = .empty;
+    defer kernel.deinit(gpa);
+    // Sizes that cells divide and sizes that they do not, down to one pixel.
+    for ([_][2]u32{ .{ 97, 161 }, .{ 128, 64 }, .{ 261, 65 }, .{ 5, 90 }, .{ 131, 1 }, .{ 7, 3 } }) |size| {
+        const count = size[0] * size[1];
+        const pixels = try gpa.alloc(Color, 3 * count);
+        defer gpa.free(pixels);
+        const expected = pixels[0..count];
+        const actual = pixels[count..][0..count];
+        for ([_]f32{ 5.99, 6, 8, 12, 15.99, 16, 23, 39.99, 40 }) |deviation| for ([_]Edge{ .transparent, .mirror }) |edge| for (0..3) |picture| {
+            errdefer std.debug.print("{d} by {d}, a deviation of {d}, {t}, picture {d}\n", .{ size[0], size[1], deviation, edge, picture });
+            const left = random.uintLessThan(u32, size[0]);
+            const top = random.uintLessThan(u32, size[1]);
+            for (expected, 0..) |*pixel, i| pixel.* = switch (picture) {
+                // A white box in a black one, and noise.
+                0 => if (i % size[0] >= left and i / size[0] >= top) @splat(1) else .{ 0, 0, 0, 1 },
+                1 => if (i % size[0] < left) @splat(1) else @splat(0),
+                else => if (random.boolean()) @splat(1) else .{ 0, 0, 0, 1 },
+            };
+            @memcpy(actual, expected);
+            var whole: Layer = .{ .x = 0, .y = 0, .width = size[0], .height = size[1], .pixels = expected };
+            try blurPlane(&whole, deviation, edge, pixels[2 * count ..], &kernel);
+            const scratch = try gpa.alloc(Color, blurLength(size[0], size[1], deviation));
+            defer gpa.free(scratch);
+            var layer: Layer = .{ .x = 0, .y = 0, .width = size[0], .height = size[1], .pixels = actual };
+            try blur(&layer, deviation, edge, scratch, &kernel, gpa);
+            var most: f32 = 0;
+            for (expected, actual) |a, b| most = @max(most, @reduce(.Max, @abs(a - b)));
+            errdefer std.debug.print("{d} of 255\n", .{most * 255});
+            try testing.expect(most * 255 < 1);
+        };
     }
 }

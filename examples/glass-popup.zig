@@ -1,8 +1,9 @@
 //! A popover of frosted glass that hangs past the edges of a small window. It
 //! shows in a pop-up window, blurs what the window shows under it, also while
-//! that changes, and runs out where the window ends. The small window belongs to
-//! a large one, so that a compositor which fills the display with an app's
-//! window shows it at its own size.
+//! that changes, and runs out where the window ends. Its shadow and its arrow
+//! reach past it, where the pointer still finds the window. The small window
+//! belongs to a large one, so that a compositor which fills the display with an
+//! app's window shows it at its own size.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -78,10 +79,19 @@ const Page = struct {
             .background = .rgba(0xffffff50),
             .backdrop_filter = &.{ .{ .blur = 10 }, .{ .saturate = 1.5 } },
             .border = .{ .widths = .all(1), .color = .rgba(0x11182740) },
+            .shadow = .{ .offset = .{ .x = 0, .y = 8 }, .blur = 24, .color = .rgba(0x00000080) },
         });
         defer ui.close(popover);
         ui.popOut(popover);
         if (ui.wasDismissed(popover)) self.is_open = false;
         ui.write("Glass", .{ .size = 18, .color = .rgb(0x111827) });
+        ui.close(ui.open(.{
+            .position = .absolute,
+            .inset = &.{ .left = .{ .fixed = 24 }, .top = .{ .fixed = -5 } },
+            .width = .{ .fixed = 10 },
+            .height = .{ .fixed = 10 },
+            .background = .rgb(0x111827),
+            .transform = .rotationZ(std.math.pi / 4.0),
+        }));
     }
 };
