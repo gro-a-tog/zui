@@ -1909,12 +1909,7 @@ pub fn setBars(scene: *Scene, gpa: Allocator, records: *std.ArrayList(Record), s
     const bars = &scene.bars;
     if (bars.segment == Bars.none) {
         if (shown.items.len == 0) return;
-        try scene.segments.ensureUnusedCapacity(gpa, 1);
-        try scene.drawn.ensureUnusedCapacity(gpa, 1);
-        bars.segment = @intCast(scene.segments.items.len);
-        scene.segments.appendAssumeCapacity(.{});
-        // `drawn` keeps one for each segment, as the window keeps it.
-        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
+        bars.segment = try scene.addSegment(gpa);
     }
     // `compose` makes room for a placement and two items for each segment
     // and each run, and each bar takes one placement and one item more.
@@ -2126,6 +2121,18 @@ pub const Scene = struct {
     /// draws.
     pub fn pixelSize(scene: *const Scene) [2]u32 {
         return .{ @round(scene.viewport.w * scene.scale), @round(scene.viewport.h * scene.scale) };
+    }
+
+    /// Adds a segment that is no view's, for records of the scene's own, and
+    /// returns its index.
+    pub fn addSegment(scene: *Scene, gpa: Allocator) Allocator.Error!u32 {
+        try scene.segments.ensureUnusedCapacity(gpa, 1);
+        try scene.drawn.ensureUnusedCapacity(gpa, 1);
+        const index: u32 = @intCast(scene.segments.items.len);
+        scene.segments.appendAssumeCapacity(.{});
+        // `drawn` keeps one for each segment, as the window keeps it.
+        if (scene.drawn.items.len == index) scene.drawn.appendAssumeCapacity(.{});
+        return index;
     }
 
     /// Adds to the damage every device pixel that `rect` reaches into, in
@@ -3602,13 +3609,7 @@ fn readyLifts(scene: *Scene, gpa: Allocator, scratch: *const position.Scratch, i
     try lifted.hands.ensureTotalCapacity(gpa, lifts.len);
     while (lifted.segments.items.len < painted) {
         try lifted.segments.ensureUnusedCapacity(gpa, 1);
-        try scene.segments.ensureUnusedCapacity(gpa, 1);
-        try scene.drawn.ensureUnusedCapacity(gpa, 1);
-        const made: u32 = @intCast(scene.segments.items.len);
-        scene.segments.appendAssumeCapacity(.{});
-        // `drawn` keeps one for each segment, as the window keeps it.
-        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
-        scene.lifted.items[index].segments.appendAssumeCapacity(made);
+        lifted.segments.appendAssumeCapacity(try scene.addSegment(gpa));
     }
 }
 

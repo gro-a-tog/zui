@@ -12,6 +12,7 @@ const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
 const Layer = @import("Layer.zig");
+const Under = @import("Under.zig");
 
 /// The pop-ups of a window of `Backend`.
 pub fn Popups(comptime Backend: type) type {
@@ -25,6 +26,9 @@ pub fn Popups(comptime Backend: type) type {
         list: std.ArrayList(*Entry) = .empty,
         /// The frame of the window that the pop-ups last drew after.
         frame: u32 = 0,
+        /// The segments that the window's scene keeps for `Under`, one for each
+        /// pop-up that was open at once and filtered what is under it.
+        segments: std.ArrayList(u32) = .empty,
 
         pub const empty: Self = .{};
 
@@ -43,6 +47,10 @@ pub fn Popups(comptime Backend: type) type {
             is_placed: bool = false,
             pace: Pace = .ready,
             needs_draw: bool = true,
+            /// The generations of the segments that it last drew, added up.
+            generations: u64 = 0,
+            /// What the window shows through it.
+            under: Under = .empty,
         };
 
         const Pace = enum {
@@ -54,6 +62,7 @@ pub fn Popups(comptime Backend: type) type {
         pub fn deinit(popups: *Self, gpa: Allocator, platform: *Platform) void {
             for (popups.list.items) |entry| close(gpa, platform, entry);
             popups.list.deinit(gpa);
+            popups.segments.deinit(gpa);
             popups.* = undefined;
         }
 
@@ -77,7 +86,14 @@ pub fn Popups(comptime Backend: type) type {
             if (core.frame != popups.frame) {
                 popups.frame = core.frame;
                 for (popups.list.items) |entry| entry.needs_draw = true;
+            } else for (popups.list.items) |entry| {
+                // Looks change records with no frame of the window's core.
+                if (entry.generations != sumGenerations(&core.scene, entry.drawn.items.items)) entry.needs_draw = true;
             }
+            // A video moves on with no frame of the window's core.
+            if (core.scene.videos.has_moved) for (popups.list.items) |entry| {
+                if (entry.under.segment != Under.none) entry.needs_draw = true;
+            };
 
             var i = popups.list.items.len;
             while (i != 0) {
@@ -95,17 +111,15 @@ pub fn Popups(comptime Backend: type) type {
                 const entry = try gpa.create(Entry);
                 errdefer gpa.destroy(entry);
                 entry.* = .{ .view_key = open.view_key, .key = open.key, .popup = try platform.openPopup(parent, placement) };
-                if (popups.list.items.len == 0) {
-                    // The pop-up's renderer has none of the texels the
-                    // window's has, and the atlas keeps none of them.
-                    content.text.atlas.clear();
-                    core.is_stale = true;
-                }
+                // The pop-up's renderer has none of the texels the others have,
+                // and the atlas keeps none of them.
+                content.text.atlas.clear();
+                core.is_stale = true;
                 popups.list.appendAssumeCapacity(entry);
             }
             core.overlays.keeps_uploads = popups.list.items.len != 0;
 
-            for (popups.list.items) |entry| try draw(gpa, io, core, contexts, entry);
+            for (popups.list.items) |entry| try popups.draw(gpa, io, core, contexts, entry);
         }
 
         /// Takes `envelope` when it names one of the pop-ups, and returns
@@ -162,7 +176,7 @@ pub fn Popups(comptime Backend: type) type {
 
         /// Draws the pop-up of `entry` when the platform has placed it,
         /// takes a frame, and something changed since it last drew.
-        fn draw(gpa: Allocator, io: Io, core: *Core, contexts: *Content.RendererContext, entry: *Entry) !void {
+        fn draw(popups: *Self, gpa: Allocator, io: Io, core: *Core, contexts: *Content.RendererContext, entry: *Entry) !void {
             if (!entry.is_placed or entry.pace != .ready or !entry.needs_draw) return;
             const open = findOpen(core, entry.view_key, entry.key) orelse return;
             const run = topRun(core, open) orelse return;
@@ -174,6 +188,8 @@ pub fn Popups(comptime Backend: type) type {
                     try .init(gpa, io, contexts, surface, deviceSize(entry.popup));
             }
             const at = entry.popup.position();
+            const backdrop = Under.Backdrop.of(core, open, run);
+            if (backdrop != null) try popups.readyUnder(gpa, &core.scene, &entry.under) else entry.under.segment = Under.none;
             var drawn = core.scene;
             drawn.viewport = entry.popup.size();
             drawn.background = .transparent;
@@ -193,12 +209,21 @@ pub fn Popups(comptime Backend: type) type {
             drawn.placement_curves.clearRetainingCapacity();
             drawn.damage.clear();
             drawn.damageAll();
-            try drawn.top_layer.append(gpa, .{ .segment = core.views.items(.segment)[open.view], .run = run, .offset = .{ .x = open.origin.x - at.x, .y = open.origin.y - at.y } });
+            const top: scene.Top = .{ .segment = core.views.items(.segment)[open.view], .run = run, .offset = .{ .x = open.origin.x - at.x, .y = open.origin.y - at.y } };
+            try drawn.top_layer.append(gpa, top);
             entry.drawn = drawn;
+            const is_filtered = if (backdrop) |found| try entry.under.compose(gpa, &core.scene, &entry.drawn, found, top, at) else false;
             {
                 defer handBack(&core.scene, &entry.drawn);
                 try scene.composeTop(&entry.drawn, gpa, false);
             }
+            // The element's own filter would filter once more what the pop-up
+            // drew filtered.
+            const filters = if (backdrop) |found| found.group.backdrop_filter else &.{};
+            if (is_filtered) backdrop.?.group.backdrop_filter = &.{};
+            defer if (backdrop) |found| {
+                found.group.backdrop_filter = filters;
+            };
             const is_on_present = backend.requestFrameOnPresent(entry.popup);
             try entry.renderer.?.draw(&entry.drawn);
             entry.uploads = entry.drawn.uploads;
@@ -206,8 +231,25 @@ pub fn Popups(comptime Backend: type) type {
             entry.uploads.clearRetainingCapacity();
             entry.upload_bytes.clearRetainingCapacity();
             entry.needs_draw = false;
+            entry.generations = sumGenerations(&core.scene, entry.drawn.items.items);
             if (!(is_on_present and backend.takePresent(&entry.renderer.?))) entry.popup.requestFrame();
             entry.pace = .waiting;
+        }
+
+        /// Gives `under` a segment of `window` that no other pop-up has.
+        fn readyUnder(popups: *Self, gpa: Allocator, window: *scene.Scene, under: *Under) Allocator.Error!void {
+            if (under.segment == Under.none) under.segment = for (popups.segments.items) |segment| {
+                const is_taken = for (popups.list.items) |entry| {
+                    if (entry.under.segment == segment) break true;
+                } else false;
+                if (!is_taken) break segment;
+            } else added: {
+                try popups.segments.ensureUnusedCapacity(gpa, 1);
+                const segment = try window.addSegment(gpa);
+                popups.segments.appendAssumeCapacity(segment);
+                break :added segment;
+            };
+            if (window.effects.items.len <= under.segment) try scene.growEffects(window, gpa, under.segment);
         }
 
         fn close(gpa: Allocator, platform: *Platform, entry: *Entry) void {
@@ -221,6 +263,7 @@ pub fn Popups(comptime Backend: type) type {
             entry.drawn.placement_curves.deinit(gpa);
             entry.uploads.deinit(gpa);
             entry.upload_bytes.deinit(gpa);
+            entry.under.deinit(gpa);
             gpa.destroy(entry);
         }
 
@@ -263,6 +306,14 @@ fn None(comptime Backend: type) type {
 /// may have moved them to add to them.
 fn handBack(window: *scene.Scene, drawn: *const scene.Scene) void {
     inline for (.{ "segments", "drawn", "spatial", "effects", "contours", "inserted", "extras" }) |name| @field(window, name) = @field(drawn, name);
+}
+
+/// The generations of the segments that `items` draw, added up, which each
+/// change of one moves on.
+fn sumGenerations(window: *const scene.Scene, items: []const scene.DrawItem) u64 {
+    var sum: u64 = 0;
+    for (items) |item| sum += window.segments.items[item.segment].generation;
+    return sum;
 }
 
 /// Whether an open element of the window is a pop-up.

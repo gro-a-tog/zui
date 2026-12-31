@@ -118,14 +118,9 @@ pub const Transition = struct {
 
     fn create(core: *Core) Allocator.Error!*Transition {
         const gpa = core.gpa;
-        const scene = &core.scene;
         const transition = try gpa.create(Transition);
         errdefer gpa.destroy(transition);
-        try scene.segments.ensureUnusedCapacity(gpa, 1);
-        try scene.drawn.ensureUnusedCapacity(gpa, 1);
-        transition.* = .{ .segment = @intCast(scene.segments.items.len), .arena = .init(gpa), .fresh = .init(gpa) };
-        scene.segments.appendAssumeCapacity(.{});
-        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
+        transition.* = .{ .segment = try core.scene.addSegment(gpa), .arena = .init(gpa), .fresh = .init(gpa) };
         return transition;
     }
 
