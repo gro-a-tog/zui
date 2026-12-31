@@ -485,17 +485,22 @@ pub const Prepared = struct {
     pub fn appendTile(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), rect: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
         const shown = intersect(rect, painted) orelse return null;
         switch (prepared.image) {
-            .picture, .url => {
-                const first = records.items.len;
-                appendPicture(records, prepared.level, rect, shown, prepared.filled orelse painted, painted, radii);
-                if (prepared.is_nearest) scene.sampleNearest(records.items[first..]);
-            },
+            .picture, .url => prepared.appendPictures(records, rect, shown, painted, radii),
             else => {
                 var pieces: [4]Piece = undefined;
                 try appendGradient(gpa, records, prepared.image, rect, prepared.own, piecesOf(shown, painted, radii, &pieces), if (prepared.is_expanded) &prepared.expanded else null, &prepared.most);
             },
         }
         return shown;
+    }
+
+    /// Appends the records of one tile of a picture, `shown` of the tile at
+    /// `rect`. Out of line, so that a tile of a gradient saves no registers
+    /// for it.
+    noinline fn appendPictures(prepared: *const Prepared, records: *std.ArrayList(Record), rect: Rect, shown: Rect, painted: Rect, radii: geometry.Corners) void {
+        const first = records.items.len;
+        appendPicture(records, prepared.level, rect, shown, prepared.filled orelse painted, painted, radii);
+        if (prepared.is_nearest) scene.sampleNearest(records.items[first..]);
     }
 };
 
