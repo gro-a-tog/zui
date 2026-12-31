@@ -36,6 +36,9 @@ pub const Placement = struct {
     radii: geometry.Corners = .{},
     /// The part of the first tile that shows, where that is not all of it.
     slice: ?Rect = null,
+    /// The box that the image fills with other placements beside this one,
+    /// where it does not end with the tiles of this one.
+    filled: ?Rect = null,
 
     /// Appends the records of `image`, found as `found`, to `records`, and
     /// returns a rectangle that holds what they draw, or null when they draw
@@ -52,6 +55,7 @@ pub const Placement = struct {
         for (0..placement.rows) |row| {
             for (0..placement.columns) |column| {
                 const cut = placement.cutAt(column, row) orelse continue;
+                if (found.alone == .picture) prepared.filled = placement.filledAt(column, row);
                 if (try prepared.appendTile(gpa, records, placement.moved(placement.first, column, row), cut, placement.radii)) |shown| drawn = joined(drawn, shown);
             }
         }
@@ -128,6 +132,25 @@ pub const Placement = struct {
             .w = rect.w,
             .h = rect.h,
         };
+    }
+
+    /// The box that one tile fills with the tiles that touch it, inside
+    /// `painted` or, with other placements, inside `filled`.
+    fn filledAt(placement: *const Placement, column: usize, row: usize) Rect {
+        const first = placement.slice orelse placement.first;
+        const tile = placement.moved(first, column, row);
+        const last = placement.moved(first, placement.columns - 1, placement.rows - 1);
+        const all: Rect = placement.filled orelse .{ .x = first.x, .y = first.y, .w = last.x + last.w - first.x, .h = last.y + last.h - first.y };
+        // Tiles with a space between them end one by one.
+        const is_alone_across = if (placement.columns == 1) placement.filled == null else placement.step.w > tile.w * (1 + 1e-4);
+        const is_alone_down = if (placement.rows == 1) placement.filled == null else placement.step.h > tile.h * (1 + 1e-4);
+        const box: Rect = .{
+            .x = if (is_alone_across) tile.x else all.x,
+            .y = if (is_alone_down) tile.y else all.y,
+            .w = if (is_alone_across) tile.w else all.w,
+            .h = if (is_alone_down) tile.h else all.h,
+        };
+        return if (placement.filled == null) layers.intersect(box, placement.painted) orelse box else box;
     }
 
     /// The box that cuts one tile, or null when none of the tile shows.

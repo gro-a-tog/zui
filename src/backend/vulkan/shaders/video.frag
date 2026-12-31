@@ -85,7 +85,19 @@ void main() {
     float radius = cornerOf(frame.radii, local);
     float coverage = 1.0;
     if (is_projective) {
-        if (frame.radii != vec4(0.0)) coverage = coverageInPlane(local, frame.rect.zw * 0.5, radius, dx, dy);
+        // In a plane the picture fades over a pixel too where it ends, which
+        // is inside the rectangle where its part goes past 0 or 1.
+        vec2 extent = frame.part.zw - frame.part.xy;
+        vec2 low = max(-frame.part.xy / extent, 0.0);
+        vec2 high = min((1.0 - frame.part.xy) / extent, 1.0);
+        vec4 shape = vec4(low + high - 1.0, high - low) * 0.5 * frame.rect.zwzw;
+        float rounded = 0.0;
+        for (int i = 0; i < 2; i++) {
+            coverage = min(coverage, coverageInPlane(local - shape.xy, shape.zw, rounded, dx, dy));
+            if (frame.radii == vec4(0.0)) break;
+            shape = vec4(0.0, 0.0, frame.rect.zw * 0.5);
+            rounded = radius;
+        }
     } else if (radius > 0.0) {
         vec2 from_corner = abs(local) - frame.rect.zw * 0.5 + radius;
         float distance = length(max(from_corner, 0.0)) + min(max(from_corner.x, from_corner.y), 0.0) - radius;

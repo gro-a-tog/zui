@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Places the picture of a video as one rectangle of four strip vertices.
 //
@@ -59,31 +60,35 @@ layout(location = 0) out vec2 stored;
 // Where the vertex is from the rectangle's center.
 layout(location = 1) out vec2 local;
 
+#include "grown.glsl"
+
 void main() {
     vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);
-    vec2 shown = mix(frame.part.xy, frame.part.zw, corner);
+    // Where the corner is on screen, in device pixels, and its w.
+    vec3 at;
     if (is_projective) {
         // No scissor cuts along a plane's edges, so the quad ends where the
-        // picture does.
-        vec2 inside = clamp(shown, 0.0, 1.0);
-        corner = mix(corner, (inside - frame.part.xy) / (frame.part.zw - frame.part.xy), notEqual(inside, shown));
-        shown = inside;
-    }
-    uint turns = frame.turns & 3u;
-    stored = turns == 0u ? shown
-        : turns == 1u ? vec2(shown.y, 1.0 - shown.x)
-        : turns == 2u ? vec2(1.0) - shown
-        : vec2(1.0 - shown.y, shown.x);
-    local = (corner - 0.5) * frame.rect.zw;
-    vec2 position = frame.rect.xy + corner * frame.rect.zw;
-    vec2 target = vec2(frame.target & 0xffffu, frame.target >> 16);
-    if (is_projective) {
+        // picture does, and grows from there by half a device pixel for
+        // video.frag to smooth its edges in, as record.vert grows a quad.
+        vec2 outward = corner - 0.5;
+        vec2 extent = frame.part.zw - frame.part.xy;
+        corner = clamp(corner, -frame.part.xy / extent, (1.0 - frame.part.xy) / extent);
         // The map takes logical pixels.
-        vec4 map_w = planes[frame.cuts + 2u];
-        vec3 at = vec3(position / map_w.w, 1.0);
-        vec3 placed = vec3(dot(planes[frame.cuts].xyz, at), dot(planes[frame.cuts + 1u].xyz, at), dot(map_w.xyz, at));
-        gl_Position = vec4(placed.xy / target * 2.0 - placed.z, 0.0, placed.z);
-        return;
+        vec4 last = planes[frame.cuts + 2u];
+        mat3 map = transpose(mat3(planes[frame.cuts].xyz, planes[frame.cuts + 1u].xyz, last.xyz));
+        at = map * vec3((frame.rect.xy + corner * frame.rect.zw) / last.w, 1.0);
+        if (at.z > 0.0) {
+            vec2 reach = outward * pixelInPlane(map, at);
+            corner += reach * last.w / frame.rect.zw;
+            at += map * vec3(reach, 0.0);
+        }
+    } else {
+        at = vec3(frame.rect.xy + corner * frame.rect.zw, 1.0);
     }
-    gl_Position = vec4(position / target * 2.0 - 1.0, 0.0, 1.0);
+    gl_Position = vec4(at.xy / vec2(frame.target & 0xffffu, frame.target >> 16) * 2.0 - at.z, 0.0, at.z);
+    vec2 shown = mix(frame.part.xy, frame.part.zw, corner);
+    // A quarter turn, and then half a turn for two or three of them.
+    stored = (frame.turns & 1u) != 0u ? vec2(shown.y, 1.0 - shown.x) : shown;
+    if ((frame.turns & 2u) != 0u) stored = 1.0 - stored;
+    local = (corner - 0.5) * frame.rect.zw;
 }

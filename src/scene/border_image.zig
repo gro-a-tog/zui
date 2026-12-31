@@ -96,6 +96,14 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.
                 .rows = down.count,
                 .own = image,
                 .painted = region,
+                // The slices of a side meet the corners, and the middle only
+                // where it is drawn.
+                .filled = .{
+                    .x = if (row == 1 and !border.fill) region.x else area.x,
+                    .y = if (column == 1 and !border.fill) region.y else area.y,
+                    .w = if (row == 1 and !border.fill) region.w else area.w,
+                    .h = if (column == 1 and !border.fill) region.h else area.h,
+                },
                 .slice = .{ .x = across.first, .y = down.first, .w = across.size, .h = down.size },
             };
             if (try placement.append(gpa, records, pictures, source, found)) |shown| {

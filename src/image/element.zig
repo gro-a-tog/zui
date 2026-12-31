@@ -56,6 +56,7 @@ pub fn paint(
     // Room for every tile, and for the elements after this one.
     try scene.ensureUnusedRecords(&segment.records, gpa, columns * rows + (nodes.len - n) + tape.decors.items.len);
     const first = segment.records.items.len;
+    const is_pieces = columns * rows > 1;
     const scale: geometry.Size = .{ .w = placed.w / @as(f32, @floatFromInt(level.width)), .h = placed.h / @as(f32, @floatFromInt(level.height)) };
     for (0..rows) |row| {
         const down = span(placed.y, placed.h, scale.h, row, level.height, cut.y, cut.h) orelse continue;
@@ -68,7 +69,9 @@ pub fn paint(
                 cell.page,
                 entry.tint,
             ).withSerial(cell.serial);
-            segment.records.appendAssumeCapacity(if (is_round) record.cutBy(content, radii) else record);
+            segment.records.appendAssumeCapacity(if (is_pieces)
+                (if (is_round) record.pieceOf(content, radii) else record.pieceOf(shown, .{}))
+            else if (is_round) record.cutBy(content, radii) else record);
         }
     }
     if (is_nearest) scene.sampleNearest(segment.records.items[first..]);

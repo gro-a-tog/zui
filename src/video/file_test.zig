@@ -919,6 +919,7 @@ test "a clear texel of a file holds no color, since its alpha is multiplied in" 
     try testing.expect(try file.next(testing.allocator, &picture, .{}));
     try testing.expectEqual(.rgba, picture.format);
     try testing.expectEqualSlices(u8, &.{ 0xff, 0, 0, 0xff, 0, 0, 0, 0 }, picture.bytes);
+    try testing.expect(picture.has_alpha);
 }
 
 test "a song with a cover shows the cover once each time it moves, and plays on" {
@@ -935,6 +936,7 @@ test "a song with a cover shows the cover once each time it moves, and plays on"
     defer picture.deinit(testing.allocator);
     try testing.expect(try file.next(testing.allocator, &picture, .{}));
     try testing.expectEqual(.rgba, picture.format);
+    try testing.expect(!picture.has_alpha);
     try testing.expectEqual(160, picture.width);
     try testing.expectEqual(Io.Duration.zero, picture.time);
     try testing.expect(!try file.next(testing.allocator, &picture, .{}));
