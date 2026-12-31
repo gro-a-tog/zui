@@ -1,6 +1,6 @@
 //! The pipeline cache of a context's renderers, kept in a file that every
 //! zui program with the same shaders reads, so that a new build skips the
-//! shader compile, about 400 ms on an RTX 2060. A header of length and
+//! shader compile, about a second on an RTX 2060. A header of length and
 //! CRC-32 rejects a short or foreign file, and a save renames a whole file
 //! over the old one, so that none is torn. A save also deletes the files
 //! that no program reads any more.

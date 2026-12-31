@@ -1,6 +1,10 @@
 // How the curves of the rounded clips around a draw cut it, for the
 // fragment stages that include this, which declare `planes`, the frame's
 // buffer that the renderer writes them into.
+//
+// NVIDIA's compiler copies a function into every place that calls it, and
+// the time it takes grows faster than the code. So a function with a loop
+// is called from one place, in a loop over what it is asked.
 
 // The direction of corner `corner`, top-left, top-right, bottom-right or
 // bottom-left from 0, from a rectangle's center.
@@ -82,18 +86,27 @@ float linesCoverage(uint first, uint n, bool is_even_odd, vec2 p) {
         if (passing > 1u && line.xy != last.zw && line.zw != last.xy) is_joined = false;
         last = line;
     }
-    if (passing == 0u) return isInsideLines(first, n, is_even_odd, p) ? 1.0 : 0.0;
-    if (passing <= 2u && is_joined) {
-        bool is_inside = isInsideLines(first, n, is_even_odd, on_line - way * 0.01);
-        if (passing == 1u && is_inside == isInsideLines(first, n, is_even_odd, on_line + way * 0.01)) return is_inside ? 1.0 : 0.0;
-        return clamp(0.5 + (is_inside ? nearest : -nearest), 0.0, 1.0);
+    // The places to ask about: the pixel's middle where no line passes, a
+    // little to either side of a line that passes alone, to one side of two
+    // that meet, and else sixteen.
+    bool is_edge = passing != 0u && passing <= 2u && is_joined;
+    uint places = passing == 0u ? 1u : is_edge ? 3u - passing : 16u;
+    uint inside = 0u;
+    bool is_first_inside = false;
+    for (uint i = 0u; i < places; i++) {
+        vec2 at = p;
+        if (is_edge) {
+            at = on_line + way * (i == 0u ? -0.01 : 0.01);
+        } else if (passing != 0u) {
+            at = p + (vec2(float(i & 3u), float(i >> 2u)) - 1.5) * 0.25;
+        }
+        if (!isInsideLines(first, n, is_even_odd, at)) continue;
+        inside += 1u;
+        if (i == 0u) is_first_inside = true;
     }
-    float inside = 0.0;
-    for (uint i = 0u; i < 16u; i++) {
-        vec2 at = p + (vec2(float(i & 3u), float(i >> 2u)) - 1.5) * 0.25;
-        if (isInsideLines(first, n, is_even_odd, at)) inside += 1.0 / 16.0;
-    }
-    return inside;
+    // A line with the same on both of its sides is no edge.
+    if (is_edge && (passing == 2u || inside == 1u)) return clamp(0.5 + (is_first_inside ? nearest : -nearest), 0.0, 1.0);
+    return float(inside) / float(places);
 }
 
 // How far a point is from the stroke along lines, as `Meter` of
@@ -144,15 +157,6 @@ void openEnd(inout Meter meter, vec2 at, vec2 way, float along) {
     if (past > 0.0 && past < 1.0) take(meter, max(abs(crossOf(way, off)), meter.half_width + past), along);
 }
 
-void endContour(inout Meter meter, vec2 start, vec2 start_way, vec2 end, vec2 way) {
-    if (start == end) {
-        bend(meter, end, way, start_way);
-    } else {
-        openEnd(meter, start, -start_way, 0.0);
-        openEnd(meter, end, way, meter.walked);
-    }
-}
-
 // How much of the pixel at `p` from the corner of an outline's box the edge
 // that follows its lines covers, where `head` and `form` are the second and
 // the third vector of its curve: where the lines are and how many, how far
@@ -170,49 +174,63 @@ float outlineCoverage(vec4 head, vec4 form, vec2 p) {
     if (all(greaterThan(p, calm.xy)) && all(lessThan(p, calm.zw))) return (flags & 8u) != 0u ? 1.0 : 0.0;
     bool is_even_odd = (flags & 1u) != 0u;
     float by = form.x;
-    if (by == 0.0 && (flags & 2u) == 0u) return linesCoverage(first, n, is_even_odd, p);
-    float reach = abs(by);
-    Meter meter = Meter(p, reach, form.z, 1e30, 0.0, 0.0);
-    vec2 start = vec2(0.0);
-    vec2 start_way = vec2(0.0);
-    vec2 end = vec2(0.0);
-    vec2 way = vec2(0.0);
-    for (uint i = 0u; i < drawn; i++) {
-        vec4 line = planes[first + i];
-        vec2 edge = line.zw - line.xy;
-        float size = length(edge);
-        vec2 its = edge / size;
-        if (i != 0u && line.xy == end) {
-            bend(meter, end, way, its);
-        } else {
-            if (i != 0u) endContour(meter, start, start_way, end, way);
-            start = line.xy;
-            start_way = its;
+    float share = 0.0;
+    // Whether the pixel is too far from the lines for how far the edge is
+    // outside them to matter, as it is where the edge is on them.
+    bool is_far = by == 0.0 && (flags & 2u) == 0u;
+    if (!is_far) {
+        float reach = abs(by);
+        Meter meter = Meter(p, reach, form.z, 1e30, 0.0, 0.0);
+        vec2 start = vec2(0.0);
+        vec2 start_way = vec2(0.0);
+        vec2 end = vec2(0.0);
+        vec2 way = vec2(0.0);
+        // One turn more than there are lines, which ends the last contour.
+        for (uint i = 0u; i <= drawn; i++) {
+            vec4 line = vec4(0.0);
+            if (i < drawn) line = planes[first + i];
+            vec2 edge = line.zw - line.xy;
+            float size = length(edge);
+            vec2 its = edge / size;
+            bool goes_on = i != 0u && i < drawn && line.xy == end;
+            if (i != 0u) {
+                if (goes_on || start == end) {
+                    bend(meter, end, way, goes_on ? its : start_way);
+                } else {
+                    openEnd(meter, start, -start_way, 0.0);
+                    openEnd(meter, end, way, meter.walked);
+                }
+            }
+            if (i == drawn) break;
+            if (!goes_on) {
+                start = line.xy;
+                start_way = its;
+            }
+            vec2 off = p - line.xy;
+            float t = dot(off, its);
+            if (t >= 0.0 && t <= size) take(meter, abs(crossOf(its, off)), meter.walked + t);
+            meter.walked += size;
+            end = line.zw;
+            way = its;
         }
-        vec2 off = p - line.xy;
-        float t = dot(off, its);
-        if (t >= 0.0 && t <= size) take(meter, abs(crossOf(its, off)), meter.walked + t);
-        meter.walked += size;
-        end = line.zw;
-        way = its;
+        if ((flags & 2u) != 0u) {
+            share = clamp(0.5 + by - meter.nearest, 0.0, 1.0);
+            if ((flags & 4u) == 0u) return share;
+            vec4 dash = planes[first - 2u];
+            float from = abs(meter.along - dash.y * floor(meter.along / dash.y + 0.5));
+            if (dash.z > 0.5) return clamp(0.5 + dash.x * 0.5 - length(vec2(from, meter.nearest)), 0.0, 1.0);
+            return share * clamp(0.5 + dash.x * 0.5 - from, 0.0, 1.0);
+        }
+        is_far = 0.5 + reach - meter.nearest <= 0.0;
+        if (drawn == n || !is_far) {
+            bool is_inside = isInsideLines(first, n, is_even_odd, p);
+            if (drawn == n && is_far) return is_inside ? 1.0 : 0.0;
+            share = clamp(0.5 + by + (is_inside ? meter.nearest : -meter.nearest), 0.0, 1.0);
+            if (drawn == n) return share;
+        }
     }
-    if (drawn != 0u) endContour(meter, start, start_way, end, way);
-    if ((flags & 2u) != 0u) {
-        float share = clamp(0.5 + by - meter.nearest, 0.0, 1.0);
-        if ((flags & 4u) == 0u) return share;
-        vec4 dash = planes[first - 2u];
-        float from = abs(meter.along - dash.y * floor(meter.along / dash.y + 0.5));
-        if (dash.z > 0.5) return clamp(0.5 + dash.x * 0.5 - length(vec2(from, meter.nearest)), 0.0, 1.0);
-        return share * clamp(0.5 + dash.x * 0.5 - from, 0.0, 1.0);
-    }
-    bool is_inside = isInsideLines(first, n, is_even_odd, p);
-    if (0.5 + reach - meter.nearest <= 0.0) {
-        if (drawn != n) return linesCoverage(first, n, is_even_odd, p);
-        return is_inside ? 1.0 : 0.0;
-    }
-    float share = clamp(0.5 + by + (is_inside ? meter.nearest : -meter.nearest), 0.0, 1.0);
-    if (drawn == n) return share;
     float fill = linesCoverage(first, n, is_even_odd, p);
+    if (is_far) return fill;
     return by > 0.0 ? max(share, fill) : min(share, fill);
 }
 

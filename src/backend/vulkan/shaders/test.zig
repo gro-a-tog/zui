@@ -118,11 +118,14 @@ const Drawing = struct {
         try host.reset();
         for (scene.uploads) |upload| try host.upload(upload.format, upload.page, upload.rect, upload.texels);
 
+        const has_passes = scene.passes.len != 0;
+        const bytes = if (has_passes) std.mem.sliceAsBytes(scene.passes) else std.mem.sliceAsBytes(scene.records);
+        var frame = scene.frame;
+        frame.draws_passes = has_passes;
         var drawing: Drawing = undefined;
         for (programs, &compiled_programs, &drawing.pixels) |program, *compiled, *pixels| {
             if (compiled.* == null) compiled.* = try .init(host, program.shaders);
-            const bytes = if (scene.passes.len != 0) std.mem.sliceAsBytes(scene.passes) else std.mem.sliceAsBytes(scene.records);
-            try host.draw(compiled.*.?, scene.frame, bytes, pixels);
+            try host.draw(compiled.*.?, frame, bytes, pixels);
             try save(scene.name, program.name, pixels);
         }
         return drawing;

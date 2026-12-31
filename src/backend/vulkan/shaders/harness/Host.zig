@@ -101,6 +101,8 @@ pub const Frame = struct {
     /// and the passes' sources beside `rgba8`, and `rgba8` alone gives the
     /// passes colors, as the layers of an effect group hold them.
     source: AtlasFormat = .a8,
+    /// Whether the records are the passes of an effect group.
+    draws_passes: bool = false,
 };
 
 /// A plane of a 3D rendering context, as a renderer hands one to the
@@ -124,26 +126,30 @@ pub const Shaders = struct {
     fragment_entry: [:0]const u8 = "main",
 };
 
-/// A pair of shaders made into two pipelines: one that draws flat, and one
-/// that draws through a plane.
+/// A pair of shaders made into three pipelines: one that draws records flat,
+/// one that draws them through a plane, and one that draws the passes of an
+/// effect group.
 pub const Program = struct {
     vertex: vk.VkShaderModule = null,
     fragment: vk.VkShaderModule = null,
     pipeline: vk.VkPipeline = null,
     projective: vk.VkPipeline = null,
+    passes: vk.VkPipeline = null,
 
     pub fn init(host: *Host, shaders: Shaders) Error!Program {
         var program: Program = .{};
         errdefer program.deinit(host);
         program.vertex = try host.createShaderModule(shaders.vertex);
         program.fragment = try host.createShaderModule(shaders.fragment);
-        program.pipeline = try host.createPipeline(program, shaders, false);
-        program.projective = try host.createPipeline(program, shaders, true);
+        program.pipeline = try host.createPipeline(program, shaders, .{});
+        program.projective = try host.createPipeline(program, shaders, .{ .is_projective = true });
+        program.passes = try host.createPipeline(program, shaders, .{ .draws_passes = true });
         try host.expectNoReports();
         return program;
     }
 
     pub fn deinit(program: *Program, host: *Host) void {
+        vk.vkDestroyPipeline(host.device, program.passes, null);
         vk.vkDestroyPipeline(host.device, program.projective, null);
         vk.vkDestroyPipeline(host.device, program.pipeline, null);
         vk.vkDestroyShaderModule(host.device, program.fragment, null);
@@ -336,7 +342,8 @@ pub fn draw(host: *Host, program: Program, frame: Frame, records: []const u8, pi
     };
     vk.vkCmdBeginRendering(host.commands, &rendering);
     if (count != 0) {
-        vk.vkCmdBindPipeline(host.commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, if (frame.plane != null) program.projective else program.pipeline);
+        const pipeline = if (frame.draws_passes) program.passes else if (frame.plane != null) program.projective else program.pipeline;
+        vk.vkCmdBindPipeline(host.commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         const viewport: vk.VkViewport = .{ .width = @floatFromInt(width), .height = @floatFromInt(height), .maxDepth = 1 };
         vk.vkCmdSetViewport(host.commands, 0, 1, &viewport);
         vk.vkCmdSetScissor(host.commands, 0, 1, &area);
@@ -575,7 +582,7 @@ fn createLayouts(host: *Host) Error!void {
         .binding = @intCast(index),
         .descriptorType = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         .descriptorCount = 1,
-        .stageFlags = vk.VK_SHADER_STAGE_FRAGMENT_BIT,
+        .stageFlags = vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT,
     };
     bindings[4] = .{
         .binding = 4,
@@ -642,18 +649,30 @@ fn createShaderModule(host: *Host, code: []const u8) Error!vk.VkShaderModule {
     return module;
 }
 
-/// Makes the program's shaders into a pipeline, with specialization
-/// constant 0, which says whether the records go through a plane, set to
-/// `is_projective`.
-fn createPipeline(host: *Host, program: Program, shaders: Shaders, is_projective: bool) Error!vk.VkPipeline {
+/// What a pipeline draws, as the shaders' specialization constants say it.
+const PipelineOptions = struct {
+    /// Constant 0: whether the records go through a plane.
+    is_projective: bool = false,
+    /// Constant 1: whether the records are the passes of an effect group.
+    draws_passes: bool = false,
+};
+
+/// Makes the program's shaders into a pipeline.
+fn createPipeline(host: *Host, program: Program, shaders: Shaders, options: PipelineOptions) Error!vk.VkPipeline {
     // A boolean specialization constant is four bytes.
-    const projective: vk.VkBool32 = if (is_projective) vk.VK_TRUE else vk.VK_FALSE;
-    const entry: vk.VkSpecializationMapEntry = .{ .constantID = 0, .offset = 0, .size = @sizeOf(vk.VkBool32) };
+    const constants = [_]vk.VkBool32{
+        if (options.is_projective) vk.VK_TRUE else vk.VK_FALSE,
+        if (options.draws_passes) vk.VK_TRUE else vk.VK_FALSE,
+    };
+    const entries = [_]vk.VkSpecializationMapEntry{
+        .{ .constantID = 0, .offset = 0, .size = @sizeOf(vk.VkBool32) },
+        .{ .constantID = 1, .offset = @sizeOf(vk.VkBool32), .size = @sizeOf(vk.VkBool32) },
+    };
     const specialization: vk.VkSpecializationInfo = .{
-        .mapEntryCount = 1,
-        .pMapEntries = &entry,
-        .dataSize = @sizeOf(vk.VkBool32),
-        .pData = &projective,
+        .mapEntryCount = entries.len,
+        .pMapEntries = &entries,
+        .dataSize = @sizeOf(@TypeOf(constants)),
+        .pData = &constants,
     };
     const stages = [_]vk.VkPipelineShaderStageCreateInfo{
         .{
