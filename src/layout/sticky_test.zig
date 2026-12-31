@@ -3,8 +3,10 @@
 const std = @import("std");
 const testing = std.testing;
 const examples = @import("../css/cascade/examples.zig");
+const layout_position = @import("position.zig");
+const geometry = @import("../geometry.zig");
 const Core = @import("../Window.zig");
-const Color = @import("../geometry.zig").Color;
+const Color = geometry.Color;
 const TestWindow = @import("../testing.zig").Window;
 const Element = examples.Element;
 
@@ -131,4 +133,70 @@ test "a sticky element in a box out of flow stays where a scroll container that 
 test "a sticky element in an absolute element of a root that scrolls sticks to it" {
     const page = box("port", &.{ box("space", &.{}), box("out", &.{red_box}), long });
     try expectDrawn(&page, ".out { display: block; position: absolute; height: 400px }", 90, 0, null);
+}
+
+test "the margins of a sticky element stay in its containing block (css-position-3 §3.4)" {
+    const page = box("port", &.{ box("space", &.{}), box("frame", &.{ box("first", &.{}), red_box }), long });
+    const rest = ".frame { display: flow-root; height: 200px } .first { display: block } ";
+    // The block goes from 80 to 280.
+    try expectDrawn(&page, rest, 250, 0, null);
+    try expectDrawn(&page, rest ++ ".red { margin-bottom: 40px }", 250, -30, null);
+    try expectDrawn(&page, rest ++ ".red { margin-bottom: 40% }", 250, -30, null);
+    try expectDrawn(&page, rest ++ ".red { margin-bottom: -10px }", 280, -10, null);
+    // One with no room for its margins stays where it lies.
+    try expectDrawn(&page, rest ++ ".red { margin-bottom: 300px }", 100, -20, null);
+    const above = rest ++ ".first { height: 150px } .red { top: auto; bottom: 0; ";
+    try expectDrawn(&page, above ++ "}", 20, 80, null);
+    try expectDrawn(&page, above ++ "margin-top: 30px }", 60, 80, null);
+    try expectDrawn(&page, above ++ "margin-top: 30px }", 0, 110, null);
+}
+
+/// Expects that all of the first box of `color` in `window` shows, at `rect`.
+fn expectWhole(window: *const TestWindow, color: Color, rect: geometry.Rect) !void {
+    const placed = try window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    for (placed) |drawn| if (std.meta.eql(drawn.record.color, color)) return testing.expectEqual(rect, drawn.shown());
+    return error.NotDrawn;
+}
+
+test "a fixed box in a sticky element stays where the window has it, and nothing that scrolls the element cuts it (css-position-3 §2.1)" {
+    const inner = comptime box("red", &.{ box("middle", &.{box("blue", &.{})}), box("white", &.{}) });
+    const page = paged(&.{ box("space", &.{}), inner, long });
+    const rest = ".page { display: block } .middle { display: block } .blue { position: fixed; left: 90px; top: 30px; width: 50px; height: 90px } .white { position: absolute; left: 0; bottom: -10px; width: 10px; height: 10px; background-color: #fff } ";
+    const blue: Color = .rgb(0x0000ff);
+    for ([_][]const u8{
+        "",
+        ".red { overflow: hidden }",
+        ".red { opacity: 0.5 }",
+        ".middle { opacity: 0.5 }",
+        ".middle { position: sticky; top: 5px }",
+        ".middle { position: relative; left: 10px }",
+        ".blue { z-index: -1 }",
+        ".red { z-index: 1 } .blue { z-index: 2 }",
+    }) |other| {
+        errdefer std.debug.print("{s}\n", .{other});
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ scroller, rest, other });
+        defer testing.allocator.free(sheet);
+        var window = try examples.open(&page, sheet);
+        defer window.deinit();
+        for ([_]f32{ 0, 100, 100, 250, 20 }, 0..) |scrolled, i| {
+            errdefer std.debug.print("step {d}\n", .{i});
+            _ = window.core.scrollTo(Core.root, 0, .{ .y = scrolled });
+            // The third frame paints it all again.
+            if (i == 2) window.core.invalidate(Core.root);
+            try window.frame();
+            try testing.expectEqual(@max(80 - scrolled, 0), try topOf(&window, .rgb(0xff0000)));
+            try expectWhole(&window, blue, .{ .x = 90, .y = 30, .w = 50, .h = 90 });
+            const tape = window.core.tapeOf(0);
+            const point: geometry.Point = .{ .x = 135, .y = 110 };
+            try testing.expectEqual(point, layout_position.reach(tape, examples.find(&window, .named("blue")), point, 1));
+        }
+    }
+    // What contains it takes it along.
+    for ([_][]const u8{ ".red { transform: translateX(0) }", ".middle { filter: brightness(1) }", ".middle { will-change: transform }" }) |other| {
+        errdefer std.debug.print("{s}\n", .{other});
+        const css = try std.mem.concat(testing.allocator, u8, &.{ rest, other });
+        defer testing.allocator.free(css);
+        try expectDrawn(&page, css, 100, 0, 30);
+    }
 }

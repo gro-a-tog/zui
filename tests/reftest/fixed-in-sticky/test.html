@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Nothing scrolls, but the inset of 40 holds each header 10 below where it
+   lies. A fixed box in it stays where the window has it, and the list does not
+   cut it. The header of the last list has no room to move but the 4 that its
+   margin leaves. */
+.page { width: 400px; height: 300px; }
+.row { flex-direction: row; gap: 20px; margin: 10px 0 0 10px; }
+.list { width: 110px; height: 120px; overflow: hidden; background-color: #e5e7eb; }
+.lead { width: 110px; height: 30px; background-color: #fca5a5; }
+.head { width: 110px; height: 40px; position: sticky; top: 40px; background-color: #fdba74; }
+.rest { width: 110px; height: 50px; background-color: #86efac; }
+.box { position: fixed; width: 60px; height: 50px; background-color: #3b82f6; }
+.corner { position: absolute; left: 0; bottom: -10px; width: 20px; height: 20px; background-color: #7c3aed; }
+.inner { width: 90px; height: 10px; background-color: #ffffff; }
+.one { left: 80px; top: 65px; }
+.two { left: 215px; top: 65px; }
+.three { left: 340px; top: 65px; width: 50px; }
+.four { left: 80px; top: 205px; }
+.five { left: 215px; top: 205px; z-index: -1; }
+.faded { opacity: 0.5; }
+.cuts { overflow: hidden; }
+.under { background-color: #fdba7480; }
+.held { height: 100px; }
+.margins { margin-bottom: 26px; }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="list"><div class="lead"></div><div class="head"><div class="box one"></div><div class="corner"></div></div><div class="rest"></div></div>
+    <div class="list"><div class="lead"></div><div class="head faded"><div class="box two"></div></div><div class="rest"></div></div>
+    <div class="list"><div class="lead"></div><div class="head cuts"><div class="box three"></div><div class="corner"></div></div><div class="rest"></div></div>
+  </div>
+  <div class="row">
+    <div class="list"><div class="lead"></div><div class="head"><div class="inner faded"><div class="box four"></div></div></div><div class="rest"></div></div>
+    <div class="list"><div class="lead"></div><div class="head under"><div class="box five"></div></div><div class="rest"></div></div>
+    <div class="list"><div class="held"><div class="lead"></div><div class="head margins"></div></div></div>
+  </div>
+</div>

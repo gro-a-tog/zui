@@ -182,7 +182,8 @@ fn isLined(tape: *const Tape, n: u32, run: *const Tape.Text) bool {
 
 /// Whether what an element from `n` up to `end` holds stands elsewhere than
 /// its rectangle says: in a plane, in a scroll container, or in one that
-/// sticks to one. The element `n` moves with all that it holds.
+/// sticks to one. The element `n` moves with all that it holds, but a box out
+/// of flow that it does not contain.
 fn movesInside(tape: *const Tape, n: u32, end: u32) bool {
     for (tape.declaredTransforms()) |*declared| {
         if (declared.node > n and declared.node < end and declared.role != .none) return true;
@@ -190,8 +191,14 @@ fn movesInside(tape: *const Tape, n: u32, end: u32) bool {
     for (tape.clips.items) |clip| {
         if (clip.node >= n and clip.node < end and clip.scroll != .none) return true;
     }
+    const may_leave = if (tape.positionScratch()) |scratch| scratch.met.has_group else false;
     for (tape.declaredPositions()) |declared| {
-        if (declared.node > n and declared.node < end and declared.position == .sticky) return true;
+        if (declared.node <= n or declared.node >= end) continue;
+        switch (declared.position) {
+            .sticky => return true,
+            .absolute, .fixed => if (may_leave) return true,
+            .static, .relative, .anchored => {},
+        }
     }
     return false;
 }

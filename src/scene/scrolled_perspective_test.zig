@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const scroll = @import("../scroll.zig");
+const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
 const Color = geometry.Color;
@@ -23,16 +24,24 @@ const green: Color = .rgb(0x00ff00);
 /// high and a green one of a quarter of its size, which its perspective shows
 /// at twice that.
 const Page = struct {
-    pub const Props = struct { is_green_first: bool = false };
+    pub const Props = struct { is_green_first: bool = false, around_green: []const []const Tape.Class = &.{} };
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .classes = &.{.named("root")} });
         defer ui.close(root);
         const holder = ui.open(.{ .id = .named("holder"), .classes = &.{.named("holder")} });
         defer ui.close(holder);
-        if (props.is_green_first) ui.close(ui.open(.{ .classes = &.{.named("green")} }));
+        if (props.is_green_first) declareGreen(ui, props.around_green);
         ui.close(ui.open(.{ .classes = &.{.named("red")} }));
-        if (!props.is_green_first) ui.close(ui.open(.{ .classes = &.{.named("green")} }));
+        if (!props.is_green_first) declareGreen(ui, props.around_green);
+    }
+
+    /// The green box, in a box of each of the classes `around`.
+    fn declareGreen(ui: *Ui, around: []const []const Tape.Class) void {
+        if (around.len == 0) return ui.close(ui.open(.{ .classes = &.{.named("green")} }));
+        const outer = ui.open(.{ .classes = around[0] });
+        defer ui.close(outer);
+        declareGreen(ui, around[1..]);
     }
 };
 
@@ -114,5 +123,34 @@ test "what a perspective shows over an element after it once it has scrolled goe
         try expectShown(&window, 0, 40);
         _ = scroll.to(&window.core, Core.root, 0, .{}, .instant);
         try window.frame();
+    }
+}
+
+test "a box that sticks stays where it does under the perspective of what scrolls it (css-transforms-2 §perspective-matrix-computation)" {
+    const sticks = ".holder { background-color: #f00 } .green { position: sticky; top: 5px } .context, .turned { display: block; height: 100px } .context { transform-style: preserve-3d } ";
+    const Case = struct { []const u8, []const []const Tape.Class, bool };
+    const context: []const Tape.Class = comptime &.{.named("context")};
+    const turned: []const Tape.Class = comptime &.{.named("turned")};
+    // Twice the size puts what is 5 down at 10, from the start of what has the
+    // perspective, which the content of the last two has.
+    inline for (comptime [_]Case{
+        .{ "", &.{}, false },
+        .{ "", &.{context}, false },
+        .{ ".context { perspective: 2px; perspective-origin: 0 0 } .holder { perspective: none }", &.{context}, true },
+        .{ ".context { perspective: 2px; perspective-origin: 0 0 } .turned { transform: scaleX(1.5); transform-origin: 0 0 }", &.{ turned, context }, true },
+    }) |case| {
+        const rest = case[0];
+        const around, const is_moved = .{ case[1], case[2] };
+        errdefer std.debug.print("{s}\n", .{rest});
+        var window = try open(sticks ++ rest, .{ .is_green_first = true, .around_green = around });
+        defer window.deinit();
+        for ([_]usize{ 0, 20, 20, 10 }, 0..) |scrolled, i| {
+            errdefer std.debug.print("step {d}\n", .{i});
+            _ = scroll.to(&window.core, Core.root, 0, .{ .y = @floatFromInt(scrolled) }, .instant);
+            // The third frame paints it all again.
+            if (i == 2) window.core.invalidate(Core.root);
+            try window.frame();
+            try expectShown(&window, if (is_moved) 10 + scrolled else 10, 40);
+        }
     }
 }
