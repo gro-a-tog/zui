@@ -54,9 +54,9 @@ lists: MovingLists = .{},
 rooms: std.ArrayList(std.heap.ArenaAllocator.State) = .empty,
 forgotten_rooms: std.ArrayList(std.heap.ArenaAllocator.State) = .empty,
 spare_rooms: std.ArrayList(std.heap.ArenaAllocator.State) = .empty,
-/// Whether a grid template, the shape of a float or a motion path was made
-/// of a list in `scratch`.
-lends_lists: bool = false,
+/// Whether `compute` keeps its value in `passing`, which then stands in the place
+/// of `memo`.
+is_passing: bool = false,
 /// The classes the values that hold the grid's lists were read from.
 kept: std.ArrayList(Rules.OneClass) = .empty,
 /// The classes `forget` took from `kept`, which tapes point into until the
@@ -246,7 +246,6 @@ pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     if (resolver.named) |*named| named.deinit();
     resolver.named = null;
     resolver.has_new_names = false;
-    resolver.lends_lists = false;
 }
 
 fn forgetTemplates(resolver: *Resolver, gpa: Allocator) void {
@@ -405,16 +404,10 @@ fn writtenOf(sheet: *const Sheet, contextual: Rules.Contextual) []const Token {
 /// `substitutions` knew them. Out of line, so that `resolve` stays small for a
 /// value it has kept.
 noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, key: Key, tokens: ?[]const Token, context: Context, weight: Weight) Allocator.Error!Outcome {
-    const is_moving = if (tokens) |made| customs.isMoving(made) else false;
-    if (is_moving) {
-        if (resolver.passing.get(key)) |outcome| return outcome;
-        if (resolver.scratch == null) resolver.scratch = .init(gpa);
-        try resolver.passing.ensureUnusedCapacity(gpa, 1);
-        if (try resolver.again(key, rules.contextual[key.contextual].property)) |outcome| {
-            resolver.passing.putAssumeCapacity(key, outcome);
-            return outcome;
-        }
-    } else try resolver.memo.ensureUnusedCapacity(gpa, 1);
+    if (tokens) |made| {
+        if (!resolver.is_passing and customs.isMoving(made)) return resolver.computeMoving(gpa, rules, radii, customs, key, made, context, weight);
+    }
+    try resolver.memo.ensureUnusedCapacity(gpa, 1);
     const contextual = rules.contextual[key.contextual];
     const sheet = &rules.sheet;
     const has_customs = contextual.needs.contains(.customs);
@@ -428,10 +421,27 @@ noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, ra
     const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
     // What `normal` is in a gap is of the element itself, whatever it inherits.
     const is_em = contextual.property == .column_em or contextual.property == .lanes_em;
-    var outcome: Outcome = if (is_em) .{ .value = .{ .length = @floatCast(context.font.size) } } else if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, if (is_moving) .moving else if (has_customs) .substituted else .written, context, weight);
+    var outcome: Outcome = if (is_em) .{ .value = .{ .length = @floatCast(context.font.size) } } else if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
     if (line_snap.isWidth(contextual.property) and outcome == .value) outcome.value = line_snap.snappedValue(outcome.value, rules.scale orelse 1);
-    if (is_moving) resolver.passing.putAssumeCapacity(key, outcome) else resolver.memo.putAssumeCapacity(key, outcome);
+    resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
+}
+
+/// `compute` for a value that a motion moves, which is kept for its pass alone.
+noinline fn computeMoving(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, key: Key, tokens: []const Token, context: Context, weight: Weight) Allocator.Error!Outcome {
+    if (resolver.passing.get(key)) |outcome| return outcome;
+    if (resolver.scratch == null) resolver.scratch = .init(gpa);
+    if (try resolver.again(key, rules.contextual[key.contextual].property)) |outcome| {
+        try resolver.passing.put(gpa, key, outcome);
+        return outcome;
+    }
+    resolver.is_passing = true;
+    std.mem.swap(std.hash_map.Auto(Key, Outcome), &resolver.memo, &resolver.passing);
+    defer {
+        std.mem.swap(std.hash_map.Auto(Key, Outcome), &resolver.memo, &resolver.passing);
+        resolver.is_passing = false;
+    }
+    return resolver.compute(gpa, rules, radii, customs, key, tokens, context, weight);
 }
 
 /// Whether what `map` made of `contextual`, the tokens `made`, is the same
@@ -583,22 +593,11 @@ fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
     }
 }
 
-/// Where the tokens of a value come from.
-const Origin = enum {
-    /// The sheet.
-    written,
-    /// A `var()`, which makes a value that the property does not take invalid at
-    /// computed-value time.
-    substituted,
-    /// A `var()` of what a motion moves.
-    moving,
-};
-
-/// Reads `tokens`, the value of the declaration of `contextual`, which come
-/// from `origin`, with what `context` knows put in place, from a sheet of one
-/// class.
-fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, origin: Origin, context: Context, weight: Weight) Allocator.Error!Outcome {
-    const has_substituted = origin != .written;
+/// Reads `tokens`, the value of the declaration of `contextual`, with what
+/// `context` knows put in place, from a sheet of one class.
+/// `has_substituted` says that a `var()` made the tokens, which makes a
+/// value the property does not take invalid at computed-value time.
+fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
     if (Customs.isMatchParent(contextual.property, tokens, source)) return .{ .value = .match_parent };
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
@@ -633,7 +632,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         return if (is_unmapped_value) invalid else .skip;
     };
     if (!deep.isPointing(value)) return .{ .value = try Rules.internRadius(radii, gpa, contextual.property, &compiled.classes[0], value) };
-    if (origin == .moving) return .{ .value = try resolver.lend(gpa, contextual.property, value) };
+    if (resolver.is_passing) return .{ .value = try resolver.lend(gpa, contextual.property, value) };
     // The tape will point into the class's lists and functions, which stay
     // while the sheet does.
     try resolver.kept.ensureUnusedCapacity(gpa, 1);
@@ -652,13 +651,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
 /// `value` of `property`, which a motion moves, with its list where it lasts as
 /// long as the element that takes it needs.
 fn lend(resolver: *Resolver, gpa: Allocator, property: Style.Property, value: Style.Value) Allocator.Error!Style.Value {
-    if (isCopied(property, value)) {
-        switch (value) {
-            .tracks, .track_sizes, .shape_outside, .offset_path => resolver.lends_lists = true,
-            else => {},
-        }
-        return Holes.copy(.zoom, resolver.scratch.?.allocator(), value);
-    }
+    if (isCopied(property, value)) return Holes.copy(.zoom, resolver.scratch.?.allocator(), value);
     if (try resolver.lists.intern(gpa, value)) |held| return held;
     try resolver.rooms.ensureUnusedCapacity(gpa, 1);
     var arena: std.heap.ArenaAllocator = if (resolver.spare_rooms.pop()) |spare| spare.promote(gpa) else .init(gpa);
@@ -959,7 +952,7 @@ test "a computed value that holds no list allocates nothing once another was com
         allocations = failing.allocations;
         for (rules.contextual) |contextual| {
             const value = rules.sheet.declarations[contextual.declaration].value;
-            const outcome = try resolver.read(failing.allocator(), &rules.sheet, &rules.corner_radii, rules.sheet.source, contextual, rules.sheet.tokens[value.start..value.end], .written, context, .regular);
+            const outcome = try resolver.read(failing.allocator(), &rules.sheet, &rules.corner_radii, rules.sheet.source, contextual, rules.sheet.tokens[value.start..value.end], false, context, .regular);
             try std.testing.expect(outcome == .value);
         }
     }

@@ -1760,9 +1760,9 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
     const sheet = sheetOf(core, row);
     table.stats.views += 1;
     table.hidden_nodes.clearRetainingCapacity();
-    for (tape.rare_layouts.items) |flexbox| {
+    if (tape.lasting.may_hide) for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.display == .none) try table.hidden_nodes.append(core.gpa, flexbox.node);
-    }
+    };
     table.found = 0;
     var r: usize = 0;
     var s: usize = 0;
@@ -1775,7 +1775,7 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
         s += @intFromBool(given != null);
         if (record) |found| found.functions = motions.functions;
         if (motions.isNone()) continue;
-        try takeInElement(core, row, motions, tape.is_boxless or isHiddenAmong(table.hidden_nodes.items, tape, node));
+        try takeInElement(core, row, motions, tape.lasting.is_boxless or isHiddenAmong(table.hidden_nodes.items, tape, node));
         // A record given to an element that a sheet moves the transform of
         // goes where the walk stands.
         if (tape.declaredTransforms().len != records.len) {
@@ -3062,8 +3062,8 @@ noinline fn startingSides(values: *const style.Keyframe, property: Property, sho
 }
 
 /// What element `key` of the view at row `row` showed of `property` before
-/// the change: what `keepBefore` kept, or what the tape the window kept
-/// while an event pass ran the view's body held. Null when nothing kept it.
+/// the change: what `keepBefore` kept, or what the tape held that the window
+/// kept while the view's body ran. Null when nothing kept it.
 /// `list` is as `read` has it.
 fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property, list: *length_lists.List) ?Before.Showed {
     for (core.scene.animations.before.items) |before| {
@@ -3074,10 +3074,9 @@ fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property, list
     return null;
 }
 
-/// What element `key` showed of `property` in the tape that
-/// the window kept while the view's body ran: none
-/// when the element was not there or not displayed, and null with no kept
-/// tape. A text color is read from the view's tape, which holds the texts.
+/// What element `key` showed of `property` in the tape that the window kept
+/// while the view's body ran: none when the element was not there or not
+/// displayed, and null with no kept tape. A text color is read from the view's tape, which holds the texts.
 fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property, list: *length_lists.List) ?Before.Showed {
     const old = core.keptTape(row) orelse return null;
     const node = nodeOf(old, key) orelse return .none;
@@ -3119,7 +3118,8 @@ pub fn nodeOf(tape: *const Tape, key: Tape.Key) ?u32 {
 /// around it, declares `display: none`, and so makes no box. A tape's rare layout records need
 /// not follow its elements, so this walks them.
 pub fn isHidden(tape: *const Tape, node: u32) bool {
-    if (tape.is_boxless) return true;
+    if (!tape.mayHide()) return false;
+    if (tape.lasting.is_boxless) return true;
     const ends = tape.nodes.items(.end);
     return for (tape.rare_layouts.items) |*flexbox| {
         if (flexbox.display == .none and flexbox.node <= node and node < ends[flexbox.node]) break true;

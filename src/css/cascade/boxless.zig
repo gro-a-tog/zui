@@ -91,7 +91,7 @@ fn markInside(kept: *Kept, core: *Core, row: u32) void {
     for (views.items(.children)[row].items) |child| {
         const slot = views.items(.slot)[child];
         const is_boxless = slot < tape.nodes.len and animation.isHidden(tape, slot);
-        views.items(.tape)[child].is_boxless = is_boxless;
+        views.items(.tape)[child].lasting.is_boxless = is_boxless;
         kept.views += @intFromBool(is_boxless);
         markInside(kept, core, child);
     }
@@ -104,7 +104,7 @@ pub fn forget(styles: *Styles, core: *Core) void {
     kept.came.clearRetainingCapacity();
     kept.turned = null;
     if (kept.views == 0) return;
-    for (core.views.items(.tape)) |*tape| tape.is_boxless = false;
+    for (core.views.items(.tape)) |*tape| tape.lasting.is_boxless = false;
     kept.views = 0;
 }
 
@@ -113,12 +113,13 @@ pub fn forgetView(styles: *Styles, core: *const Core, row: u32) void {
     const kept = &styles.boxless;
     if (kept.elements.count() != 0) kept.forgetElements(core.views.items(.key)[row]);
     const tape = &core.views.items(.tape)[row];
-    kept.views -= @intFromBool(tape.is_boxless);
-    tape.is_boxless = false;
+    kept.views -= @intFromBool(tape.lasting.is_boxless);
+    tape.lasting.is_boxless = false;
 }
 
 fn noteElements(styles: *Styles, core: *const Core, row: u32) Allocator.Error!void {
     const tape = &core.views.items(.tape)[row];
+    if (!tape.lasting.may_hide) return;
     const keys = tape.nodes.items(.key);
     for (tape.rare_layouts.items) |*record| {
         if (record.display == .none) try styles.boxless.elements.put(core.gpa, keys[record.node], core.views.items(.key)[row]);
@@ -129,8 +130,8 @@ fn noteElements(styles: *Styles, core: *const Core, row: u32) Allocator.Error!vo
 /// whole view wrote those before it in the tape.
 pub fn isInside(core: *const Core, element: tree.Element) bool {
     const tape = &core.views.items(.tape)[element.view];
-    if (tape.is_boxless) return true;
-    if (tape.rare_layouts.items.len == 0) return false;
+    if (!tape.mayHide()) return false;
+    if (tape.lasting.is_boxless) return true;
     const parents = tape.nodes.items(.parent);
     var at = element.node;
     while (parents[at] != at) {
@@ -150,7 +151,7 @@ pub fn makesNone(core: *const Core, element: tree.Element, computed: *const Styl
 pub fn wasIn(styles: *const Styles, core: *const Core, element: tree.Element) bool {
     const kept = &styles.boxless;
     const tape = &core.views.items(.tape)[element.view];
-    if (tape.is_boxless) return true;
+    if (tape.lasting.is_boxless) return true;
     if (kept.came.count() != 0 and kept.came_at == styles.pass and kept.came.contains(core.views.items(.key)[element.view])) return true;
     if (kept.elements.count() == 0) return false;
     const keys = tape.nodes.items(.key);
@@ -165,7 +166,8 @@ pub fn wasIn(styles: *const Styles, core: *const Core, element: tree.Element) bo
 pub noinline fn isHiding(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, customs: Customs.Map, built: *const Motions.Built) Allocator.Error!bool {
     if (isInside(core, element)) return true;
     var up: Styles.Parent = .init(styles, core, element, .{}, customs);
-    const has_none = try starting.takesDisplay(&styles.rules, entries, &up) orelse styles.declaresNoDisplay(core, element);
+    const has_none = try starting.takesDisplay(&styles.rules, entries, &up) orelse
+        (core.views.items(.tape)[element.view].lasting.may_hide and styles.declaresNoDisplay(core, element));
     return has_none and !isLeaving(styles, core, element, built);
 }
 
@@ -241,10 +243,10 @@ fn mayMove(styles: *const Styles, element: tree.Element) bool {
 fn turnViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const views = core.views.slice();
     const tape = &views.items(.tape)[row];
-    if (styles.boxless.views == 0 and !tape.is_boxless and tape.rare_layouts.items.len == 0) return;
+    if (styles.boxless.views == 0 and !tape.mayHide()) return;
     for (views.items(.children)[row].items) |child| {
         const is_boxless = animation.isHidden(tape, views.items(.slot)[child]);
-        if (is_boxless == views.items(.tape)[child].is_boxless) continue;
+        if (is_boxless == views.items(.tape)[child].lasting.is_boxless) continue;
         if (is_boxless) try hide(styles, core, child) else try show(styles, core, child);
     }
 }
@@ -253,8 +255,8 @@ fn turnViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 fn hide(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const views = core.views.slice();
     const tape = &views.items(.tape)[row];
-    if (tape.is_boxless) return;
-    tape.is_boxless = true;
+    if (tape.lasting.is_boxless) return;
+    tape.lasting.is_boxless = true;
     styles.boxless.views += 1;
     // The restyle that follows a body restores nothing, as the body declared anew.
     if (!styles.hasRun(core, row)) try styles.restoreMotions(core, row, null);
@@ -270,7 +272,7 @@ fn hide(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 fn show(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const kept = &styles.boxless;
     const views = core.views.slice();
-    views.items(.tape)[row].is_boxless = false;
+    views.items(.tape)[row].lasting.is_boxless = false;
     kept.views -= 1;
     if (kept.came_at != styles.pass) kept.came.clearRetainingCapacity();
     kept.came_at = styles.pass;

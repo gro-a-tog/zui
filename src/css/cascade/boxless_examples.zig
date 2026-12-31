@@ -314,7 +314,7 @@ test "a sheet that hides what another moved ends it, and none keeps a view hidde
     try stage.window.setSheet(Stage.rules ++ moves ++ ".card { display: none }", null);
     try stage.window.frame();
     try stage.window.setSheet(null, null);
-    for (stage.window.core.views.items(.tape)) |*tape| try testing.expect(!tape.is_boxless);
+    for (stage.window.core.views.items(.tape)) |*tape| try testing.expect(!tape.lasting.is_boxless);
 }
 
 test "a view that goes while it makes no box, or comes where there is none, is counted once" {

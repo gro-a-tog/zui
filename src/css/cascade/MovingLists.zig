@@ -16,15 +16,24 @@ filters: Interned([]const style.Filter) = .{},
 shadows: Interned([]const style.Shadow) = .{},
 text_shadows: Interned([]const text_shadow.Shadow) = .{},
 clips: Interned(style.ClipPath) = .{},
+/// Whether so many lists of a kind are held that a sweep may find some that no
+/// element has any more.
+is_full: bool = false,
+
+/// The lists of each kind.
+const kinds = [_][]const u8{ "filters", "shadows", "text_shadows", "clips" };
 
 pub fn deinit(lists: *MovingLists, gpa: Allocator) void {
-    inline for (@typeInfo(MovingLists).@"struct".field_names) |field| @field(lists, field).deinit(gpa);
+    inline for (kinds) |field| @field(lists, field).deinit(gpa);
     lists.* = undefined;
 }
 
 /// `value` with its list among those held, or null where it holds none of
 /// their kinds.
 pub fn intern(lists: *MovingLists, gpa: Allocator, value: Style.Value) Allocator.Error!?Style.Value {
+    defer lists.is_full = inline for (kinds) |field| {
+        if (@field(lists, field).isFull()) break true;
+    } else false;
     return switch (value) {
         .filters => |filters| .{ .filters = (try lists.filters.internCopy(gpa, filters)).* },
         .shadows => |shadows| .{ .shadows = (try lists.shadows.internCopy(gpa, shadows)).* },
@@ -34,19 +43,11 @@ pub fn intern(lists: *MovingLists, gpa: Allocator, value: Style.Value) Allocator
     };
 }
 
-/// Whether so many lists of a kind are held that a sweep may find some that
-/// no element has any more.
-pub fn isFull(lists: *const MovingLists) bool {
-    return inline for (@typeInfo(MovingLists).@"struct".field_names) |field| {
-        if (@field(lists, field).isFull()) break true;
-    } else false;
-}
-
 /// Starts a sweep. The caller then calls `name` for each tape of the window
 /// and `nameEffect` for what else may hold a list, and ends it with
 /// `forgetUnnamed`.
 pub fn beginSweep(lists: *MovingLists) void {
-    inline for (@typeInfo(MovingLists).@"struct".field_names) |field| @field(lists, field).beginSweep();
+    inline for (kinds) |field| @field(lists, field).beginSweep();
 }
 
 /// Says that the elements of `tape` have their lists.
@@ -69,5 +70,6 @@ pub fn nameEffect(lists: *MovingLists, effect: *const Tape.Effect) void {
 
 /// Ends a sweep: lets go of each list that no element has.
 pub fn forgetUnnamed(lists: *MovingLists, gpa: Allocator) void {
-    inline for (@typeInfo(MovingLists).@"struct".field_names) |field| @field(lists, field).forgetUnnamed(gpa);
+    inline for (kinds) |field| @field(lists, field).forgetUnnamed(gpa);
+    lists.is_full = false;
 }

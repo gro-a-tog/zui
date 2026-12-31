@@ -1433,7 +1433,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 /// sweep may find some that no element has.
 fn isCrowded(styles: *const Styles) bool {
     const rules = &styles.rules;
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull() or styles.custom_motions.clips.isFull() or styles.resolver.lists.isFull();
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull() or styles.custom_motions.clips.isFull() or styles.resolver.lists.is_full;
 }
 
 /// Lets go of the lists of layers, of filters and of shadows, the grid templates,
@@ -4873,7 +4873,6 @@ pub const Parent = struct {
             parent.failure = err;
             return null;
         };
-        if (styles.resolver.lends_lists) styles.rules.has_moved_lists = true;
         if (styles.live_readers.is_noting) {
             const built: ?Style.Value = if (styles.resolver.filled != filled) outcome.value else null;
             styles.live_readers.note(parent.core.gpa, rules, index, built) catch |err| {
@@ -5453,6 +5452,8 @@ fn followCustomMotions(styles: *Styles, core: *Core, element: tree.Element, entr
     const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, built.custom_animations, outer, target, core.scene.animations.now);
     var map = target;
     if (shown.len != 0) {
+        // Those that `Resolver` reads from a value that moves last for a pass.
+        styles.rules.has_moved_lists = true;
         if (styles.has_own_customs) {
             // Keeping the values shown may have moved the tokens of the
             // values the body declared.

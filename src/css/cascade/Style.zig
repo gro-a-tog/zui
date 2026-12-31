@@ -3935,7 +3935,9 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
             tape.rare_layouts.items[i] = record.*;
             tape.rare_layouts.items[i].lengths = held;
             try tape.putLengths(gpa, i, next.lengths);
-            if (record.display.isTableKind()) try tape.noteTable(gpa);
+            if (record.display.mayNeedCopy()) {
+                if (record.display.isTableKind()) try tape.noteTable(gpa) else if (record.display == .none) tape.lasting.may_hide = true;
+            }
         } else {
             try tape.appendRareLayout(gpa, record.*, next.lengths);
             moveIntoPlace(Tape.RareLayout, tape.rare_layouts.items);

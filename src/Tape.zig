@@ -1737,12 +1737,8 @@ layout_scratch: ?*LayoutScratch = null,
 /// One past the last element that was ever a picture that layout sizes, or 0
 /// for a tape that had none and for a copy of one.
 pictures_end: u32 = 0,
-/// Whether a text of this tape, now or in a render before, was given the
-/// direction right to left.
-has_turned_text: bool = false,
-/// Whether the slot that mounts the view makes no box, as the sheet of the window
-/// found it.
-is_boxless: bool = false,
+/// What stays true of the tape from one render to the next.
+lasting: Lasting = .{},
 /// The window's spacings, which the `spacing` of a text names, or null
 /// while no text of the tape names one. The window keeps the table where
 /// it is for as long as the tape lives.
@@ -1869,6 +1865,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
 /// paragraphs, which `reserveSpare` makes, and the render cannot be compared.
 pub fn keepInto(tape: *Tape, spare: *Tape) bool {
     const is_whole = swapSpared(tape, spare);
+    spare.lasting = tape.lasting;
     // Those records stayed, with no room in the spare for them, and go now.
     // The lengths go with the first rare layout record of the render.
     if (!is_whole) {
@@ -2112,11 +2109,24 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
     return true;
 }
 
+/// What stays true of a tape from one render to the next.
+pub const Lasting = bitpack struct(u8) {
+    /// Whether a text of it, now or in a render before, was given the direction right
+    /// to left.
+    has_turned_text: bool = false,
+    /// Whether an element of it, now or in a render before, had a `display` of `none`.
+    may_hide: bool = false,
+    /// Whether the slot that mounts the view makes no box, as the sheet of the window
+    /// found it.
+    is_boxless: bool = false,
+    _: u5 = 0,
+};
+
 /// Whether `keepInto` keeps field `name` in the spare. The texts, the bytes
 /// and the clips go to the tape's own lists of the render before, and what
 /// layout and the cascade keep stays with the tape.
 fn isSpared(comptime name: []const u8) bool {
-    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "pictures_end", "has_turned_text", "is_boxless", "spacings", "text_shadows", "bullets" };
+    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "pictures_end", "lasting", "spacings", "text_shadows", "bullets" };
     // Every field of the tape asks, and each compares its name with each
     // that stays, byte by byte, as `StaticStringMap.initComptime` scales
     // its quota by the work it does.
@@ -2728,14 +2738,16 @@ pub fn cornerOf(tape: *const Tape, n: usize) text.LineCache.Corner {
 /// that the records of the render before named.
 pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, lengths: ?*const style.Lengths) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
-    if (flexbox.display.isTableKind()) {
-        const display = flexbox.display.floated(flexbox.float);
-        if (display != flexbox.display) {
-            var floating = flexbox;
-            floating.display = display;
-            return tape.appendRareLayout(gpa, floating, lengths);
-        }
-        try tape.noteTable(gpa);
+    if (flexbox.display.mayNeedCopy()) {
+        if (flexbox.display.isTableKind()) {
+            const display = flexbox.display.floated(flexbox.float);
+            if (display != flexbox.display) {
+                var floating = flexbox;
+                floating.display = display;
+                return tape.appendRareLayout(gpa, floating, lengths);
+            }
+            try tape.noteTable(gpa);
+        } else if (flexbox.display == .none) tape.lasting.may_hide = true;
     }
     const scratch = tape.layout_scratch.?;
     if (tape.rare_layouts.items.len == 0) {
@@ -3345,6 +3357,12 @@ pub fn isUndisplayed(tape: *const Tape, node: u32) bool {
         if (tape.hasNoDisplay(tape.clips.items[at].node)) return true;
     }
     return false;
+}
+
+/// Whether an element of the tape may make no box for a `display` of `none`, its own
+/// or one around it.
+pub inline fn mayHide(tape: *const Tape) bool {
+    return tape.lasting.may_hide or tape.lasting.is_boxless;
 }
 
 /// Whether the element at `node` itself has a `display` of `none`.
