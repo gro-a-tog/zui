@@ -7,11 +7,11 @@
 //!     wpt fonts <woff> <dir>
 //!     wpt lost <file>
 //!
-//! `run` finds the reference tests and the tests of positions under the
-//! `test_directories` of the checkout at `<root>` (`manifest.zig`), runs them
-//! in worker processes, writes `results.tsv`
+//! `run` finds the reference tests, the tests of positions and the crash tests
+//! under the `test_directories` of the checkout at `<root>` (`manifest.zig`),
+//! runs them in worker processes, writes `results.tsv`
 //! and `summary.md` to `<out>`, and fails on each test `<record>` lists
-//! that did not pass and on each crash. `--quick` runs only the recorded
+//! that did not pass and on each crash. It counts each kind apart. `--quick` runs only the recorded
 //! tests and those `<crashes>` lists. `--gains` writes to `<file>` the
 //! record with each new pass added, leaving out the tests `<flaky>` lists,
 //! and to the second `<file>` the list `<waiting>` without what passes. It
@@ -20,7 +20,7 @@
 //! prints that file and fails when it says anything.
 //!
 //! `live` makes at most `<changes>` changes of its own to the page of each
-//! recorded test that has no script, undoes each, moves the pointer to half as
+//! recorded test that has no script and is no crash test, undoes each, moves the pointer to half as
 //! many elements, and writes to `<out>` where the window then shows something
 //! else than a new one (`live.zig`). It fails on nothing but a crash.
 //!
@@ -66,9 +66,9 @@ const batch_size = 16;
 /// with three times the load it has cores for.
 const test_timeout_seconds = 180;
 
-/// How many bytes of addresses a worker may take. The largest test needs
-/// under 1 GB in a debug build, while one that never stops appending fills
-/// the memory of the machine well before it counts as hung.
+/// How many bytes of addresses a worker or a `draw` may take. The largest
+/// test needs under 1 GB in a debug build, while one that never stops
+/// appending fills the memory of the machine well before it counts as hung.
 const worker_memory = 4 << 30;
 
 /// How much of what a worker writes to stderr during one test is kept.
@@ -107,6 +107,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[1], "worker")) return worker(gpa, io, root, rest, changes);
     if (std.mem.eql(u8, args[1], "draw")) {
         if (rest.len != 2 and rest.len != 3) usage(args[0]);
+        limitMemory();
         return if (is_live) drawLive(gpa, io, root, rest[0], rest[1], changes) else draw(gpa, io, root, rest[0], rest[1]);
     }
     if (std.mem.eql(u8, args[1], "run")) {
@@ -205,7 +206,7 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8, chang
     var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     const out = &stdout.interface;
     for (tests) |path| {
-        if (manifest.isPrint(path)) {
+        if (manifest.isPrint(path) and manifest.byName(path) != .crash) {
             try out.print("{s}\tpaged\tprint\t\n", .{path});
             try out.flush();
             continue;
@@ -359,9 +360,6 @@ const Options = struct {
 const Test = struct {
     path: []const u8,
     kind: manifest.Kind = .pictures,
-
-    /// What marks a test of positions on its line of the record.
-    const positions_mark = "# positions";
 };
 
 /// What became of one test, as its worker printed it.
@@ -378,6 +376,11 @@ const Result = struct {
         return std.mem.eql(u8, result.status, "crash");
     }
 
+    /// Whether the test took longer than a worker waits for one.
+    fn isTimeout(result: Result) bool {
+        return std.mem.eql(u8, result.status, "timeout");
+    }
+
     /// Whether the page's window, once its scripts changed it, shows something
     /// else than a new window does.
     fn isStale(result: Result) bool {
@@ -385,7 +388,7 @@ const Result = struct {
     }
 
     fn isFail(result: Result) bool {
-        return std.mem.eql(u8, result.status, "fail") or result.isStale() or std.mem.eql(u8, result.status, "crash") or std.mem.eql(u8, result.status, "timeout");
+        return std.mem.eql(u8, result.status, "fail") or result.isStale() or result.isCrash() or result.isTimeout();
     }
 };
 
@@ -444,7 +447,11 @@ fn live(gpa: Allocator, io: Io, options: Options) !void {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const start = Io.Clock.awake.now(io);
-    const tests = try readRecord(arena, io, Io.Dir.cwd(), options.record_path);
+    var judged: std.ArrayList(Test) = .empty;
+    for (try readRecord(arena, io, Io.Dir.cwd(), options.record_path)) |item| {
+        if (item.kind != .crash) try judged.append(arena, item);
+    }
+    const tests = judged.items;
     const results = try runAll(arena, gpa, io, &options, tests);
     var written: Io.Writer.Allocating = .init(arena);
     var counts: struct { judged: usize = 0, stale: usize = 0, crashed: usize = 0 } = .{};
@@ -513,6 +520,7 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
         try summary.writer.writeAll(switch (kind) {
             .pictures => "# Reference tests, which compare pictures\n\n",
             .positions => "# Tests of positions, which compare where elements stand\n\n",
+            .crash => "# Crash tests, which pass when zui draws the page and lives\n\n",
         });
         try writeSummary(&summary.writer, arena, of_kind.items(.path), of_kind.items(.result));
     }
@@ -526,22 +534,25 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
         counts.getPtr(item.kind).* += 1;
         if (result.isPass()) passes.getPtr(item.kind).* += 1;
         if (!result.isPass() and contains(record, path) and !contains(flaky, path)) try regressions.append(arena, path);
-        if (result.isCrash()) try crashed.append(arena, path);
+        // A page that never ends stops zui as a crash does.
+        if (result.isCrash() or (item.kind == .crash and result.isTimeout())) try crashed.append(arena, path);
     }
     for (record) |path| if (!containsSorted(paths, path) and !contains(flaky, path)) try regressions.append(arena, path);
 
     var buffer: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     const out = &stdout.interface;
-    try out.print("{d} reference tests and {d} tests of positions{s} in {d}s ({d}s to find them, {d} other tests skipped), {d} and {d} passed, {d} recorded, {d} crashed\n", .{
+    try out.print("{d} reference tests, {d} tests of positions and {d} crash tests{s} in {d}s ({d}s to find them, {d} other tests skipped), {d}, {d} and {d} passed, {d} recorded, {d} crashed\n", .{
         counts.get(.pictures),
         counts.get(.positions),
+        counts.get(.crash),
         if (options.is_quick) " (the recorded passes and the tests that once crashed)" else "",
         start.durationTo(finished).toSeconds(),
         start.durationTo(discovered).toSeconds(),
         other_count,
         passes.get(.pictures),
         passes.get(.positions),
+        passes.get(.crash),
         record.len,
         crashed.items.len,
     });
@@ -573,10 +584,11 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
         var written: Io.Writer.Allocating = .init(gpa);
         defer written.deinit();
         try written.writer.writeAll(record_header);
-        for (next.items) |item| try written.writer.print("{s}{s}\n", .{ item.path, switch (item.kind) {
-            .pictures => "",
-            .positions => " " ++ Test.positions_mark,
-        } });
+        for (next.items) |item| {
+            try written.writer.writeAll(item.path);
+            if (item.kind.mark()) |mark| try written.writer.print(" {s}", .{mark});
+            try written.writer.writeByte('\n');
+        }
         try cwd.writeFile(io, .{ .sub_path = gains.record_path, .data = written.written() });
         written.clearRetainingCapacity();
         try waiting.write(try cwd.readFileAlloc(io, gains.waiting_path, arena, .limited(1 << 20)), try pathsOf(arena, next.items), &written.writer);
@@ -594,7 +606,7 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
 /// The first lines of the record.
 const record_header =
     \\# The CSS tests of web-platform-tests that zui passes, which `zig build wpt` checks. `zig build wpt -Dwpt-gains` adds new passes.
-    \\# A line with nothing after its path is a reference test, whose picture zui draws as it draws the test's reference. One marked `# positions` compares no picture: zui puts each element where the page's `data-*` attributes say, and every number in the page was compared.
+    \\# A line with nothing after its path is a reference test, whose picture zui draws as it draws the test's reference. One marked `# positions` compares no picture: zui puts each element where the page's `data-*` attributes say, and every number in the page was compared. One marked `# crash` compares nothing: zui draws the page and does not stop.
     \\
 ;
 
@@ -611,8 +623,7 @@ fn readRecord(arena: Allocator, io: Io, dir: Io.Dir, path: []const u8) ![]const 
         const comment = std.mem.findScalar(u8, line, '#') orelse line.len;
         const test_path = std.mem.trim(u8, line[0..comment], " \t\r");
         if (test_path.len == 0) continue;
-        const is_marked = std.mem.eql(u8, std.mem.trimEnd(u8, line[comment..], " \t\r"), Test.positions_mark);
-        try list.append(arena, .{ .path = test_path, .kind = if (is_marked) .positions else .pictures });
+        try list.append(arena, .{ .path = test_path, .kind = .ofMark(std.mem.trimEnd(u8, line[comment..], " \t\r")) });
     }
     std.mem.sort(Test, list.items, {}, isBefore);
     return list.items;
@@ -676,7 +687,7 @@ fn countIn(list: []const []const u8, other: []const []const u8) usize {
 /// Where the checkout holds tests of CSS, each of which `fetch.sh` fetches.
 const test_directories = [_][]const u8{ "css", "scroll-animations/css" };
 
-/// Appends to `tests` each reference test and each test of positions under
+/// Appends to `tests` each test of a kind that zui runs under
 /// `test_directories` of `root`, and returns how many other tests it passed
 /// over.
 fn discover(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, tests: *std.ArrayList(Test)) !usize {
@@ -698,6 +709,10 @@ fn discoverIn(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, directory:
             .none => continue,
             .other => {
                 other += 1;
+                continue;
+            },
+            .crash => {
+                try tests.append(arena, .{ .path = path, .kind = .crash });
                 continue;
             },
             .page => {},

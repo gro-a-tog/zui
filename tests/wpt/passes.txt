@@ -1,5 +1,5 @@
 # The CSS tests of web-platform-tests that zui passes, which `zig build wpt` checks. `zig build wpt -Dwpt-gains` adds new passes.
-# A line with nothing after its path is a reference test, whose picture zui draws as it draws the test's reference. One marked `# positions` compares no picture: zui puts each element where the page's `data-*` attributes say, and every number in the page was compared.
+# A line with nothing after its path is a reference test, whose picture zui draws as it draws the test's reference. One marked `# positions` compares no picture: zui puts each element where the page's `data-*` attributes say, and every number in the page was compared. One marked `# crash` compares nothing: zui draws the page and does not stop.
 css/CSS2/abspos/abspos-containing-block-initial-004a.xht
 css/CSS2/abspos/abspos-containing-block-initial-004b.xht
 css/CSS2/abspos/abspos-containing-block-initial-004c.xht
@@ -16,6 +16,7 @@ css/CSS2/abspos/abspos-containing-block-initial-009b.xht
 css/CSS2/abspos/abspos-containing-block-initial-009e.xht
 css/CSS2/abspos/abspos-containing-block-initial-009f.xht
 css/CSS2/abspos/between-float-and-text.html
+css/CSS2/abspos/crashtests/move-abspos-with-ol-list-item-into-new-anon.html # crash
 css/CSS2/abspos/hypothetical-box-dynamic.html
 css/CSS2/abspos/hypothetical-inline-alone-on-second-line.html
 css/CSS2/abspos/remove-block-between-inline-and-abspos.html
@@ -1518,6 +1519,14 @@ css/CSS2/floats-clear/second-float-inside-empty-cleared-block.html
 css/CSS2/floats-clear/table-among-floats-001.html
 css/CSS2/floats/adjoining-floats-dynamic.html
 css/CSS2/floats/block-in-inline-become-float.html
+css/CSS2/floats/crashtests/firefox-bug-1904421.html # crash
+css/CSS2/floats/crashtests/float-dynamic-change-3.html # crash
+css/CSS2/floats/crashtests/float-dynamic-change-6.html # crash
+css/CSS2/floats/crashtests/float-dynamic-change-7.html # crash
+css/CSS2/floats/crashtests/float-rewind-parallel-flow-1-crash.html # crash
+css/CSS2/floats/crashtests/float-rewind-parallel-flow-2-crash.html # crash
+css/CSS2/floats/crashtests/float-rewind-parallel-flow-3-crash.html # crash
+css/CSS2/floats/crashtests/huge-width-after-float.html # crash
 css/CSS2/floats/float-after-block-with-collapsed-margin-inside-inline.html
 css/CSS2/floats/float-after-float-with-negative-margin-avoids-earlier-float.html
 css/CSS2/floats/float-after-wrapped-out-of-flow-box.html
@@ -1621,6 +1630,7 @@ css/CSS2/floats/floats-wrap-top-below-inline-003r.xht
 css/CSS2/floats/floats-zero-height-wrap-001.xht
 css/CSS2/floats/floats-zero-height-wrap-002.xht
 css/CSS2/floats/intrinsic-size-float-and-line.html
+css/CSS2/floats/line-pushed-by-floats-crash.html # crash
 css/CSS2/floats/negative-block-margin-pushing-float-out-of-block-formatting-context.html
 css/CSS2/floats/negative-margin-float-positioning.html
 css/CSS2/floats/new-fc-beside-adjoining-float-2.html
@@ -2024,6 +2034,8 @@ css/CSS2/linebox/baseline-block-with-overflow-001.html
 css/CSS2/linebox/border-padding-bleed-001.xht
 css/CSS2/linebox/border-padding-bleed-002.xht
 css/CSS2/linebox/border-padding-bleed-003.xht
+css/CSS2/linebox/crashtests/dir-change-simplifed-crash.html # crash
+css/CSS2/linebox/crashtests/inline-block-baseline-crash.html # crash
 css/CSS2/linebox/empty-inline-001.xht
 css/CSS2/linebox/empty-inline-002.xht
 css/CSS2/linebox/empty-inline-003.xht
@@ -2122,6 +2134,7 @@ css/CSS2/linebox/line-height-applies-to-016.xht
 css/CSS2/linebox/line-height-bleed-001.xht
 css/CSS2/linebox/line-height-bleed-002.xht
 css/CSS2/linebox/line-height-oof-descendants-001.html
+css/CSS2/linebox/soft-wrap-opportunity-after-replaced-content-crash.html # crash
 css/CSS2/linebox/split-inline-borders.html
 css/CSS2/linebox/vertical-align-004.xht
 css/CSS2/linebox/vertical-align-005.xht
@@ -3219,6 +3232,7 @@ css/CSS2/normal-flow/containing-block-percent-padding-bottom.html # positions
 css/CSS2/normal-flow/containing-block-percent-padding-left.html # positions
 css/CSS2/normal-flow/containing-block-percent-padding-right.html # positions
 css/CSS2/normal-flow/containing-block-percent-padding-top.html # positions
+css/CSS2/normal-flow/crashtests/block-in-inline-remove-crash.html # crash
 css/CSS2/normal-flow/dynamic-padding-change-with-style-update-before-layout.html
 css/CSS2/normal-flow/dynamic-percentage-height.html
 css/CSS2/normal-flow/float-percentage-resolution-quirks-mode.html
@@ -4300,6 +4314,7 @@ css/CSS2/positioning/top-offset-002.xht
 css/CSS2/positioning/top-offset-003.xht
 css/CSS2/positioning/top-offset-percentage-001.xht
 css/CSS2/positioning/top-offset-percentage-002.xht
+css/CSS2/replace-root-with-trailing-comment-crash.html # crash
 css/CSS2/sec5/adjacent-000.xht
 css/CSS2/sec5/adjacent-001.xht
 css/CSS2/sec5/adjacent-002.xht
@@ -5428,6 +5443,7 @@ css/CSS2/text/bidi-flag-emoji.html
 css/CSS2/text/bidi-span-001.html
 css/CSS2/text/bidi-span-002.html
 css/CSS2/text/bidi-span-003.html
+css/CSS2/text/crashtests/bidi-inline-fragment-oof-crash.html # crash
 css/CSS2/text/letter-spacing-004.xht
 css/CSS2/text/letter-spacing-005.xht
 css/CSS2/text/letter-spacing-006.xht
@@ -6350,6 +6366,7 @@ css/compositing/mix-blend-mode/mix-blend-mode-parent-with-border-radius.html
 css/compositing/mix-blend-mode/mix-blend-mode-parent-with-text.html
 css/compositing/mix-blend-mode/mix-blend-mode-plus-lighter-basic.html
 css/compositing/mix-blend-mode/mix-blend-mode-root-element-group.html
+css/compositing/mix-blend-mode/mix-blend-mode-root-element-transform-crash.html # crash
 css/compositing/mix-blend-mode/mix-blend-mode-rotated-clip.html
 css/compositing/mix-blend-mode/mix-blend-mode-script.html
 css/compositing/mix-blend-mode/mix-blend-mode-sibling-with-3D-transform.html
@@ -6358,6 +6375,7 @@ css/compositing/mix-blend-mode/mix-blend-mode-stacking-context-001.html
 css/compositing/mix-blend-mode/mix-blend-mode-stacking-context-002.html
 css/compositing/mix-blend-mode/mix-blend-mode-stacking-context-creates-isolation.html
 css/compositing/mix-blend-mode/mix-blend-mode-with-transform-and-preserve-3D.html
+css/compositing/root-element-background-image-opaque-crash.html # crash
 css/compositing/root-element-background-image-transparency-001.html
 css/compositing/root-element-background-image-transparency-002.html
 css/compositing/root-element-background-image-transparency-003.html
@@ -6502,6 +6520,7 @@ css/css-align/self-alignment/self-align-safe-unsafe-grid-002.html
 css/css-align/self-alignment/self-align-safe-unsafe-grid-003.html
 css/css-align/self-alignment/self-align-start-end-flex-001.html
 css/css-anchor-position/anchor-abspos-to-fixedpos-001.html
+css/css-anchor-position/anchor-as-multicol-crash.html # crash
 css/css-anchor-position/anchor-center-002.html
 css/css-anchor-position/anchor-center-003.html # positions
 css/css-anchor-position/anchor-center-004.html # positions
@@ -6524,13 +6543,19 @@ css/css-anchor-position/anchor-center-scroll-vertical-wm-001.html
 css/css-anchor-position/anchor-center-vrl-htb.html # positions
 css/css-anchor-position/anchor-center-vrl-vrl.html # positions
 css/css-anchor-position/anchor-css-zoom.html
+css/css-anchor-position/anchor-display-none-crash.html # crash
+css/css-anchor-position/anchor-fallback-to-self-crash.html # crash
 css/css-anchor-position/anchor-fixed-pos-descendant.html
 css/css-anchor-position/anchor-function-chain-pseudo-elements.html
 css/css-anchor-position/anchor-function-chain.html # positions
+css/css-anchor-position/anchor-function-in-calc-number-crash.html # crash
 css/css-anchor-position/anchor-in-anchor-positioned.html # positions
 css/css-anchor-position/anchor-in-css-min-max-function.html
+css/css-anchor-position/anchor-in-multicol-crash.html # crash
+css/css-anchor-position/anchor-in-multicol-inherit-crash.html # crash
 css/css-anchor-position/anchor-inline-box-vrl.html # positions
 css/css-anchor-position/anchor-inside-outside.html # positions
+css/css-anchor-position/anchor-loop-crash.html # crash
 css/css-anchor-position/anchor-name-001.html # positions
 css/css-anchor-position/anchor-name-002.html # positions
 css/css-anchor-position/anchor-name-003.html # positions
@@ -6539,12 +6564,14 @@ css/css-anchor-position/anchor-name-005.html
 css/css-anchor-position/anchor-name-006.html
 css/css-anchor-position/anchor-name-007.html
 css/css-anchor-position/anchor-name-008.html # positions
+css/css-anchor-position/anchor-name-crash.html # crash
 css/css-anchor-position/anchor-name-dynamic-reflow-root.html
 css/css-anchor-position/anchor-name-inline-001.html # positions
 css/css-anchor-position/anchor-name-multicol-001.html # positions
 css/css-anchor-position/anchor-name-multicol-002.html # positions
 css/css-anchor-position/anchor-name-multicol-003.html
 css/css-anchor-position/anchor-name-multicol-004.html
+css/css-anchor-position/anchor-name-table-col-crash.html # crash
 css/css-anchor-position/anchor-position-001.html # positions
 css/css-anchor-position/anchor-position-002.html # positions
 css/css-anchor-position/anchor-position-003.html # positions
@@ -6594,6 +6621,7 @@ css/css-anchor-position/anchor-scroll-chained-002.html
 css/css-anchor-position/anchor-scroll-chained-003.html
 css/css-anchor-position/anchor-scroll-chained-004.html
 css/css-anchor-position/anchor-scroll-chained-fallback.html
+css/css-anchor-position/anchor-scroll-composited-scrolling-001-crash.html # crash
 css/css-anchor-position/anchor-scroll-composited-scrolling-paint-001.html
 css/css-anchor-position/anchor-scroll-overflow-hidden.html
 css/css-anchor-position/anchor-scroll-position-try-012.html
@@ -6620,12 +6648,26 @@ css/css-anchor-position/anchor-size-001.html # positions
 css/css-anchor-position/anchor-size-css-zoom.html
 css/css-anchor-position/anchor-size-function-chain-pseudo-elements.html
 css/css-anchor-position/anchor-size-function-chain.html # positions
+css/css-anchor-position/anchor-size-in-flex-basis-crash.html # crash
 css/css-anchor-position/anchor-size-minmax-001.html # positions
 css/css-anchor-position/anchor-size-replaced-001.html # positions
+css/css-anchor-position/anchor-size-simplified-crash.html # crash
 css/css-anchor-position/anchor-size-writing-modes-001.html # positions
 css/css-anchor-position/anchored-c-v-hidden.html
 css/css-anchor-position/auto-margins-position-area.html
 css/css-anchor-position/chained-anchor-through-ancestor-scrolled.html
+css/css-anchor-position/chrome-336164421-crash.html # crash
+css/css-anchor-position/chrome-336322507-crash.html # crash
+css/css-anchor-position/chrome-365594098-crash.html # crash
+css/css-anchor-position/chrome-380321441-crash.html # crash
+css/css-anchor-position/chrome-40286059-crash.html # crash
+css/css-anchor-position/chrome-419501749-crash.html # crash
+css/css-anchor-position/chrome-420329041-crash.html # crash
+css/css-anchor-position/chrome-436621815-crash.html # crash
+css/css-anchor-position/chrome-445458885-crash.html # crash
+css/css-anchor-position/chrome-564720399-crash.html # crash
+css/css-anchor-position/fallback-no-fit-after-fit-crash.html # crash
+css/css-anchor-position/grid-anchor-center-crash.html # crash
 css/css-anchor-position/grid-lanes-position-area-basic.html
 css/css-anchor-position/grid-position-area-basic.html
 css/css-anchor-position/mixed-dependency-chain.html # positions
@@ -6679,12 +6721,15 @@ css/css-anchor-position/position-try-003.html # positions
 css/css-anchor-position/position-try-004.html # positions
 css/css-anchor-position/position-try-005.html
 css/css-anchor-position/position-try-custom-property.html # positions
+css/css-anchor-position/position-try-display-none-hang-crash.html # crash
 css/css-anchor-position/position-try-fallbacks-001.html
 css/css-anchor-position/position-try-fallbacks-002.html
 css/css-anchor-position/position-try-fallbacks-004.html
+css/css-anchor-position/position-try-fallbacks-crash.html # crash
 css/css-anchor-position/position-try-fallbacks-multicol-001.html
 css/css-anchor-position/position-try-fallbacks-multicol-002.html
 css/css-anchor-position/position-try-grid-001.html # positions
+css/css-anchor-position/position-try-invalid-anchor-crash.html # crash
 css/css-anchor-position/position-try-order-include-base-001.html
 css/css-anchor-position/position-try-order-logical.html
 css/css-anchor-position/position-try-position-anchor.html # positions
@@ -6723,6 +6768,7 @@ css/css-anchor-position/position-visibility-remove-no-overflow.html
 css/css-anchor-position/pseudo-element-implicit-anchor-center.html
 css/css-anchor-position/pseudo-element-implicit-anchor.html
 css/css-anchor-position/pseudo-element-with-slotted-anchor.html
+css/css-anchor-position/scroll-compensation-crash.html # crash
 css/css-anchor-position/scrollable-containing-block-position-area.html # positions
 css/css-anchor-position/scrollable-containing-block-size.html # positions
 css/css-anchor-position/scrollable-containing-block-validity.html # positions
@@ -6738,6 +6784,7 @@ css/css-anchor-position/transform-009.html
 css/css-anchor-position/transform-024.html
 css/css-anchor-position/under-invalidation.html
 css/css-anchor-position/vertical-aligned-table-cell.html
+css/css-anchor-position/viewport-overflow-hidden-invisible-anchor-crash.html # crash
 css/css-animations/animate-font-size-with-margin-override.html
 css/css-animations/animation-delay-008.html
 css/css-animations/animation-delay-011.html
@@ -6748,15 +6795,37 @@ css/css-animations/animation-name-in-shadow-part-inner-match.html
 css/css-animations/animation-name-in-shadow-part-outer-match.html
 css/css-animations/animation-name-in-shadow-part.html
 css/css-animations/animation-pseudo-dynamic-001.html
+css/css-animations/crashtests/add-pseudo-while-animating-001.html # crash
+css/css-animations/crashtests/animation-transition-collision.html # crash
+css/css-animations/crashtests/base-render-style-body.html # crash
+css/css-animations/crashtests/cancel-update.html # crash
+css/css-animations/crashtests/chrome-bug-405795970.html # crash
+css/css-animations/crashtests/chrome-bug-415627003.html # crash
+css/css-animations/crashtests/inherit.html # crash
+css/css-animations/crashtests/keyframe-timing-function-unset.html # crash
+css/css-animations/crashtests/multiple-same-animations-asan.html # crash
+css/css-animations/crashtests/pseudo-element-animation-with-color.html # crash
+css/css-animations/crashtests/servo-bug-45008.html # crash
+css/css-animations/crashtests/transform-css-animation-squash.html # crash
+css/css-animations/crashtests/transform-properties-from-none-to-none-crash.html # crash
+css/css-animations/crashtests/universal-selector-opacity-inherit.html # crash
+css/css-animations/crashtests/update-delay-of-paused-animation.html # crash
+css/css-animations/crashtests/webkit-filter-default-arg.html # crash
 css/css-animations/inheritance-pseudo-element.html
+css/css-animations/neutral-var-keyframe-cycle-crash.html # crash
+css/css-animations/neutral-var-keyframe-cycle-registered-additive-crash.html # crash
+css/css-animations/neutral-var-keyframe-cycle-registered-crash.html # crash
 css/css-animations/parent-after-change-style-pseudo-element-flicker.html
 css/css-animations/parsing/animation-name-edge-cases.html
 css/css-animations/transform-animation-under-large-scale.html
 css/css-animations/translation-animation-on-important-property.html
 css/css-animations/translation-animation-subpixel-offset.html
+css/css-animations/webkit-writing-mode-crash.html # crash
 css/css-backgrounds/animations/background-color-animation-element-not-visible-at-current-viewport.html
+css/css-backgrounds/animations/background-color-animation-field-crash.html # crash
 css/css-backgrounds/animations/background-color-animation-fragmented.html
 css/css-backgrounds/animations/background-color-animation-in-body.html
+css/css-backgrounds/animations/background-color-animation-non-empty-no-draw-crash.html # crash
 css/css-backgrounds/animations/background-color-animation-non-zero-size-element-change-to-zero.html
 css/css-backgrounds/animations/background-color-animation-with-images.html
 css/css-backgrounds/animations/background-color-animation-with-table1.html
@@ -6929,6 +6998,7 @@ css/css-backgrounds/background-repeat-round-1e.html
 css/css-backgrounds/background-repeat-round-2.html
 css/css-backgrounds/background-repeat-round-3.html
 css/css-backgrounds/background-repeat-round-4.html
+css/css-backgrounds/background-repeat-round-empty-crash.html # crash
 css/css-backgrounds/background-repeat-space-10.html
 css/css-backgrounds/background-repeat-space-1a.html
 css/css-backgrounds/background-repeat-space-1b.html
@@ -6941,6 +7011,7 @@ css/css-backgrounds/background-repeat-space-6.html
 css/css-backgrounds/background-repeat-space-7.html
 css/css-backgrounds/background-repeat-space-8.html
 css/css-backgrounds/background-repeat-space-9.html
+css/css-backgrounds/background-repeat/background-repeat-image-larger-than-positioning-area-crash.html # crash
 css/css-backgrounds/background-repeat/background-repeat-no-repeat.xht
 css/css-backgrounds/background-repeat/background-repeat-repeat-x.xht
 css/css-backgrounds/background-repeat/background-repeat-repeat-y.xht
@@ -7056,9 +7127,11 @@ css/css-backgrounds/css3-background-size-contain.html
 css/css-backgrounds/css3-background-size.html
 css/css-backgrounds/css3-box-shadow.html
 css/css-backgrounds/document-canvas-remove-body.html
+css/css-backgrounds/gradient-wrong-interpolation-crash.html # crash
 css/css-backgrounds/inline-background-rtl-001.html
 css/css-backgrounds/inset-box-shadow-scroll.html
 css/css-backgrounds/inset-box-shadow-stacking-context-scroll.html
+css/css-backgrounds/linear-gradient-calc-crash.html # crash
 css/css-backgrounds/local-attachment-flex-column-reverse-scroll.html
 css/css-backgrounds/local-attachment-flex-row-reverse-scroll.html
 css/css-backgrounds/local-attachment-rtl-and-flex-row-reverse-scroll.html
@@ -7099,6 +7172,7 @@ css/css-borders/border-image-020.xht
 css/css-borders/border-image-021.html
 css/css-borders/border-image-calc.html
 css/css-borders/border-image-displayed-with-transparent-border-color.html
+css/css-borders/border-image-gradient-zero-size-transform-crash.html # crash
 css/css-borders/border-image-image-type-003.htm
 css/css-borders/border-image-outset-003.html
 css/css-borders/border-image-outset-004.html
@@ -7203,6 +7277,7 @@ css/css-borders/border-shape/border-shape-shadow-ellipse.html
 css/css-borders/border-shape/border-shape-shadow-inset-blur.html
 css/css-borders/border-shape/border-shape-shadow-transparent.html
 css/css-borders/border-shape/border-shape-stroke-invalidation.html
+css/css-borders/border-shape/crashtests/border-shape-shape-arc-animation-crash.html # crash
 css/css-borders/border-top-left-radius-001.xht
 css/css-borders/border-top-left-radius-004.xht
 css/css-borders/border-top-left-radius-005.xht
@@ -7271,6 +7346,7 @@ css/css-borders/corner-shape/corner-shape-superellipse-negative-inf.html
 css/css-borders/corner-shape/corner-shape-superellipse-scoop.html
 css/css-borders/corner-shape/corner-shape-superellipse-squircle.html
 css/css-borders/corner-shape/corner-shape-video-border.html
+css/css-borders/corner-shape/corner-shape-zoom-overlap-extreme-values-crash.html # crash
 css/css-borders/corner-shape/corner-shorthand-rendering.html
 css/css-borders/corner-shape/inner-corner-collapse001.html
 css/css-borders/corner-shape/inner-corner-collapse002.html
@@ -7279,6 +7355,7 @@ css/css-borders/corner-shape/inner-corner-intersection001.html
 css/css-borders/corner-shape/inner-corner-intersection002.html
 css/css-borders/corner-shape/inner-corner-intersection003.html
 css/css-borders/corner-shape/inner-corner-intersection004.html
+css/css-borders/crashtests/border-image-fill.html # crash
 css/css-borders/css-border-radius-001.html
 css/css-borders/css3-border-image-repeat-repeat.html
 css/css-borders/css3-border-image-repeat-stretch.html
@@ -7345,6 +7422,9 @@ css/css-break/abspos-in-opacity-003.html
 css/css-break/abspos-in-opacity-dynamic.html
 css/css-break/abspos-inside-relpos-inside-monolithic.html
 css/css-break/area-002.html
+css/css-break/area-crash.html # crash
+css/css-break/area-in-inline-crash.html # crash
+css/css-break/auto-overflow-inside-second-abspos-fragment-crash.html # crash
 css/css-break/avoid-border-break.html
 css/css-break/background-image-000.html
 css/css-break/background-image-001.html
@@ -7362,9 +7442,14 @@ css/css-break/block-in-inline-000.html
 css/css-break/block-in-inline-001.html
 css/css-break/block-in-inline-002.html
 css/css-break/block-in-inline-003.html
+css/css-break/block-in-inline-004-crash.html # crash
 css/css-break/block-in-inline-004.html
+css/css-break/block-in-inline-005-crash.html # crash
+css/css-break/block-in-inline-006-crash.html # crash
+css/css-break/block-in-inline-007-crash.html # crash
 css/css-break/block-in-inline-008.html
 css/css-break/block-in-inline-009.html
+css/css-break/block-in-inline-010-crash.html # crash
 css/css-break/block-in-inline-011.html
 css/css-break/block-in-inline-012.html
 css/css-break/block-in-inline-013.html
@@ -7417,8 +7502,11 @@ css/css-break/box-decoration-break-clone-028.html
 css/css-break/box-decoration-break-clone-029.html
 css/css-break/box-decoration-break-clone-030.html
 css/css-break/box-decoration-break-clone-031.html
+css/css-break/box-decoration-break-clone-032-crash.html # crash
 css/css-break/box-decoration-break-clone-033.html
 css/css-break/box-decoration-break-clone-034.html
+css/css-break/box-decoration-break-clone-035-crash.html # crash
+css/css-break/box-decoration-break-clone-036-crash.html # crash
 css/css-break/box-decoration-break-clone-037.html
 css/css-break/box-decoration-break-clone-inline-001.html
 css/css-break/box-decoration-break-clone-split-inline.html
@@ -7428,12 +7516,17 @@ css/css-break/box-shadow-003.html
 css/css-break/box-shadow-004.html
 css/css-break/box-shadow-005.html
 css/css-break/br-clear-all.html
+css/css-break/break-after-in-parallel-flow-crash.html # crash
+css/css-break/break-after-oof-before-preceding-pushed-float-crash.html # crash
 css/css-break/break-at-end-container-edge-000.html
 css/css-break/break-at-end-container-edge-001.html
 css/css-break/break-at-end-container-edge-002.html
 css/css-break/break-at-end-container-edge-003.html
 css/css-break/break-at-end-container-edge-004.html
 css/css-break/break-at-end-container-edge-005.html
+css/css-break/break-before-broken-leading-float-001-crash.html # crash
+css/css-break/break-before-broken-leading-float-002-crash.html # crash
+css/css-break/break-before-float-after-line-after-floats-crash.html # crash
 css/css-break/break-between-avoid-000.html
 css/css-break/break-between-avoid-001.html
 css/css-break/break-between-avoid-002.html
@@ -7462,16 +7555,33 @@ css/css-break/change-break-after.html
 css/css-break/change-break-after2.html
 css/css-break/change-break-before.html
 css/css-break/change-break-inside.html
+css/css-break/chrome-bug-1283776-000-crash.html # crash
+css/css-break/chrome-bug-1283776-001-crash.html # crash
+css/css-break/chrome-bug-1285596-crash.html # crash
+css/css-break/chrome-bug-1287342-crash.html # crash
+css/css-break/chrome-bug-1288769-000-crash.html # crash
+css/css-break/chrome-bug-1288769-001-crash.html # crash
+css/css-break/chrome-bug-1289999-crash.https.html # crash
+css/css-break/chrome-bug-1318455-crash.html # crash
 css/css-break/class-c-breakpoint-after-float-000.html
 css/css-break/class-c-breakpoint-after-float-001.html
 css/css-break/class-c-breakpoint-after-float-002.html
 css/css-break/class-c-breakpoint-after-float-003.html
 css/css-break/class-c-breakpoint-after-float-004.html
+css/css-break/clear-br-in-size-containment-crash.html # crash
+css/css-break/clear-float-in-size-containment-crash.html # crash
+css/css-break/clear-past-float-with-oof-twice-crash.html # crash
 css/css-break/clearance-parallel-flow-001.html
 css/css-break/clearance-self-collapsing-past-fragmented-float.html
 css/css-break/clipping-001.html
 css/css-break/clipping-002.html
+css/css-break/column-balancing-with-oofs-crash.html # crash
 css/css-break/contain-strict-with-opacity-and-oof.html
+css/css-break/firefox-bug-1693616-001-crash.html # crash
+css/css-break/firefox-bug-1693616-002-crash.html # crash
+css/css-break/flex-item-padding-block-in-inline-crash.html # crash
+css/css-break/flexbox/auto-height-flex-item-in-multicol-crash.html # crash
+css/css-break/flexbox/fixed-flex-item-inside-abs-flex-in-multicol-crash.html # crash
 css/css-break/flexbox/flex-container-fragmentation-001.html
 css/css-break/flexbox/flex-container-fragmentation-002.html
 css/css-break/flexbox/flex-container-fragmentation-003.html
@@ -7488,7 +7598,10 @@ css/css-break/flexbox/flex-item-content-overflow-001b.html
 css/css-break/flexbox/flex-item-content-overflow-002a.html
 css/css-break/flexbox/flex-item-content-overflow-002b.html
 css/css-break/flexbox/flex-item-content-overflow-003.html
+css/css-break/flexbox/float-in-webkit-box-in-multicol-crash.html # crash
+css/css-break/flexbox/image-in-fragmented-flexbox-002-crash.html # crash
 css/css-break/flexbox/increase-fragmentainer-size-flex-item-trailing-margin.html
+css/css-break/flexbox/monolithic-item-in-fragmented-flexbox-crash.html # crash
 css/css-break/flexbox/monolithic-overflow-001.tentative.html
 css/css-break/flexbox/monolithic-overflow-002.tentative.html
 css/css-break/flexbox/monolithic-overflow-003.tentative.html
@@ -7644,6 +7757,7 @@ css/css-break/flexbox/multi-line-row-flex-fragmentation-094.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-095.html
 css/css-break/flexbox/multi-line-row-flex-fragmentation-096.html
 css/css-break/flexbox/nested-flex-item-expansion-in-mulicol.html
+css/css-break/flexbox/quirks-flex-in-multicol-crash.html # crash
 css/css-break/flexbox/single-line-column-flex-fragmentation-001.html
 css/css-break/flexbox/single-line-column-flex-fragmentation-002.html
 css/css-break/flexbox/single-line-column-flex-fragmentation-003.html
@@ -7760,6 +7874,7 @@ css/css-break/flexbox/single-line-row-flex-fragmentation-047.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-048.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-049.html
 css/css-break/flexbox/single-line-row-flex-fragmentation-050.html
+css/css-break/flexbox/small-definite-flex-line-crash.html # crash
 css/css-break/float-000.html
 css/css-break/float-001.html
 css/css-break/float-002.html
@@ -7771,9 +7886,12 @@ css/css-break/float-007.html
 css/css-break/float-008.html
 css/css-break/float-009.html
 css/css-break/float-010.html
+css/css-break/float-011-crash.html # crash
 css/css-break/float-013.html
 css/css-break/float-016.html
 css/css-break/float-017.html
+css/css-break/float-after-self-collapsing-block-in-inline-crash.html # crash
+css/css-break/float-in-inline-widows-orphans-crash.html # crash
 css/css-break/float-in-self-collapsing-block-000.html
 css/css-break/float-in-self-collapsing-block-001.html
 css/css-break/float-inside-small-block.html
@@ -7785,7 +7903,12 @@ css/css-break/forced-break-at-fragmentainer-start-001.html
 css/css-break/forced-break-before-new-fc-001.html
 css/css-break/forced-break-before-new-fc-002.html
 css/css-break/forced-break-before-new-fc-003.html
+css/css-break/fragmentainer-1px-clamping-000-crash.html # crash
+css/css-break/fragmentainer-1px-clamping-001-crash.html # crash
+css/css-break/fragmented-empty-contenteditable-crash.html # crash
+css/css-break/fragmented-float-in-inline-crash.html # crash
 css/css-break/fragmented-float-overflowing-container.html
+css/css-break/fragmented-oof-in-inline-crash.html # crash
 css/css-break/grid/grid-container-fragmentation-001.html
 css/css-break/grid/grid-container-fragmentation-002.html
 css/css-break/grid/grid-container-fragmentation-003.html
@@ -7863,7 +7986,10 @@ css/css-break/grid/grid-item-oof-011.html
 css/css-break/grid/grid-item-oof-012.html
 css/css-break/grid/grid-item-oof-013.html
 css/css-break/grid/grid-item-oof-014.html
+css/css-break/grid/grid-item-oof-crash.html # crash
 css/css-break/grid/grid-item-overflow-001.html
+css/css-break/grid/grid-item-placement-crash.html # crash
+css/css-break/grid/grid-item-placement-multiple-crash.html # crash
 css/css-break/grid/grid-item-skipped-fragmentainer.html
 css/css-break/grid/grid-lanes/box-decoration-break-clone-001.html
 css/css-break/grid/grid-lanes/box-decoration-break-clone-002.html
@@ -8042,6 +8168,8 @@ css/css-break/grid/grid-lanes/row-single-lane-fragmentation-007.html
 css/css-break/grid/grid-lanes/row-single-lane-fragmentation-008.html
 css/css-break/grid/grid-lanes/row-single-lane-fragmentation-009.html
 css/css-break/grid/grid-lanes/row-single-lane-fragmentation-010.html
+css/css-break/grid/grid-large-end-border-crash.html # crash
+css/css-break/grid/grid-nested-columns-crash.html # crash
 css/css-break/grid/monolithic-overflow-001.tentative.html
 css/css-break/grid/monolithic-overflow-002.tentative.html
 css/css-break/grid/monolithic-overflow-003.tentative.html
@@ -8064,9 +8192,13 @@ css/css-break/grid/subgrid/subgrid-item-fragmentation-005.html
 css/css-break/increase-fragmentainer-size-tall-border.html
 css/css-break/ink-overflow-002.html
 css/css-break/inline-skipping-fragmentainer-002.html
+css/css-break/inline-skipping-fragmentainer-003-crash.html # crash
+css/css-break/inline-skipping-fragmentainer-004-crash.html # crash
 css/css-break/inline-with-float-001.html
 css/css-break/inline-with-float-002.html
 css/css-break/inline-with-float-004.html
+css/css-break/large-text-node-oof-crash.html # crash
+css/css-break/line-and-fragmentainer-break-before-float-crash.html # crash
 css/css-break/line-pushed-by-float-000.html
 css/css-break/line-pushed-by-float-001.html
 css/css-break/margin-after-overflowed-block.html
@@ -8075,6 +8207,7 @@ css/css-break/margin-at-break-002.html
 css/css-break/margin-at-break-003.html
 css/css-break/margin-at-break-004.html
 css/css-break/margin-at-break-005.html
+css/css-break/max-height-with-margin-pushed-below-fragmentation-line-crash.html # crash
 css/css-break/monolithic-content-with-forced-break-001.html
 css/css-break/monolithic-content-with-forced-break-002.html
 css/css-break/monolithic-content-with-forced-break-003.html
@@ -8087,9 +8220,26 @@ css/css-break/monolithic-overflow-006.tentative.html
 css/css-break/monolithic-with-overflow-lr.html
 css/css-break/monolithic-with-overflow-rl.html
 css/css-break/monolithic-with-overflow.html
+css/css-break/nested-fixedpos-in-inline-000-crash.html # crash
+css/css-break/nested-fixedpos-in-inline-001-crash.html # crash
+css/css-break/nested-fixedpos-in-inline-002-crash.html # crash
+css/css-break/nested-fixedpos-in-inline-003-crash.html # crash
+css/css-break/nested-float-in-multicol-crash.html # crash
+css/css-break/nested-multicol-with-spanner-and-oof-001-crash.html # crash
+css/css-break/nested-multicol-with-spanner-and-oof-002-crash.html # crash
+css/css-break/nested-multicol-with-spanner-and-oof-003-crash.html # crash
+css/css-break/nested-multicol-with-spanner-and-oof-004-crash.html # crash
+css/css-break/nested-multicol-with-spanner-and-oof-005-crash.html # crash
+css/css-break/nested-multicol-with-spanner-and-oof-006-crash.html # crash
+css/css-break/nested-multicol-with-spanner-and-oof-007-crash.html # crash
+css/css-break/nested-multicol-with-spanner-and-oof-008-crash.html # crash
+css/css-break/nested-multicol-with-spanners-and-oofs-crash.html # crash
+css/css-break/nested-oof-in-multicol-crash.html # crash
+css/css-break/no-room-for-line-in-first-fragmentainer-crash.html # crash
 css/css-break/oof-in-self-collapsing-block-001.html
 css/css-break/oof-in-self-collapsing-block-002.html
 css/css-break/orphans-in-parallel-flow.html
+css/css-break/out-of-flow-in-inline-with-negative-offset-crash.html # crash
 css/css-break/out-of-flow-in-multicolumn-001.html
 css/css-break/out-of-flow-in-multicolumn-002.html
 css/css-break/out-of-flow-in-multicolumn-003.html
@@ -8216,9 +8366,15 @@ css/css-break/out-of-flow-in-multicolumn-126.html
 css/css-break/out-of-flow-in-multicolumn-127.html
 css/css-break/out-of-flow-in-multicolumn-128.html
 css/css-break/out-of-flow-in-multicolumn-129.html
+css/css-break/out-of-flow-in-multicolumn-crash.html # crash
 css/css-break/out-of-flow-in-multicolumn-paint-order-001.html
 css/css-break/out-of-flow-in-multicolumn-paint-order-002.html
 css/css-break/out-of-flow-in-multicolumn-paint-order-003.html
+css/css-break/out-of-flow-in-nested-spanner-multicol-crash.html # crash
+css/css-break/out-of-flow-in-new-column-crash.html # crash
+css/css-break/out-of-flow-with-negative-offset-crash.html # crash
+css/css-break/out-of-order-float-in-inline-crash.html # crash
+css/css-break/overflow-auto-height-with-bottom-padding-crash.html # crash
 css/css-break/overflow-clip-000.html
 css/css-break/overflow-clip-001.html
 css/css-break/overflow-clip-002.html
@@ -8251,12 +8407,16 @@ css/css-break/overflowing-block-003.html
 css/css-break/overflowing-block-004.html
 css/css-break/parallel-flow-trailing-margin-001.html
 css/css-break/parallel-flow-trailing-margin-002.html
+css/css-break/parallel-flow-trailing-margin-003-crash.html # crash
 css/css-break/relpos-inline.html
+css/css-break/resumed-float-and-inline-block-crash.html # crash
 css/css-break/rounded-clipped-border.html
 css/css-break/ruby-000.html
 css/css-break/soft-break-before-margin-001.html
+css/css-break/table-cell-padding-block-in-inline-crash.html # crash
 css/css-break/table/border-collapse-001.html
 css/css-break/table/border-spacing-at-breaks.tentative.html
+css/css-break/table/bottom-padding-repeated-header-crash.html # crash
 css/css-break/table/break-after-table-cell-child.html
 css/css-break/table/break-after-table-cell.html
 css/css-break/table/break-avoidance-001.html
@@ -8269,16 +8429,20 @@ css/css-break/table/break-avoidance-007.html
 css/css-break/table/break-avoidance-in-table-in-grid.html
 css/css-break/table/break-before-expansion-001.html
 css/css-break/table/break-before-expansion-002.html
+css/css-break/table/break-before-repeated-footer-instead-of-border-crash.html # crash
 css/css-break/table/break-before-second-row.html
 css/css-break/table/break-before-table-cell-child.html
 css/css-break/table/break-before-table-cell.html
 css/css-break/table/break-inside-cell-000.html
 css/css-break/table/break-inside-cell-001.html
+css/css-break/table/caption-bottom-margin-at-boundary-crash.html # crash
 css/css-break/table/caption-margin-001.html
 css/css-break/table/caption-margin-002.html
 css/css-break/table/caption-margin-003.html
 css/css-break/table/caption-margin-004.html
+css/css-break/table/cell-large-bottom-padding-crash.html # crash
 css/css-break/table/dynamic-caption-child-change-001.html
+css/css-break/table/dynamic-caption-child-change-002-crash.html # crash
 css/css-break/table/final-border-spacing-at-fragmentainer-boundary.html
 css/css-break/table/inside-flex-001.html
 css/css-break/table/monolithic-overflow-001.tentative.html
@@ -8301,6 +8465,9 @@ css/css-break/table/repeated-section/abspos.tentative.html
 css/css-break/table/repeated-section/background-001.tentative.html
 css/css-break/table/repeated-section/balanced-inner-multicol.html
 css/css-break/table/repeated-section/block-in-inline.tentative.html
+css/css-break/table/repeated-section/border-spacing-taller-than-fragmentainer-001-crash.html # crash
+css/css-break/table/repeated-section/border-spacing-taller-than-fragmentainer-002-crash.html # crash
+css/css-break/table/repeated-section/border-spacing-taller-than-fragmentainer-003-crash.html # crash
 css/css-break/table/repeated-section/break-avoidance-in-bottom-caption.tentative.html
 css/css-break/table/repeated-section/captions.tentative.html
 css/css-break/table/repeated-section/footer.tentative.html
@@ -8314,6 +8481,8 @@ css/css-break/table/repeated-section/image.tentative.html
 css/css-break/table/repeated-section/inline-block.tentative.html
 css/css-break/table/repeated-section/multicol.tentative.html
 css/css-break/table/repeated-section/multiple-row-groups.tentative.html
+css/css-break/table/repeated-section/nested-repeated-header-crash.html # crash
+css/css-break/table/repeated-section/repeated-footer-insufficient-space-crash.html # crash
 css/css-break/table/repeated-section/repeated-header-border-spacing.tentative.html
 css/css-break/table/repeated-section/repeated-section-in-clipped-overflow-001.tentative.html
 css/css-break/table/repeated-section/repeated-section-in-clipped-overflow-002.tentative.html
@@ -8322,6 +8491,10 @@ css/css-break/table/repeated-section/tall-monolithic-after-repeated-header.tenta
 css/css-break/table/repeated-section/text-in-nested-multicol.html
 css/css-break/table/repeated-section/variable-fragmentainer-size-001.html
 css/css-break/table/repeated-section/variable-fragmentainer-size-002.html
+css/css-break/table/repeated-section/variable-fragmentainer-size-003-crash.html # crash
+css/css-break/table/repeated-section/variable-fragmentainer-size-004-crash.html # crash
+css/css-break/table/repeated-section/variable-fragmentainer-size-005-crash.html # crash
+css/css-break/table/repeated-section/variable-fragmentainer-size-006-crash.html # crash
 css/css-break/table/section-with-overflow-000.html
 css/css-break/table/section-with-overflow-001.html
 css/css-break/table/section-with-overflow-002.html
@@ -8367,6 +8540,9 @@ css/css-break/table/table-collapsed-borders-paint-vrl-ltr.html
 css/css-break/table/table-grid-paint-htb-ltr.html
 css/css-break/table/table-grid-paint-vlr-rtl.html
 css/css-break/table/table-grid-paint-vrl-rtl.html
+css/css-break/table/table-row-end-border-1-crash.html # crash
+css/css-break/table/table-row-end-border-2-crash.html # crash
+css/css-break/table/table-row-end-padding-crash.html # crash
 css/css-break/table/table-row-paint-htb-ltr.html
 css/css-break/table/table-row-paint-vlr-rtl.html
 css/css-break/table/table-row-paint-vrl-rtl.html
@@ -8375,7 +8551,9 @@ css/css-break/table/table-section-paint-htb-ltr.html
 css/css-break/table/table-section-paint-vlr-rtl.html
 css/css-break/table/table-section-paint-vrl-rtl.html
 css/css-break/table/tall-bottom-aligned-cell-with-bottom-padding.html
+css/css-break/table/tall-padding-crash.html # crash
 css/css-break/table/truncated-border-spacing-at-fragmentainer-end.html
+css/css-break/table/zero-height-repeated-footer-crash.html # crash
 css/css-break/tall-break-inside-avoid-at-start.html
 css/css-break/tall-content-inside-constrained-block-000.tentative.html
 css/css-break/tall-content-inside-constrained-block-001.tentative.html
@@ -8420,7 +8598,10 @@ css/css-break/transform-021.html
 css/css-break/transform-025.html
 css/css-break/truncated-margin-at-fragmentainer-end-001.html
 css/css-break/truncated-margin-at-fragmentainer-end-002.html
+css/css-break/uncontained-oof-in-inline-after-break-000-crash.html # crash
+css/css-break/uncontained-oof-in-inline-after-break-001-crash.html # crash
 css/css-break/webkit-box-decoration-break-clone-inline-001.html
+css/css-break/wide-line-after-floats-crash.html # crash
 css/css-break/widows-001.html
 css/css-break/widows-block-in-inline-001.html
 css/css-break/widows-orphans-001.html
@@ -8460,7 +8641,10 @@ css/css-cascade/import-conditional-002.html
 css/css-cascade/important-prop.html
 css/css-cascade/initial-background-color.html
 css/css-cascade/initial-color-background-001.html
+css/css-cascade/inline-style-revert-layer-crash.html # crash
 css/css-cascade/layer-media-toggle.html
+css/css-cascade/layer-namespace-sandwich-crash.html # crash
+css/css-cascade/layer-statement-copy-crash.html # crash
 css/css-cascade/layer-stylesheet-sharing-important.html
 css/css-cascade/layer-stylesheet-sharing.html
 css/css-cascade/revert-layer-001.html
@@ -8475,10 +8659,15 @@ css/css-cascade/revert-layer-011.html
 css/css-cascade/revert-layer-012.html
 css/css-cascade/revert-val-001.html
 css/css-cascade/revert-val-002.html
+css/css-cascade/scope-declaration-list-crash.html # crash
 css/css-cascade/scope-featureless.html
+css/css-cascade/scope-has-crash.html # crash
+css/css-cascade/scope-has-inner-crash.html # crash
+css/css-cascade/scope-inner-pseudo-scope-crash.html # crash
 css/css-cascade/scope-pseudo-element.html
 css/css-cascade/unset-val-001.html
 css/css-cascade/unset-val-002.html
+css/css-color-adjust/rendering/dark-color-scheme/color-scheme-link-crash.html # crash
 css/css-color-adjust/rendering/dark-color-scheme/color-scheme-rule-cache.html
 css/css-color-adjust/rendering/dark-color-scheme/color-scheme-table-border-currentcolor-responsive.html
 css/css-color-adjust/rendering/dark-color-scheme/color-scheme-visited-link-initial.html
@@ -8533,6 +8722,8 @@ css/css-color/color-mix-percents-02.html
 css/css-color/composited-filters-under-opacity.html
 css/css-color/contrast-color-001.html
 css/css-color/contrast-color-style-query.html
+css/css-color/crashtests/firefox-bug-2072488.html # crash
+css/css-color/crashtests/light-dark-animation-crash.html # crash
 css/css-color/currentcolor-001.html
 css/css-color/currentcolor-002.html
 css/css-color/currentcolor-004.html
@@ -8893,6 +9084,49 @@ css/css-conditional/container-queries/container-units-rule-cache.html
 css/css-conditional/container-queries/container-units-sharing-via-rule-node.html
 css/css-conditional/container-queries/counters-in-container-dynamic.html
 css/css-conditional/container-queries/counters-in-container.html
+css/css-conditional/container-queries/crashtests/br-crash.html # crash
+css/css-conditional/container-queries/crashtests/canvas-as-container-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-1289718-000-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-1289718-001-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-1362391-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-1429955-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-1505250-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-346264227-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-372358471-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-385317081-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-491994185-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-589815788-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-bug-591937781-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-custom-highlight-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-quotes-crash.html # crash
+css/css-conditional/container-queries/crashtests/chrome-remove-insert-evaluator-crash.html # crash
+css/css-conditional/container-queries/crashtests/columns-in-table-001-crash.html # crash
+css/css-conditional/container-queries/crashtests/columns-in-table-002-crash.html # crash
+css/css-conditional/container-queries/crashtests/container-in-canvas-crash.html # crash
+css/css-conditional/container-queries/crashtests/flex-in-columns-000-crash.html # crash
+css/css-conditional/container-queries/crashtests/flex-in-columns-001-crash.html # crash
+css/css-conditional/container-queries/crashtests/flex-in-columns-002-crash.html # crash
+css/css-conditional/container-queries/crashtests/flex-in-columns-003-crash.html # crash
+css/css-conditional/container-queries/crashtests/force-sibling-style-crash.html # crash
+css/css-conditional/container-queries/crashtests/grid-in-columns-000-crash.html # crash
+css/css-conditional/container-queries/crashtests/grid-in-columns-001-crash.html # crash
+css/css-conditional/container-queries/crashtests/grid-in-columns-002-crash.html # crash
+css/css-conditional/container-queries/crashtests/grid-in-columns-003-crash.html # crash
+css/css-conditional/container-queries/crashtests/inline-multicol-inside-container-crash.html # crash
+css/css-conditional/container-queries/crashtests/inline-with-columns-000-crash.html # crash
+css/css-conditional/container-queries/crashtests/inline-with-columns-001-crash.html # crash
+css/css-conditional/container-queries/crashtests/marker-gcs-after-disconnect-crash.html # crash
+css/css-conditional/container-queries/crashtests/pseudo-container-crash.html # crash
+css/css-conditional/container-queries/crashtests/pseudo-element-disconnect-skipped-container-crash.html # crash
+css/css-conditional/container-queries/crashtests/remove-dom-child-change-style.html # crash
+css/css-conditional/container-queries/crashtests/reversed-ol-crash.html # crash
+css/css-conditional/container-queries/crashtests/size-change-during-transition-crash.html # crash
+css/css-conditional/container-queries/crashtests/table-in-columns-000-crash.html # crash
+css/css-conditional/container-queries/crashtests/table-in-columns-001-crash.html # crash
+css/css-conditional/container-queries/crashtests/table-in-columns-002-crash.html # crash
+css/css-conditional/container-queries/crashtests/table-in-columns-003-crash.html # crash
+css/css-conditional/container-queries/crashtests/table-in-columns-004-crash.html # crash
+css/css-conditional/container-queries/crashtests/table-in-columns-005-crash.html # crash
 css/css-conditional/container-queries/display-in-container.html
 css/css-conditional/container-queries/first-letter-outside-size-container.html
 css/css-conditional/container-queries/flex-basis-with-container-type.html
@@ -8905,6 +9139,8 @@ css/css-conditional/container-queries/no-layout-containment-baseline.html
 css/css-conditional/container-queries/no-layout-containment-fixedpos-dynamic.html
 css/css-conditional/container-queries/no-layout-containment-fixedpos.html
 css/css-conditional/container-queries/no-layout-containment-scroll.html # positions
+css/css-conditional/container-queries/no-layout-containment-subgrid-crash.html # crash
+css/css-conditional/container-queries/position-sticky-crash.html # crash
 css/css-conditional/container-queries/pseudo-elements-002.html
 css/css-conditional/container-queries/pseudo-elements-002b.html
 css/css-conditional/container-queries/resize-while-content-visibility-hidden.html
@@ -8914,6 +9150,8 @@ css/css-conditional/container-queries/size-container-with-quotes.html
 css/css-conditional/container-queries/style-negation-with-container-name.html
 css/css-conditional/container-queries/style-query-attr-tainted.html
 css/css-conditional/container-queries/table-inside-container-changing-display.html
+css/css-conditional/crashtests/abspos-remove-after-container-query-crash.html # crash
+css/css-conditional/crashtests/supports-malformed.html # crash
 css/css-conditional/css-supports-001.xht
 css/css-conditional/css-supports-002.xht
 css/css-conditional/css-supports-003.xht
@@ -8983,6 +9221,7 @@ css/css-contain/contain-content-002.html
 css/css-contain/contain-content-003.html
 css/css-contain/contain-content-004.html
 css/css-contain/contain-content-011.html
+css/css-contain/contain-crash.html # crash
 css/css-contain/contain-html-bg-001.html
 css/css-contain/contain-html-bg-002.html
 css/css-contain/contain-html-bg-003.html
@@ -9251,9 +9490,11 @@ css/css-contain/content-visibility/content-visibility-079.html
 css/css-contain/content-visibility/content-visibility-085.html
 css/css-contain/content-visibility/content-visibility-094.html
 css/css-contain/content-visibility/content-visibility-095.html
+css/css-contain/content-visibility/content-visibility-auto-applied-to-th-crash.html # crash
 css/css-contain/content-visibility/content-visibility-auto-intrinsic-width.html
 css/css-contain/content-visibility/content-visibility-auto-nested.html
 css/css-contain/content-visibility/content-visibility-hidden-and-float-inside-skipped-subtree.html
+css/css-contain/content-visibility/content-visibility-hidden-float-removed-while-skipped-crash.html # crash
 css/css-contain/content-visibility/content-visibility-hidden-with-column-spanner.html
 css/css-contain/content-visibility/content-visibility-on-display-contents.html
 css/css-contain/content-visibility/content-visibility-on-ruby.html
@@ -9261,13 +9502,34 @@ css/css-contain/content-visibility/content-visibility-paint-containment-001.html
 css/css-contain/content-visibility/content-visibility-paint-containment-002.html
 css/css-contain/content-visibility/content-visibility-paint-containment-003.html
 css/css-contain/content-visibility/content-visibility-paint-containment-004.html
+css/css-contain/content-visibility/content-visibility-with-float-crash.html # crash
+css/css-contain/content-visibility/contentvisibility-nestedslot-crash.html # crash
+css/css-contain/content-visibility/crashtests/chrome-bug-583473835-2.html # crash
+css/css-contain/content-visibility/crashtests/chrome-bug-583473835-3.html # crash
+css/css-contain/content-visibility/crashtests/chrome-bug-583473835.html # crash
+css/css-contain/content-visibility/crashtests/container-query-force-visible-for-accessibility.html # crash
+css/css-contain/content-visibility/crashtests/div-in-hidden.html # crash
+css/css-contain/content-visibility/crashtests/first-line-and-inline-block.html # crash
+css/css-contain/content-visibility/crashtests/grid-dynamic.html # crash
 css/css-contain/content-visibility/dynamic-change-paint-fully-obscuring-child-001.html
+css/css-contain/content-visibility/slot-content-visibility-16-crash.html # crash
+css/css-contain/content-visibility/slot-content-visibility-2-crash.html # crash
+css/css-contain/content-visibility/slot-content-visibility-3-crash.html # crash
 css/css-contain/counter-scoping-001.html
 css/css-contain/counter-scoping-002.html
 css/css-contain/counter-scoping-003.html
 css/css-contain/counter-scoping-004.html
 css/css-contain/counter-scoping-005.html
 css/css-contain/counter-scoping-006.html
+css/css-contain/crashtests/change-text-node-data-ellipsis.html # crash
+css/css-contain/crashtests/change-text-node-data.html # crash
+css/css-contain/crashtests/contain-nested-crash-001.html # crash
+css/css-contain/crashtests/contain-nested-crash-002.html # crash
+css/css-contain/crashtests/contain-nested-crash-003.html # crash
+css/css-contain/crashtests/contain-style-discarded-item.html # crash
+css/css-contain/crashtests/contain-style-first-letter-colgroup.html # crash
+css/css-contain/crashtests/contain-style-first-letter.html # crash
+css/css-contain/crashtests/flex-item-with-inline-block-with-contain.html # crash
 css/css-contain/quote-scoping-001.html
 css/css-contain/quote-scoping-002.html
 css/css-contain/quote-scoping-003.html
@@ -9277,10 +9539,16 @@ css/css-contain/quote-scoping-invalidation-001.html
 css/css-contain/quote-scoping-invalidation-002.html
 css/css-contain/quote-scoping-invalidation-003.html
 css/css-contain/quote-scoping-invalidation-004.html
+css/css-contain/quote-scoping-shadow-dom-crash.html # crash
 css/css-content/attr-case-sensitivity-001.html
 css/css-content/attr-chained-pseudo-001.html
+css/css-content/crashtests/generated-counter.html # crash
+css/css-content/crashtests/generated-quote.html # crash
+css/css-content/crashtests/generated-text.html # crash
 css/css-content/element-replacement-display-contents.html
 css/css-content/element-replacement-display-none.html
+css/css-content/element-replacement-gradient-details-crash.html # crash
+css/css-content/element-replacement-gradient-scale-root-crash.html # crash
 css/css-content/element-replacement-gradient.html
 css/css-content/element-replacement-image-no-src.tentative.html
 css/css-content/element-replacement-image-src.tentative.html
@@ -9387,6 +9655,7 @@ css/css-counter-styles/counter-style-at-rule/name-case-sensitivity.html
 css/css-counter-styles/counter-style-at-rule/redefine-attr-mapping.html
 css/css-counter-styles/counter-style-at-rule/redefine-builtin.html
 css/css-counter-styles/counter-style-at-rule/system-additive-invalid.html
+css/css-counter-styles/counter-style-at-rule/system-additive-large-value-crash.html # crash
 css/css-counter-styles/counter-style-at-rule/system-alphabetic-invalid.html
 css/css-counter-styles/counter-style-at-rule/system-alphabetic.html
 css/css-counter-styles/counter-style-at-rule/system-cyclic-invalid.html
@@ -9401,7 +9670,10 @@ css/css-counter-styles/counter-style-at-rule/system-fixed.html
 css/css-counter-styles/counter-style-at-rule/system-numeric-invalid.html
 css/css-counter-styles/counter-style-at-rule/system-numeric.html
 css/css-counter-styles/counter-style-at-rule/system-symbolic-invalid.html
+css/css-counter-styles/counter-style-at-rule/system-symbolic-large-value-crash.html # crash
 css/css-counter-styles/counter-suffix.html
+css/css-counter-styles/crashtests/firefox-bug-2096640-1.html # crash
+css/css-counter-styles/crashtests/firefox-bug-2096640-2.html # crash
 css/css-counter-styles/decimal-leading-zero/counter-decimal-leading-zero.html
 css/css-counter-styles/decimal/counter-decimal.html
 css/css-counter-styles/devanagari/css3-counter-styles-119.html
@@ -9580,6 +9852,7 @@ css/css-counter-styles/upper-roman/css3-counter-styles-024.html
 css/css-counter-styles/upper-roman/css3-counter-styles-024a.html
 css/css-counter-styles/upper-roman/css3-counter-styles-025.html
 css/css-counter-styles/upper-roman/css3-counter-styles-026.html
+css/css-display/display-contents-001-crash.html # crash
 css/css-display/display-contents-alignment-001.html
 css/css-display/display-contents-alignment-002.html
 css/css-display/display-contents-before-after-001.html
@@ -9693,6 +9966,7 @@ css/css-display/run-in/run-in-text-between-003.xht
 css/css-display/run-in/text-decoration-applies-to-004.xht
 css/css-display/run-in/text-transform-applies-to-004.xht
 css/css-display/run-in/width-applies-to-011.xht
+css/css-easing/linear-timing-functions-chrome-406926307-crash.html # crash
 css/css-easing/step-jump-both.html # positions
 css/css-easing/step-jump-end.html # positions
 css/css-easing/step-jump-none.html # positions
@@ -9872,6 +10146,7 @@ css/css-flexbox/anonymous-flex-item-003.html
 css/css-flexbox/anonymous-flex-item-004.html
 css/css-flexbox/anonymous-flex-item-005.html
 css/css-flexbox/anonymous-flex-item-006.html
+css/css-flexbox/anonymous-flex-item-document-white-space-crash.html # crash
 css/css-flexbox/anonymous-flex-item-restyle.html
 css/css-flexbox/aspect-ratio-intrinsic-size-001.html
 css/css-flexbox/aspect-ratio-intrinsic-size-002.html
@@ -9908,6 +10183,7 @@ css/css-flexbox/balance/balance-dynamic-005.html
 css/css-flexbox/balance/balance-dynamic-006.html
 css/css-flexbox/balance/balance-dynamic-007.html
 css/css-flexbox/balance/balance-flex-grow.html
+css/css-flexbox/balance/balance-line-break-crash.html # crash
 css/css-flexbox/balance/balance-line-break-overflowing-item.html
 css/css-flexbox/balance/balance-line-count-intrinsic-001.html
 css/css-flexbox/balance/balance-line-count-intrinsic-002.html
@@ -9946,9 +10222,12 @@ css/css-flexbox/change-column-flex-width.html # positions
 css/css-flexbox/column-flex-child-center-with-indefinite-height.html
 css/css-flexbox/column-flex-child-with-max-width.html
 css/css-flexbox/column-flex-child-with-overflow-scroll.html # positions
+css/css-flexbox/column-intrinsic-size-aspect-ratio-crash.html # crash
 css/css-flexbox/column-reverse-gap.html # positions
 css/css-flexbox/column-reverse-wrap-auto-margins-001.html # positions
 css/css-flexbox/columns-height-set-via-top-bottom.html # positions
+css/css-flexbox/contain-size-layout-abspos-flex-container-crash.html # crash
+css/css-flexbox/crashtests/anonymous-block-merge.html # crash
 css/css-flexbox/cross-axis-scrollbar.html
 css/css-flexbox/css-box-justify-content.html
 css/css-flexbox/css-flexbox-img-expand-evenly.html
@@ -9978,6 +10257,7 @@ css/css-flexbox/fit-content-item-002.html
 css/css-flexbox/fit-content-item-003.html
 css/css-flexbox/fit-content-item-004.html
 css/css-flexbox/fixed-table-layout-with-percentage-width-in-flex-item.html
+css/css-flexbox/fixedpos-video-in-abspos-quirk-crash.html # crash
 css/css-flexbox/flex-001.htm
 css/css-flexbox/flex-002.htm
 css/css-flexbox/flex-003.htm
@@ -10167,6 +10447,7 @@ css/css-flexbox/flex-shrink-005.html
 css/css-flexbox/flex-shrink-006.html
 css/css-flexbox/flex-shrink-007.html
 css/css-flexbox/flex-shrink-008.html
+css/css-flexbox/flex-shrink-large-value-crash.html # crash
 css/css-flexbox/flex-wrap-002.html
 css/css-flexbox/flex-wrap-003.html
 css/css-flexbox/flex-wrap-004.html
@@ -10664,6 +10945,7 @@ css/css-flexbox/image-items-flake-001.html
 css/css-flexbox/inline-flex-column-image-load.html
 css/css-flexbox/inline-flex-min-content-height.html
 css/css-flexbox/inline-flex.html # positions
+css/css-flexbox/inline-flexbox-absurd-block-size-crash.html # crash
 css/css-flexbox/inline-flexbox-wrap-vertically-width-calculation.html # positions
 css/css-flexbox/intrinsic-size/col-flex-grow-negative-margin-001.html
 css/css-flexbox/intrinsic-size/col-negative-margin-hidden-grid-item-001.html
@@ -10689,6 +10971,7 @@ css/css-flexbox/intrinsic-size/col-wrap-019.html # positions
 css/css-flexbox/intrinsic-size/col-wrap-020.html
 css/css-flexbox/intrinsic-size/col-wrap-baseline-001.html # positions
 css/css-flexbox/intrinsic-size/col-wrap-calc-size-001.html # positions
+css/css-flexbox/intrinsic-size/col-wrap-crash.html # crash
 css/css-flexbox/intrinsic-size/col-wrap-dynamic-002.html # positions
 css/css-flexbox/intrinsic-size/col-wrap-dynamic.html
 css/css-flexbox/intrinsic-size/col-wrap-grid-item-001.html # positions
@@ -10719,13 +11002,20 @@ css/css-flexbox/justify-content_space-between-003.tentative.html
 css/css-flexbox/layout-algorithm_algo-cross-line-001.html
 css/css-flexbox/layout-algorithm_algo-cross-line-002.html
 css/css-flexbox/max-width-violation.html # positions
+css/css-flexbox/min-height-min-content-crash.html # crash
 css/css-flexbox/min-size-auto-overflow-clip.html
+css/css-flexbox/mixed-containing-blocks-crash.html # crash
 css/css-flexbox/multiline-column-max-height.html
 css/css-flexbox/multiline-last-baseline-item-count.html
 css/css-flexbox/multiline-min-max.html # positions
 css/css-flexbox/multiline-min-preferred-width.html # positions
 css/css-flexbox/multiline-reverse-wrap-baseline.html
 css/css-flexbox/multiline-shrink-to-fit.html
+css/css-flexbox/negative-available-size-crash.html # crash
+css/css-flexbox/negative-flex-margins-crash.html # crash
+css/css-flexbox/negative-flex-rounding-crash.html # crash
+css/css-flexbox/negative-item-margins-002-crash.html # crash
+css/css-flexbox/negative-item-margins-crash.html # crash
 css/css-flexbox/negative-margins-001.html
 css/css-flexbox/negative-overflow-002.html # positions
 css/css-flexbox/negative-overflow-003.html # positions
@@ -10738,6 +11028,7 @@ css/css-flexbox/order/order-abs-children-painting-order.html
 css/css-flexbox/order/order-with-column-reverse.html
 css/css-flexbox/order/order-with-row-reverse.html
 css/css-flexbox/ortho-table-item-001.html
+css/css-flexbox/orthogonal-flex-item-crash.html # crash
 css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html # positions
 css/css-flexbox/overflow-area-001.html
 css/css-flexbox/overflow-area-002.html
@@ -10793,9 +11084,11 @@ css/css-flexbox/position-fixed-001.html
 css/css-flexbox/position-relative-percentage-top-001.html # positions
 css/css-flexbox/position-relative-percentage-top-002.html
 css/css-flexbox/position-relative-percentage-top-003.html
+css/css-flexbox/position-relative-with-scrollable-with-abspos-crash.html # crash
 css/css-flexbox/quirks-auto-block-size-with-percentage-item.html # positions
 css/css-flexbox/relayout-align-items.html # positions
 css/css-flexbox/relayout-intrinsic-block-size.html
+css/css-flexbox/remove-out-of-flow-child-crash.html # crash
 css/css-flexbox/remove-wrapped-001.html
 css/css-flexbox/remove-wrapped-002.html
 css/css-flexbox/scrollbars-auto.html
@@ -10853,6 +11146,7 @@ css/css-flexbox/text-overflow-on-flexbox-001.html
 css/css-flexbox/total-min-max-violation-zero.html # positions
 css/css-flexbox/webkit-box-vertical-writing-mode.html
 css/css-flexbox/whitespace-in-flexitem-001.html
+css/css-flexbox/zero-content-size-with-scrollbar-crash.html # crash
 css/css-fonts/alternates-order.html
 css/css-fonts/ascent-descent-override.html
 css/css-fonts/cluster-matching-canonical-equivalence-001.html
@@ -10872,6 +11166,8 @@ css/css-fonts/font-default-01.html
 css/css-fonts/font-default-02.html
 css/css-fonts/font-default-03.html
 css/css-fonts/font-default-04.html
+css/css-fonts/font-face-duplicate-rule-crash.html # crash
+css/css-fonts/font-face-local-css-wide-keyword-crash.html # crash
 css/css-fonts/font-face-local-not-family.html
 css/css-fonts/font-face-sign-function.html
 css/css-fonts/font-face-stretch-auto-static.html
@@ -10950,6 +11246,7 @@ css/css-fonts/font-palette-9.html
 css/css-fonts/font-palette-empty-font-family.html
 css/css-fonts/font-palette-mix.html
 css/css-fonts/font-palette-non-ident-font-family.html
+css/css-fonts/font-palette-relative-color-crash.html # crash
 css/css-fonts/font-palette-values-relative-colors.html
 css/css-fonts/font-palette.html
 css/css-fonts/font-size-adjust-001.html
@@ -10964,8 +11261,10 @@ css/css-fonts/font-size-adjust-011.html
 css/css-fonts/font-size-adjust-012.html
 css/css-fonts/font-size-adjust-013.html
 css/css-fonts/font-size-adjust-014.html
+css/css-fonts/font-size-adjust-generic-font-fallback-crash.html # crash
 css/css-fonts/font-size-adjust-ic-height.html
 css/css-fonts/font-size-adjust-metrics-override.html
+css/css-fonts/font-size-adjust-nan-crash.html # crash
 css/css-fonts/font-size-adjust-order-001.html
 css/css-fonts/font-size-adjust-text-orientation.html
 css/css-fonts/font-size-adjust-units-001.html
@@ -11108,6 +11407,7 @@ css/css-fonts/matching/stretch-distance-over-weight-distance.html
 css/css-fonts/matching/style-ranges-over-weight-direction.html
 css/css-fonts/math-script-level-and-math-style/font-size-math-001.tentative.html
 css/css-fonts/math-script-level-and-math-style/font-size-math-002.tentative.html
+css/css-fonts/math-script-level-and-math-style/math-depth-001-crash.html # crash
 css/css-fonts/math-script-level-and-math-style/math-script-level-003.tentative.html
 css/css-fonts/math-script-level-and-math-style/math-script-level-auto-and-math-style-001.tentative.html
 css/css-fonts/math-script-level-and-math-style/math-script-level-auto-and-math-style-003.tentative.html
@@ -11116,6 +11416,7 @@ css/css-fonts/math-script-level-and-math-style/math-script-level-auto-and-math-s
 css/css-fonts/math-script-level-and-math-style/math-script-level-font-size-clamping-001.tentative.html
 css/css-fonts/metrics-override-normal-keyword.html
 css/css-fonts/oblique-last-resort-weight-selection.html
+css/css-fonts/oblique-request-italic-only-family-no-crash.html # crash
 css/css-fonts/rcap-in-monospace.html
 css/css-fonts/rch-in-monospace.html
 css/css-fonts/rem-in-monospace.html
@@ -11153,6 +11454,7 @@ css/css-fonts/system-ui-zh.html
 css/css-fonts/system-ui.html
 css/css-fonts/test-synthetic-bold.html
 css/css-fonts/test-synthetic-italic.html
+css/css-fonts/variable-in-feature-crash.html # crash
 css/css-fonts/variations/font-descriptor-range-reversed-002.html
 css/css-fonts/variations/font-descriptor-range-reversed.html
 css/css-fonts/variations/font-slant-1.html
@@ -11174,6 +11476,9 @@ css/css-fonts/variations/variable-gsub.html
 css/css-fonts/web-font-no-longer-accessible-when-stylesheet-removed.html
 css/css-gaps/agnostic/gap-decorations-003.html
 css/css-gaps/agnostic/gap-decorations-004.html
+css/css-gaps/agnostic/gap-decorations-007-crash.html # crash
+css/css-gaps/agnostic/gap-decorations-009-crash.html # crash
+css/css-gaps/agnostic/gap-decorations-011-crash.html # crash
 css/css-gaps/agnostic/gap-rule-layout-invalidation-row.html
 css/css-gaps/agnostic/gap-rule-layout-invalidation.html
 css/css-gaps/flex/flex-gap-decorations-001.html
@@ -11200,6 +11505,7 @@ css/css-gaps/flex/flex-gap-decorations-021.html
 css/css-gaps/flex/flex-gap-decorations-022.html
 css/css-gaps/flex/flex-gap-decorations-024.html
 css/css-gaps/flex/flex-gap-decorations-025.html
+css/css-gaps/flex/flex-gap-decorations-026-crash.html # crash
 css/css-gaps/flex/flex-gap-decorations-027.html
 css/css-gaps/flex/flex-gap-decorations-028.html
 css/css-gaps/flex/flex-gap-decorations-029.html
@@ -11275,7 +11581,10 @@ css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-016.html
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-017.html
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-018.html
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-019.html
+css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-022-crash.html # crash
+css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-023-crash.html # crash
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-023.html
+css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-024-crash.html # crash
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-024.html
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-025.html
 css/css-gaps/flex/fragmentation/flex-gap-decorations-fragmentation-026.html
@@ -11336,6 +11645,7 @@ css/css-gaps/grid-lanes/column-gap-decorations-auto-fit-dynamic-add.html
 css/css-gaps/grid-lanes/column-gap-decorations-auto-fit-visibility-items.html
 css/css-gaps/grid-lanes/column-gap-decorations-break-normal.html
 css/css-gaps/grid-lanes/column-gap-decorations-break-stacking-axis-noop.html
+css/css-gaps/grid-lanes/column-gap-decorations-coincident-aligned-spanner-edges-crash.html # crash
 css/css-gaps/grid-lanes/column-gap-decorations-coincident-item-spanner.html
 css/css-gaps/grid-lanes/column-gap-decorations-inset-across-spanner.html
 css/css-gaps/grid-lanes/column-gap-decorations-inset-cap-vs-junction.html
@@ -11528,6 +11838,8 @@ css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-014.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-015.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-016.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-017.html
+css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-018-crash.html # crash
+css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-019-crash.html # crash
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-020.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-021.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-022.html
@@ -11544,6 +11856,7 @@ css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-032.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-033.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-036.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-037.html
+css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-038-crash.html # crash
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-038.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-039.html
 css/css-gaps/grid/fragmentation/grid-gap-decorations-fragmentation-040.html
@@ -11587,7 +11900,10 @@ css/css-gaps/grid/grid-gap-decorations-036.html
 css/css-gaps/grid/grid-gap-decorations-037.html
 css/css-gaps/grid/grid-gap-decorations-038.html
 css/css-gaps/grid/grid-gap-decorations-040.html
+css/css-gaps/grid/grid-gap-decorations-041-crash.html # crash
 css/css-gaps/grid/grid-gap-decorations-042.html
+css/css-gaps/grid/grid-gap-decorations-043-crash.html # crash
+css/css-gaps/grid/grid-gap-decorations-044-crash.html # crash
 css/css-gaps/grid/grid-gap-decorations-045.html
 css/css-gaps/grid/grid-gap-decorations-046.html
 css/css-gaps/grid/grid-gap-decorations-047.html
@@ -11601,6 +11917,9 @@ css/css-gaps/grid/grid-gap-decorations-054.html
 css/css-gaps/grid/grid-gap-decorations-055.html
 css/css-gaps/grid/grid-gap-decorations-056.html
 css/css-gaps/grid/grid-gap-decorations-057.html
+css/css-gaps/grid/grid-gap-decorations-058-crash.html # crash
+css/css-gaps/grid/grid-gap-decorations-059-crash.html # crash
+css/css-gaps/grid/grid-gap-decorations-060-crash.html # crash
 css/css-gaps/grid/grid-gap-decorations-061.html
 css/css-gaps/grid/grid-gap-decorations-062.html
 css/css-gaps/grid/grid-gap-decorations-063.html
@@ -11746,6 +12065,7 @@ css/css-grid/abspos/absolute-positioning-changing-containing-block-001.html
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html # positions
 css/css-grid/abspos/absolute-positioning-grid-container-containing-block-001.html # positions
 css/css-grid/abspos/absolute-positioning-grid-container-parent-001.html # positions
+css/css-grid/abspos/abspos-in-flexbox-in-grid-crash.html # crash
 css/css-grid/abspos/descendant-static-position-001.html
 css/css-grid/abspos/descendant-static-position-002.html
 css/css-grid/abspos/descendant-static-position-003.html
@@ -11909,6 +12229,7 @@ css/css-grid/abspos/positioned-grid-items-022.html
 css/css-grid/abspos/positioned-grid-items-024.html
 css/css-grid/abspos/positioned-grid-items-025.html
 css/css-grid/abspos/positioned-grid-items-026.html
+css/css-grid/abspos/positioned-grid-items-crash.html # crash
 css/css-grid/abspos/positioned-grid-items-negative-indices-001.html
 css/css-grid/abspos/positioned-grid-items-negative-indices-002.html
 css/css-grid/abspos/positioned-grid-items-negative-indices-003.html
@@ -12341,11 +12662,15 @@ css/css-grid/anonymous-grid-items-001.html
 css/css-grid/anonymous-grid-items-002.html
 css/css-grid/child-border-box-and-max-content-001.html
 css/css-grid/child-border-box-and-max-content-002.html
+css/css-grid/chrome-521184744-crash.html # crash
 css/css-grid/chrome-bug-001.html
 css/css-grid/dynamic-grid-with-auto-fill.html
 css/css-grid/dynamic-grid-within-flexbox.html
 css/css-grid/empty-grid-within-flexbox.html
 css/css-grid/firefox-bug-1881495.html
+css/css-grid/firefox-bug-1958131-crash.html # crash
+css/css-grid/firefox-bug-2058181-crash.html # crash
+css/css-grid/firefox-bug-2063893-crash.html # crash
 css/css-grid/grid-calc-margin.html
 css/css-grid/grid-child-percent-basis-resize-1.html
 css/css-grid/grid-container-as-flex-item-001.html
@@ -12371,6 +12696,7 @@ css/css-grid/grid-definition/flex-item-grid-container-auto-repeat-002.html
 css/css-grid/grid-definition/flex-item-grid-container-percentage-rows-001.html
 css/css-grid/grid-definition/fr-unit-with-percentage.html
 css/css-grid/grid-definition/fr-unit.html
+css/css-grid/grid-definition/grid-add-item-with-positioned-items-crash.html # crash
 css/css-grid/grid-definition/grid-auto-explicit-rows-001.html # positions
 css/css-grid/grid-definition/grid-auto-fill-columns-001.html # positions
 css/css-grid/grid-definition/grid-auto-fill-rows-001.html # positions
@@ -12384,6 +12710,7 @@ css/css-grid/grid-definition/grid-auto-fit-empty-repeat-range-001.html
 css/css-grid/grid-definition/grid-auto-fit-fewer-items-than-tracks-001.html
 css/css-grid/grid-definition/grid-auto-fit-implicit-and-spanning-001.html
 css/css-grid/grid-definition/grid-auto-fit-intrinsic-collapsed-001.html
+css/css-grid/grid-definition/grid-auto-fit-out-of-flow-shrink-crash.html # crash
 css/css-grid/grid-definition/grid-auto-fit-rows-001.html # positions
 css/css-grid/grid-definition/grid-auto-fit-with-calc.html
 css/css-grid/grid-definition/grid-auto-repeat-aspect-ratio-001.html
@@ -12413,6 +12740,7 @@ css/css-grid/grid-definition/grid-item-grid-container-percentage-rows-002.html
 css/css-grid/grid-definition/grid-layout-auto-tracks.html
 css/css-grid/grid-definition/grid-layout-basic.html
 css/css-grid/grid-definition/grid-layout-repeat-notation.html
+css/css-grid/grid-definition/grid-minimum-contribution-fixed-size-crash.html # crash
 css/css-grid/grid-definition/grid-percentage-auto-rows-indefinite-height-003.html # positions
 css/css-grid/grid-definition/grid-percentage-max-size-flex-rows-001.html # positions
 css/css-grid/grid-definition/grid-percentage-max-size-flex-rows-002.html # positions
@@ -12423,6 +12751,7 @@ css/css-grid/grid-definition/grid-repeat-integer-002.html
 css/css-grid/grid-definition/grid-repeat-integer-003.html
 css/css-grid/grid-definition/grid-repeat-integer-004.html
 css/css-grid/grid-definition/grid-repeat-integer-005.html
+css/css-grid/grid-definition/grid-repeat-out-of-bounds-crash.html # crash
 css/css-grid/grid-definition/grid-support-named-grid-lines-002.html
 css/css-grid/grid-definition/grid-support-named-grid-lines-003.html
 css/css-grid/grid-definition/grid-template-columns-fit-content-001.html
@@ -12431,6 +12760,7 @@ css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 css/css-grid/grid-flex-spanning-items-001.html
 css/css-grid/grid-flexible-track-fractional-flex-factor.html
 css/css-grid/grid-flexible-track-free-space-distribution.html
+css/css-grid/grid-formatting-context-fallback-crash.html # crash
 css/css-grid/grid-in-table-cell-with-img.html
 css/css-grid/grid-item-non-auto-height-stretch-001.html
 css/css-grid/grid-item-non-auto-height-stretch-002.html
@@ -13292,6 +13622,7 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-gr
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-larger-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-normal-001.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-smaller-001.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/grid-lanes-subgrid-baseline-crash.html # crash
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/column-line-names-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/column-line-names-003.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/column-line-names-006.html
@@ -13343,6 +13674,7 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row/grid-lanes-sub
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row/grid-lanes-subgrid-002d.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row/grid-lanes-subgrid-002e.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row/independent-formatting-context.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/subgrid-in-wrong-axis-with-atuo-repeat-crash.html # crash
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/subgrid-item-with-margin-left-auto.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/auto-track-sizing-001.tentative.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/auto-track-sizing-002.html
@@ -13458,6 +13790,9 @@ css/css-grid/grid-lanes/tentative/item-placement/row-reverse-dense-packing-multi
 css/css-grid/grid-lanes/tentative/item-placement/row-reverse-dense-packing-multi-span-003.html
 css/css-grid/grid-lanes/tentative/item-placement/row-reverse-dense-packing-multi-span-004.html
 css/css-grid/grid-lanes/tentative/item-placement/row-reverse-dense-packing-multi-span-005.html
+css/css-grid/grid-lanes/tentative/parsing/grid-lanes-shorthand-crash.html # crash
+css/css-grid/grid-lanes/track-sizing/auto-repeat/auto-repeat-no-children-crash.html # crash
+css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-fit-no-items-crash.html # crash
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-001.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-002.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-003.html
@@ -13508,6 +13843,7 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-au
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-031.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-032.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-033.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-auto-no-items-crash.html # crash
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-fit-content-001.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-fit-content-002.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-fit-content-003.html
@@ -13532,6 +13868,7 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-au
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-mixed-intrinsic-002.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-mixed-intrinsic-003.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/column-auto-repeat-mixed-intrinsic-004.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/repeat-auto-fit-auto-crash.html # crash
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-001.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-002.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-003.html
@@ -13558,6 +13895,7 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-029.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-030.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-032.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-no-items-crash.html # crash
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-fit-content-001.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-fit-content-002.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-fit-content-003.tentative.html
@@ -13700,6 +14038,8 @@ css/css-grid/grid-overflowing-item-in-both-axes-is-painted.html
 css/css-grid/grid-overflowing-item-in-nonstart-cell-is-painted.html
 css/css-grid/grid-overflowing-item-right-of-container-is-painted.html
 css/css-grid/grid-overflowing-multiple-items-are-painted.html
+css/css-grid/grid-stale-layoutbox-crash.html # crash
+css/css-grid/grid-table-cell-001-crash.html # crash
 css/css-grid/grid-tracks-stretched-with-different-flex-factors-sum.html # positions
 css/css-grid/grid-with-aspect-ratio-uses-content-box-height-for-track-sizing.html
 css/css-grid/grid-with-content-dynamic-display-001.html
@@ -13734,6 +14074,15 @@ css/css-grid/layout-algorithm/flex-sizing-rows-indefinite-height.html
 css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-001.html # positions
 css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-border-box-001.html # positions
 css/css-grid/layout-algorithm/flex-tracks-with-fractional-size.html
+css/css-grid/layout-algorithm/flexible-column-track-intrinsic-sizing-001-crash.html # crash
+css/css-grid/layout-algorithm/flexible-column-track-intrinsic-sizing-002-crash.html # crash
+css/css-grid/layout-algorithm/flexible-column-track-intrinsic-sizing-003-crash.html # crash
+css/css-grid/layout-algorithm/flexible-column-track-intrinsic-sizing-004-crash.html # crash
+css/css-grid/layout-algorithm/flexible-tracks-spanning-item-intrinsic-sizing-001-crash.html # crash
+css/css-grid/layout-algorithm/flexible-tracks-spanning-item-intrinsic-sizing-002-crash.html # crash
+css/css-grid/layout-algorithm/flexible-tracks-spanning-item-intrinsic-sizing-003-crash.html # crash
+css/css-grid/layout-algorithm/flexible-tracks-spanning-item-intrinsic-sizing-004-crash.html # crash
+css/css-grid/layout-algorithm/flexible-tracks-spanning-item-intrinsic-sizing-005-crash.html # crash
 css/css-grid/layout-algorithm/grid-as-flex-item-should-not-shrink-to-fit-001.html
 css/css-grid/layout-algorithm/grid-as-flex-item-should-not-shrink-to-fit-002.html
 css/css-grid/layout-algorithm/grid-as-flex-item-should-not-shrink-to-fit-003.html
@@ -13867,6 +14216,18 @@ css/css-grid/subgrid/auto-track-sizing-003.html
 css/css-grid/subgrid/auto-track-sizing-004.html
 css/css-grid/subgrid/baseline-001.html
 css/css-grid/subgrid/contribution-size-flex-tracks-001.html
+css/css-grid/subgrid/crashtests/contain-strict-nested-subgrid.html # crash
+css/css-grid/subgrid/crashtests/contain-strict-subgrid.html # crash
+css/css-grid/subgrid/crashtests/nested-row-subgrids-intrinsic-sizing.html # crash
+css/css-grid/subgrid/crashtests/subgrid-auto-placed-overflowing-span-crash.html # crash
+css/css-grid/subgrid/crashtests/subgrid-locked-major-axis-overflowing-span-crash.html # crash
+css/css-grid/subgrid/crashtests/subgrid-reflow-root.html # crash
+css/css-grid/subgrid/crashtests/subgrid-rows-auto-placed-overflowing-span-crash.html # crash
+css/css-grid/subgrid/crashtests/subgrid-rows-locked-major-axis-overflowing-span-crash.html # crash
+css/css-grid/subgrid/crashtests/subgrid-with-atuo-repeat-crash.html # crash
+css/css-grid/subgrid/crashtests/subgridded-axis-auto-repeater-001.html # crash
+css/css-grid/subgrid/crashtests/subgridded-axis-auto-repeater-002.html # crash
+css/css-grid/subgrid/crashtests/subgridded-axis-auto-repeater-003.html # crash
 css/css-grid/subgrid/dynamic-min-content-001.html
 css/css-grid/subgrid/dynamic-min-content-002.html
 css/css-grid/subgrid/dynamic-min-content-003.html
@@ -13958,6 +14319,7 @@ css/css-grid/subgrid/subgrid-item-aspect-ratio-001.html # positions
 css/css-grid/subgrid/subgrid-item-block-size-001.html
 css/css-grid/subgrid/subgrid-no-items-on-edges-001.html
 css/css-grid/subgrid/subgrid-no-items-on-edges-002.html
+css/css-grid/subgrid/subgrid-paint-containment-change-crash.html # crash
 css/css-grid/subgrid/subgrid-scroller-auto-height-padding.html
 css/css-grid/subgrid/subgrid-stretch.html
 css/css-grid/subgrid/subgridded-axis-content-distribution-001.html # positions
@@ -13993,6 +14355,7 @@ css/css-images/conic-gradient-line-height-relative-units-003.html
 css/css-images/conic-gradient-line-height-relative-units-004.html
 css/css-images/conic-gradient-math-function-percentage.html
 css/css-images/cross-fade-basic.html
+css/css-images/cross-fade-legacy-2-crash.html # crash
 css/css-images/cross-fade-natural-size-gradients.html
 css/css-images/cross-fade-natural-size-image-and-gradient.html
 css/css-images/cross-fade-natural-size.html
@@ -14000,10 +14363,12 @@ css/css-images/cross-fade-premultiplied-alpha.html
 css/css-images/cross-fade-target-alpha.html
 css/css-images/css-image-fallbacks-and-annotations.html
 css/css-images/css-image-fallbacks-and-annotations002.html
+css/css-images/empty-radial-gradient-crash.html # crash
 css/css-images/gradient-border-box.html
 css/css-images/gradient-button.html
 css/css-images/gradient-content-box.html
 css/css-images/gradient-move-stops.html
+css/css-images/gradient-nan-crash.html # crash
 css/css-images/gradient-refcrash.html
 css/css-images/gradient/color-mix-variadic-gradient.html
 css/css-images/gradient/color-scheme-dependent-color-stops.html
@@ -14100,6 +14465,7 @@ css/css-images/image-color-cross-fade.html
 css/css-images/image-color-currentcolor.html
 css/css-images/image-color-layered.html
 css/css-images/image-light-dark.html
+css/css-images/image-multipart-crash.html # crash
 css/css-images/image-orientation/image-orientation-background-image.html
 css/css-images/image-orientation/image-orientation-background-position.html
 css/css-images/image-orientation/image-orientation-background-properties-border-radius.html
@@ -14253,6 +14619,7 @@ css/css-images/radial-gradient-line-height-relative-units-001.html
 css/css-images/radial-gradient-line-height-relative-units-002.html
 css/css-images/radial-gradient-line-height-relative-units-003.html
 css/css-images/radial-gradient-line-height-relative-units-004.html
+css/css-images/radial-gradient-transition-hint-crash.html # crash
 css/css-images/repeating-conic-gradient.html
 css/css-images/tiled-conic-gradients.html
 css/css-images/tiled-gradients.html
@@ -14278,12 +14645,18 @@ css/css-inline/br-line-height-stretch-quirks.html
 css/css-inline/br-line-height-zero-quirks.html
 css/css-inline/br-line-height-zero.html
 css/css-inline/br-line-height.html
+css/css-inline/change-inline-change-abspos-crash.html # crash
 css/css-inline/empty-span-height.html
 css/css-inline/empty-span-size-002.html
 css/css-inline/empty-text-node-001.html
+css/css-inline/firefox-bug-1901624-crash.html # crash
 css/css-inline/firefox-bug-2073465.html
+css/css-inline/float-becomes-inflow-crash.html # crash
+css/css-inline/initial-letter/crashtests/initial-letter-dynamic-crash.html # crash
+css/css-inline/initial-letter/crashtests/initial-letter-in-float-container-query-crash.html # crash
 css/css-inline/inline-block-baseline-with-block-in-inline.html
 css/css-inline/inline-block-last-baseline-skips-non-contributing-block-in-inline.html
+css/css-inline/inline-crash.html # crash
 css/css-inline/model/phantom-line-boxes-001.html
 css/css-inline/model/phantom-line-boxes-002.html
 css/css-inline/model/phantom-line-boxes-003.html
@@ -14368,14 +14741,25 @@ css/css-inline/text-box-trim/text-box-trim-set-dynamically.html
 css/css-inline/text-box-trim/text-box-trim-start-002.html
 css/css-inline/text-box-trim/text-box-trim-tall-line-001.html
 css/css-inline/text-box-trim/text-box-trim-text-emphasis-001.html
+css/css-layout-api/chrome-bug-1287843-000-crash.https.html # crash
+css/css-layout-api/chrome-bug-1287843-001-crash.https.html # crash
+css/css-layout-api/chrome-bug-1291449-crash.https.html # crash
+css/css-layout-api/chrome-bug-1296664-crash.https.html # crash
+css/css-layout-api/inside-multicol-crash.https.html # crash
+css/css-layout-api/list-item-multicol-with-custom-layout-child-crash.https.html # crash
+css/css-layout-api/multicol-break-before-crash.https.html # crash
+css/css-layout-api/multicol-child-crash.https.html # crash
+css/css-layout-api/multicol-details-crash.https.html # crash
 css/css-lists/add-inline-child-after-marker-001.html
 css/css-lists/add-inline-child-after-marker-002.html
+css/css-lists/before-after-selectors-on-code-element-crash.html # crash
 css/css-lists/change-list-descendant-display.html
 css/css-lists/change-list-style-position-001.html
 css/css-lists/change-list-style-position-002.html
 css/css-lists/change-list-style-position-003.html
 css/css-lists/change-list-style-type-001.html
 css/css-lists/change-list-style-type-002.html
+css/css-lists/container-list-items-crash.html # crash
 css/css-lists/content-property/marker-text-matches-armenian.html
 css/css-lists/content-property/marker-text-matches-circle.html
 css/css-lists/content-property/marker-text-matches-decimal-leading-zero.html
@@ -14427,10 +14811,16 @@ css/css-lists/counters-003.html
 css/css-lists/counters-004.html
 css/css-lists/counters-005.html
 css/css-lists/counters-006.html
+css/css-lists/counters-container-crash.html # crash
 css/css-lists/counters-scope-001.html
 css/css-lists/counters-scope-002.html
 css/css-lists/counters-scope-003.html
 css/css-lists/counters-scope-004.html
+css/css-lists/crashtests/chrome-bug-1377573.html # crash
+css/css-lists/crashtests/chrome-counter-in-multicol-details-crash.html # crash
+css/css-lists/crashtests/chrome-legacy-propagation-crash.html # crash
+css/css-lists/crashtests/chrome-legacy-propagation-remove-body-crash.html # crash
+css/css-lists/crashtests/list-item-marker-list-style-type-change-crash.html # crash
 css/css-lists/deep-pseudo-element-remove-update.html
 css/css-lists/details-open.html
 css/css-lists/foo-counter-reversed-006a.html
@@ -14487,6 +14877,7 @@ css/css-lists/li-value-reversed-029.html
 css/css-lists/li-value-reversed-030.html
 css/css-lists/li-with-height-001.html
 css/css-lists/li-with-overflow-hidden-change-list-style-position-001.html
+css/css-lists/li-without-ul-counter-crash.html # crash
 css/css-lists/list-and-block-in-inline.html
 css/css-lists/list-and-flex-001.html
 css/css-lists/list-and-grid-001.html
@@ -14551,6 +14942,7 @@ css/css-lists/outside-marker-with-hr-content.html
 css/css-lists/outside-marker-with-relpos-block-content.html
 css/css-lists/outside-marker-with-text-indent.html
 css/css-lists/pseudo-element-remove-update.html
+css/css-lists/style-containment-counter-crash.html # crash
 css/css-logical/cascading-001.html
 css/css-logical/logical-values-float-clear-1.html
 css/css-logical/logical-values-float-clear-2.html
@@ -14644,6 +15036,7 @@ css/css-masking/clip-path/clip-path-reference-box-001.html
 css/css-masking/clip-path/clip-path-reference-box-002.html
 css/css-masking/clip-path/clip-path-reference-box-003.html
 css/css-masking/clip-path/clip-path-reference-box-004.html
+css/css-masking/clip-path/clip-path-restyle-crash.html # crash
 css/css-masking/clip-path/clip-path-rotated-will-change-transform.html
 css/css-masking/clip-path/clip-path-round-zero-size.html
 css/css-masking/clip-path/clip-path-scroll.html
@@ -14655,6 +15048,7 @@ css/css-masking/clip-path/clip-path-stacking-context-001.html
 css/css-masking/clip-path/clip-path-xywh-001.html
 css/css-masking/clip-path/clip-path-xywh-002.html
 css/css-masking/clip-path/clip-path-xywh-003.html
+css/css-masking/clip-path/crashtests/clip-path-shape-arc-animation-crash.html # crash
 css/css-masking/clip/clip-absolute-positioned-001.html
 css/css-masking/clip/clip-absolute-positioned-002.html
 css/css-masking/clip/clip-filter-order.html
@@ -14683,6 +15077,7 @@ css/css-masking/clip/clip-rect-comma-004.html
 css/css-masking/clip/clip-rect-scroll.html
 css/css-masking/clip/clip-transform-order-2.html
 css/css-masking/clip/clip-transform-order.html
+css/css-masking/crashtests/mask-repeat-round-one-tile.html # crash
 css/css-masking/mask-image/backdrop-filter-mask-image-multi-layer-after-load.tentative.html
 css/css-masking/mask-image/mask-clip-7.html
 css/css-masking/mask-image/mask-clip-8.html
@@ -14701,6 +15096,7 @@ css/css-masking/mask-image/mask-opacity-1a.html
 css/css-masking/mask-image/mask-opacity-1c.html
 css/css-masking/mask-image/mask-opacity-1e.html
 css/css-masking/mask-image/mask-under-border-radius.html
+css/css-motion-path/crashtests/rotation-overflow.html # crash
 css/css-multicol/abspos-after-spanner-static-pos.html
 css/css-multicol/abspos-after-spanner.html
 css/css-multicol/abspos-autopos-contained-by-viewport-000.html
@@ -14714,6 +15110,7 @@ css/css-multicol/as-column-flex-item.html
 css/css-multicol/balance-break-avoidance-000.html
 css/css-multicol/balance-break-avoidance-001.html
 css/css-multicol/balance-break-avoidance-002.html
+css/css-multicol/balance-extremely-tall-monolithic-content-crash.html # crash
 css/css-multicol/balance-grid-001.html # positions
 css/css-multicol/balance-grid-container.html
 css/css-multicol/balance-orphans-widows-000.html
@@ -14727,17 +15124,20 @@ css/css-multicol/baseline-006.html
 css/css-multicol/baseline-007.html
 css/css-multicol/baseline-008.html
 css/css-multicol/broken-column-rule-1.html
+css/css-multicol/change-abspos-width-in-second-column-crash.html # crash
 css/css-multicol/change-fragmentainer-size-000.html
 css/css-multicol/change-fragmentainer-size-001.html
 css/css-multicol/change-fragmentainer-size-002.html
 css/css-multicol/change-fragmentainer-size-003.html
 css/css-multicol/change-intrinsic-width.html
+css/css-multicol/change-out-of-flow-type-and-remove-inner-multicol-crash.html # crash
 css/css-multicol/change-transform-in-nested.html
 css/css-multicol/change-transform-in-second-column.html
 css/css-multicol/change-transform-in-spanner.html
 css/css-multicol/change-transform.html
 css/css-multicol/column-balancing-with-floats-001.html
 css/css-multicol/column-balancing-with-floats-002.html
+css/css-multicol/column-balancing-with-overflow-auto-crash.html # crash
 css/css-multicol/column-balancing-with-span-and-oof-001.html
 css/css-multicol/column-balancing-with-span-and-oof-002.html
 css/css-multicol/column-break-ink-overflow-after-spanner-001.html
@@ -14782,6 +15182,125 @@ css/css-multicol/columnfill-auto-max-height-001.html
 css/css-multicol/columnfill-auto-max-height-002.html
 css/css-multicol/columnfill-auto-max-height-003.html
 css/css-multicol/composited-under-clip-under-multicol.html
+css/css-multicol/crashtests/add-list-item-marker.html # crash
+css/css-multicol/crashtests/ancestor-toggle-spanner-remove-child.html # crash
+css/css-multicol/crashtests/as-baseline-aligned-grid-item.html # crash
+css/css-multicol/crashtests/balance-break-inside-avoid-on-root.html # crash
+css/css-multicol/crashtests/balance-with-forced-break.html # crash
+css/css-multicol/crashtests/balancing-flex-item-trailing-margin-freeze.html # crash
+css/css-multicol/crashtests/balancing-tall-borders-freeze.html # crash
+css/css-multicol/crashtests/block-flow-split-with-fixed-child.html # crash
+css/css-multicol/crashtests/block-in-inline-become-float.html # crash
+css/css-multicol/crashtests/block-in-inline-with-abspos-after-spanner.html # crash
+css/css-multicol/crashtests/block-in-inline-with-spanner-in-overflowed-parent-nested-multicol.html # crash
+css/css-multicol/crashtests/block-in-inline-with-spanner-in-overflowed-parent.html # crash
+css/css-multicol/crashtests/body-becomes-spanner-html-becomes-vertical-rl.html # crash
+css/css-multicol/crashtests/break-before-multicol-caption.html # crash
+css/css-multicol/crashtests/chrome-bug-1297118.html # crash
+css/css-multicol/crashtests/chrome-bug-1303256.html # crash
+css/css-multicol/crashtests/chrome-bug-1314866.html # crash
+css/css-multicol/crashtests/continuation-detach.html # crash
+css/css-multicol/crashtests/dynamic-simplified-layout-break-propagation.html # crash
+css/css-multicol/crashtests/fit-content-with-spanner-and-auto-scrollbar-sibling.html # crash
+css/css-multicol/crashtests/float-becomes-non-float-spanner-surprises-inside.html # crash
+css/css-multicol/crashtests/float-becomes-spanner-remove-child.html # crash
+css/css-multicol/crashtests/float-becomes-spanner.html # crash
+css/css-multicol/crashtests/float-beside-whitespace-ruby.html # crash
+css/css-multicol/crashtests/float-cannot-be-spanner.html # crash
+css/css-multicol/crashtests/forced-break-in-oof-in-column-balancing-nested.html # crash
+css/css-multicol/crashtests/forced-break-in-oof-in-column-balancing.html # crash
+css/css-multicol/crashtests/grid-with-nested-oof-and-forced-break.html # crash
+css/css-multicol/crashtests/inline-become-oof-container-make-oof-inflow.html # crash
+css/css-multicol/crashtests/inline-float-parallel-flow.html # crash
+css/css-multicol/crashtests/inline-with-spanner-in-overflowed-container-before-multicol-float.html # crash
+css/css-multicol/crashtests/interleaved-bfc-crash.html # crash
+css/css-multicol/crashtests/margin-and-break-before-child-spanner.html # crash
+css/css-multicol/crashtests/monolithic-oof-in-clipped-container.html # crash
+css/css-multicol/crashtests/move-newline-pre-text.html # crash
+css/css-multicol/crashtests/multicol-at-page-boundary-print.html # crash
+css/css-multicol/crashtests/multicol-block-in-inline-crash.html # crash
+css/css-multicol/crashtests/multicol-column-change-crash.html # crash
+css/css-multicol/crashtests/multicol-dynamic-contain-crash.html # crash
+css/css-multicol/crashtests/multicol-dynamic-transform-crash.html # crash
+css/css-multicol/crashtests/multicol-floats-in-ifc.html # crash
+css/css-multicol/crashtests/multicol-parallel-flow-after-spanner-in-inline.html # crash
+css/css-multicol/crashtests/multicol-table-caption-parallel-flow-after-spanner-in-inline.html # crash
+css/css-multicol/crashtests/multicol-with-monolithic-oof-with-multicol-with-oof.html # crash
+css/css-multicol/crashtests/multicol-with-oof-in-multicol-with-oof-in-multicol.html # crash
+css/css-multicol/crashtests/negative-margin-on-column-spanner.html # crash
+css/css-multicol/crashtests/nested-floated-multicol-with-tall-margin.html # crash
+css/css-multicol/crashtests/nested-multicol-and-float-with-tall-padding-before-float.html # crash
+css/css-multicol/crashtests/nested-multicol-and-float-with-tall-padding.html # crash
+css/css-multicol/crashtests/nested-multicol-nested-flex.html # crash
+css/css-multicol/crashtests/nested-multicol-with-float-between.html # crash
+css/css-multicol/crashtests/nested-oof-multicol-with-monolithic-child.html # crash
+css/css-multicol/crashtests/nested-oof-multicol-with-oof-needing-additional-columns.html # crash
+css/css-multicol/crashtests/nested-oof-multicol-with-padding.html # crash
+css/css-multicol/crashtests/nested-spanner-with-negative-margin.html # crash
+css/css-multicol/crashtests/nested-with-fragmented-oof-negative-top-offset.html # crash
+css/css-multicol/crashtests/nested-with-multicol-table-caption.html # crash
+css/css-multicol/crashtests/nested-with-multicol-table-cell.html # crash
+css/css-multicol/crashtests/nested-with-oof-inside-fixed-width.html # crash
+css/css-multicol/crashtests/nested-with-percentage-size-and-oof.html # crash
+css/css-multicol/crashtests/nested-with-tall-padding-and-oof.html # crash
+css/css-multicol/crashtests/nested-with-tall-padding-and-spanner-and-content.html # crash
+css/css-multicol/crashtests/nested-with-tall-padding.html # crash
+css/css-multicol/crashtests/oof-becomes-spanner.html # crash
+css/css-multicol/crashtests/oof-in-additional-column-before-spanner.html # crash
+css/css-multicol/crashtests/oof-in-area-001.html # crash
+css/css-multicol/crashtests/oof-in-area-002.html # crash
+css/css-multicol/crashtests/oof-in-area-003.html # crash
+css/css-multicol/crashtests/oof-in-area-004.html # crash
+css/css-multicol/crashtests/oof-in-area-005.html # crash
+css/css-multicol/crashtests/oof-in-nested-line-float.html # crash
+css/css-multicol/crashtests/oof-in-oof-multicol-in-multicol-spanner-in-multicol.html # crash
+css/css-multicol/crashtests/oof-in-oof-multicol-in-relpos-in-oof-in-multicol-in-multicol.html # crash
+css/css-multicol/crashtests/oof-in-oof-multicol-in-relpos-spanner-in-multicol-in-relpos-multicol-in-multicol.html # crash
+css/css-multicol/crashtests/oof-in-oof-multicol-in-relpos-spanner-in-spanner-multicol-in-multicol-in-multicol.html # crash
+css/css-multicol/crashtests/oof-in-oof-multicol-in-spanner-in-multicol-in-spanner-in-nested-multicol.html # crash
+css/css-multicol/crashtests/oof-in-oof-multicol-in-spanner-in-nested-multicol.html # crash
+css/css-multicol/crashtests/oof-in-relpos-in-oof-multicol-in-oof-in-relpos-in-oof-multicol-in-multicol.html # crash
+css/css-multicol/crashtests/oof-in-relpos-in-oof-multicol-in-relpos-in-oof-multicol-in-relpos-multicol.html # crash
+css/css-multicol/crashtests/oof-in-spanner-in-relpos-in-multicol-in-relpos-multicol-001.html # crash
+css/css-multicol/crashtests/oof-in-spanner-in-relpos-in-multicol-in-relpos-multicol-002.html # crash
+css/css-multicol/crashtests/oof-in-table-row.html # crash
+css/css-multicol/crashtests/oof-nested-multicol-inside-oof.html # crash
+css/css-multicol/crashtests/outline-move-oof-with-inline.html # crash
+css/css-multicol/crashtests/relayout-fixedpos-in-abspos-in-relpos-in-nested-multicol.html # crash
+css/css-multicol/crashtests/relayout-nested-with-oof.html # crash
+css/css-multicol/crashtests/relpos-inline-with-abspos-multicol-gets-block-child.html # crash
+css/css-multicol/crashtests/relpos-spanner-with-spanner-child-becomes-regular.html # crash
+css/css-multicol/crashtests/remove-spanner-after-spanner-in-inline-before-inline.html # crash
+css/css-multicol/crashtests/remove-spanner-in-table-caption-nested-multicol.html # crash
+css/css-multicol/crashtests/remove-transform-descendant-becomes-spanner-remove-spanner-child.html # crash
+css/css-multicol/crashtests/repeated-section-in-nested-table-nested-multicol.html # crash
+css/css-multicol/crashtests/repeated-table-column.html # crash
+css/css-multicol/crashtests/repeated-table-footer-in-caption-nested-multicol.html # crash
+css/css-multicol/crashtests/restricted-height-bottom-border-overflow-and-spanner.html # crash
+css/css-multicol/crashtests/scrollable-spanner-in-nested.html # crash
+css/css-multicol/crashtests/shrink-column-height-block-with-margin-in-inline.html # crash
+css/css-multicol/crashtests/size-containment-become-multicol-add-inline-child.html # crash
+css/css-multicol/crashtests/spanner-after-parallel-flow.html # crash
+css/css-multicol/crashtests/spanner-in-inline-after-very-tall-content-001.html # crash
+css/css-multicol/crashtests/spanner-in-inline-after-very-tall-content-002.html # crash
+css/css-multicol/crashtests/spanner-in-overflowed-clipped-container.html # crash
+css/css-multicol/crashtests/spanner-in-overflowed-container-before-float.html # crash
+css/css-multicol/crashtests/spanner-in-overflowed-container-before-inline-content.html # crash
+css/css-multicol/crashtests/spanner-in-relpos-in-abspos-multicol-in-multicol.html # crash
+css/css-multicol/crashtests/spanner-inside-inline-in-overflowed-container.html # crash
+css/css-multicol/crashtests/specified-height-with-just-spanner-and-oof.html # crash
+css/css-multicol/crashtests/sticky-in-abs-in-sticky.html # crash
+css/css-multicol/crashtests/table-caption-change-descendant-display-type.html # crash
+css/css-multicol/crashtests/table-caption-in-clipped-overflow.html # crash
+css/css-multicol/crashtests/table-caption-inline-block-remove-child.html # crash
+css/css-multicol/crashtests/table-cell-writing-mode-root.html # crash
+css/css-multicol/crashtests/text-box-trim-end-and-widows.html # crash
+css/css-multicol/crashtests/text-in-inline-interrupted-by-float.html # crash
+css/css-multicol/crashtests/trailing-parent-padding-between-spanners.html # crash
+css/css-multicol/crashtests/triply-nested-partial-relayout.html # crash
+css/css-multicol/crashtests/vertical-rl-column-rules-wide-columns.html # crash
+css/css-multicol/crashtests/zero-column-height.html # crash
+css/css-multicol/dynamic-become-multicol-add-oof-inside-inline-crash.html # crash
 css/css-multicol/equal-gap-and-rule.html
 css/css-multicol/fixed-in-multicol-with-transform-container.html
 css/css-multicol/fixed-in-nested-multicol-with-transform-container.html
@@ -14924,6 +15443,7 @@ css/css-multicol/multicol-list-item-005.html
 css/css-multicol/multicol-list-item-006.html
 css/css-multicol/multicol-list-item-007.html
 css/css-multicol/multicol-list-item-008.html
+css/css-multicol/multicol-loads-indefinitely-001-crash.html # crash
 css/css-multicol/multicol-margin-001.xht
 css/css-multicol/multicol-margin-002.xht
 css/css-multicol/multicol-margin-003.html
@@ -15104,9 +15624,13 @@ css/css-multicol/multicol-zero-height-003.html
 css/css-multicol/named-page.html
 css/css-multicol/nested-after-float-clearance.html
 css/css-multicol/nested-at-outer-boundary-as-float.html
+css/css-multicol/nested-balanced-monolithic-multicol-crash.html # crash
+css/css-multicol/nested-balanced-very-tall-content-crash.html # crash
 css/css-multicol/nested-floated-multicol-with-monolithic-child.html
+css/css-multicol/nested-floated-shape-outside-multicol-with-monolithic-child-crash.html # crash
 css/css-multicol/nested-oofs-in-relative-multicol.html
 css/css-multicol/nested-past-fragmentation-line.html
+css/css-multicol/nested-with-overflowing-padding-crash.html # crash
 css/css-multicol/nested-with-padding-and-spanner.html
 css/css-multicol/nested-with-too-tall-line.html
 css/css-multicol/no-balancing-after-column-span.html
@@ -15115,6 +15639,7 @@ css/css-multicol/non-adjacent-spanners-001.html
 css/css-multicol/oof-nested-in-single-column.html
 css/css-multicol/orthogonal-writing-mode-shrink-to-fit.html
 css/css-multicol/orthogonal-writing-mode-spanner.html
+css/css-multicol/overflow-scroll-in-multicol-crash.html # crash
 css/css-multicol/overflow-unsplittable-001.html
 css/css-multicol/overflow-unsplittable-002.html
 css/css-multicol/overflow-unsplittable-003.html
@@ -15124,8 +15649,12 @@ css/css-multicol/parallel-flow-after-spanner-001.html
 css/css-multicol/parallel-flow-after-spanner-002.html
 css/css-multicol/relative-child-overflowing-column-gap.html
 css/css-multicol/relative-child-overflowing-container.html
+css/css-multicol/remove-block-beside-spanner-in-inline-crash.html # crash
+css/css-multicol/remove-block-sibling-of-inline-with-block-crash.html # crash
 css/css-multicol/remove-child-in-strict-containment-also-spanner.html
+css/css-multicol/remove-inline-with-block-beside-spanners-crash.html # crash
 css/css-multicol/remove-inline-with-block-beside-spanners.html
+css/css-multicol/remove-spanner-beside-spanner-in-inline-crash.html # crash
 css/css-multicol/remove-transform-descendant-becomes-spanner.html
 css/css-multicol/replaced-content-spanner-auto-width.html
 css/css-multicol/resize-in-strict-containment-nested.html
@@ -15151,6 +15680,7 @@ css/css-multicol/spanner-in-child-after-parallel-flow-003.html
 css/css-multicol/spanner-in-child-after-parallel-flow-004.html
 css/css-multicol/spanner-in-opacity.html
 css/css-multicol/subpixel-column-rule-width.tentative.html
+css/css-multicol/table/balance-breakafter-before-table-section-crash.html # crash
 css/css-multicol/table/multicol-table-cell-001.xht
 css/css-multicol/table/multicol-table-cell-height-001.xht
 css/css-multicol/table/multicol-table-cell-height-002.xht
@@ -15161,6 +15691,9 @@ css/css-multicol/table/table-cell-content-change-001.html
 css/css-multicol/table/table-cell-multicol-nested-001.html
 css/css-multicol/table/table-cell-multicol-nested-002.html
 css/css-multicol/table/table-cell-multicol-nested-003.html
+css/css-multicol/text-child-crash.html # crash
+css/css-multicol/toggle-spanner-float-crash.html # crash
+css/css-multicol/triply-nested-with-fixedpos-in-abspos-crash.html # crash
 css/css-multicol/zero-column-width-layout.html
 css/css-namespaces/prefix-001.xml
 css/css-namespaces/prefix-002.xml
@@ -15184,20 +15717,28 @@ css/css-namespaces/syntax-011.xml
 css/css-namespaces/syntax-012.xml
 css/css-namespaces/syntax-014.xml
 css/css-namespaces/syntax-015.xml
+css/css-navigation/crashtests/invalid-location-descriptor-value.html # crash
+css/css-navigation/crashtests/invalid-url-pattern-argument.html # crash
 css/css-nesting/conditional-properties.html
 css/css-nesting/conditional-rules.html
 css/css-nesting/contextually-invalid-selectors-001.html
 css/css-nesting/contextually-invalid-selectors-002.html
 css/css-nesting/contextually-invalid-selectors-003.html
+css/css-nesting/double-parent-pseudo-in-placeholder-crash.html # crash
 css/css-nesting/has-nesting.html
 css/css-nesting/implicit-nesting.html
 css/css-nesting/nest-containing-forgiving.html
 css/css-nesting/nesting-basic.html
 css/css-nesting/nesting-type-selector.html
+css/css-nesting/parent-pseudo-in-placeholder-crash.html # crash
+css/css-nesting/pseudo-part-crash.html # crash
+css/css-nesting/pseudo-where-crash.html # crash
 css/css-nesting/supports-is-consistent.html
 css/css-nesting/supports-rule.html
 css/css-overflow/abspos-shrink-to-fit-with-scrollable-descendant.html
 css/css-overflow/add-scroller-then-scroll-content-into-view.html
+css/css-overflow/chrome-480554290-crash.html # crash
+css/css-overflow/chrome-body-overflow-propagation-crash.html # crash
 css/css-overflow/clip-001.html
 css/css-overflow/clip-002.html
 css/css-overflow/clip-003.html
@@ -15208,8 +15749,10 @@ css/css-overflow/clip-007.html
 css/css-overflow/clip-008.html
 css/css-overflow/clipped-scroller-add-content.html
 css/css-overflow/content-change-then-scroll-into-view.html
+css/css-overflow/crashtests/text-overflow-ellipsis-multiline-crash.html # crash
 css/css-overflow/dynamic-visible-to-clip-001.html
 css/css-overflow/dynamic-visible-to-clip-002.html
+css/css-overflow/ellipsis-with-image-crash.html # crash
 css/css-overflow/flex-column-container-with-scrollable-descendant.html
 css/css-overflow/flex-container-multiple-items-with-scrollable-descendant.html
 css/css-overflow/flex-container-with-scrollable-descendant.html
@@ -15267,6 +15810,7 @@ css/css-overflow/line-clamp/block-ellipsis-repaint-003.html
 css/css-overflow/line-clamp/block-ellipsis-repaint-004.html
 css/css-overflow/line-clamp/block-ellipsis-vertical-001.html
 css/css-overflow/line-clamp/continue-001.html
+css/css-overflow/line-clamp/crashtests/line-clamp-empty-line.html # crash
 css/css-overflow/line-clamp/discard/discard-multicol-dynamic-002.html
 css/css-overflow/line-clamp/discard/line-clamp-056.html
 css/css-overflow/line-clamp/line-clamp-001.html
@@ -15306,8 +15850,10 @@ css/css-overflow/line-clamp/line-clamp-036.html
 css/css-overflow/line-clamp/line-clamp-037.html
 css/css-overflow/line-clamp/line-clamp-038.html
 css/css-overflow/line-clamp/line-clamp-039.html
+css/css-overflow/line-clamp/line-clamp-040-crash.html # crash
 css/css-overflow/line-clamp/line-clamp-041.html
 css/css-overflow/line-clamp/line-clamp-042.html
+css/css-overflow/line-clamp/line-clamp-043-crash.html # crash
 css/css-overflow/line-clamp/line-clamp-043.html
 css/css-overflow/line-clamp/line-clamp-044.html
 css/css-overflow/line-clamp/line-clamp-045.html
@@ -15321,7 +15867,10 @@ css/css-overflow/line-clamp/line-clamp-053.html
 css/css-overflow/line-clamp/line-clamp-054.html
 css/css-overflow/line-clamp/line-clamp-055.html
 css/css-overflow/line-clamp/line-clamp-057.html
+css/css-overflow/line-clamp/line-clamp-atomic-inline-after-clamp-point-crash.html # crash
+css/css-overflow/line-clamp/line-clamp-auto-001-crash.html # crash
 css/css-overflow/line-clamp/line-clamp-auto-001.html
+css/css-overflow/line-clamp/line-clamp-auto-002-crash.html # crash
 css/css-overflow/line-clamp/line-clamp-auto-002.tentative.html
 css/css-overflow/line-clamp/line-clamp-auto-003.tentative.html
 css/css-overflow/line-clamp/line-clamp-auto-004.html
@@ -15499,6 +16048,7 @@ css/css-overflow/line-clamp/line-clamp-with-text-overflow-string-005.html
 css/css-overflow/line-clamp/line-clamp-with-text-overflow-string-006.html
 css/css-overflow/line-clamp/line-clamp-with-text-overflow-string-007.html
 css/css-overflow/line-clamp/line-clamp-with-text-overflow-string-009.html
+css/css-overflow/line-clamp/line-clamp-with-text-overflow-string-010-crash.html # crash
 css/css-overflow/line-clamp/line-clamp-wm-vlr-001.html
 css/css-overflow/line-clamp/line-clamp-wm-vrl-001.html
 css/css-overflow/line-clamp/line-clamp-wm-vrl-002.html
@@ -15539,6 +16089,8 @@ css/css-overflow/line-clamp/webkit-line-clamp-037.html
 css/css-overflow/line-clamp/webkit-line-clamp-038.html
 css/css-overflow/line-clamp/webkit-line-clamp-039.html
 css/css-overflow/line-clamp/webkit-line-clamp-040.html
+css/css-overflow/line-clamp/webkit-line-clamp-041-crash.html # crash
+css/css-overflow/line-clamp/webkit-line-clamp-042-crash.html # crash
 css/css-overflow/line-clamp/webkit-line-clamp-043.html
 css/css-overflow/line-clamp/webkit-line-clamp-045.html
 css/css-overflow/line-clamp/webkit-line-clamp-046.html
@@ -15547,8 +16099,10 @@ css/css-overflow/line-clamp/webkit-line-clamp-050.html
 css/css-overflow/line-clamp/webkit-line-clamp-051.html
 css/css-overflow/line-clamp/webkit-line-clamp-052.html
 css/css-overflow/line-clamp/webkit-line-clamp-053.html
+css/css-overflow/line-clamp/webkit-line-clamp-054-crash.html # crash
 css/css-overflow/line-clamp/webkit-line-clamp-abspos-001.html
 css/css-overflow/line-clamp/webkit-line-clamp-block-in-inline-001.html
+css/css-overflow/line-clamp/webkit-line-clamp-bug-1926732-crash.html # crash
 css/css-overflow/line-clamp/webkit-line-clamp-dynamic-001.html
 css/css-overflow/line-clamp/webkit-line-clamp-with-line-height.html
 css/css-overflow/line-clamp/webkit-line-clamp-with-max-height.html
@@ -15556,6 +16110,7 @@ css/css-overflow/max-content-with-float-scrollable-descendant.html
 css/css-overflow/max-content-with-multiple-scrollable-descendants.html
 css/css-overflow/max-width-container-with-scrollable-descendant-vertical-rl.html
 css/css-overflow/max-width-container-with-scrollable-descendant.html
+css/css-overflow/multicol-in-orthogonal-writing-mode-crash.html # crash
 css/css-overflow/no-scrollable-overflow-vertical-rl-2.html
 css/css-overflow/no-scrollable-overflow-vertical-rl.html
 css/css-overflow/orthogonal-writing-mode-with-scrollable-descendant.html
@@ -15574,6 +16129,7 @@ css/css-overflow/overflow-body-propagation-009.html
 css/css-overflow/overflow-body-propagation-010.html
 css/css-overflow/overflow-body-propagation-011.html
 css/css-overflow/overflow-body-propagation-012.html
+css/css-overflow/overflow-clip-002-crash.html # crash
 css/css-overflow/overflow-clip-cant-scroll.html
 css/css-overflow/overflow-clip-content-visual-overflow.html
 css/css-overflow/overflow-clip-margin-001.html
@@ -15622,18 +16178,41 @@ css/css-overflow/overflow-replaced-element-001.html # positions
 css/css-overflow/overflow-scroll-big-border-small-content.html
 css/css-overflow/overflow-scroll-intrinsic-001.html
 css/css-overflow/overflow-scroll-resize-visibility-hidden.html
+css/css-overflow/scroll-markers/chrome-421199213-crash.html # crash
+css/css-overflow/scroll-markers/column-scroll-marker-015-crash.html # crash
+css/css-overflow/scroll-markers/column-scroll-marker-016-crash.html # crash
+css/css-overflow/scroll-markers/column-scroll-marker-017-crash.html # crash
+css/css-overflow/scroll-markers/column-scroll-marker-018-crash.html # crash
+css/css-overflow/scroll-markers/column-scroll-marker-019-crash.html # crash
 css/css-overflow/scroll-markers/column-scroll-marker-group-style-remove.html
+css/css-overflow/scroll-markers/column-scroll-marker-no-content-crash.html # crash
+css/css-overflow/scroll-markers/inline-with-scroll-marker-group-crash.html # crash
 css/css-overflow/scroll-markers/nested-scroll-markers-under-content-visibility-auto.html
+css/css-overflow/scroll-markers/root-element-layout-parent-crash.html # crash
 css/css-overflow/scroll-markers/scroll-button-on-object.html
+css/css-overflow/scroll-markers/scroll-buttons-container-query-crash.html # crash
 css/css-overflow/scroll-markers/scroll-buttons-dynamic-create-remove.html
+css/css-overflow/scroll-markers/scroll-marker-014-crash.html # crash
+css/css-overflow/scroll-markers/scroll-marker-dynamic-crash.html # crash
 css/css-overflow/scroll-markers/scroll-marker-group-006.html
 css/css-overflow/scroll-markers/scroll-marker-group-010.html
+css/css-overflow/scroll-markers/scroll-marker-group-body-overflow-propagation-001-crash.html # crash
+css/css-overflow/scroll-markers/scroll-marker-group-body-overflow-propagation-002-crash.html # crash
+css/css-overflow/scroll-markers/scroll-marker-group-body-overflow-propagation-003-crash.html # crash
+css/css-overflow/scroll-markers/scroll-marker-group-body-overflow-propagation-004-crash.html # crash
+css/css-overflow/scroll-markers/scroll-marker-group-body-overflow-propagation-005-crash.html # crash
+css/css-overflow/scroll-markers/scroll-marker-group-in-flex-intrinsic-sizing-crash.html # crash
 css/css-overflow/scroll-markers/scroll-marker-group-scroll-container-change-002.html
+css/css-overflow/scroll-markers/scroll-marker-group-scroll-container-change-crash.html # crash
 css/css-overflow/scroll-markers/scroll-marker-group-style-remove.html
 css/css-overflow/scroll-markers/scroll-markers-added-after-content-visibility-auto.html
 css/css-overflow/scroll-markers/scroll-markers-added-before-content-visibility-auto.html
+css/css-overflow/scroll-markers/scroll-markers-container-query-crash.html # crash
+css/css-overflow/scroll-markers/scroll-markers-inside-canvas-crash.html # crash
+css/css-overflow/scroll-markers/scroll-markers-resize-crash.html # crash
 css/css-overflow/scroll-markers/scroll-markers-under-content-visibility-auto.html
 css/css-overflow/scroll-markers/scroll-target-group-008.html
+css/css-overflow/scroll-markers/scroll-target-group-inline-crash.html # crash
 css/css-overflow/scrollable-overflow-empty-newline-span.html
 css/css-overflow/scrollable-overflow-float.html # positions
 css/css-overflow/scrollable-overflow-padding-inline.html # positions
@@ -15665,10 +16244,12 @@ css/css-overflow/scrollbar-gutter-fixedpos-003.html
 css/css-overflow/scrollbar-gutter-fixedpos-004.html
 css/css-overflow/scrollbar-gutter-fixedpos-005.html
 css/css-overflow/scrollbar-gutter-with-background-gradient.html
+css/css-overflow/scrollbar-gutter-zero-width-crash.html # crash
 css/css-overflow/scrollbars-chrome-bug-001.html
 css/css-overflow/single-axis-overflow-clip-rtl.html
 css/css-overflow/single-axis-overflow-scroll-to-clip.html
 css/css-overflow/single-axis-scroll-container-independent-formatting-context.html
+css/css-overflow/table-header-group-overflow-crash.html # crash
 css/css-overflow/table-max-content-with-scrollable-descendant.html
 css/css-overflow/text-overflow-001.html
 css/css-overflow/text-overflow-002.html
@@ -15729,11 +16310,24 @@ css/css-overflow/text-overflow-string-021.html
 css/css-overflow/text-overflow-string-022.html
 css/css-overflow/text-overflow-string-023.html
 css/css-overflow/text-overflow.html
+css/css-page/crashtests/negative-margin-print.html # crash
+css/css-page/crashtests/percentage-padding-print.html # crash
+css/css-page/crashtests/tall-inline-block-in-float-in-table-cell-print.html # crash
+css/css-page/trailing-declaration-crash.html # crash
 css/css-painting/outline-huge-offset-not-clipped.html
 css/css-position/absolute-pos-box-inside-fixed-pos-box-with-changing-height.html
 css/css-position/block-axis-constraint-changes-for-out-of-flow-box.html
 css/css-position/change-insets-inside-strict-containment-nested.html
 css/css-position/containing-block-change-scrollframe.html
+css/css-position/crashtests/inline-containing-block-crash.html # crash
+css/css-position/crashtests/inline-containing-block-delete-continuations-001.html # crash
+css/css-position/crashtests/inline-containing-block-dynamic-change-2.html # crash
+css/css-position/crashtests/inline-containing-block-dynamic-change-3.html # crash
+css/css-position/crashtests/inline-containing-block-multicol-balancing-001.html # crash
+css/css-position/crashtests/nested-scroll-in-activating-scroll-container.html # crash
+css/css-position/crashtests/position-absolute-crash-014.html # crash
+css/css-position/crashtests/sticky-in-activating-scroll-container.html # crash
+css/css-position/crashtests/sticky-in-transform-in-activating-scroll-container.html # crash
 css/css-position/hypothetical-box-scroll-parent.html
 css/css-position/hypothetical-dynamic-change-001.html
 css/css-position/hypothetical-dynamic-change-002.html
@@ -15749,6 +16343,7 @@ css/css-position/multicol/vrl-ltr-ltr-in-multicols.html
 css/css-position/multicol/vrl-rtl-rtl-in-multicols.html
 css/css-position/nested-inline-abspos-child-with-siblings.html
 css/css-position/nested-inline-abspos-child.html
+css/css-position/nested-positions-crash.html # crash
 css/css-position/overlay/backdrop-outside-top-layer.html
 css/css-position/position-absolute-center-003.html
 css/css-position/position-absolute-center-004.html
@@ -15870,6 +16465,7 @@ css/css-position/sticky/position-sticky-bottom-005.html
 css/css-position/sticky/position-sticky-bottom-006.html
 css/css-position/sticky/position-sticky-column-reverse-flex.html
 css/css-position/sticky/position-sticky-contained-by-display-table.html
+css/css-position/sticky/position-sticky-continuation-crash.html # crash
 css/css-position/sticky/position-sticky-fixed-ancestor-002.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-fixed-ancestor-004.html
@@ -15880,6 +16476,7 @@ css/css-position/sticky/position-sticky-flex-item-003.html
 css/css-position/sticky/position-sticky-flex-item-004.html
 css/css-position/sticky/position-sticky-fractional-offset.html
 css/css-position/sticky/position-sticky-hyperlink.html
+css/css-position/sticky/position-sticky-ib-split-crash.html # crash
 css/css-position/sticky/position-sticky-in-fixed-container.html
 css/css-position/sticky/position-sticky-large-top-2.tentative.html
 css/css-position/sticky/position-sticky-large-top.tentative.html
@@ -15900,6 +16497,7 @@ css/css-position/sticky/position-sticky-right-003.html
 css/css-position/sticky/position-sticky-rtl.html
 css/css-position/sticky/position-sticky-scroll-reposition.html
 css/css-position/sticky/position-sticky-scrolled-remove-sibling-002.html
+css/css-position/sticky/position-sticky-single-axis-dynamic-axis-change-crash.html # crash
 css/css-position/sticky/position-sticky-stacking-context-002.html
 css/css-position/sticky/position-sticky-table-td-bottom.html
 css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
@@ -15912,15 +16510,26 @@ css/css-position/sticky/position-sticky-top-004.html
 css/css-position/sticky/position-sticky-top-005.html
 css/css-position/sticky/position-sticky-top-006.html
 css/css-position/sticky/position-sticky-top-and-bottom-003.html
+css/css-properties-values-api/at-property-non-matching-media-crash.html # crash
+css/css-properties-values-api/crashtests/computed-property-universal-syntax.html # crash
+css/css-properties-values-api/crashtests/transition-to-none-crash-001.html # crash
+css/css-properties-values-api/crashtests/transition-to-none-crash-002.html # crash
 css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
 css/css-properties-values-api/registered-property-computation-color-004.html
 css/css-properties-values-api/registered-property-computation-color-005.html
 css/css-properties-values-api/registered-property-computation-color-006.html
+css/css-properties-values-api/registered-property-parse-crash.html # crash
 css/css-pseudo/before-after-dynamic-custom-property-001.html
 css/css-pseudo/before-as-flex-container.html
 css/css-pseudo/before-dynamic-display-none.html
+css/css-pseudo/chrome-first-letter-container-query-crash.html # crash
+css/css-pseudo/chrome-first-letter-inside-replaced-crash.html # crash
+css/css-pseudo/crashtests/chrome-536997542-crash.html # crash
+css/css-pseudo/crashtests/first-letter-inherit-position.html # crash
+css/css-pseudo/crashtests/pseudoelement-removal-with-scroll-timeline-crash.html # crash
+css/css-pseudo/firefox-bug-1907238-crash.html # crash
 css/css-pseudo/first-letter-002.html
 css/css-pseudo/first-letter-003.html
 css/css-pseudo/first-letter-004.html
@@ -15933,6 +16542,7 @@ css/css-pseudo/first-letter-before-dynamic-multi.html
 css/css-pseudo/first-letter-before-dynamic-on-block.html
 css/css-pseudo/first-letter-before-dynamic-punctuation.html
 css/css-pseudo/first-letter-before-dynamic.html
+css/css-pseudo/first-letter-bidi-pre-crash.html # crash
 css/css-pseudo/first-letter-block-to-inline.html
 css/css-pseudo/first-letter-c0.tentative.html
 css/css-pseudo/first-letter-capitalize-supplementary-char.html
@@ -15967,6 +16577,7 @@ css/css-pseudo/first-line-below-float.html
 css/css-pseudo/first-line-change-inline-color-nested.html
 css/css-pseudo/first-line-change-inline-color.html
 css/css-pseudo/first-line-inherited-no-transition.html
+css/css-pseudo/first-line-inherited-transition-crash.html # crash
 css/css-pseudo/first-line-inherited-with-transition.html
 css/css-pseudo/first-line-inherited.html
 css/css-pseudo/first-line-insert-text-node-dynamic.html
@@ -15985,6 +16596,7 @@ css/css-pseudo/first-line-with-out-of-flow-and-nested-div.html
 css/css-pseudo/first-line-with-out-of-flow-and-nested-span.html
 css/css-pseudo/first-line-with-out-of-flow.html
 css/css-pseudo/first-line-with-quote.html
+css/css-pseudo/get-computed-style-crash.html # crash
 css/css-pseudo/marker-and-other-pseudo-elements.html
 css/css-pseudo/marker-color.html
 css/css-pseudo/marker-content-001.html
@@ -16044,6 +16656,13 @@ css/css-ruby/abs-in-ruby-base-container.html
 css/css-ruby/abs-in-ruby-base.html
 css/css-ruby/abs-in-ruby-container.html
 css/css-ruby/br-clear-all-000.html # positions
+css/css-ruby/break-within-bases/break-spaces-crash.html # crash
+css/css-ruby/crashtests/bidi.html # crash
+css/css-ruby/crashtests/huge-base.html # crash
+css/css-ruby/crashtests/oof-display-contents.html # crash
+css/css-ruby/crashtests/rt-margin.html # crash
+css/css-ruby/crashtests/ruby-overflow-rewind-duplicate-annotation.html # crash
+css/css-ruby/crashtests/whitespace-reframe.html # crash
 css/css-ruby/empty-ruby-base-container.html
 css/css-ruby/empty-ruby-text-container-abs.html
 css/css-ruby/empty-ruby-text-container-float.html
@@ -16148,6 +16767,7 @@ css/css-ruby/ruby-span-001.html
 css/css-ruby/ruby-tab-in-base-001.html
 css/css-ruby/ruby-tab-in-base-002.html
 css/css-ruby/ruby-tab-in-base-003.html
+css/css-ruby/ruby-tab-in-base-max-content-crash.html # crash
 css/css-ruby/ruby-text-combine-upright-001a.html
 css/css-ruby/ruby-text-combine-upright-001b.html
 css/css-ruby/ruby-text-combine-upright-002a.html
@@ -16160,13 +16780,16 @@ css/css-ruby/ruby-with-floats-002.html
 css/css-ruby/ruby-with-floats-003.html
 css/css-ruby/whitespace-ruby-beside-float.html
 css/css-scroll-anchoring/nested-overflow-subtree-layout-vertical.html
+css/css-scroll-snap/crashtests/fractional-covering-area-crash.html # crash
 css/css-scroll-snap/scroll-snap-root-003.html
+css/css-scroll-snap/scroll-snap-stop-dynamic-crash.html # crash
 css/css-scroll-snap/snap-after-initial-layout/direction-rtl.html
 css/css-scroll-snap/snap-after-initial-layout/scroll-snap-initial-layout-000.html
 css/css-scroll-snap/snap-after-initial-layout/scroll-snap-writing-mode-000.html
 css/css-scroll-snap/snap-after-initial-layout/writing-mode-horizontal-tb.html
 css/css-scroll-snap/snap-after-initial-layout/writing-mode-vertical-lr.html
 css/css-scroll-snap/snap-after-initial-layout/writing-mode-vertical-rl.html
+css/css-scrollbars/invalid-needs-layout-crash.html # crash
 css/css-scrollbars/scrollbar-after-remove-resize.html
 css/css-scrollbars/scrollbar-color-006.html
 css/css-scrollbars/scrollbar-color-007.html
@@ -16194,6 +16817,7 @@ css/css-scrollbars/scrollbar-width-paint-004.html
 css/css-scrollbars/scrollbar-width-paint-005.html
 css/css-scrollbars/scrollbar-width-paint-006.html
 css/css-scrollbars/transparent-on-root.html
+css/css-scrollbars/webkit-scrollbar-svg-image-in-container-query-crash.html # crash
 css/css-shadow/has-slotted-001.html
 css/css-shadow/has-slotted-002.html
 css/css-shadow/has-slotted-003.html
@@ -16223,12 +16847,15 @@ css/css-shadow/host-has-internal-004.html
 css/css-shadow/host-in-document-descendant.html
 css/css-shadow/host-is-006.html
 css/css-shadow/part/part-after-combinator-invalidation.html
+css/css-shadow/same-rules-bug-2044746-crash.html # crash
 css/css-shadow/same-rules-bug-2044746.html
 css/css-shadow/slotted-has-001.html
 css/css-shadow/slotted-has-002.html
 css/css-shadow/slotted-has-003.html
 css/css-shadow/slotted-has-004.html
+css/css-shapes/crashtests/shape-outside-extreme-percent.html # crash
 css/css-shapes/shape-functions/polygon-function-rounding-clamp.html
+css/css-shapes/shape-outside-infinite-crash.html # crash
 css/css-shapes/shape-outside/assorted/float-retry-push-circle.html
 css/css-shapes/shape-outside/assorted/float-retry-push-image.html
 css/css-shapes/shape-outside/assorted/float-retry-push-inset.html
@@ -16450,6 +17077,7 @@ css/css-shapes/shape-outside/supported-shapes/shape/shape-outside-shape-000.html
 css/css-shapes/shape-outside/supported-shapes/shape/shape-outside-shape-001.html
 css/css-shapes/shape-outside/supported-shapes/shape/shape-outside-shape-002.html
 css/css-shapes/shape-outside/supported-shapes/shape/shape-outside-shape-003.html
+css/css-shapes/shape-outside/supported-shapes/shape/shape-outside-shape-vertical-writing-mode-crash.html # crash
 css/css-shapes/shape-outside/values/shape-outside-inset-0010.html
 css/css-shapes/spec-examples/shape-outside-001.html
 css/css-shapes/spec-examples/shape-outside-002.html
@@ -16519,6 +17147,7 @@ css/css-sizing/aspect-ratio/block-aspect-ratio-025.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-026.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-027.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-028.html
+css/css-sizing/aspect-ratio/block-aspect-ratio-029-crash.html # crash
 css/css-sizing/aspect-ratio/block-aspect-ratio-030.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-031.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-032.html
@@ -16540,6 +17169,7 @@ css/css-sizing/aspect-ratio/block-aspect-ratio-047.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-048.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-049.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-050.html
+css/css-sizing/aspect-ratio/block-aspect-ratio-051-crash.html # crash
 css/css-sizing/aspect-ratio/block-aspect-ratio-052.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-053.html
 css/css-sizing/aspect-ratio/block-aspect-ratio-054.html
@@ -16677,6 +17307,7 @@ css/css-sizing/aspect-ratio/intrinsic-size-022.html
 css/css-sizing/aspect-ratio/intrinsic-size-023.html
 css/css-sizing/aspect-ratio/intrinsic-size-024.html
 css/css-sizing/aspect-ratio/intrinsic-size-025.html
+css/css-sizing/aspect-ratio/large-aspect-ratio-crash.html # crash
 css/css-sizing/aspect-ratio/percentage-resolution-001.html
 css/css-sizing/aspect-ratio/percentage-resolution-002.html
 css/css-sizing/aspect-ratio/percentage-resolution-003.html
@@ -16708,6 +17339,7 @@ css/css-sizing/aspect-ratio/replaced-element-047.tentative.html
 css/css-sizing/aspect-ratio/replaced-element-048.tentative.html
 css/css-sizing/aspect-ratio/replaced-element-dynamic-aspect-ratio.html
 css/css-sizing/aspect-ratio/replaced-element-intrinsic-contribution-transferred-min-width-001.html # positions
+css/css-sizing/aspect-ratio/small-aspect-ratio-crash.html # crash
 css/css-sizing/aspect-ratio/table-element-001.html
 css/css-sizing/aspect-ratio/table-element-002.html # positions
 css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html # positions
@@ -16924,6 +17556,8 @@ css/css-sizing/margin-collapse-with-indefinite-block-size-004.html
 css/css-sizing/margin-collapse-with-indefinite-block-size-005.html
 css/css-sizing/min-content-le-max-content.tentative.html
 css/css-sizing/min-content-min-width-000.html
+css/css-sizing/min-content-negative-margin-crash.html # crash
+css/css-sizing/min-content-negative-margin-inline-crash.html # crash
 css/css-sizing/min-max-width-contribution-box-sizing.html # positions
 css/css-sizing/ortho-writing-mode-001.html
 css/css-sizing/orthogonal-writing-mode-float-in-inline.html
@@ -17030,7 +17664,11 @@ css/css-style-attr/style-attr-cascade-007.xht
 css/css-style-attr/style-attr-specificity-001.xht
 css/css-style-attr/style-attr-specificity-002.xht
 css/css-style-attr/style-attr-urls-001.xht
+css/css-syntax/crashtests/atrule-with-escape-character.html # crash
+css/css-syntax/crashtests/unclosed-content-attr-bracket.html # crash
+css/css-syntax/crashtests/unclosed-open-brackets.html # crash
 css/css-syntax/missing-semicolon.html
+css/css-tables/absolute-crash.html # crash
 css/css-tables/absolute-tables-001.html # positions
 css/css-tables/absolute-tables-002.html # positions
 css/css-tables/absolute-tables-003.html # positions
@@ -17091,6 +17729,33 @@ css/css-tables/colspan-001.html # positions
 css/css-tables/colspan-002.html # positions
 css/css-tables/colspan-003.html # positions
 css/css-tables/colspan-004.html
+css/css-tables/colspan-zero-crash.html # crash
+css/css-tables/crashtests/caption-with-multicol-table-cell.html # crash
+css/css-tables/crashtests/cell-contents-with-negative-outer-size.html # crash
+css/css-tables/crashtests/col_span_dynamic_crash.html # crash
+css/css-tables/crashtests/dialog-table-crash.html # crash
+css/css-tables/crashtests/dynamic-recompute-baseline.html # crash
+css/css-tables/crashtests/dynamic_col_width_crash.html # crash
+css/css-tables/crashtests/dynamic_table_layout_crash.html # crash
+css/css-tables/crashtests/empty-tbody-after-tall-section-crash.html # crash
+css/css-tables/crashtests/empty_cells_crash.html # crash
+css/css-tables/crashtests/empty_table_with_cols.html # crash
+css/css-tables/crashtests/expression_width_crash.html # crash
+css/css-tables/crashtests/inline-splitting-crash.html # crash
+css/css-tables/crashtests/large-border-crash.html # crash
+css/css-tables/crashtests/large-col-widths.html # crash
+css/css-tables/crashtests/legacy_ng_mix_crash.html # crash
+css/css-tables/crashtests/move-oof-inside-section-row-with-borders.html # crash
+css/css-tables/crashtests/negative_caption_margin.html # crash
+css/css-tables/crashtests/orthogonal-cell-borders.html # crash
+css/css-tables/crashtests/orthogonal-cell-crash.html # crash
+css/css-tables/crashtests/remove-table-column-group.html # crash
+css/css-tables/crashtests/row-size-distribution-rowspan-sorting.html # crash
+css/css-tables/crashtests/rtl-replace-cells-with-colspan-crash.html # crash
+css/css-tables/crashtests/table-column-display-change-chrome-crash.html # crash
+css/css-tables/crashtests/table-content-size-blending-crash.html # crash
+css/css-tables/crashtests/uninitialized_read_crash.html # crash
+css/css-tables/crashtests/webkit-background-clip-on-row-crash.html # crash
 css/css-tables/display-contents-001.html
 css/css-tables/display-contents-002.html
 css/css-tables/display-contents-003.html
@@ -17129,6 +17794,8 @@ css/css-tables/max-height-table.html
 css/css-tables/min-height-table-2.html
 css/css-tables/min-height-table.html
 css/css-tables/min-max-size-table-content-box.html
+css/css-tables/multicol-table-collapsed-border-crash.html # crash
+css/css-tables/multicol-table-crash.html # crash
 css/css-tables/out-of-order-elements-collapsed-border.html
 css/css-tables/paint/col-change-span-bg-invalidation-001.html
 css/css-tables/paint/col-change-span-bg-invalidation-002.html
@@ -17167,6 +17834,7 @@ css/css-tables/table-as-item-cell-percentage-001.html
 css/css-tables/table-as-item-cell-percentage-002.html
 css/css-tables/table-as-item-cell-percentage-003.html
 css/css-tables/table-as-item-cell-percentage-004.html
+css/css-tables/table-caption-after-crash.html # crash
 css/css-tables/table-cell-baseline-static-position.html
 css/css-tables/table-cell-child-overflow-measure.html
 css/css-tables/table-cell-inline-size-box-sizing-quirks.html
@@ -17229,12 +17897,19 @@ css/css-tables/th-text-align.html
 css/css-tables/toggle-row-display-property-001.html
 css/css-tables/visibility-collapse-border-spacing-001.html
 css/css-tables/visibility-collapse-border-spacing-002.html
+css/css-tables/visibility-collapse-colgroup-crash.html # crash
 css/css-tables/visibility-collapse-colspan-003.html
 css/css-tables/visibility-collapse-rowspan-005.html
 css/css-tables/visibility-hidden-collapsed-borders.html
 css/css-tables/whitespace-001.html
 css/css-tables/zero-rowspan-001.html
 css/css-tables/zero-rowspan-002.html
+css/css-text-decor/crashtests/pseudo-element-text-decoration-under-pseudo-first-line-crash.html # crash
+css/css-text-decor/crashtests/text-decoration-first-line-child-display-none-crash.html # crash
+css/css-text-decor/crashtests/text-decoration-first-line-layer-crash.html # crash
+css/css-text-decor/crashtests/text-decoration-first-line-multi-crash.html # crash
+css/css-text-decor/crashtests/text-decoration-on-empty-first-line-crash.html # crash
+css/css-text-decor/crashtests/text-decoration-on-pseudo-first-line-crash.html # crash
 css/css-text-decor/decorating-box/text-decoration-decorating-box-thickness-001.html
 css/css-text-decor/invalidation/text-decoration-inset-invalidation.html
 css/css-text-decor/invalidation/text-decoration-invalidation-dashed.html
@@ -17307,6 +17982,7 @@ css/css-text-decor/text-decoration-line-012.xht
 css/css-text-decor/text-decoration-line-013.xht
 css/css-text-decor/text-decoration-line-grammar-error-color-001.html
 css/css-text-decor/text-decoration-line-recalc.html
+css/css-text-decor/text-decoration-line-spelling-error-001-crash.html # crash
 css/css-text-decor/text-decoration-line-spelling-error-color-001.html
 css/css-text-decor/text-decoration-line-through-wavy-covers-whole-line-length-001.html
 css/css-text-decor/text-decoration-line.html
@@ -17334,6 +18010,7 @@ css/css-text-decor/text-decoration-skip-ink-upright-001.html
 css/css-text-decor/text-decoration-skip-ink-upright-002.html
 css/css-text-decor/text-decoration-skip-ink-vertical-001.html
 css/css-text-decor/text-decoration-skip-ink-vertical-002.html
+css/css-text-decor/text-decoration-skip-spaces-atomic-inline-crash.html # crash
 css/css-text-decor/text-decoration-style-multiple.html
 css/css-text-decor/text-decoration-style-recalc.html
 css/css-text-decor/text-decoration-subelements-001.html
@@ -17553,6 +18230,16 @@ css/css-text/boundary-shaping/boundary-shaping-007.html
 css/css-text/boundary-shaping/boundary-shaping-008.html
 css/css-text/boundary-shaping/boundary-shaping-009.html
 css/css-text/boundary-shaping/boundary-shaping-010.html
+css/css-text/crashtests/eol-spaces-bidi-min-content-crash.html # crash
+css/css-text/crashtests/line-break-float-crash.html # crash
+css/css-text/crashtests/line-breaker-overflow-crash.html # crash
+css/css-text/crashtests/overflow-wrap-anywhere-crash.html # crash
+css/css-text/crashtests/overflow-wrap-anywhere-fractional-width-crash.html # crash
+css/css-text/crashtests/text-indent-each-line-crash.html # crash
+css/css-text/crashtests/text-wrap-balance-float-crash.html # crash
+css/css-text/crashtests/trailing-space-with-cr-crash.html # crash
+css/css-text/crashtests/white-space-pre-wrap-chash.html # crash
+css/css-text/ellisize-rtl-text-crash.html # crash
 css/css-text/hanging-punctuation/hanging-punctuation-allow-end-001.xht
 css/css-text/hanging-punctuation/hanging-punctuation-allow-end-basic.html
 css/css-text/hanging-punctuation/hanging-punctuation-allow-end-inlines.html
@@ -17583,10 +18270,12 @@ css/css-text/hyphens/hyphens-auto-002.html
 css/css-text/hyphens/hyphens-auto-003.html
 css/css-text/hyphens/hyphens-auto-005.html
 css/css-text/hyphens/hyphens-auto-010.html
+css/css-text/hyphens/hyphens-auto-and-contenteditable-crash.html # crash
 css/css-text/hyphens/hyphens-auto-control.html
 css/css-text/hyphens/hyphens-auto-inline-010.html
 css/css-text/hyphens/hyphens-auto-last-word-001.html
 css/css-text/hyphens/hyphens-auto-min-content.html
+css/css-text/hyphens/hyphens-auto-wordbreak-breakall-crash.html # crash
 css/css-text/hyphens/hyphens-manual-010.html
 css/css-text/hyphens/hyphens-manual-011.html
 css/css-text/hyphens/hyphens-manual-012.html
@@ -18007,6 +18696,7 @@ css/css-text/line-breaking/segment-break-transformation-unremovable-1.html
 css/css-text/line-breaking/segment-break-transformation-unremovable-2.html
 css/css-text/line-breaking/segment-break-transformation-unremovable-3.html
 css/css-text/line-breaking/segment-break-transformation-unremovable-4.html
+css/css-text/overflow-wrap/crashtests/overflow-wrap-leading-floats-crash.html # crash
 css/css-text/overflow-wrap/overflow-wrap-001.html
 css/css-text/overflow-wrap/overflow-wrap-002.html
 css/css-text/overflow-wrap/overflow-wrap-004.html
@@ -18102,6 +18792,7 @@ css/css-text/shaping/shaping-023.html
 css/css-text/shaping/shaping-024.html
 css/css-text/shaping/shaping-025.html
 css/css-text/shaping/shaping-arabic-diacritics-001.html
+css/css-text/shaping/shaping-no-glyphs-crash.html # crash
 css/css-text/shaping/shaping_lig-000.html
 css/css-text/shaping/shaping_lig-001.html
 css/css-text/tab-size/tab-min-rendered-width-1.html
@@ -18147,6 +18838,7 @@ css/css-text/text-align/text-align-end-last-default.html
 css/css-text/text-align/text-align-end-last-end.html
 css/css-text/text-align/text-align-end-last-justify.html
 css/css-text/text-align/text-align-end-last-start.html
+css/css-text/text-align/text-align-inline-end-crash.html # crash
 css/css-text/text-align/text-align-justify-001.html
 css/css-text/text-align/text-align-justify-002.html
 css/css-text/text-align/text-align-justify-003.html
@@ -18209,6 +18901,8 @@ css/css-text/text-align/text-align-start-last-default.html
 css/css-text/text-align/text-align-start-last-end.html
 css/css-text/text-align/text-align-start-last-justify.html
 css/css-text/text-align/text-align-start-last-start.html
+css/css-text/text-autospace/crashtests/text-autospace-ruby-crash.html # crash
+css/css-text/text-autospace/crashtests/text-autospace-size-huge-crash.html # crash
 css/css-text/text-autospace/text-autospace-001.html
 css/css-text/text-autospace/text-autospace-002.html
 css/css-text/text-autospace/text-autospace-003.html
@@ -18246,12 +18940,14 @@ css/css-text/text-encoding/shaping-tatweel-002.html
 css/css-text/text-encoding/shaping-tatweel-003.html
 css/css-text/text-fit/background-image.html
 css/css-text/text-fit/columns-consistent.html
+css/css-text/text-fit/columns-crash.html # crash
 css/css-text/text-fit/consistent-blank-line.html
 css/css-text/text-fit/grow-consistent.html
 css/css-text/text-fit/grow-dynamic.html
 css/css-text/text-fit/grow-per-line-all-line-height.html
 css/css-text/text-fit/grow-per-line-all.html
 css/css-text/text-fit/grow-per-line.html
+css/css-text/text-fit/shrink-consistent-crash.html # crash
 css/css-text/text-fit/shrink-consistent.html
 css/css-text/text-fit/shrink-dynamic.html
 css/css-text/text-fit/shrink-per-line-all.html
@@ -18287,6 +18983,7 @@ css/css-text/text-indent/text-indent-percentage-001.xht
 css/css-text/text-indent/text-indent-percentage-002.html
 css/css-text/text-indent/text-indent-percentage-003.html
 css/css-text/text-indent/text-indent-percentage-004.html
+css/css-text/text-indent/text-indent-ruby-crash.html # crash
 css/css-text/text-indent/text-indent-tab-positions-001.html
 css/css-text/text-indent/text-indent-text-align-end.html
 css/css-text/text-indent/text-indent-with-absolute-pos-child.html
@@ -18305,6 +19002,8 @@ css/css-text/text-justify/text-justify-inter-character-cursive.html
 css/css-text/text-justify/text-justify-inter-word-001.html
 css/css-text/text-justify/text-justify-none-001.html
 css/css-text/text-justify/text-justify-word-separators.html
+css/css-text/text-transform/crashtests/first-line-text-transform-crash.html # crash
+css/css-text/text-transform/crashtests/text-transform-full-width-capitalize-eszett-crash.html # crash
 css/css-text/text-transform/math/text-transform-math-auto-001.html
 css/css-text/text-transform/math/text-transform-math-auto-002.html
 css/css-text/text-transform/text-transform-capitalize-001.html
@@ -18405,6 +19104,7 @@ css/css-text/text-transform/text-transform-upperlower-101.html
 css/css-text/text-transform/text-transform-upperlower-102.html
 css/css-text/text-transform/text-transform-upperlower-103.html
 css/css-text/text-transform/text-transform-upperlower-104.html
+css/css-text/text-wrap-style/crashtests/text-wrap-style-pretty-leading-floats-multicol-crash.html # crash
 css/css-text/white-space/break-spaces-001.html
 css/css-text/white-space/break-spaces-002.html
 css/css-text/white-space/break-spaces-003.html
@@ -18654,6 +19354,7 @@ css/css-text/white-space/text-wrap-balance-line-clamp-009.html
 css/css-text/white-space/text-wrap-balance-line-clamp-010.html
 css/css-text/white-space/text-wrap-balance-line-clamp-011.html
 css/css-text/white-space/text-wrap-balance-line-clamp-012.html
+css/css-text/white-space/text-wrap-balance-narrow-crash.html # crash
 css/css-text/white-space/text-wrap-balance-overflow-001.html
 css/css-text/white-space/text-wrap-balance-overflow-002.html
 css/css-text/white-space/text-wrap-balance-text-indent-001.html
@@ -18804,6 +19505,7 @@ css/css-text/white-space/ws-break-spaces-applies-to-012.html
 css/css-text/white-space/ws-break-spaces-applies-to-013.html
 css/css-text/white-space/ws-break-spaces-applies-to-014.html
 css/css-text/white-space/ws-break-spaces-applies-to-015.html
+css/css-text/whitespace-followed-by-cham-symbol-crash.html # crash
 css/css-text/word-break/auto-phrase/word-break-auto-phrase-007.html
 css/css-text/word-break/auto-phrase/word-break-auto-phrase-008.html
 css/css-text/word-break/auto-phrase/word-break-auto-phrase-009.html
@@ -18942,6 +19644,21 @@ css/css-transforms/composited-under-rotateY-180deg-clip.html
 css/css-transforms/composited-under-rotateY-180deg-perspective.html
 css/css-transforms/composited-under-rotateY-180deg-preserve-3d.html
 css/css-transforms/composited-under-rotateY-180deg.html
+css/css-transforms/crashtests/fragmented-block-in-inline-with-perspective.html # crash
+css/css-transforms/crashtests/large-scale3d-001.html # crash
+css/css-transforms/crashtests/large-scaley-001.html # crash
+css/css-transforms/crashtests/locked-display-transform-crash.html # crash
+css/css-transforms/crashtests/preserve3d-containing-block-inline-001.html # crash
+css/css-transforms/crashtests/preserve3d-containing-block-inline-002.html # crash
+css/css-transforms/crashtests/preserve3d-containing-br-001.html # crash
+css/css-transforms/crashtests/preserve3d-containing-br-002.html # crash
+css/css-transforms/crashtests/preserve3d-scene-001.html # crash
+css/css-transforms/crashtests/transform-origin.html # crash
+css/css-transforms/crashtests/transformed-scroller-snapping.html # crash
+css/css-transforms/crashtests/uninvertible-transform-and-script-queries.html # crash
+css/css-transforms/crashtests/w-crossing-zero-001.html # crash
+css/css-transforms/crashtests/w-negative-002.html # crash
+css/css-transforms/crashtests/zero-perspective-001.html # crash
 css/css-transforms/css-rotate-2d-3d-001.html
 css/css-transforms/css-scale-nested-001.html
 css/css-transforms/css-scale-of-clip-path.html
@@ -18983,6 +19700,7 @@ css/css-transforms/individual-transform/stacking-context-001.html
 css/css-transforms/individual-transform/stacking-context-002.html
 css/css-transforms/individual-transform/stacking-context-003.html
 css/css-transforms/individual-transform/stacking-context-004.html
+css/css-transforms/large-matrix-crash.html # crash
 css/css-transforms/offset-change-inline-backface-visibility-hidden.html
 css/css-transforms/overflow-perspective-001.html
 css/css-transforms/overflow-perspective-002.html
@@ -19049,6 +19767,7 @@ css/css-transforms/subpixel-transform-changes-001.html
 css/css-transforms/subpixel-transform-changes-002.html
 css/css-transforms/subpixel-transform-changes-003.html
 css/css-transforms/subpixel-transform-changes-004.html
+css/css-transforms/transform-3d-fixed-under-fixed-opacity-crash.html # crash
 css/css-transforms/transform-3d-rotateY-stair-above-001.xht
 css/css-transforms/transform-3d-rotateY-stair-below-001.xht
 css/css-transforms/transform-3d-scales-different-x-y-dynamic-002.html
@@ -19135,6 +19854,7 @@ css/css-transforms/transform-percent-005.html
 css/css-transforms/transform-percent-006.html
 css/css-transforms/transform-percent-007.html
 css/css-transforms/transform-percent-008.html
+css/css-transforms/transform-preserve3d-grouping-property-root-crash.html # crash
 css/css-transforms/transform-propagate-inherit-boolean-001.html
 css/css-transforms/transform-root-bg-001.html
 css/css-transforms/transform-root-bg-002.html
@@ -19154,6 +19874,7 @@ css/css-transforms/transform-scale-percent-001.html
 css/css-transforms/transform-scale-test.html
 css/css-transforms/transform-scalex-001.html
 css/css-transforms/transform-scaley-001.html
+css/css-transforms/transform-scroll-child-tweak-crash.html # crash
 css/css-transforms/transform-singular-001.html
 css/css-transforms/transform-stacking-001.html
 css/css-transforms/transform-stacking-002.html
@@ -19284,9 +20005,16 @@ css/css-transforms/ttwf-css-3d-polygon-cycle.html
 css/css-transforms/ttwf-reftest-rotate.html
 css/css-transforms/ttwf-transform-translatex-001.html
 css/css-transforms/ttwf-transform-translatey-001.html
+css/css-transforms/webkit-transform-origin-x-supports-crash.html # crash
 css/css-transforms/z-index-does-not-apply.html
 css/css-transitions/allow-discrete-auto-inset.html
+css/css-transitions/crashtests/transition-asan.html # crash
+css/css-transitions/crashtests/transition-during-style-attr-mutation.html # crash
+css/css-transitions/crashtests/transition-large-word-spacing-001.html # crash
+css/css-transitions/crashtests/transition-transform-translate-calculated-length-crash.html # crash
+css/css-transitions/crashtests/transition-var-gradient-crash.html # crash
 css/css-transitions/render-blocking/no-transition-from-ua-to-blocking-stylesheet.html
+css/css-transitions/starting-style-first-letter-crash.html # crash
 css/css-transitions/transition-test.html
 css/css-ui/appearance-auto-details-list-item.html
 css/css-ui/box-sizing-001.html
@@ -19337,6 +20065,7 @@ css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top
 css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-right-radius-001.html
 css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-style-001.html
 css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-width-001.html
+css/css-ui/neg-outline-offset-border-radius-crash.html # crash
 css/css-ui/negative-outline-offset.html
 css/css-ui/outline-001.html
 css/css-ui/outline-002.html
@@ -19381,6 +20110,7 @@ css/css-ui/outline-style-012.html
 css/css-ui/outline-style-013.html
 css/css-ui/outline-style-014.html
 css/css-ui/outline-style-inherit.html
+css/css-ui/outline-with-001-crash.html # crash
 css/css-ui/pointer-events-no-scrollbars-001.html
 css/css-ui/pointer-events-no-scrollbars-002.html
 css/css-ui/resize-change-margin.html
@@ -19393,8 +20123,10 @@ css/css-values/angle-units-002.html
 css/css-values/angle-units-003.html
 css/css-values/angle-units-004.html
 css/css-values/angle-units-005.html
+css/css-values/animations/scale-interpolation-crash.html # crash
 css/css-values/attr-color-invalid-cast.html
 css/css-values/attr-color-valid.html
+css/css-values/attr-crash.html # crash
 css/css-values/attr-dynamic-marker-content.html
 css/css-values/attr-in-max.html
 css/css-values/attr-in-slotted.html
@@ -19421,6 +20153,7 @@ css/css-values/calc-background-size-1.html
 css/css-values/calc-background-size-round-percentage.html
 css/css-values/calc-border-radius-1.html
 css/css-values/calc-ch-ex-lang.html
+css/css-values/calc-complex-sign-function-crash.html # crash
 css/css-values/calc-height-block-1.html
 css/css-values/calc-height-table-1.html
 css/css-values/calc-in-calc.html
@@ -19492,6 +20225,13 @@ css/css-values/ch-unit-016.html
 css/css-values/ch-unit-017.html
 css/css-values/ch-unit-018.html
 css/css-values/ch-unit-019.html
+css/css-values/chrome-interpolation-crash.html # crash
+css/css-values/chrome-typed-arithmetic-crash.html # crash
+css/css-values/crashtests/calc-with-percent-and-number-in-line-height.html # crash
+css/css-values/crashtests/chrome-405422528-crash.html # crash
+css/css-values/crashtests/chrome-bug-492735384.html # crash
+css/css-values/crashtests/chrome-bug-508472243.html # crash
+css/css-values/crashtests/viewport-unit-inline-style-crash.html # crash
 css/css-values/ex-calc-expression-001.html
 css/css-values/ex-unit-001.html
 css/css-values/ex-unit-002.html
@@ -19511,23 +20251,32 @@ css/css-values/ic-unit-013.html
 css/css-values/ic-unit-014.html
 css/css-values/ic-unit-015.html
 css/css-values/ic-unit-016.html
+css/css-values/if-range-with-attr-crash.html # crash
 css/css-values/lh-unit-001.html
 css/css-values/lh-unit-002.html
 css/css-values/lh-unit-same-element-font-size-dependency.html
 css/css-values/lh-unit-same-element-line-height-dependency.html
 css/css-values/max-20-arguments.html
+css/css-values/max-function-crash.html # crash
 css/css-values/max-length-percent-001.html
 css/css-values/max-unitless-zero-invalid.html
 css/css-values/min-length-percent-001.html
 css/css-values/min-max-percentage-length-interpolation.html
+css/css-values/mod-length-degrees-crash.html # crash
 css/css-values/negative-calc-to-non-negative-integer.html
 css/css-values/percentage-rem-low.html
+css/css-values/premature-comment-crash.html # crash
 css/css-values/q-unit-case-insensitivity-001.html
 css/css-values/q-unit-case-insensitivity-002.html
+css/css-values/rem-length-degrees-crash.html # crash
 css/css-values/rem-root-font-size-restyle-1.html
 css/css-values/resolution-with-percentage-without-context.html
 css/css-values/rlh-unit-001.html
+css/css-values/round-length-degrees-crash.html # crash
 css/css-values/tree-counting/sibling-count-rule-cache.html
+css/css-values/typed-arithmetic-different-categories-crash.html # crash
+css/css-values/typed-arithmetic-inside-calc-crash.html # crash
+css/css-values/typed-arithmetic-mixed-units-crash.html # crash
 css/css-values/urls/integrity/url-font-integrity-same-origin-negative.html
 css/css-values/urls/integrity/url-font-integrity-same-origin.html
 css/css-values/urls/integrity/url-image-integrity-same-origin-negative.html
@@ -19541,6 +20290,7 @@ css/css-values/vh-interpolate-vh.html
 css/css-values/vh-support-margin.html
 css/css-values/viewport-unit-011.html
 css/css-values/viewport-units-gutter-006.html # positions
+css/css-values/viewport-units-scrollbars-crash.html # crash
 css/css-values/viewport-units-scrollbars-custom-001.html
 css/css-values/viewport-units-scrollbars-dynamic-001.html
 css/css-values/viewport-units-scrollbars-mq-001.html # positions
@@ -19550,6 +20300,7 @@ css/css-values/viewport-units-scrollbars-scroll-vw-002.html
 css/css-values/viewport-units-scrollbars-scroll-vw-003.html
 css/css-variables/css-vars-custom-property-case-sensitive-001.html
 css/css-variables/css-vars-custom-property-inheritance.html
+css/css-variables/missing-closing-nested-fallback-crash.html # crash
 css/css-variables/registered-property-light-dark.html
 css/css-variables/variable-animation-guaranteed-invalid.html # positions
 css/css-variables/variable-declaration-01.html
@@ -19724,8 +20475,11 @@ css/css-variables/variable-supports-66.html
 css/css-variables/variable-supports-67.html
 css/css-variables/vars-background-shorthand-001.html
 css/css-variables/vars-font-shorthand-001.html
+css/css-variables/whitespace-in-fallback-crash.html # crash
 css/css-variables/wide-keyword-fallback-001.html
 css/css-variables/wide-keyword-fallback-002.html
+css/css-view-transitions/get-computed-style-crash.html # crash
+css/css-view-transitions/view-transition-class-non-existing-crash.html # crash
 css/css-view-transitions/view-transition-name-is-backdrop-filter-root.html
 css/css-view-transitions/view-transition-name-on-document-root.html
 css/css-view-transitions/view-transition-name-stacking-context-dynamic.html
@@ -19797,6 +20551,7 @@ css/css-viewport/zoom/outline-width.html
 css/css-viewport/zoom/perspective.html
 css/css-viewport/zoom/relative-units-from-parent.html
 css/css-viewport/zoom/row-gap.html
+css/css-viewport/zoom/scroll-corner-crash.html # crash
 css/css-viewport/zoom/shape-outside-circle.html
 css/css-viewport/zoom/shape-outside-ellipse.html
 css/css-viewport/zoom/shape-outside-inset.html
@@ -19818,13 +20573,16 @@ css/css-viewport/zoom/translate-zoom-anim-calc.html
 css/css-viewport/zoom/translate-zoom-anim.html
 css/css-viewport/zoom/translate.html
 css/css-viewport/zoom/vertical-align.html
+css/css-viewport/zoom/view-timeline-inset-crash.html # crash
 css/css-viewport/zoom/word-spacing.html
 css/css-viewport/zoom/zoom-precision.html
 css/css-viewport/zoom/zoom-pseudo-image.html
+css/css-viewport/zoom/zoom-revert-layer-crash.html # crash
 css/css-will-change/will-change-abspos-cb-001.html
 css/css-will-change/will-change-abspos-cb-002.html
 css/css-will-change/will-change-abspos-cb-003.html
 css/css-will-change/will-change-abspos-cb-dynamic-001.html
+css/css-will-change/will-change-contents-crash.html # crash
 css/css-will-change/will-change-fixedpos-cb-001.html
 css/css-will-change/will-change-fixedpos-cb-002.html
 css/css-will-change/will-change-fixedpos-cb-004.html
@@ -20351,6 +21109,12 @@ css/css-writing-modes/contiguous-floated-table-vrl-002.xht
 css/css-writing-modes/contiguous-floated-table-vrl-004.xht
 css/css-writing-modes/contiguous-floated-table-vrl-006.xht
 css/css-writing-modes/contiguous-floated-table-vrl-008.xht
+css/css-writing-modes/crashtests/bidi-inline-continuation-first-in-flow.html # crash
+css/css-writing-modes/crashtests/chrome-bug-1512988.html # crash
+css/css-writing-modes/crashtests/orthogonal-scroll-percent-height-crash.html # crash
+css/css-writing-modes/crashtests/orthogonal-table-in-flex-crash.html # crash
+css/css-writing-modes/crashtests/table-root-direction-propagation-crash.html # crash
+css/css-writing-modes/crashtests/wm-body-propagation-crash.html # crash
 css/css-writing-modes/different-block-flow-dir-001.xht
 css/css-writing-modes/different-block-flow-dir-002.xht
 css/css-writing-modes/direction-propagation-body-contain-root.html
@@ -20505,6 +21269,7 @@ css/css-writing-modes/line-box-height-vrl-006.xht
 css/css-writing-modes/line-box-height-vrl-008.xht
 css/css-writing-modes/line-box-height-vrl-010.xht
 css/css-writing-modes/line-box-height-vrl-012.xht
+css/css-writing-modes/link-writing-mode-dependency-crash.html # crash
 css/css-writing-modes/logical-physical-mapping-001.html
 css/css-writing-modes/logical-props-001.html
 css/css-writing-modes/logical-props-002.html
@@ -20801,6 +21566,7 @@ css/css-writing-modes/text-combine-upright-rtl-002.html
 css/css-writing-modes/text-combine-upright-shadow.html
 css/css-writing-modes/text-combine-upright-sideways-001.html
 css/css-writing-modes/text-combine-upright-sideways-002.html
+css/css-writing-modes/text-combine-upright-sideways-crash.html # crash
 css/css-writing-modes/text-combine-upright-value-all-002.html
 css/css-writing-modes/text-combine-upright-value-all-003.html
 css/css-writing-modes/text-combine-upright-value-digits2-002.html
@@ -20812,6 +21578,7 @@ css/css-writing-modes/text-combine-upright-value-digits4-001.html
 css/css-writing-modes/text-combine-upright-value-digits4-002.html
 css/css-writing-modes/text-combine-upright-value-digits4-003.html
 css/css-writing-modes/text-combine-upright-value-none-001.html
+css/css-writing-modes/text-combine-webkit-crash.html # crash
 css/css-writing-modes/text-indent-vlr-003.xht
 css/css-writing-modes/text-indent-vlr-005.xht
 css/css-writing-modes/text-indent-vlr-007.xht
@@ -20908,10 +21675,12 @@ css/css-writing-modes/writing-mode-vertical-lr-002.xht
 css/css-writing-modes/writing-mode-vertical-rl-001.xht
 css/css-writing-modes/writing-mode-vertical-rl-002.xht
 css/css-writing-modes/writing-mode-vertical-rl-003.htm
+css/css-zoom/crashtests/zoom-deeply-nested.html # crash
 css/cssom-view/long_scroll_composited.html
 css/cssom-view/scrollTop-display-change.html
 css/cssom-view/scrollingElement-quirks-dynamic-001.html
 css/cssom-view/scrollingElement-quirks-dynamic-002.html
+css/cssom/getComputedStyle-insets-absolute-crash.html # crash
 css/cssom/style-attr-clone.html
 css/cssom/stylesheet-replacedata-dynamic.html
 css/filter-effects/animation/css-backdrop-filters-animation-blur.html
@@ -20982,6 +21751,7 @@ css/filter-effects/backdrop-filter-plus-mask-large.html
 css/filter-effects/backdrop-filter-plus-opacity.html
 css/filter-effects/backdrop-filter-plus-will-change-opacity.html
 css/filter-effects/backdrop-filter-root-element.html
+css/filter-effects/backdrop-filter-root-toggle-crash.html # crash
 css/filter-effects/backdrop-filter-scale-transform.html
 css/filter-effects/backdrop-filter-transform.html
 css/filter-effects/backdrop-filter-update.html
@@ -21007,6 +21777,12 @@ css/filter-effects/blur-clip-stacking-context-002.html
 css/filter-effects/clip-under-filter-001.html
 css/filter-effects/clip-under-filter-002.html
 css/filter-effects/clip-under-filter-003.html
+css/filter-effects/crashtests/broken-reference-crash-001.html # crash
+css/filter-effects/crashtests/external-reference-in-interleaved-oof-crash.html # crash
+css/filter-effects/crashtests/filter-change.html # crash
+css/filter-effects/crashtests/filter-empty-element.html # crash
+css/filter-effects/crashtests/filter-hw-sw-switch.html # crash
+css/filter-effects/crashtests/multiple-references-id-crash-002.html # crash
 css/filter-effects/drop-shadow-clipped-001.html
 css/filter-effects/drop-shadow-currentcolor-dynamic-001.html
 css/filter-effects/drop-shadow-currentcolor-dynamic-003.html
@@ -21019,6 +21795,7 @@ css/filter-effects/drop-shadow-scale.html
 css/filter-effects/drop-shadow-transform-in-opacity-overlap.html
 css/filter-effects/drop-shadow-transform.html
 css/filter-effects/drop-shadow-with-3d-transform.html
+css/filter-effects/effect-reference-reset-style-delete-crash.html # crash
 css/filter-effects/filter-3d-child-behind-eye-plane.html
 css/filter-effects/filter-3d-child-in-3d-filtered-layer.html
 css/filter-effects/filter-3d-child-spanning-eye-plane.html
@@ -21029,6 +21806,7 @@ css/filter-effects/filter-cb-abspos-inline-002.html
 css/filter-effects/filter-cb-abspos-inline-003.html
 css/filter-effects/filter-cb-dynamic-1a.html
 css/filter-effects/filter-cb-dynamic-1b.html
+css/filter-effects/filter-clip-overflow-crash.html # crash
 css/filter-effects/filter-contrast-001.html
 css/filter-effects/filter-contrast-002.html
 css/filter-effects/filter-contrast-003.html
@@ -21101,6 +21879,7 @@ css/mediaqueries/device-aspect-ratio-002.html
 css/mediaqueries/device-aspect-ratio-003.html
 css/mediaqueries/device-aspect-ratio-004.html
 css/mediaqueries/device-aspect-ratio-006.html
+css/mediaqueries/duplicate-media-stylesheet-crash.html # crash
 css/mediaqueries/min-width-001.xht
 css/mediaqueries/mq-calc-001.html
 css/mediaqueries/mq-calc-002.html
@@ -21155,6 +21934,9 @@ css/motion/offset-path-coord-box-001.html
 css/motion/offset-path-coord-box-002.html
 css/motion/offset-path-coord-box-003.html
 css/motion/offset-path-coord-box-004.html
+css/motion/offset-path-huge-angle-deg-001-crash.html # crash
+css/motion/offset-path-huge-angle-grad-001-crash.html # crash
+css/motion/offset-path-huge-angle-turn-001-crash.html # crash
 css/motion/offset-path-ray-001.html
 css/motion/offset-path-ray-002.html
 css/motion/offset-path-ray-003.html
@@ -21250,6 +22032,8 @@ css/selectors/dir-style-02a.html
 css/selectors/dir-style-03a.html
 css/selectors/dir-style-03b.html
 css/selectors/dir-style-04.html
+css/selectors/eof-right-after-selector-crash.html # crash
+css/selectors/eof-some-after-selector-crash.html # crash
 css/selectors/featureless-001.html
 css/selectors/featureless-002.html
 css/selectors/featureless-003.html
@@ -21260,6 +22044,7 @@ css/selectors/first-line-bidi-001.html
 css/selectors/first-line-bidi-002.html
 css/selectors/floating-first-letter-05d0.html
 css/selectors/floating-first-letter-feff.html
+css/selectors/has-sibling-chrome-crash.html # crash
 css/selectors/has-style-sharing-001.html
 css/selectors/has-style-sharing-002.html
 css/selectors/has-style-sharing-003.html
@@ -21279,8 +22064,13 @@ css/selectors/has-visited.html
 css/selectors/historical-xmlid.xht
 css/selectors/invalidation/any-link-attribute-removal.html
 css/selectors/invalidation/class-id-attr.html
+css/selectors/invalidation/crashtests/has-pseudoclass-only-crash.html # crash
+css/selectors/invalidation/crashtests/nth-child-of-attribute-crash.html # crash
 css/selectors/invalidation/dir-pseudo-class-in-has.html
 css/selectors/invalidation/has-append-first-node.html
+css/selectors/invalidation/has-nested-pseudo-001-crash.html # crash
+css/selectors/invalidation/has-nested-pseudo-002-crash.html # crash
+css/selectors/invalidation/has-nested-pseudo-003-crash.html # crash
 css/selectors/invalidation/has-pseudo-element.html
 css/selectors/invalidation/has-sibling-propagation.html
 css/selectors/invalidation/has-with-nth-child-sibling-remove.html
@@ -21330,6 +22120,7 @@ css/selectors/invalidation/nth-last-child-when-sibling-changes.html
 css/selectors/invalidation/part-pseudo.html
 css/selectors/invalidation/sheet-going-away-002.html
 css/selectors/is-default-ns-001.html
+css/selectors/is-where-error-crash.html # crash
 css/selectors/is-where-pseudo-elements.html
 css/selectors/is-where-visited.html
 css/selectors/not-default-ns-001.html
@@ -21354,6 +22145,7 @@ css/selectors/nth-child-specificity-1.html
 css/selectors/nth-child-specificity-2.html
 css/selectors/nth-child-specificity-3.html
 css/selectors/nth-child-specificity-4.html
+css/selectors/nth-child-spurious-brace-crash.html # crash
 css/selectors/nth-last-child-of-classname.html
 css/selectors/nth-last-child-of-complex-selector.html
 css/selectors/nth-last-child-of-compound-selector.html
@@ -21481,6 +22273,7 @@ css/selectors/old-tests/css3-modsel-90.xml
 css/selectors/old-tests/css3-modsel-90b.xml
 css/selectors/old-tests/css3-modsel-99.xml
 css/selectors/old-tests/css3-modsel-99b.xml
+css/selectors/pseudo-where-crash.html # crash
 css/selectors/root-siblings.html
 css/selectors/scope-without-scoping.html
 css/selectors/selector-structural-pseudo-root.html
@@ -21517,12 +22310,14 @@ css/selectors/selectors-attr-many.html
 css/selectors/selectors-attr-white-space-001.html
 css/selectors/selectors-empty-001.xml
 css/selectors/selectors-namespace-001.xml
+css/selectors/spurious-brace-crash.html # crash
 css/selectors/text-emphasis-visited-inheritance.html
 css/selectors/text-fill-color-visited-inheritance.html
 css/selectors/text-stroke-color-visited-inheritance.html
 css/selectors/visited-in-visited-compound.html
 css/selectors/visited-inheritance.html
 css/selectors/visited-nested.html
+css/selectors/visited-part-crash.html # crash
 css/selectors/xml-class-selector.xml
 scroll-animations/css/scroll-timeline-on-pseudo-002.html
 scroll-animations/css/view-timeline-pseudo-on-scroller-002.html
