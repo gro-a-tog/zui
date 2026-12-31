@@ -2,13 +2,14 @@
 //! of a turn and of its `draw`, the GPU's time, and the instructions of the
 //! app's thread. `median_ns` is the CPU's part of a draw.
 //!
-//!     vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade|blink> <frames> <warmup> [whole]
+//!     vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade|blink|text|boxes|cards> <frames> <warmup> [whole]
 //!
 //! `rebuild` changes every cell each frame, `one-cell` one, `still` none,
 //! `wall` turns the tiles of `wall.zig`, `backdrop` moves the pointer over
 //! glass, `fade` moves a color of the chat window of `chat.zig` on, `blink`
-//! shows and hides the caret in the popover of `popover.zig`, and `whole`
-//! draws all of every frame in place of its damage.
+//! shows and hides the caret in the popover of `popover.zig`, `text`, `boxes`
+//! and `cards` are the still pages of `looks.zig`, and `whole` draws all of
+//! every frame in place of its damage.
 
 const std = @import("std");
 const Io = std.Io;
@@ -16,12 +17,13 @@ const zui = @import("zui");
 const grid = @import("grid");
 const Renderer = @import("vulkan");
 const chat = @import("chat.zig");
+const looks = @import("looks.zig");
 const popover = @import("popover.zig");
 const wall = @import("wall.zig");
 
-const usage = "usage: vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade|blink> <frames> <warmup> [whole]";
+const usage = "usage: vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade|blink|text|boxes|cards> <frames> <warmup> [whole]";
 
-const Variant = enum { rebuild, one_cell, still, wall, backdrop, fade, blink };
+const Variant = enum { rebuild, one_cell, still, wall, backdrop, fade, blink, text, boxes, cards };
 
 /// The chat client's shell over a wallpaper: an element that fills the
 /// window and carries `backdrop-filter: blur(23px) saturate(125%)` over
@@ -97,7 +99,7 @@ pub fn main(init: std.process.Init) !void {
     if (argv.len != 4 and argv.len != 5) std.process.fatal("{s}", .{usage});
     if (argv.len == 5 and !std.mem.eql(u8, argv[4], "whole")) std.process.fatal("{s}", .{usage});
     const is_whole = argv.len == 5;
-    const variants: std.StaticStringMap(Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "still", .still }, .{ "wall", .wall }, .{ "backdrop", .backdrop }, .{ "fade", .fade }, .{ "blink", .blink } });
+    const variants: std.StaticStringMap(Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "still", .still }, .{ "wall", .wall }, .{ "backdrop", .backdrop }, .{ "fade", .fade }, .{ "blink", .blink }, .{ "text", .text }, .{ "boxes", .boxes }, .{ "cards", .cards } });
     const variant = variants.get(argv[1]) orelse std.process.fatal("{s}", .{usage});
     const frames = std.fmt.parseInt(usize, argv[2], 10) catch std.process.fatal("{s}", .{usage});
     const warmup = std.fmt.parseInt(usize, argv[3], 10) catch std.process.fatal("{s}", .{usage});
@@ -126,6 +128,10 @@ pub fn main(init: std.process.Init) !void {
         options.size = popover.size;
         options.sheet = popover.sheet;
     }
+    if (variant == .text or variant == .boxes or variant == .cards) {
+        options.size = looks.size;
+        options.sheet = looks.sheet;
+    }
     var turn: f32 = 0;
     var hovered: usize = 0;
     var has_caret = false;
@@ -136,6 +142,9 @@ pub fn main(init: std.process.Init) !void {
         .backdrop => try .init(gpa, io, Shell, .{ .hovered = &hovered }, options),
         .fade => try .init(gpa, io, chat.Page, .{}, options),
         .blink => try .init(gpa, io, popover.Page, .{ .has_caret = &has_caret }, options),
+        .text => try .init(gpa, io, looks.Text, .{}, options),
+        .boxes => try .init(gpa, io, looks.Boxes, .{}, options),
+        .cards => try .init(gpa, io, looks.Cards, .{}, options),
     };
     defer window.deinit();
     try window.frame();
@@ -146,6 +155,19 @@ pub fn main(init: std.process.Init) !void {
     defer context.deinit();
     var renderer: Renderer = try .init(gpa, io, &context, .headless, size);
     defer renderer.deinit();
+    // The window gives its glyphs to its own renderer alone, so this one's
+    // atlas holds noise where theirs are.
+    {
+        const scene = &window.core.scene;
+        const page: zui.scene.AtlasRect = .{ .x = 0, .y = 0, .w = zui.scene.atlas_page_size, .h = zui.scene.atlas_page_size / 8 };
+        var prng: std.Random.DefaultPrng = .init(0);
+        try scene.uploads.append(gpa, .{ .format = .a8, .page = 0, .rect = page, .start = 0 });
+        prng.random().bytes(try scene.upload_bytes.addManyAsSlice(gpa, @as(usize, page.w) * page.h));
+        try renderer.draw(scene);
+        scene.uploads.clearRetainingCapacity();
+        scene.upload_bytes.clearRetainingCapacity();
+        if (has_damage) scene.damage.clear();
+    }
 
     const samples = try gpa.alloc(u64, frames);
     defer gpa.free(samples);
@@ -165,7 +187,7 @@ pub fn main(init: std.process.Init) !void {
         switch (variant) {
             .rebuild => state.advance(.rebuild, frame),
             .one_cell => state.advance(.one_cell, frame),
-            .still => {},
+            .still, .text, .boxes, .cards => {},
             .wall => turn = @as(f32, @floatFromInt(frame % 300)) / 300,
             .backdrop => hovered = frame % Shell.rows,
             .blink => has_caret = !has_caret,
@@ -217,6 +239,7 @@ pub fn main(init: std.process.Init) !void {
         .backdrop => .{ "shell", "window" },
         .fade => .{ "chat", "window" },
         .blink => .{ "popover", "window" },
+        .text, .boxes, .cards => .{ "looks", "window" },
     };
     var buffer: [1024]u8 = undefined;
     // Streaming, so that the runs of a loop redirected to one file follow

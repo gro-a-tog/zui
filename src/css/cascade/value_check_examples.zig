@@ -29,7 +29,7 @@ fn isSupported(declaration: []const u8) !bool {
     defer gpa.free(source);
     var sheet: Sheet = try .parseRecovering(gpa, source);
     defer sheet.deinit(gpa);
-    return Rules.isSupported(gpa, &sheet, 1);
+    return Rules.Supports.decide(gpa, &sheet, 0);
 }
 
 fn expectTaken(declarations: []const []const u8) !void {

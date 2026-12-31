@@ -30,6 +30,9 @@ const inf = std.math.inf(f32);
 /// holds lines -10000 to 10000 (§overlarge-grids), and zui takes that one.
 pub const line_limit = 10000;
 
+/// How many tracks past `line_limit` auto-placement may add for each item.
+const items_room = 16;
+
 /// The axes of a grid. zui writes from left to right and from top to
 /// bottom, so the columns lie along `horizontal`, which CSS calls the inline
 /// axis, and the rows along `vertical`, the block axis.
@@ -953,6 +956,13 @@ pub const Run = struct {
     /// `span` tracks from `start` on.
     pub fn from(start: u32, span: u32) Run {
         return .{ .start = start, .end = start + span };
+    }
+
+    /// `from` in a grid of `limit` tracks: what reaches past them ends with
+    /// the last, and what lies past them is in it (§overlarge-grids).
+    fn clamped(start: u32, span: u32, limit: u32) Run {
+        const first = @min(start, limit - 1);
+        return .{ .start = first, .end = if (start < limit) @min(start + span, limit) else limit };
     }
 
     pub fn count(run: Run) u32 {
@@ -1977,6 +1987,10 @@ pub const Layout = struct {
             offset[0] + @as(u32, @intCast(most[0])),
             offset[1] + @as(u32, @intCast(most[1])),
         };
+        // Tracks past these are dropped, which leaves room for every line a
+        // placement reaches and for more items than span many tracks.
+        const room: u32 = line_limit + items_room * @as(u32, @intCast(layout.order.items.len));
+        const limits: [2]u32 = .{ offset[0] + room, offset[1] + room };
         layout.occupied.clearRetainingCapacity();
         layout.stride = 0;
         try layout.growMinor(gpa, counts[n], counts[j]);
@@ -2008,12 +2022,13 @@ pub const Layout = struct {
             const along = placed.run[j];
             const count = placed.resolved[n].count();
             var at: u32 = if (template.is_dense) 0 else layout.cursors.items[along.start];
-            while (!layout.isFree(along, .{ .start = at, .end = at + count })) at += 1;
-            placed.run[n] = .{ .start = at, .end = at + count };
-            try layout.growMinor(gpa, at + count, counts[j]);
-            try layout.occupy(gpa, along, placed.run[n]);
-            layout.cursors.items[along.start] = at + count;
-            counts[n] = @max(counts[n], at + count);
+            while (!layout.isFree(along, .{ .start = at, .end = at + count })) at = layout.nextFree(along.start, at + 1);
+            const across: Run = .clamped(at, count, limits[n]);
+            placed.run[n] = across;
+            try layout.growMinor(gpa, across.end, counts[j]);
+            try layout.occupy(gpa, along, across);
+            layout.cursors.items[along.start] = across.end;
+            counts[n] = @max(counts[n], across.end);
         }
 
         // Step 3: the tracks across the flow hold the widest item still to
@@ -2060,13 +2075,14 @@ pub const Layout = struct {
                     }
                     const across: Run = .{ .start = cursor_minor, .end = cursor_minor + span_minor };
                     if (layout.isFree(.{ .start = cursor_major, .end = cursor_major + span_major }, across)) break;
-                    cursor_minor += 1;
+                    cursor_minor = layout.nextFree(cursor_major, cursor_minor + 1);
                 }
                 placed.run[n] = .{ .start = cursor_minor, .end = cursor_minor + span_minor };
             }
-            placed.run[j] = .{ .start = cursor_major, .end = cursor_major + span_major };
-            try layout.occupy(gpa, placed.run[j], placed.run[n]);
-            counts[j] = @max(counts[j], cursor_major + span_major);
+            const along: Run = .clamped(cursor_major, span_major, limits[j]);
+            placed.run[j] = along;
+            try layout.occupy(gpa, along, placed.run[n]);
+            counts[j] = @max(counts[j], along.end);
         }
         return counts;
     }
@@ -2110,6 +2126,23 @@ pub const Layout = struct {
         return true;
     }
 
+    /// The first track across the flow from `minor` on whose cell in track
+    /// `major` along the flow no item covers.
+    fn nextFree(layout: *const Layout, major: u32, minor: u32) u32 {
+        const stride = layout.stride;
+        if ((major + 1) * stride > layout.occupied.items.len) return minor;
+        const row = layout.occupied.items[major * stride ..][0..stride];
+        var word = minor / 64;
+        if (word >= stride) return minor;
+        var free = ~row[word] & (~@as(u64, 0) << @intCast(minor % 64));
+        while (free == 0) {
+            word += 1;
+            if (word == stride) return stride * 64;
+            free = ~row[word];
+        }
+        return word * 64 + @ctz(free);
+    }
+
     /// Marks the cells of the tracks `major` along the flow and `minor`
     /// across it as covered.
     fn occupy(layout: *Layout, gpa: Allocator, major: Run, minor: Run) Allocator.Error!void {
@@ -2124,7 +2157,15 @@ pub const Layout = struct {
         while (along < major.end) : (along += 1) {
             const row = layout.occupied.items[along * stride ..][0..stride];
             var at = minor.start;
-            while (at < minor.end) : (at += 1) row[at / 64] |= @as(u64, 1) << @intCast(at % 64);
+            while (at < minor.end) {
+                if (minor.end - at >= 64 and at % 64 == 0) {
+                    row[at / 64] = ~@as(u64, 0);
+                    at += 64;
+                } else {
+                    row[at / 64] |= @as(u64, 1) << @intCast(at % 64);
+                    at += 1;
+                }
+            }
         }
     }
 
@@ -2463,7 +2504,8 @@ pub const Layout = struct {
     /// Expands a track list into `explicit` and `names`, with `repeats`
     /// repetitions of an automatic repeat. A list with no track names the
     /// lines of a subgrid, and a grid that is none has the initial value,
-    /// `none`, in its place (§subgrid-listing).
+    /// `none`, in its place (§subgrid-listing). A list of more tracks than
+    /// `line_limit` keeps the first of them (§overlarge-grids).
     fn expand(layout: *Layout, gpa: Allocator, axis: Axis, parts: []const TrackPart, repeats: u32) Allocator.Error!void {
         const list = &layout.explicit[@backingInt(axis)];
         const names_before = layout.names.items.len;
@@ -2471,7 +2513,10 @@ pub const Layout = struct {
         list.clearRetainingCapacity();
         for (parts) |part| switch (part) {
             .names => |names| try layout.addNames(gpa, axis, names),
-            .track => |size| try list.append(gpa, .{ .size = size }),
+            .track => |size| {
+                if (list.items.len == line_limit) return;
+                try list.append(gpa, .{ .size = size });
+            },
             .repeat => |repeat| {
                 const times = switch (repeat.count) {
                     .times => |count| @min(@max(count, 1), line_limit),
@@ -2480,7 +2525,10 @@ pub const Layout = struct {
                 for (0..times) |_| {
                     for (repeat.parts) |inner| switch (inner) {
                         .names => |names| try layout.addNames(gpa, axis, names),
-                        .track => |size| try list.append(gpa, .{ .size = size, .is_auto_fit = repeat.count == .auto_fit }),
+                        .track => |size| {
+                            if (list.items.len == line_limit) return;
+                            try list.append(gpa, .{ .size = size, .is_auto_fit = repeat.count == .auto_fit });
+                        },
                         .repeat => {},
                     };
                 }
@@ -4789,6 +4837,44 @@ test "§overlarge-grids: lines past the limit are clamped" {
     _ = try layout.place(testing.allocator, &.{}, &.{ .{ .column = .lines(1, 30000) }, .{ .column = .at(20000) } }, fitting);
     try expectRun(&layout, .horizontal, 0, 0, line_limit);
     try expectRun(&layout, .horizontal, 1, line_limit - 1, line_limit);
+}
+
+test "§overlarge-grids: a list of more tracks than the limit keeps the first of them" {
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    const parts: [40]TrackPart = @splat(.{ .repeat = .{ .count = .{ .times = 1_000_000 }, .parts = &.{ .{ .track = .fixed(1) }, .{ .track = .fixed(2) } } } });
+    _ = try layout.place(testing.allocator, &.{ .columns = &parts }, &.{.{ .column = .at(-1) }}, fitting);
+    try testing.expectEqual(line_limit, layout.explicit_count[0]);
+    try testing.expectEqual(line_limit, layout.explicit[0].items.len);
+}
+
+test "§overlarge-grids: auto-placement adds no more tracks than the limit, and an item past them is in the last" {
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    const wide: [40]Item = @splat(.{ .column = .span(line_limit), .row = .span(line_limit) });
+    const locked: [40]Item = @splat(.{ .column = .span(line_limit), .row = .lines(1, line_limit) });
+    const limit = line_limit + items_room * wide.len;
+    for ([_][]const Item{ &wide, &locked }, [_]Axis{ .vertical, .horizontal }) |items, axis| {
+        for ([_]bool{ false, true }) |is_dense| {
+            _ = try layout.place(testing.allocator, &.{ .is_dense = is_dense }, items, fitting);
+            try expectRun(&layout, axis, 0, 0, line_limit);
+            try expectRun(&layout, axis, 1, line_limit, limit);
+            try expectRun(&layout, axis, 2, limit - 1, limit);
+            try expectRun(&layout, axis, 39, limit - 1, limit);
+            try testing.expect(layout.occupied.items.len <= limit * limit / 64);
+        }
+    }
+}
+
+test "§auto-placement-algo: an item across many tracks keeps the others out of all of them" {
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    const template: Template = .{ .columns = &.{.{ .repeat = .{ .count = .{ .times = 210 }, .parts = &.{.{ .track = .auto }} } }} };
+    _ = try layout.place(testing.allocator, &template, &.{ .{ .column = .lines(4, 204), .row = .at(1) }, .{ .column = .span(3) }, .{ .column = .span(7) }, .{} }, fitting);
+    try expectRun(&layout, .horizontal, 1, 0, 3);
+    try expectRun(&layout, .horizontal, 2, 203, 210);
+    try expectRun(&layout, .horizontal, 3, 0, 1);
+    try expectRun(&layout, .vertical, 3, 1, 2);
 }
 
 test "§track-sizes: the specification's columns of a length, flexible and content sizes" {

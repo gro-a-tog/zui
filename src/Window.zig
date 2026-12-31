@@ -2413,17 +2413,19 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
         }
         if (has_gated) break;
     }
+    var supports: cascade.Rules.Supports = .{};
+    defer supports.deinit(gpa);
     var palettes: std.ArrayList(text.PaletteValues) = .empty;
     defer palettes.deinit(gpa);
     for (found.palettes.items, found.palette_places.items) |values, place| {
-        if (try isOffered(gpa, sheet, gates, media_open, place)) try palettes.append(gpa, values);
+        if (try isOffered(gpa, sheet, &supports, gates, media_open, place)) try palettes.append(gpa, values);
     }
     if (try system.setPalettes(gpa, palettes.items)) has_learned = true;
     for (found.mixes.items) |mix| {
         if (try system.addPaletteMix(gpa, mix)) has_learned = true;
     }
     for (found.rules.items, found.places.items) |rule, place| {
-        const has_changed = if (try isOffered(gpa, sheet, gates, media_open, place)) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
+        const has_changed = if (try isOffered(gpa, sheet, &supports, gates, media_open, place)) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
         if (has_changed) has_learned = true;
     }
     for (found.feature_lists.items) |listed| {
@@ -2437,9 +2439,10 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
 }
 
 /// Whether the conditions around the at-rule at `place` of `sheet` hold, by
-/// `media_open`, which of `gates` are open, empty where none is around any.
-fn isOffered(gpa: Allocator, sheet: *const Sheet, gates: *const query.Gates, media_open: []const bool, place: u32) Allocator.Error!bool {
-    if (!try cascade.Rules.isSupported(gpa, sheet, place)) return false;
+/// `supports`, what its `@supports` rules decided, and `media_open`, which of
+/// `gates` are open, empty where none is around any.
+fn isOffered(gpa: Allocator, sheet: *const Sheet, supports: *cascade.Rules.Supports, gates: *const query.Gates, media_open: []const bool, place: u32) Allocator.Error!bool {
+    if (!try supports.holdAround(gpa, sheet, place)) return false;
     if (media_open.len == 0) return true;
     var gate = gates.of_rule[place];
     // A container gate asks an element, which a face has none of.

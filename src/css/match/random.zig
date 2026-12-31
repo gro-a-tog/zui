@@ -438,6 +438,56 @@ pub fn selectorSheet(gpa: Allocator, seed: u64, rule_count: u32, combinators: Co
     return out.toOwnedSliceSentinel(0);
 }
 
+/// A sheet of `rule_count` rules with others nested in them up to six deep,
+/// some inside `@scope`, whose lists name `&` in every place it may stand.
+pub fn nestedSheet(gpa: Allocator, seed: u64, rule_count: u32) Allocator.Error![:0]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var prng: std.Random.DefaultPrng = .init(seed);
+    for (0..rule_count) |_| writeNested(&out.writer, prng.random(), 0) catch return error.OutOfMemory;
+    return out.toOwnedSliceSentinel(0);
+}
+
+fn writeNested(writer: *std.Io.Writer, random: std.Random, depth: u32) std.Io.Writer.Error!void {
+    const is_scoped = random.uintLessThan(u32, 8) == 0;
+    if (is_scoped) {
+        try writer.print("@scope (.c{d}", .{skewed(random, class_count)});
+        if (random.boolean()) try writer.writeAll(":hover");
+        try writer.print(") to (.c{d}) {{ color: red; ", .{skewed(random, class_count)});
+    }
+    for (0..random.intRangeAtMost(usize, 1, 3)) |k| {
+        if (k != 0) try writer.writeAll(", ");
+        const class = skewed(random, class_count);
+        const kind = random.uintLessThan(u32, kind_count);
+        if (is_scoped and random.boolean()) {
+            try writer.writeAll(if (random.boolean()) ":is(:scope > *)" else ":not(:scope *)");
+            continue;
+        }
+        switch (random.uintLessThan(u32, if (depth == 0) 5 else 18)) {
+            0 => try writer.print("t{d}", .{kind}),
+            1 => try writer.print(".c{d}:hover", .{class}),
+            2 => try writer.print("* > .c{d}", .{class}),
+            3 => try writer.print(":is(.c{d}, t{d}) *", .{ class, kind }),
+            4 => try writer.writeAll("*"),
+            5 => try writer.writeAll("&"),
+            6 => try writer.print("&.c{d}", .{class}),
+            7 => try writer.writeAll("& + &"),
+            8 => try writer.writeAll("& &"),
+            9 => try writer.print("t{d} &", .{kind}),
+            10 => try writer.writeAll("> *"),
+            11 => try writer.print(":is(&, .c{d})", .{class}),
+            12 => try writer.print(".c{d}:not(&)", .{class}),
+            13, 14 => try writer.writeAll(":has(> &)"),
+            15 => try writer.writeAll(":has(&)"),
+            16 => try writer.writeAll(":nth-child(odd of &, t1)"),
+            else => try writer.writeAll("&:hover"),
+        }
+    }
+    try writer.writeAll(" { color: red; ");
+    if (depth < 5) for (0..random.uintLessThan(usize, 3)) |_| try writeNested(writer, random, depth + 1);
+    try writer.writeAll(if (is_scoped) "} }\n" else "}\n");
+}
+
 fn writeRandomCompound(writer: *std.Io.Writer, random: std.Random) std.Io.Writer.Error!void {
     const start = random.uintLessThan(u32, 100);
     if (start < 30) {

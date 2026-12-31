@@ -181,7 +181,8 @@ pub fn System(comptime Stack: type) type {
         /// pixels before the text scale: `text.GlyphKey.sizeFromPixels` at the
         /// scale, the same to the bit, since 64 multiplies exactly.
         pub fn keySize(system: *const Self, px: f32) u32 {
-            return @round(px * system.key_scale);
+            const size = px * system.key_scale;
+            return @round(if (size < text.GlyphKey.max_size) size else text.GlyphKey.max_size);
         }
 
         /// Finds or shapes a text in a font at `px` device pixels, its rows
@@ -795,7 +796,9 @@ pub fn System(comptime Stack: type) type {
         /// A line height in device pixels as a line's key holds it, at the
         /// text scale.
         fn rowDistance(system: *const Self, line_height: ?f32) u32 {
-            return if (line_height) |distance| system.keySize(distance) else LineCache.font_line_height;
+            const distance = (line_height orelse return LineCache.font_line_height) * system.key_scale;
+            const max_distance = 1 << 31;
+            return @round(if (distance < max_distance) distance else max_distance);
         }
 
         /// The metrics of `face` at `px` from the baseline of a line of

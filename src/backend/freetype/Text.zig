@@ -457,7 +457,7 @@ const Face = struct {
     /// sixty-fourths of a pixel.
     fn drawnSize(face: *const Face, size: u32) u32 {
         if (face.adjust == 1) return size;
-        return std.math.lossyCast(u25, @round(@as(f64, @floatFromInt(size)) * face.adjust));
+        return @min(std.math.lossyCast(u32, @round(@as(f64, @floatFromInt(size)) * face.adjust)), text.GlyphKey.max_size);
     }
 
     /// Sets the size FreeType renders at and returns the size its bitmaps
@@ -4057,20 +4057,23 @@ fn shapedPixels(units: i64) f32 {
     return @as(f32, @floatFromInt(units)) / (64 * shape_units);
 }
 
-pub const RasterizeError = Allocator.Error || error{
-    /// FreeType could not render the glyph at the size.
-    GlyphNotRendered,
-    /// The bitmap's size or bearing does not fit a `GlyphImage`.
-    GlyphTooLarge,
-};
-
 /// Appends the bitmap of one glyph to `out`, row by row, and returns its
 /// size and where it sits. An outline renders to coverage, as `a8`. A color
 /// bitmap comes out as `rgba8` with its alpha multiplied in, resized to the key's
 /// size when the face carries it at another, and one of layers that all draw
 /// in the color of the text as the coverage they make. A glyph with no ink has an
-/// empty image, and so has any glyph at size zero.
-pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) RasterizeError!text.GlyphImage {
+/// empty image, and so has any glyph at size zero, one that FreeType does not
+/// render at the size and one larger than a page of the atlas.
+pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) Allocator.Error!text.GlyphImage {
+    return stack.render(gpa, key, out) catch |err| switch (err) {
+        error.OutOfMemory => |e| e,
+        error.GlyphNotRendered, error.GlyphTooLarge => .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 },
+    };
+}
+
+/// `rasterize`, which appends nothing where it fails. A glyph is too large
+/// where its size or its bearing does not fit a `GlyphImage` either.
+fn render(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) freetype.Face.RenderError!text.GlyphImage {
     // A face that `scaledFace` made draws at its share of the key's size.
     const font = key.font.face();
     const turn: freetype.Face.Turn = switch (key.font.turn()) {
@@ -4100,6 +4103,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         .embolden = if (face.settings.made.bold) madeBoldStrength(size) else 0,
         .slant = face.settings.made.slant,
         .width = width,
+        .max_side = zui.scene.atlas_page_size,
     });
     const is_colored = bitmap.format == .bgra and !face.font.isInTextColor(glyph);
     const format: zui.scene.AtlasFormat = if (is_colored) .rgba8 else .a8;
@@ -4110,6 +4114,8 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
     const scale = @as(f32, @floatFromInt(size)) / @as(f32, @floatFromInt(rendered_size));
     // A bitmap the face carries is narrowed as it is resized.
     const scale_x = if (bitmap.is_outline) scale else scale * width;
+    const longest: f32 = @floatFromInt(@max(bitmap.width, bitmap.height));
+    if (longest * scale > zui.scene.atlas_page_size) return error.GlyphTooLarge;
     const image: text.GlyphImage = .{
         .width = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.width)) * scale_x)),
         .height = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.height)) * scale)),
@@ -4598,7 +4604,7 @@ test "a glyph with no ink has an empty image" {
     try testing.expectEqual(0, bitmap.items.len);
 }
 
-test "a glyph at size zero has an empty image, and a glyph the face lacks is an error" {
+test "a glyph at size zero and one that the face lacks have an empty image" {
     const gpa = testing.allocator;
     var stack: Text = try .init(gpa, testing.io, .{});
     defer stack.deinit();
@@ -4617,8 +4623,29 @@ test "a glyph at size zero has an empty image, and a glyph the face lacks is an 
     try testing.expectEqual(0, bitmap.items.len);
 
     const past_the_last: text.GlyphKey = .{ .font = font, .glyph = std.math.maxInt(u32), .size = text.GlyphKey.sizeFromPixels(16), .subpixel_x = 0 };
-    try testing.expectError(error.GlyphNotRendered, stack.rasterize(gpa, past_the_last, &bitmap));
+    try testing.expectError(error.GlyphNotRendered, stack.render(gpa, past_the_last, &bitmap));
+    try testing.expectEqual(0, (try stack.rasterize(gpa, past_the_last, &bitmap)).width);
     try testing.expectEqual(0, bitmap.items.len);
+}
+
+test "a letter larger than a page of the atlas takes no memory and draws nothing" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    for ([_]f32{ 5_000, 30_000, 1e6, 1e30, std.math.inf(f32) }) |px| {
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, "M", font, px, .left_to_right, &glyphs);
+        try testing.expect(glyphs.items[0].advance > 2_000);
+        const key: text.GlyphKey = .{ .font = font, .glyph = glyphs.items[0].glyph, .size = text.GlyphKey.sizeFromPixels(px), .subpixel_x = 0 };
+        try testing.expectError(error.GlyphTooLarge, stack.render(gpa, key, &bitmap));
+        try testing.expectEqual(0, (try stack.rasterize(gpa, key, &bitmap)).width);
+        try testing.expectEqual(0, bitmap.capacity);
+    }
 }
 
 test "a color glyph rasterizes at the key's size with its alpha multiplied in" {

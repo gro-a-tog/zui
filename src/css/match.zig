@@ -25,6 +25,7 @@ test {
     _ = Typographic;
     _ = @import("match/check.zig");
     _ = @import("match/Filter.zig");
+    _ = @import("match/Recall.zig");
     _ = @import("match/examples.zig");
     _ = @import("match/scope.zig");
 }

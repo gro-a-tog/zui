@@ -3789,7 +3789,13 @@ fn followsState(styles: *const Styles, core: *const Core, element: tree.Element,
 /// both lists. All match before any restyles, so that a view restyled whole
 /// reads every element's new rules and its elements need no restyle alone.
 fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
-    if (styles.pending.items.len + styles.stated.items.len == 0) return styles.restyleQueued(core);
+    if (styles.pending.items.len + styles.stated.items.len != 0) try styles.settleElements(core);
+    try styles.restyleQueued(core);
+}
+
+/// `settle` for `pending` and `stated`. Out of line, so that settling neither
+/// saves no registers for it.
+noinline fn settleElements(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     std.mem.sort(tree.Element, styles.pending.items, {}, orderElement);
     const generates = styles.makesBoxes();
@@ -3820,7 +3826,6 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.pending.clearRetainingCapacity();
     styles.stated.clearRetainingCapacity();
     styles.unrecorded.clearRetainingCapacity();
-    try styles.restyleQueued(core);
 }
 
 /// Whether this pass restyled view `row` whole.
