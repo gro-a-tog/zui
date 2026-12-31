@@ -71,8 +71,8 @@ pub const Element = struct {
 
 /// What cuts the background color of an element, whose bottom layer is `bottom`:
 /// the box that the layer paints in, or a shape where the color `scrollsColor`,
-/// which leaves it out of the element's quad.
-pub fn colorBox(tape: *const Tape, node: u32, bottom: Background) style.paint.BoxEdge {
+/// which leaves it out of the element's quad. Out of line, as `append` is.
+pub noinline fn colorBox(tape: *const Tape, node: u32, bottom: Background) style.paint.BoxEdge {
     return if (scrollsColor(tape, node, bottom)) .text else boxOf(tape, node, bottom);
 }
 
@@ -95,8 +95,9 @@ pub fn mayScrollColor(bottom: Background) bool {
 }
 
 /// `layers.append` for layers that `isAttached` finds, over `color` where that
-/// `scrollsColor`.
-pub fn append(gpa: Allocator, element: Element, backgrounds: []const Background, color: geometry.Color) Allocator.Error!?Rect {
+/// `scrollsColor`. Out of line, so that an element without them does not pay
+/// for its code.
+pub noinline fn append(gpa: Allocator, element: Element, backgrounds: []const Background, color: geometry.Color) Allocator.Error!?Rect {
     var drawn: ?Rect = null;
     const bottom = backgrounds[backgrounds.len - 1];
     if (scrollsColor(element.tape, element.node, bottom)) drawn = try appendColor(gpa, element, bottom, color);

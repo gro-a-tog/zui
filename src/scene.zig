@@ -9089,7 +9089,7 @@ noinline fn paintSpatial(
     try animation.takeIn(scene, gpa, tape, index);
     const held = scene.spatial.items[index].segment;
     if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasMarks(scene, held)) scene.extras.plane_groups = true;
-    if (tape.clips.items.len != 0) try scrolled_perspective.note(gpa, scene, tape, index);
+    if (scrolled_perspective.mayScroll(tape)) try scrolled_perspective.note(gpa, scene, tape, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
 }

@@ -29,6 +29,16 @@ pub const Seen = struct {
     }
 };
 
+/// Whether an element of `tape` that has a perspective may clip. A paint of
+/// planes asks this first, so that a view with none pays for no more.
+pub inline fn mayScroll(tape: *const Tape) bool {
+    if (tape.clips.items.len == 0) return false;
+    for (tape.declaredTransforms()) |*declared| {
+        if (declared.perspective != null) return true;
+    }
+    return false;
+}
+
 /// Moves the perspective of each plane of view `index` of `target`, which a
 /// paint of `tape` just made, to where the scroll of the plane's parent puts it,
 /// and keeps the plane for `follow`. Before the view's contexts are sorted.
