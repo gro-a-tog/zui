@@ -935,6 +935,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         animation.restoreDeclared(core);
         styles.restoreAll(core);
         boxless_cascade.forget(styles, core);
+        core.keeping.is_for_motions = false;
         text_shadows.forgetAll(core);
         core.scene.animations.keepLists(core);
         anchors.forgetAll(core);
@@ -1069,6 +1070,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
 /// what the pointer and the focus were doing, so that an element that loses
 /// a state before the sheet follows them is still found.
 fn restyleWhole(styles: *Styles, core: *Core) Allocator.Error!void {
+    core.keeping.is_for_motions = styles.motions.has_transitions;
     try boxless_cascade.begin(styles, core);
     try styles.restyleNow(core);
     try styles.seen.keepInput(core.gpa, core, &styles.matched.input);
@@ -5222,7 +5224,7 @@ fn keepsCustoms(styles: *Styles, core: *const Core, element: tree.Element, targe
     const showed = motions.showed.getPtr(place.element) orelse {
         // Finding an element in the tape of an earlier render walks that tape,
         // which what it showed then saves the next render.
-        return animation.keptTape(core, element.view) == null and styles.mapBefore(core, element, place.element) == target;
+        return core.keptTape(element.view) == null and styles.mapBefore(core, element, place.element) == target;
     };
     if (showed.map != target) return false;
     showed.node = place.node;
@@ -5503,7 +5505,7 @@ fn keepMaps(styles: *Styles, core: *const Core, row: u32) Allocator.Error!void {
 fn mapBefore(styles: *const Styles, core: *const Core, element: tree.Element, key: Tape.Key) ?Customs.Map {
     // A restyle of the element alone has yet to write over its map.
     const maps = styles.custom_motions.maps_before orelse styles.views.items[element.view].customs.items;
-    const kept = animation.keptTape(core, element.view);
+    const kept = core.keptTape(element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     if (maps.len != tape.nodes.len) return null;
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;

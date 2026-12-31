@@ -144,7 +144,7 @@ fn transit(styles: *Styles, core: *const Core, element: tree.Element, step: *con
 /// restyle, which its first transition starts from, or null where it made no
 /// box or nothing kept it.
 fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, key: Tape.Key) ?f32 {
-    const kept = animation.keptTape(core, element.view);
+    const kept = core.keptTape(element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
     const view = &styles.views.items[element.view];
@@ -159,7 +159,7 @@ fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, k
 /// the window kept no tape that says which elements they were of. Out of
 /// line, as few sheets move a property of `Motions.Stepped`.
 pub noinline fn forgetUnkept(styles: *Styles, core: *const Core, row: u32) void {
-    if (animation.keptTape(core, row) == null) styles.views.items[row].groups.clearRetainingCapacity();
+    if (core.keptTape(row) == null) styles.views.items[row].groups.clearRetainingCapacity();
 }
 
 /// Whether something moved at `now` that a property of `element` may follow: a

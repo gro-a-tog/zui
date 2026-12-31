@@ -258,7 +258,7 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const 
 /// restyle, which its first transition starts from, or null where it made no
 /// box or nothing kept it. A tape keeps only what an element shows of it.
 fn shapeBefore(styles: *const Styles, core: *const Core, element: tree.Element, key: Tape.Key) ?Style.FloatShape {
-    const kept = animation.keptTape(core, element.view);
+    const kept = core.keptTape(element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
     if (styles.views.items[element.view].groups.items.len != tape.nodes.len or animation.isHidden(tape, node) or boxless.wasIn(styles, core, element)) return null;

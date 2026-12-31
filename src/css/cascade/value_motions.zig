@@ -566,7 +566,7 @@ noinline fn keepStart(moving: *Moving, arena: Allocator, gpa: Allocator, propert
 /// element's style is now.
 fn valuesBefore(styles: *const Styles, arena: Allocator, core: *const Core, element: tree.Element, key: Tape.Key, computed: *const Style) Allocator.Error!?[]Value {
     const groups = styles.views.items[element.view].groups.items;
-    const kept = animation.keptTape(core, element.view);
+    const kept = core.keptTape(element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     if (groups.len != tape.nodes.len) return null;
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;

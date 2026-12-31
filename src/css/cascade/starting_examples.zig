@@ -369,11 +369,9 @@ test "an element that was there and gains its first transition in a render start
         defer stage.window.deinit();
         try stage.show(comptime .{ .children = &.{box("a", &.{ "a", "on" }, &.{})} });
         try stepTo(&stage.window, 500);
-        // The window keeps what the element showed only while an event runs the
-        // body.
-        try stage.expect("a", .order, .{ .integer = if (is_event) 4 else 8 });
-        try testing.expectApproxEqAbs(@as(f32, if (is_event) 0.5 else 1), examples.computed(&stage.window, .named("a")).opacity, 0.001);
-        try testing.expectApproxEqAbs(@as(f32, if (is_event) 4 else 8), examples.inherited(&stage.window, .named("a")).size, 0.001);
+        try stage.expect("a", .order, .{ .integer = 4 });
+        try testing.expectApproxEqAbs(0.5, examples.computed(&stage.window, .named("a")).opacity, 0.001);
+        try testing.expectApproxEqAbs(4, examples.inherited(&stage.window, .named("a")).size, 0.001);
     }
 }
 
@@ -395,9 +393,9 @@ test "every property starts anew each time an element comes back, in the middle 
         try testing.expectApproxEqAbs(15, examples.inherited(&stage.window, .named("a")).size, 0.001);
         try testing.expectApproxEqAbs(10, examples.computed(&stage.window, .named("a")).rare(.float_shape).shape_margin.distance.px, 0.001);
         try stage.show(comptime .{ .children = &.{box("a", &.{ "a", "gone" }, &.{})} });
-        // A custom property moves on out of sight.
         const motions = &stage.window.core.styles.?.custom_motions;
-        try testing.expectEqual(motions.running.items.len, motions.under_way);
+        try testing.expectEqual(0, motions.running.items.len);
+        try testing.expectEqual(0, motions.under_way);
         try stepTo(&stage.window, start + 1000);
         try stage.show(one);
     }

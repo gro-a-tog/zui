@@ -2561,7 +2561,7 @@ fn changedAmong(core: *const Core, row: u32, key: Tape.Key, unknown: Property.Se
         absent.remove(before.property);
         changed.insert(before.property);
     }
-    if (keptTape(core, row)) |old| if (nodeOf(old, key)) |node| if (!isHidden(old, node)) {
+    if (core.keptTape(row)) |old| if (nodeOf(old, key)) |node| if (!isHidden(old, node)) {
         changed.setUnion(absent.differenceWith(initialAmong(core, row, old, node, absent, .kept)));
         absent = .empty;
     };
@@ -2851,7 +2851,7 @@ fn startOfShadows(core: *Core, row: u32, key: Tape.Key, node: u32, property: Pro
         if (beforeOf(core, row, key, property, &none)) |before| switch (before) {
             .shown => |shown| {
                 if (shown.isShadow()) break :start shown;
-                const old = keptTape(core, row).?;
+                const old = core.keptTape(row).?;
                 const old_node = nodeOf(old, key).?;
                 if (property == .shadow) break :start try keepShown(table, old, core.gpa, key, old_node);
                 // The kept tape leaves its texts and their shadows to the
@@ -3075,11 +3075,11 @@ fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property, list
 }
 
 /// What element `key` showed of `property` in the tape that
-/// `Window.allowKeep` let the window keep while the view's body ran: none
+/// the window kept while the view's body ran: none
 /// when the element was not there or not displayed, and null with no kept
 /// tape. A text color is read from the view's tape, which holds the texts.
 fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property, list: *length_lists.List) ?Before.Showed {
-    const old = keptTape(core, row) orelse return null;
+    const old = core.keptTape(row) orelse return null;
     const node = nodeOf(old, key) orelse return .none;
     if (isHidden(old, node)) return .none;
     return switch (property) {
@@ -3108,17 +3108,6 @@ fn readIn(core: *const Core, row: u32, tape: *const Tape, node: u32, property: P
         },
         else => read(tape, node, property, list),
     };
-}
-
-/// The tape that `Window.allowKeep` let the window keep while the body of
-/// view `row` ran, or null when it kept none.
-pub fn keptTape(core: *const Core, row: u32) ?*const Tape {
-    if (core.kept.items.len == 0) return null;
-    const renders = core.views.items(.renders)[row];
-    for (core.kept.items) |kept| {
-        if (kept.view == row and kept.renders == renders) break;
-    } else return null;
-    return if (row < core.spares.items.len) core.spares.items[row].tape else null;
 }
 
 /// The element of `tape` with `key`, or null when it has none.
