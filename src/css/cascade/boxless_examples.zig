@@ -269,12 +269,12 @@ test "an element that has a box again starts from its starting style, there and 
     }
 }
 
-test "an element that has a box again starts from its starting style once its container is measured" {
+test "an element that has a box again starts from the starting style that its container gives it once that is measured" {
     for (std.enums.values(Moved)) |moved| for (std.enums.values(Change)) |change| {
         errdefer std.debug.print("{t}, by a {t}\n", .{ moved, change });
         var stage: Stage = .{};
-        const sheet = try testing.allocator.print(".card {{ container-type: size }} .box {{ {s}; {s} transition: {s} 1s linear }} @container (min-width: 10px) {{ .box {{ {s} }} }} " ++
-            "@starting-style {{ .box {{ {s} }} }} .page:hover .card, .on {{ display: none }}", .{ moved.at(20), moved.reads(), moved.name(), moved.at(100), moved.at(0) });
+        const sheet = try testing.allocator.print(".card {{ container-type: size }} .box {{ {s}; {s} transition: {s} 1s linear }} " ++
+            "@container (min-width: 10px) {{ @starting-style {{ .box {{ {s} }} }} }} .page:hover .card, .on {{ display: none }}", .{ moved.at(100), moved.reads(), moved.name(), moved.at(0) });
         defer testing.allocator.free(sheet);
         try stage.open(sheet);
         defer stage.window.deinit();

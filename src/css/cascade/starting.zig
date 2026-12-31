@@ -29,10 +29,11 @@ pub const Start = struct {
 /// What `Styles` keeps from one element of a restyle to the next, and from one
 /// restyle to the next.
 pub const Kept = struct {
-    /// The elements that came since the layout `came_at` and that a rule inside
-    /// `@starting-style` matches, for a restyle of the whole view before the next
-    /// layout, and for a container whose size that layout changes.
-    came: std.array_hash_map.Auto(Tape.Key, void) = .empty,
+    /// The elements that came since the layout `came_at` or in the one before, each
+    /// with that layout, and that a rule inside `@starting-style` matches: for a
+    /// restyle of the whole view before the next layout, and for a container whose
+    /// size that layout changes.
+    came: std.array_hash_map.Auto(Tape.Key, u32) = .empty,
     came_at: u32 = 0,
     /// The view that is restyled whole, whether its body ran since it was last,
     /// and whether `Styles.keys` holds the elements it declared then.
@@ -107,25 +108,34 @@ fn isNew(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Er
 pub fn noteCame(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!void {
     if (!isMatched(styles, element)) return;
     const kept = &styles.starting;
-    if (kept.came_at != core.scene.layouts) kept.came.clearRetainingCapacity();
-    kept.came_at = core.scene.layouts;
-    try kept.came.put(core.gpa, core.views.items(.tape)[element.view].nodes.items(.key)[element.node], {});
+    const layouts = core.scene.layouts;
+    if (kept.came_at != layouts) {
+        // A container that the last layout measured may still ask for those that
+        // came before it.
+        var i = kept.came.count();
+        while (i > 0) {
+            i -= 1;
+            if (kept.came.values()[i] +% 1 != layouts) kept.came.swapRemoveAt(i);
+        }
+        kept.came_at = layouts;
+    }
+    try kept.came.put(core.gpa, core.views.items(.tape)[element.view].nodes.items(.key)[element.node], layouts);
 }
 
 /// Whether `noteCame` noted `element` since the last layout.
 fn hasCome(styles: *const Styles, core: *const Core, element: tree.Element) bool {
-    const kept = &styles.starting;
-    return kept.came_at == core.scene.layouts and kept.came.contains(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]);
+    const came = styles.starting.came.get(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]) orelse return false;
+    return came == core.scene.layouts;
 }
 
 /// Readies `element` for a restyle that a container asks for. One that came in the
 /// frame under way comes again, since the style before the frame is what counts
 /// (css-transitions-1 §style-change-event).
 pub noinline fn comeAgain(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
-    const kept = &styles.starting;
     const views = core.views.slice();
     const key = views.items(.tape)[element.view].nodes.items(.key)[element.node];
-    if (kept.came_at +% 1 != core.scene.layouts or !kept.came.contains(key)) return;
+    const came = styles.starting.came.get(key) orelse return;
+    if (came +% 1 != core.scene.layouts) return;
     try styles.boxless.elements.put(core.gpa, key, views.items(.key)[element.view]);
     boxless.turn(styles, element);
     try animation.startAgain(core, element.view, element.node);
