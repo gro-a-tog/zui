@@ -18,6 +18,7 @@ const text_element = @import("../text/element.zig");
 const emphasis = @import("../text/emphasis.zig");
 const Core = @import("../Window.zig");
 const Highlight = @import("Highlight.zig");
+const Inside = @import("Inside.zig");
 const Source = @import("../selection.zig").Source;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -232,8 +233,10 @@ const Painter = struct {
             if (!painter.source.shows(painter.core, n)) continue;
             const held: [2]u32 = .{ @max(part[0], unit.text_start), @min(part[1], end) };
             if (unit.is_atomic) {
-                // It is selected with every picture inside it.
-                if (held[0] < held[1]) for (n..tape.nodes.items(.end)[n]) |inside| try painter.picture(@intCast(inside));
+                // The texts and the pictures inside it are selected on their own.
+                if (held[0] < held[1]) for (n..tape.nodes.items(.end)[n]) |inside| {
+                    if (inside == n or painter.isIcon(@intCast(inside))) try painter.picture(@intCast(inside));
+                };
                 continue;
             }
             if (held[0] < held[1]) try painter.text(system, p, n, held, .{ unit.text_start, end });
@@ -457,6 +460,14 @@ const Painter = struct {
         const at = (over orelse return) + 1;
         try painter.highlight.open(painter.gpa, .{ .segment = segment, .at = at, .end = at, .first = 0, .is_after = true, .planes_of = planes_of, .is_mounted = painter.source.is_turned and !is_in_plane });
         try painter.highlight.append(painter.gpa, .quad(.{ .rect = rect, .background = color }), .{ .rect = painter.source.shownPart(painter.shown(rect)) });
+    }
+
+    /// Whether element `n`, in a box among the words, is an icon that stands on
+    /// the lines of no paragraph there.
+    fn isIcon(painter: *const Painter, n: u32) bool {
+        if (painter.tape.nodes.items(.kind)[n] != .icon) return false;
+        const part = Inside.Part.around(painter.tape, n) orelse return false;
+        return part.paragraph == painter.source.node;
     }
 
     /// Adds the wash over element `n` of the paragraph where it is a picture.
