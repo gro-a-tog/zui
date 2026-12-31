@@ -252,6 +252,20 @@ test "a renderer has its records' pipelines compiled by tasks only where no file
     }
 }
 
+test "a build that is canceled while tasks compile for it ends after they do" {
+    const io = testing.io;
+    var context: Context = try .init(testing.allocator, io);
+    defer context.deinit();
+    try testing.expect(context.pipeline_cache.isCold(io));
+    var build = io.async(Renderer.init, .{ testing.allocator, io, &context, .headless, .{ 8, 8 } });
+    if (build.cancel(io)) |made| {
+        var renderer = made;
+        renderer.deinit();
+    } else |err| try testing.expectEqual(error.Canceled, err);
+    // No task uses the cache any more, so another build may.
+    _ = try makeRendererOf(&context);
+}
+
 test "programs with other shaders that start at once each keep a pipeline cache of their own" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
