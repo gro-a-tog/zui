@@ -1622,23 +1622,49 @@ noinline fn drawPlaneVideo(renderer: *Renderer, scene: *const Scene, record: Rec
         sampler: video.Sampler,
         opacity: Premultiplied,
         box: Box,
+        shape: PictureShape,
 
-        inline fn colorAt(painter: *const @This(), point: Vec2, covered: f32) Premultiplied {
+        inline fn even(_: *const @This()) ?Premultiplied {
+            return null;
+        }
+
+        inline fn colorAt(painter: *const @This(), local: Local) ?Premultiplied {
+            const covered = painter.shape.coverageAt(local);
+            if (covered <= 0) return null;
+            return painter.pictureAt(local.point, covered);
+        }
+
+        inline fn wholeAt(painter: *const @This(), point: Vec2) ?Premultiplied {
+            return painter.pictureAt(point, 1);
+        }
+
+        inline fn pictureAt(painter: *const @This(), point: Vec2, covered: f32) Premultiplied {
             const box = painter.box;
             return painter.sampler.colorAt((point - box.min) / (box.max - box.min)) * splat4(covered) * painter.opacity;
         }
     };
     const sampler = video.Sampler.init(scene, record, index) orelse return;
     const box: Box = .init(record.rect, .{}, 1);
-    const painter: Painter = .{ .sampler = sampler, .opacity = splat4(placed_opacity * item.opacity * sampler.alpha), .box = box };
-    const shape: PictureShape = .init(record.rect, record.videoCut().box, record.a);
-    renderer.drawInPlane(&shape, .init(&shape, back, area, box), item.half_planes, back, area, &painter);
+    const painter: Painter = .{
+        .sampler = sampler,
+        .opacity = splat4(placed_opacity * item.opacity * sampler.alpha),
+        .box = box,
+        .shape = .init(record.rect, record.videoCut().box, record.a),
+    };
+    renderer.drawInPlane(painter.shape.rows(back, area), item.half_planes, back, area, &painter);
 }
 
-/// Blends the picture of `shape` over the part of `area` inside
-/// `half_planes`, in the colors that `painter` has at each point of the plane.
-/// `rows` tells which pixels it need not measure.
-inline fn drawInPlane(renderer: *Renderer, shape: *const PictureShape, rows: PictureRows, half_planes: []const space.HalfPlane, back: space.Homography, area: PixelIterator, painter: anytype) void {
+/// Blends what `painter` paints over the part of `area` inside `half_planes`,
+/// where `back` takes a pixel to the plane. `rows` tells which pixels it need
+/// not measure.
+///
+/// `painter` must have three methods. `colorAt` takes a `Local` and gives the
+/// color of the pixel there times the share of it that is covered, or null
+/// where nothing shows. `wholeAt` takes a point and gives the same for a pixel
+/// there that is covered whole. `even` gives its color where every point has the
+/// same, or null.
+inline fn drawInPlane(renderer: *Renderer, rows: PlaneRows, half_planes: []const space.HalfPlane, back: space.Homography, area: PixelIterator, painter: anytype) void {
+    const is_plain = renderer.isPlain();
     var y = area.rows.start;
     while (y < area.rows.end) : (y += 1) {
         const row: PixelRange = .of(y, 1);
@@ -1647,16 +1673,22 @@ inline fn drawInPlane(renderer: *Renderer, shape: *const PictureShape, rows: Pic
             var it: PixelIterator = .init(edge, row);
             while (it.next()) |pixel| {
                 const local = planeAt(back, pixel.center) orelse continue;
-                const covered = shape.coverageAt(local);
-                if (covered <= 0 or !holds(half_planes, local.point)) continue;
-                renderer.blend(pixel, painter.colorAt(local.point, covered));
+                const color = painter.colorAt(local) orelse continue;
+                if (holds(half_planes, local.point)) renderer.blend(pixel, color);
             }
         }
         var it: PixelIterator = .init(whole, row);
+        if (painter.even()) |color| {
+            if (!(color[3] > 0)) continue;
+            if (half_planes.len == 0) {
+                renderer.blendRun(it, color, is_plain);
+                continue;
+            }
+        }
         while (it.next()) |pixel| {
-            const local = planeAt(back, pixel.center) orelse continue;
-            if (!holds(half_planes, local.point)) continue;
-            renderer.blend(pixel, painter.colorAt(local.point, 1));
+            const point = pointAt(back, pixel.center);
+            const color = painter.wholeAt(point) orelse continue;
+            if (holds(half_planes, point)) renderer.blend(pixel, color);
         }
     }
 }
@@ -1678,21 +1710,36 @@ noinline fn drawPlanePicture(renderer: *Renderer, record: Record, item: PlaneIte
         source: Source,
         color: Premultiplied,
         page: u16,
+        shape: PictureShape,
 
-        inline fn colorAt(painter: *const @This(), point: Vec2, covered: f32) Premultiplied {
+        inline fn even(_: *const @This()) ?Premultiplied {
+            return null;
+        }
+
+        inline fn colorAt(painter: *const @This(), local: Local) ?Premultiplied {
+            const covered = painter.shape.coverageAt(local);
+            if (covered <= 0) return null;
+            return painter.pictureAt(local.point, covered);
+        }
+
+        inline fn wholeAt(painter: *const @This(), point: Vec2) ?Premultiplied {
+            return painter.pictureAt(point, 1);
+        }
+
+        inline fn pictureAt(painter: *const @This(), point: Vec2, covered: f32) Premultiplied {
             return painter.color * splat4(covered) * painter.renderer.sample(.rgba8, painter.page, painter.source.positionUnder(point));
         }
     };
     const box: Box = .init(record.rect, .{}, 1);
     const source = Source.init(record, box) orelse return;
-    const painter: Painter = .{ .renderer = renderer, .source = source, .color = premultiply(record.color) * splat4(placed_opacity * item.opacity), .page = record.page };
     const ends = record.endsOf();
     var shape: PictureShape = .init(ends, record.cutOf(), record.b);
     if (ends.x < record.rect.x) shape.piece.min[0] = box.min[0];
     if (ends.y < record.rect.y) shape.piece.min[1] = box.min[1];
     if (ends.x + ends.w > box.max[0]) shape.piece.max[0] = box.max[0];
     if (ends.y + ends.h > box.max[1]) shape.piece.max[1] = box.max[1];
-    renderer.drawInPlane(&shape, .init(&shape, back, area, box), item.half_planes, back, area, &painter);
+    const painter: Painter = .{ .renderer = renderer, .source = source, .color = premultiply(record.color) * splat4(placed_opacity * item.opacity), .page = record.page, .shape = shape };
+    renderer.drawInPlane(shape.rows(back, area), item.half_planes, back, area, &painter);
 }
 
 /// What a picture in a plane covers, in the plane's lengths: it fades over a
@@ -1733,24 +1780,35 @@ const PictureShape = struct {
         if (!shape.is_round) return covered;
         return @min(covered, Projected.coverage(local, shape.cut_center, shape.cut_half, shape.radii));
     }
+
+    /// The rows of the picture in `area`, where `back` takes a pixel to the
+    /// plane.
+    fn rows(shape: *const PictureShape, back: space.Homography, area: PixelIterator) PlaneRows {
+        const ends: Box = .around(shape.center, shape.half);
+        var whole = ends.intersect(shape.piece);
+        if (shape.is_round) whole = whole.intersect(.inArcs(shape.cut_center, shape.cut_half, shape.radii));
+        return .init(ends, whole, back, area);
+    }
 };
 
-/// Which pixels of a row a picture in a plane may show in, and which of them
+/// Which pixels of a row something in a plane may show in, and which of them
 /// it covers whole, so that only those between the two are measured.
-const PictureRows = struct {
-    /// The box outside which it covers nothing, or null where that is not
-    /// known.
+const PlaneRows = struct {
+    /// The box outside which nothing shows, or null where that is not known.
     shown: ?BoxLines,
-    /// The box inside which it covers every pixel whole, or null where that
+    /// The box inside which every pixel is covered whole, or null where that
     /// is not known.
     whole: ?BoxLines,
 
-    const all: PictureRows = .{ .shown = null, .whole = null };
+    const all: PlaneRows = .{ .shown = null, .whole = null };
 
-    /// The rows of `shape` in `area`, whose texels fill `box`, where `back`
+    /// The rows in `area` of something that shows nothing half a pixel outside
+    /// `shown` and covers all that is half a pixel inside `whole`, where `back`
     /// takes a pixel to the plane.
-    fn init(shape: *const PictureShape, back: space.Homography, area: PixelIterator, box: Box) PictureRows {
+    fn init(shown: Box, whole: Box, back: space.Homography, area: PixelIterator) PlaneRows {
         const h = back.h;
+        // A plane that is seen from its edge has no map back.
+        for (h) |row| for (row) |entry| if (!std.math.isFinite(entry)) return .all;
         // The depth is linear over the screen, so a corner has the least.
         var depth = std.math.inf(f32);
         for ([_]i32{ area.columns.start, area.columns.end }) |x| {
@@ -1761,38 +1819,29 @@ const PictureRows = struct {
         // each axis. Each row of the Jacobian is linear in the point, so it is
         // longest at an end of the box.
         var step: Vec2 = @splat(0);
-        for ([_]Vec2{ box.min, box.max }) |end| {
+        for ([_]Vec2{ shown.min, shown.max }) |end| {
             const across = @as(Vec2, .{ h[0][0], h[1][0] }) - end * @as(Vec2, @splat(h[2][0]));
             const down = @as(Vec2, .{ h[0][1], h[1][1] }) - end * @as(Vec2, @splat(h[2][1]));
             step = @max(step, @sqrt(across * across + down * down));
         }
         step /= @splat(depth);
 
-        // A pixel half a step inside every edge is covered whole, and the
-        // other half of the step is more than the roundings.
-        var whole: Box = .{ .min = shape.center - shape.half + step, .max = shape.center + shape.half - step };
-        whole.min = @max(whole.min, shape.piece.min + step);
-        whole.max = @min(whole.max, shape.piece.max - step);
-        if (shape.is_round) {
-            // The middle of a corner's arc is this share of the radius from
-            // each of the two sides that meet there.
-            const share = 1 - std.math.sqrt1_2;
-            const reach = step + @as(Vec2, @splat(@max(shape.radii[0], shape.radii[1], shape.radii[2], shape.radii[3]) * share));
-            whole.min = @max(whole.min, shape.cut_center - shape.cut_half + reach);
-            whole.max = @min(whole.max, shape.cut_center + shape.cut_half - reach);
-        }
+        // A pixel half a step inside every side is covered whole, and the other
+        // half of the step is more than the roundings.
+        const held = whole.intersect(shown);
+        const inside: Box = .{ .min = held.min + step, .max = held.max - step };
         // Outside the box a step grows with the distance, by the share of the
         // depth that it changes. Where that is little, a step beside the box
         // is as good as one in it.
         const is_even = @sqrt(h[2][0] * h[2][0] + h[2][1] * h[2][1]) <= depth / 10;
-        const around: Vec2 = @splat(@reduce(.Max, step));
-        const shown: Box = .{ .min = shape.center - shape.half - around, .max = shape.center + shape.half + around };
-        return .{ .shown = if (is_even) .init(shown, back) else null, .whole = .init(whole, back) };
+        const around = shown.grown(@reduce(.Max, step));
+        const is_open = @reduce(.And, inside.min < inside.max);
+        return .{ .shown = if (is_even) .init(around, back) else null, .whole = if (is_open) .init(inside, back) else null };
     }
 
-    /// The pixels of row `y` among `columns` that the picture may show in, and
-    /// the run of them that it covers whole.
-    fn at(rows: *const PictureRows, y: i32, columns: PixelRange) [2]PixelRange {
+    /// The pixels of row `y` among `columns` that something may show in, and the
+    /// run of them that are covered whole.
+    fn at(rows: *const PlaneRows, y: i32, columns: PixelRange) [2]PixelRange {
         const shown = if (rows.shown) |lines| lines.pixelsOf(y, columns) else columns;
         const whole = if (rows.whole) |lines| lines.pixelsOf(y, shown) else PixelRange{ .start = shown.end, .end = shown.end };
         return .{ shown, whole };
@@ -1860,115 +1909,7 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
             continue;
         };
         switch (record.kind) {
-            .quad => {
-                const quad: Projected = .init(record);
-                if (record.page != 0) {
-                    // Its styles are measured in the device pixels of the
-                    // plane, as `styledBorder` in `record.frag` does.
-                    const placed: Box = .init(record.rect, .{}, scene.scale);
-                    const styled: Styled = .init(record, .init(record, placed, scene.scale), placed);
-                    while (it.next()) |pixel| {
-                        const local = planeAt(back, pixel.center) orelse continue;
-                        if (!holds(item.half_planes, local.point)) continue;
-                        const color = quad.styledColorAt(local, styled, local.point * @as(Vec2, @splat(scene.scale)));
-                        if (color[3] > 0) renderer.blend(pixel, color * opacity);
-                    }
-                    continue;
-                }
-                while (it.next()) |pixel| {
-                    const local = planeAt(back, pixel.center) orelse continue;
-                    if (!holds(item.half_planes, local.point)) continue;
-                    const color = quad.colorAt(local, quad.background);
-                    if (color[3] > 0) renderer.blend(pixel, color * opacity);
-                }
-            },
-            .gradient => {
-                if (record.isRamp()) {
-                    // The span's `t` and its shape are measured in the
-                    // plane, as a quad's edge is.
-                    const shape: RampShape = .init(record, box, 1);
-                    const span: RampFill = .init(record, box, 1);
-                    while (it.next()) |pixel| {
-                        const local = planeAt(back, pixel.center) orelse continue;
-                        if (!holds(item.half_planes, local.point)) continue;
-                        const color = span.colorAt(local.point) * splat4(shape.coverageInPlane(local));
-                        if (color[3] > 0) renderer.blend(pixel, color * opacity);
-                    }
-                    continue;
-                }
-                const quad: Projected = .init(record);
-                const gradient: Gradient = .init(record, box, 1);
-                while (it.next()) |pixel| {
-                    const local = planeAt(back, pixel.center) orelse continue;
-                    if (!holds(item.half_planes, local.point)) continue;
-                    const color = quad.colorAt(local, gradient.colorAt(local.point));
-                    if (color[3] > 0) renderer.blend(pixel, color * opacity);
-                }
-            },
-            .shadow => {
-                if (record.isInset()) {
-                    // The padding box cuts it as a quad's border surrounds
-                    // it, and the hole is measured in the plane, as a
-                    // blur is.
-                    var cut = record;
-                    cut.kind = .quad;
-                    const padding: Projected = .init(cut);
-                    const cast = record.insetOf();
-                    const hole = holeOf(cast);
-                    const shape: Record = .shadow(.{ .rect = hole.rect, .corner_radii = hole.radii, .blur = cast.blur, .color = cast.color });
-                    const hole_box: Box = .{ .min = .{ hole.rect.x, hole.rect.y }, .max = .{ hole.rect.x + hole.rect.w, hole.rect.y + hole.rect.h } };
-                    const blurred = Shadow.init(shape, hole_box, 1);
-                    const sharp: Projected = .init(shape);
-                    const is_closed = !(hole.rect.w > 0 and hole.rect.h > 0);
-                    const color = premultiply(record.color);
-                    while (it.next()) |pixel| {
-                        const local = planeAt(back, pixel.center) orelse continue;
-                        if (!holds(item.half_planes, local.point)) continue;
-                        const outer = Projected.coverage(local, padding.center, padding.half, padding.radii);
-                        const inside = @min(outer, Projected.coverage(local, padding.inner_center, padding.inner_half, padding.inner_radii));
-                        if (inside <= 0) continue;
-                        const covered: f32 = if (is_closed)
-                            0
-                        else if (blurred) |found|
-                            found.alphaAt(local.point)
-                        else
-                            Projected.coverage(local, sharp.center, sharp.half, sharp.radii);
-                        renderer.blend(pixel, color * splat4(inside * (1 - covered)) * opacity);
-                    }
-                    continue;
-                }
-                if (record.casterOf()) |caster| {
-                    const blurred = Shadow.init(record, box, 1);
-                    const sharp: Projected = .init(record);
-                    const cut: Projected = .init(.quad(.{ .rect = caster.rect, .corner_radii = caster.corner_radii }));
-                    while (it.next()) |pixel| {
-                        const local = planeAt(back, pixel.center) orelse continue;
-                        if (!holds(item.half_planes, local.point)) continue;
-                        const outside = 1 - Projected.coverage(local, cut.center, cut.half, cut.radii);
-                        if (outside <= 0) continue;
-                        const covered = if (blurred) |found| found.alphaAt(local.point) else Projected.coverage(local, sharp.center, sharp.half, sharp.radii);
-                        renderer.blend(pixel, sharp.background * splat4(outside * covered) * opacity);
-                    }
-                    continue;
-                }
-                // A blur measured in the plane is smooth already, and goes
-                // through the matrix with the plane.
-                const shadow = Shadow.init(record, box, 1) orelse {
-                    const quad: Projected = .init(record);
-                    while (it.next()) |pixel| {
-                        const local = planeAt(back, pixel.center) orelse continue;
-                        if (!holds(item.half_planes, local.point)) continue;
-                        const color = quad.colorAt(local, quad.background);
-                        if (color[3] > 0) renderer.blend(pixel, color * opacity);
-                    }
-                    continue;
-                };
-                while (it.next()) |pixel| {
-                    const local = planeAt(back, pixel.center) orelse continue;
-                    if (!holds(item.half_planes, local.point)) continue;
-                    renderer.blend(pixel, shadow.colorAt(local.point) * opacity);
-                }
-            },
+            .quad, .gradient, .shadow => renderer.drawPlaneBox(record, item, back, it, scene.scale, opacity),
             .glyph, .image => {
                 if (!record.isLetter()) {
                     renderer.drawPlanePicture(record, item, back, it, placement.opacity);
@@ -1993,6 +1934,261 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
         }
     }
 }
+
+/// Draws `record` of `item`, a quad, a gradient or a shadow, over `area`, where
+/// `back` takes a pixel to the plane.
+fn drawPlaneBox(renderer: *Renderer, record: Record, item: PlaneItem, back: space.Homography, area: PixelIterator, scale: f32, opacity: Premultiplied) void {
+    if (area.isEmpty()) return;
+    const quad: Projected = .init(record);
+    const box: Box = .init(record.rect, .{}, 1);
+    switch (record.kind) {
+        .quad => {
+            if (record.page != 0) {
+                // Its styles are measured in the device pixels of the plane, as
+                // `styledBorder` in `record.frag` does.
+                const placed: Box = .init(record.rect, .{}, scale);
+                const painter: StyledPainter = .{ .quad = &quad, .styled = .init(record, .init(record, placed, scale), placed), .scale = scale, .opacity = opacity };
+                renderer.drawInPlane(quad.rows(back, area), item.half_planes, back, area, &painter);
+                return;
+            }
+            const painter: QuadPainter = .{ .quad = &quad, .opacity = opacity };
+            renderer.drawInPlane(quad.rows(back, area), item.half_planes, back, area, &painter);
+        },
+        .gradient => {
+            if (record.isRamp()) {
+                // The span's `t` and its shape are measured in the plane, as a
+                // quad's edge is.
+                const painter: RampPainter = .{ .shape = .init(record, box, 1), .span = .init(record, box, 1), .opacity = opacity };
+                renderer.drawInPlane(painter.shape.rows(back, area), item.half_planes, back, area, &painter);
+                return;
+            }
+            const painter: GradientPainter = .{ .quad = &quad, .gradient = .init(record, box, 1), .opacity = opacity };
+            renderer.drawInPlane(quad.rows(back, area), item.half_planes, back, area, &painter);
+        },
+        .shadow => {
+            if (record.isInset()) {
+                const painter: InsetPainter = .init(record, opacity);
+                renderer.drawInPlane(painter.rows(back, area), item.half_planes, back, area, &painter);
+                return;
+            }
+            // A blur measured in the plane is smooth already, and goes through
+            // the matrix with the plane.
+            const blurred: ?Shadow = .init(record, box, 1);
+            if (record.casterOf()) |caster| {
+                const painter: CastPainter = .{
+                    .caster = .init(.quad(.{ .rect = caster.rect, .corner_radii = caster.corner_radii })),
+                    .blurred = blurred,
+                    .sharp = &quad,
+                    .opacity = opacity,
+                };
+                renderer.drawInPlane(painter.rows(back, area), item.half_planes, back, area, &painter);
+                return;
+            }
+            if (blurred) |*shadow| {
+                const painter: BlurPainter = .{ .shadow = shadow, .opacity = opacity };
+                renderer.drawInPlane(.all, item.half_planes, back, area, &painter);
+                return;
+            }
+            const painter: QuadPainter = .{ .quad = &quad, .opacity = opacity };
+            renderer.drawInPlane(quad.rows(back, area), item.half_planes, back, area, &painter);
+        },
+        .glyph, .image => unreachable,
+    }
+}
+
+/// Paints a quad in a plane for `drawInPlane`, over its own background.
+const QuadPainter = struct {
+    quad: *const Projected,
+    opacity: Premultiplied,
+
+    inline fn even(painter: *const QuadPainter) ?Premultiplied {
+        return painter.quad.background * painter.opacity;
+    }
+
+    inline fn colorAt(painter: *const QuadPainter, local: Local) ?Premultiplied {
+        const color = painter.quad.colorAt(local, painter.quad.background);
+        return if (color[3] > 0) color * painter.opacity else null;
+    }
+
+    inline fn wholeAt(painter: *const QuadPainter, _: Vec2) ?Premultiplied {
+        return painter.even();
+    }
+};
+
+/// Paints a quad whose border has a style for `drawInPlane`.
+const StyledPainter = struct {
+    quad: *const Projected,
+    styled: Styled,
+    scale: f32,
+    opacity: Premultiplied,
+
+    inline fn even(painter: *const StyledPainter) ?Premultiplied {
+        return painter.quad.background * painter.opacity;
+    }
+
+    inline fn colorAt(painter: *const StyledPainter, local: Local) ?Premultiplied {
+        const color = painter.quad.styledColorAt(local, painter.styled, local.point * @as(Vec2, @splat(painter.scale)));
+        return if (color[3] > 0) color * painter.opacity else null;
+    }
+
+    inline fn wholeAt(painter: *const StyledPainter, _: Vec2) ?Premultiplied {
+        return painter.even();
+    }
+};
+
+/// Paints a quad with a gradient of two colors for `drawInPlane`.
+const GradientPainter = struct {
+    quad: *const Projected,
+    gradient: Gradient,
+    opacity: Premultiplied,
+
+    inline fn even(_: *const GradientPainter) ?Premultiplied {
+        return null;
+    }
+
+    inline fn colorAt(painter: *const GradientPainter, local: Local) ?Premultiplied {
+        const color = painter.quad.colorAt(local, painter.gradient.colorAt(local.point));
+        return if (color[3] > 0) color * painter.opacity else null;
+    }
+
+    inline fn wholeAt(painter: *const GradientPainter, point: Vec2) ?Premultiplied {
+        return painter.gradient.colorAt(point) * painter.opacity;
+    }
+};
+
+/// Paints a span of a gradient of many stops for `drawInPlane`.
+const RampPainter = struct {
+    shape: RampShape,
+    span: RampFill,
+    opacity: Premultiplied,
+
+    inline fn even(_: *const RampPainter) ?Premultiplied {
+        return null;
+    }
+
+    inline fn colorAt(painter: *const RampPainter, local: Local) ?Premultiplied {
+        const color = painter.span.colorAt(local.point) * splat4(painter.shape.coverageInPlane(local));
+        return if (color[3] > 0) color * painter.opacity else null;
+    }
+
+    inline fn wholeAt(painter: *const RampPainter, point: Vec2) ?Premultiplied {
+        const color = painter.span.colorAt(point);
+        return if (color[3] > 0) color * painter.opacity else null;
+    }
+};
+
+/// Paints an inset shadow for `drawInPlane`. Its pixels covered whole are those
+/// in the hole, where nothing of it shows.
+const InsetPainter = struct {
+    /// The border box, whose border surrounds the padding box.
+    padding: Projected,
+    /// The hole, blurred, or null when it has no blur or no area.
+    blurred: ?Shadow,
+    sharp: Projected,
+    /// Whether the hole has no area, so that the shadow fills the padding box.
+    is_closed: bool,
+    color: Premultiplied,
+    opacity: Premultiplied,
+
+    /// The padding box cuts the shadow as a quad's border surrounds it, and the
+    /// hole is measured in the plane, as a blur is.
+    fn init(record: Record, opacity: Premultiplied) InsetPainter {
+        var cut = record;
+        cut.kind = .quad;
+        const cast = record.insetOf();
+        const hole = holeOf(cast);
+        const shape: Record = .shadow(.{ .rect = hole.rect, .corner_radii = hole.radii, .blur = cast.blur, .color = cast.color });
+        return .{
+            .padding = .init(cut),
+            .blurred = .init(shape, .init(hole.rect, .{}, 1), 1),
+            .sharp = .init(shape),
+            .is_closed = !(hole.rect.w > 0 and hole.rect.h > 0),
+            .color = premultiply(record.color),
+            .opacity = opacity,
+        };
+    }
+
+    inline fn even(_: *const InsetPainter) ?Premultiplied {
+        return @splat(0);
+    }
+
+    fn rows(painter: *const InsetPainter, back: space.Homography, area: PixelIterator) PlaneRows {
+        const padding = &painter.padding;
+        const hole: Box = if (painter.is_closed)
+            .{ .min = zero2, .max = zero2 }
+        else if (painter.blurred) |*blurred|
+            blurred.hole()
+        else
+            painter.sharp.inside();
+        return .init(.around(padding.center, padding.half), hole, back, area);
+    }
+
+    inline fn colorAt(painter: *const InsetPainter, local: Local) ?Premultiplied {
+        const inside = painter.padding.coverageAt(local)[1];
+        if (inside <= 0) return null;
+        const covered: f32 = if (painter.is_closed)
+            0
+        else if (painter.blurred) |*blurred|
+            blurred.alphaAt(local.point)
+        else
+            painter.sharp.outerCoverageAt(local);
+        return painter.color * splat4(inside * (1 - covered)) * painter.opacity;
+    }
+
+    inline fn wholeAt(_: *const InsetPainter, _: Vec2) ?Premultiplied {
+        return null;
+    }
+};
+
+/// Paints a shadow that shows only outside the box that casts it, for
+/// `drawInPlane`. Its pixels covered whole are those in that box.
+const CastPainter = struct {
+    caster: Projected,
+    /// The shadow blurred, or null when it has no blur or no area.
+    blurred: ?Shadow,
+    sharp: *const Projected,
+    opacity: Premultiplied,
+
+    /// All of `area` may show it but the box that casts it.
+    fn rows(painter: *const CastPainter, back: space.Homography, area: PixelIterator) PlaneRows {
+        var found = painter.caster.rows(back, area);
+        found.shown = null;
+        return found;
+    }
+
+    inline fn even(_: *const CastPainter) ?Premultiplied {
+        return @splat(0);
+    }
+
+    inline fn colorAt(painter: *const CastPainter, local: Local) ?Premultiplied {
+        const outside = 1 - painter.caster.outerCoverageAt(local);
+        if (outside <= 0) return null;
+        const covered = if (painter.blurred) |*blurred| blurred.alphaAt(local.point) else painter.sharp.outerCoverageAt(local);
+        return painter.sharp.background * splat4(outside * covered) * painter.opacity;
+    }
+
+    inline fn wholeAt(_: *const CastPainter, _: Vec2) ?Premultiplied {
+        return null;
+    }
+};
+
+/// Paints a blurred shadow for `drawInPlane`.
+const BlurPainter = struct {
+    shadow: *const Shadow,
+    opacity: Premultiplied,
+
+    inline fn even(_: *const BlurPainter) ?Premultiplied {
+        return null;
+    }
+
+    inline fn colorAt(painter: *const BlurPainter, local: Local) ?Premultiplied {
+        return painter.wholeAt(local.point);
+    }
+
+    inline fn wholeAt(painter: *const BlurPainter, point: Vec2) ?Premultiplied {
+        return painter.shadow.colorAt(point) * painter.opacity;
+    }
+};
 
 /// The device pixels, as a box, that `rect` of a plane can reach through `map`,
 /// grown by one for the smoothing, or null when it is wholly behind the viewer.
@@ -2057,6 +2253,12 @@ fn planeAt(back: space.Homography, center: Vec2) ?Local {
         .{ (i[0][0] - x * i[2][0]) / q[2], (i[0][1] - x * i[2][1]) / q[2] },
         .{ (i[1][0] - y * i[2][0]) / q[2], (i[1][1] - y * i[2][1]) / q[2] },
     } };
+}
+
+/// The point that `planeAt` gives, where the plane is before the viewer.
+fn pointAt(back: space.Homography, center: Vec2) Vec2 {
+    const q = back.apply(center[0], center[1]);
+    return .{ q[0] / q[2], q[1] / q[2] };
 }
 
 /// Whether `point` is inside every half-plane.
@@ -2132,8 +2334,24 @@ const Projected = struct {
     /// The share of the pixel over `local` that the quad covers, and the
     /// share that what its border surrounds covers.
     fn coverageAt(quad: Projected, local: Local) [2]f32 {
-        const outer = coverage(local, quad.center, quad.half, quad.radii);
+        const outer = quad.outerCoverageAt(local);
         return .{ outer, @min(outer, coverage(local, quad.inner_center, quad.inner_half, quad.inner_radii)) };
+    }
+
+    /// The share of the pixel over `local` that the quad covers.
+    fn outerCoverageAt(quad: *const Projected, local: Local) f32 {
+        return coverage(local, quad.center, quad.half, quad.radii);
+    }
+
+    /// The rows of the quad in `area`, where `back` takes a pixel to the plane.
+    /// Those that it covers whole show its background alone.
+    fn rows(quad: *const Projected, back: space.Homography, area: PixelIterator) PlaneRows {
+        return .init(.around(quad.center, quad.half), quad.inside(), back, area);
+    }
+
+    /// A box inside what its border surrounds.
+    fn inside(quad: *const Projected) Box {
+        return Box.inArcs(quad.center, quad.half, quad.radii).intersect(.inArcs(quad.inner_center, quad.inner_half, quad.inner_radii));
     }
 
     /// The share of a pixel that a rectangle with rounded corners covers:
@@ -2170,9 +2388,7 @@ const Projected = struct {
 /// the run between them that has one color.
 fn drawQuad(renderer: *Renderer, quad: *const Quad, opacity: Premultiplied, area: PixelIterator) void {
     const columns = area.columns;
-    // Whether what a pixel shows is the color that is blended over it and
-    // nothing else, where that color is opaque.
-    const is_plain = renderer.cuts.items.len == 0 and renderer.open_groups.items.len == 0;
+    const is_plain = renderer.isPlain();
     var y = area.rows.start;
     while (y < area.rows.end) : (y += 1) {
         const row: PixelRange = .of(y, 1);
@@ -2181,17 +2397,30 @@ fn drawQuad(renderer: *Renderer, quad: *const Quad, opacity: Premultiplied, area
             var it: PixelIterator = .init(uneven, row);
             while (it.next()) |pixel| renderer.blend(pixel, quad.colorAt(pixel.center) * opacity);
         }
-        var it: PixelIterator = .init(even, row);
+        const run: PixelIterator = .init(even, row);
+        var it = run;
         const first = it.next() orelse continue;
-        const color = quad.colorAt(first.center) * opacity;
-        if (is_plain and color[3] == 1) {
-            const len: usize = @intCast(even.end - even.start);
-            @memset(std.mem.bytesAsSlice([4]u8, renderer.image[renderer.byteOf(first)..][0 .. len * 4]), toBytes(color));
-            continue;
-        }
-        renderer.blend(first, color);
-        while (it.next()) |pixel| renderer.blend(pixel, color);
+        renderer.blendRun(run, quad.colorAt(first.center) * opacity, is_plain);
     }
+}
+
+/// Whether what a pixel shows is the color that is blended over it and nothing
+/// else, where that color is opaque.
+fn isPlain(renderer: *const Renderer) bool {
+    return renderer.cuts.items.len == 0 and renderer.open_groups.items.len == 0;
+}
+
+/// Blends `color` over `run`, pixels of one row. `is_plain` is what `isPlain`
+/// gives.
+inline fn blendRun(renderer: *Renderer, run: PixelIterator, color: Premultiplied, is_plain: bool) void {
+    var it = run;
+    if (is_plain and color[3] == 1) {
+        const first = it.next() orelse return;
+        const len: usize = @intCast(run.columns.end - run.columns.start);
+        @memset(std.mem.bytesAsSlice([4]u8, renderer.image[renderer.byteOf(first)..][0 .. len * 4]), toBytes(color));
+        return;
+    }
+    while (it.next()) |pixel| renderer.blend(pixel, color);
 }
 
 /// Blends a color over one pixel of the image, source over destination.
@@ -2365,6 +2594,24 @@ const Box = struct {
     fn grown(box: Box, distance: f32) Box {
         const outward: Vec2 = @splat(distance);
         return .{ .min = box.min - outward, .max = box.max + outward };
+    }
+
+    /// The box that reaches `half` from `center` to each side.
+    fn around(center: Vec2, half: Vec2) Box {
+        return .{ .min = center - half, .max = center + half };
+    }
+
+    /// A box inside the one that reaches `half` from `center` and is rounded by
+    /// `radii`: far enough in that its corners lie on the widest of the arcs.
+    fn inArcs(center: Vec2, half: Vec2, radii: [4]f32) Box {
+        // The middle of an arc is this share of the radius from each of the two
+        // sides that meet there.
+        const share = 1 - std.math.sqrt1_2;
+        return Box.around(center, half).grown(-share * @max(radii[0], radii[1], radii[2], radii[3]));
+    }
+
+    fn intersect(a: Box, b: Box) Box {
+        return .{ .min = @max(a.min, b.min), .max = @min(a.max, b.max) };
     }
 };
 
@@ -3202,6 +3449,13 @@ const RampShape = struct {
         if (!(cut.radius > 0)) return covered;
         return @min(covered, Projected.coverage(local, cut.center, cut.half_size, shape.radii));
     }
+
+    /// The rows of the span in `area`, where `back` takes a pixel to the plane.
+    fn rows(shape: *const RampShape, back: space.Homography, area: PixelIterator) PlaneRows {
+        const own: Box = .around(shape.center, shape.half_size);
+        const cut = shape.cut orelse return .init(own, .inArcs(shape.center, shape.half_size, shape.radii), back, area);
+        return .init(own, .inArcs(cut.center, cut.half_size, shape.radii), back, area);
+    }
 };
 
 /// The radii across and down of each corner of a rectangle of `size`, each
@@ -3388,6 +3642,13 @@ const Shadow = struct {
         return shadow.color * splat4(shadow.alphaAt(point));
     }
 
+    /// A box inside the shape that the shadow fills: all but one part in ten
+    /// thousand of the blur lies nearer to the shape's edges.
+    fn hole(shadow: *const Shadow) Box {
+        const past = @max(shadow.reach * 4 / 3, @reduce(.Max, @as(@Vector(4, f32), shadow.radii)));
+        return Box.around(shadow.center, shadow.half_size).grown(-past);
+    }
+
     /// The share of the shadow's color that the pixel centered on `point`
     /// takes.
     fn alphaAt(shadow: Shadow, point: Vec2) f32 {
@@ -3474,13 +3735,10 @@ const InsetShadow = struct {
         };
     }
 
-    /// A box inside the hole where the shadow draws nothing: with a blur, all
-    /// but one part in ten thousand of it lies nearer to the hole's edges.
+    /// A box inside the hole where the shadow draws nothing.
     fn empty(inset: *const InsetShadow) Box {
         if (inset.is_closed) return .{ .min = zero2, .max = zero2 };
-        const blurred = if (inset.blurred) |*blurred| blurred else return inset.sharp.hole();
-        const past: Vec2 = @splat(@max(blurred.reach * 4 / 3, @reduce(.Max, @as(@Vector(4, f32), blurred.radii))));
-        return .{ .min = blurred.center - blurred.half_size + past, .max = blurred.center + blurred.half_size - past };
+        return if (inset.blurred) |*blurred| blurred.hole() else inset.sharp.hole();
     }
 
     fn colorAt(inset: InsetShadow, point: Vec2) Premultiplied {
@@ -4114,13 +4372,9 @@ test "a picture of any size, tilt and roundness in a plane covers each pixel as 
             shape.piece.min[0] = ends.x + random.float(f32) * ends.w / 2;
             shape.piece.max[1] = ends.y + ends.h - random.float(f32) * ends.h / 2;
         }
-        // Any turn, close enough to the viewer that some planes run behind it.
-        const turn: space.Mat4 = .rotation(.{ .x = random.float(f32) - 0.5, .y = random.float(f32) - 0.5, .z = random.float(f32) - 0.5 }, random.float(f32) * std.math.tau);
-        const middle: space.Mat4 = .translation(.{ .x = -ends.x - ends.w / 2, .y = -ends.y - ends.h / 2, .z = 0 });
-        const placed = space.Mat4.translation(.{ .x = side / 2, .y = side / 2, .z = 0 }).times(.perspective(60 + random.float(f32) * 300)).times(turn).times(middle);
-        const back = space.Homography.of(placed).inverse();
-        const rows: PictureRows = .init(&shape, back, area, .init(ends, .{}, 1));
-        errdefer std.debug.print("picture {d}: {any} at {any}\n", .{ round, shape, placed });
+        const back = turnedPlane(random, ends, side);
+        const rows = shape.rows(back, area);
+        errdefer std.debug.print("picture {d}: {any} by {any}\n", .{ round, shape, back });
         const is_known = rows.shown != null and rows.whole != null;
         known += @intFromBool(is_known);
         for (0..side) |line| {
@@ -4142,6 +4396,108 @@ test "a picture of any size, tilt and roundness in a plane covers each pixel as 
     }
     try testing.expect(known > 200 and clear > 300_000);
     try testing.expect(measured < covered);
+}
+
+/// The map from the screen to a plane that holds the middle of `rect` in the
+/// middle of a screen of `side`, at any turn, and close enough to the viewer
+/// that some planes run behind it. One in sixteen is seen from its edge.
+fn turnedPlane(random: std.Random, rect: Rect, side: f32) space.Homography {
+    const turn: space.Mat4 = if (random.uintLessThan(u32, 16) == 0) .rotationX(std.math.pi / 2.0) else .rotation(.{ .x = random.float(f32) - 0.5, .y = random.float(f32) - 0.5, .z = random.float(f32) - 0.5 }, random.float(f32) * std.math.tau);
+    const middle: space.Mat4 = .translation(.{ .x = -rect.x - rect.w / 2, .y = -rect.y - rect.h / 2, .z = 0 });
+    const placed = space.Mat4.translation(.{ .x = side / 2, .y = side / 2, .z = 0 }).times(.perspective(60 + random.float(f32) * 300)).times(turn).times(middle);
+    return space.Homography.of(placed).inverse();
+}
+
+test "a quad, a gradient or a shadow in a plane has the color that measuring it gives where nothing measures it, for any border, radius and tilt" {
+    const side = 60;
+    const area: PixelIterator = .init(.of(0, side), .of(0, side));
+    var prng: std.Random.DefaultPrng = .init(11);
+    const random = prng.random();
+    var known: std.enums.EnumArray(enum { quad, gradient, ramp, cut_ramp, sharp_inset, blurred_inset, cast }, [2]u32) = .initFill(@splat(0));
+    for (0..1400) |round| {
+        const rect: Rect = .{ .x = random.float(f32) * 9, .y = random.float(f32) * 9, .w = random.float(f32) * 120, .h = random.float(f32) * 120 };
+        var lengths: [8]f32 = undefined;
+        for (lengths[0..4]) |*radius| radius.* = if (random.boolean()) 0 else random.float(f32) * 40;
+        for (lengths[4..]) |*width| width.* = if (random.boolean()) 0 else random.float(f32) * 20;
+        const radii: geometry.Corners = .{ .top_left = lengths[0], .top_right = lengths[1], .bottom_right = lengths[2], .bottom_left = lengths[3] };
+        const widths: geometry.Edges = .{ .top = lengths[4], .right = lengths[5], .bottom = lengths[6], .left = lengths[7] };
+        const offset: Point = .{ .x = random.float(f32) * 8, .y = random.float(f32) * 8 - 4 };
+        const back = turnedPlane(random, rect, side);
+        const opacity = splat4(random.float(f32));
+        const box: Box = .init(rect, .{}, 1);
+        const kind: @TypeOf(known).Key = @fromBackingInt(@intCast(round % @TypeOf(known).len));
+        errdefer std.debug.print("{t} {d}: {any} with {any} by {any}\n", .{ kind, round, rect, lengths, back });
+        const counts = switch (kind) {
+            .quad => counts: {
+                const quad: Projected = .init(.quad(.{ .rect = rect, .corner_radii = radii, .border_widths = widths, .background = amber, .border_color = .rgba(0x20406080) }));
+                const painter: QuadPainter = .{ .quad = &quad, .opacity = opacity };
+                break :counts try unmeasured(&painter, quad.rows(back, area), back, area, 0);
+            },
+            .gradient => counts: {
+                const record: Record = .gradient(.{ .rect = rect, .corner_radii = radii, .border_widths = widths, .border_color = .rgba(0x20406080) }, .{ .angle = 30, .from = amber, .to = .rgba(0x10203040) });
+                const quad: Projected = .init(record);
+                const painter: GradientPainter = .{ .quad = &quad, .gradient = .init(record, box, 1), .opacity = opacity };
+                break :counts try unmeasured(&painter, quad.rows(back, area), back, area, 0);
+            },
+            .ramp, .cut_ramp => counts: {
+                const record: Record = .ramp(rect, radii, .{
+                    .shape = .linear,
+                    .extends_before = true,
+                    .origin = .{},
+                    .size = .{ rect.w, rect.h },
+                    .angle = 30,
+                    .range = .{ 0, 0.5 },
+                    .from = amber,
+                    .to = .rgba(0x10203040),
+                    .cut = if (kind == .ramp) null else .{
+                        .corner = .top_left,
+                        .radius = lengths[0],
+                        .reach = .{ random.float(f32) * 9, random.float(f32) * 9 },
+                        .seams = .{ .right = random.boolean(), .bottom = random.boolean() },
+                    },
+                });
+                const painter: RampPainter = .{ .shape = .init(record, box, 1), .span = .init(record, box, 1), .opacity = opacity };
+                break :counts try unmeasured(&painter, painter.shape.rows(back, area), back, area, 0);
+            },
+            .sharp_inset, .blurred_inset => counts: {
+                const blur = if (kind == .sharp_inset) 0 else random.float(f32) * 12;
+                const painter: InsetPainter = .init(.insetShadow(.{ .rect = rect, .corner_radii = radii, .border_widths = widths, .blur = blur, .spread = random.float(f32) * 8 - 2, .offset = offset, .color = amber }), opacity);
+                // A blur is as good as gone in its hole.
+                break :counts try unmeasured(&painter, painter.rows(back, area), back, area, if (kind == .sharp_inset) 0 else 1e-4);
+            },
+            .cast => counts: {
+                const shadow: Projected = .init(.quad(.{ .rect = .{ .x = rect.x + offset.x, .y = rect.y + offset.y, .w = rect.w, .h = rect.h }, .corner_radii = radii, .background = amber }));
+                const painter: CastPainter = .{ .caster = .init(.quad(.{ .rect = rect, .corner_radii = radii })), .blurred = null, .sharp = &shadow, .opacity = opacity };
+                break :counts try unmeasured(&painter, painter.rows(back, area), back, area, 0);
+            },
+        };
+        for (known.getPtr(kind), counts) |*sum, count| sum.* += count;
+    }
+    for (std.enums.values(@TypeOf(known).Key)) |kind| {
+        const whole, const empty = known.get(kind);
+        errdefer std.debug.print("{t}: {d} whole and {d} empty\n", .{ kind, whole, empty });
+        try testing.expect(whole > 10_000 and (empty > 100_000 or kind == .cast));
+    }
+}
+
+/// How many pixels of `area` the `rows` of `painter` take as covered whole and
+/// as empty. Fails where one has another color than `painter` measures there,
+/// up to `tolerance`.
+fn unmeasured(painter: anytype, rows: PlaneRows, back: space.Homography, area: PixelIterator, tolerance: f32) ![2]u32 {
+    var counts: [2]u32 = @splat(0);
+    var it = area;
+    while (it.next()) |pixel| {
+        const shown, const whole = rows.at(pixel.y, area.columns);
+        const is_whole = pixel.x >= whole.start and pixel.x < whole.end;
+        if (!is_whole and pixel.x >= shown.start and pixel.x < shown.end) continue;
+        counts[@intFromBool(!is_whole)] += 1;
+        const point = pointAt(back, pixel.center);
+        const taken = if (is_whole) painter.wholeAt(point) orelse splat4(0) else splat4(0);
+        if (is_whole) if (painter.even()) |even| try testing.expectEqual(even, taken);
+        const measured = if (planeAt(back, pixel.center)) |local| painter.colorAt(local) orelse splat4(0) else splat4(0);
+        try testing.expect(@reduce(.And, @abs(measured - taken) <= splat4(tolerance)));
+    }
+    return counts;
 }
 
 test "a shadow fades across a straight edge as a Gaussian does" {
