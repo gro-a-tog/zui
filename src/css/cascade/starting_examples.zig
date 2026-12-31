@@ -629,6 +629,22 @@ test "a warm frame on the way from a starting style allocates nothing" {
     try testing.expectEqual(1, window.core.styles.?.starting.count);
 }
 
+test "an element inside one with no display is as still as another, though a rule inside @starting-style matches it" {
+    const page: Element = comptime .{ .children = &.{box("a", &.{"gone"}, &.{box("in", &.{"a"}, &.{})})} };
+    var stage: Stage = .{ .root = page };
+    try stage.open(
+        \\@property --size { syntax: "<number>"; inherits: false; initial-value: 0; }
+        \\.gone { display: none } .a { --size: 8; transition: --size 1s linear } @starting-style { .a { --size: 0 } }
+    );
+    defer stage.window.deinit();
+    const styles = stage.window.core.styles.?;
+    const looked = styles.stats.looked;
+    styles.pass +%= 1;
+    try styles.restyleAll(&stage.window.core);
+    try testing.expectEqual(looked, styles.stats.looked);
+    try testing.expect(!stage.isMoving());
+}
+
 test "a sheet without @starting-style keeps nothing for it, and an element with no display starts nothing" {
     const page: Element = comptime .{ .children = &.{box("a", &.{ "a", "gone" }, &.{box("in", &.{"a"}, &.{})})} };
     const sheet = ".a { order: 8; --size: 8; transition: all 1s linear } .gone { display: none }";
