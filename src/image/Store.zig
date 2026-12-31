@@ -989,8 +989,7 @@ fn findShown(picture: *const Picture, playback: *Playback, atlas: *const Atlas, 
                 break;
             }
             const rect = scene.shownRecord(target, segment, @intCast(n));
-            if (!(rect.w > 0 and rect.h > 0)) continue;
-            target.damageRect(rect);
+            if (rect.w > 0 and rect.h > 0) target.damageRect(rect) else if (!scene.popped.isShown(target, segment, @intCast(n))) continue;
             showing = .shown;
         }
         if (!is_named) {

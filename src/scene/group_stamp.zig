@@ -21,9 +21,10 @@ pub const Open = struct { item: u32, segment: u32, record: u32 };
 
 /// A hash of what a target `size` device pixels large holds inside `reads`
 /// when the walk of the items reaches `open`: the window's background and
-/// each item before it that reaches there. An item of the group's own segment
-/// counts by its records, since a change inside the group moves that segment's
-/// generation too. `half_planes` is the renderer's, as `emitContext` takes it.
+/// each item before it that reaches there. An item of a segment that draws in
+/// the group or after it too counts by its records, since a change there moves
+/// the segment's generation. `half_planes` is the renderer's, as `emitContext`
+/// takes it.
 pub fn behind(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(space.HalfPlane), open: Open, reads: PixelRect, size: [2]u32) Allocator.Error!u64 {
     var hasher: std.hash.Wyhash = .init(0);
     hasher.update(std.mem.asBytes(&scene.background));
@@ -45,16 +46,16 @@ pub fn behind(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(s
         hasher.update(std.mem.asBytes(&end));
         hasher.update(std.mem.asBytes(&placement));
         hashCurves(&hasher, scene, scene.curveOf(item.placement));
-        hasher.update(std.mem.asBytes(&scene.texelMovesOf(item.segment)));
         const records = segment.records.items[item.first..end];
-        if (item.segment == open.segment) {
+        if (item.segment == open.segment or isIn(scene.items.items[open.item + 1 ..], item.segment)) {
             hasher.update(std.mem.sliceAsBytes(records));
             for (records) |record| {
                 const mark = record.groupOf() orelse continue;
                 if (mark.part == .open) hashGroup(&hasher, &scene.effects.items[item.segment].groups.items[mark.index]);
             }
+            hasher.update(std.mem.asBytes(&texelMovesIn(scene, item.segment, records)));
         } else {
-            hasher.update(std.mem.asBytes(&segment.generation));
+            hasher.update(std.mem.asBytes(&[_]u32{ segment.generation, scene.texelMovesOf(item.segment) }));
             // A group fades and a picture moves with no record changed.
             if (item.segment < scene.effects.items.len) for (scene.effects.items[item.segment].groups.items) |group| {
                 hasher.update(std.mem.asBytes(&group.alpha));
@@ -72,13 +73,31 @@ pub fn behind(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(s
     return hasher.final();
 }
 
+/// Whether an item of `items` draws records of segment `segment`.
+fn isIn(items: []const scenes.DrawItem, segment: u32) bool {
+    return for (items) |item| {
+        if (item.segment == segment) break true;
+    } else false;
+}
+
+/// How often texels that `records` of segment `segment` draw changed while the
+/// records stayed. Those of a picture may be of another picture of the segment.
+/// Those of a glyph change only where the atlas starts over, which counts for
+/// every segment.
+fn texelMovesIn(scene: *const Scene, segment: u32, records: []const scenes.Record) u32 {
+    return for (records) |record| {
+        if (record.kind == .image) break scene.texelMovesOf(segment);
+    } else scene.shared_texel_moves;
+}
+
 /// Adds to `hasher` what records `first` up to `end` of segment `segment` draw
 /// in placement `placement`, an index into the scene's placements: the records,
 /// their texels and the curves that cut them. An effect group that the records
 /// open, a 3D context and a video each count by a stamp of their own.
 pub fn hashRecords(hasher: *std.hash.Wyhash, scene: *const Scene, segment: u32, first: u32, end: u32, placement: u32) void {
-    hasher.update(std.mem.sliceAsBytes(scene.segments.items[segment].records.items[first..end]));
-    hasher.update(std.mem.asBytes(&scene.texelMovesOf(segment)));
+    const records = scene.segments.items[segment].records.items[first..end];
+    hasher.update(std.mem.sliceAsBytes(records));
+    hasher.update(std.mem.asBytes(&texelMovesIn(scene, segment, records)));
     hashCurves(hasher, scene, scene.curveOf(placement));
 }
 

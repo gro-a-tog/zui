@@ -342,6 +342,17 @@ pub fn takeMissedPresent(renderer: anytype) bool {
     return if (std.meta.hasFn(Renderer, "takeMissedPresent")) renderer.takeMissedPresent() else false;
 }
 
+/// Whether `renderer` can draw its last frame better now, or draw one that it
+/// could not, with nothing in it changed, where the renderer declares
+///
+///     needsRedraw(renderer: *Renderer) bool
+///
+/// and false where it does not.
+pub fn needsRedraw(renderer: anytype) bool {
+    const Renderer = @typeInfo(@TypeOf(renderer)).pointer.child;
+    return if (std.meta.hasFn(Renderer, "needsRedraw")) renderer.needsRedraw() else false;
+}
+
 /// What the renderers of one app share: `Renderer.Context` when the renderer
 /// declares one, and nothing otherwise.
 pub fn RendererContext(comptime Renderer: type) type {

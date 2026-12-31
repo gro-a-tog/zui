@@ -311,14 +311,6 @@ test "a look that changes in a pop-up shows there, and one that changes under it
         // Nothing changed, so nothing draws.
         try testing.expectEqual(frames, popup.frame_requests);
 
-        // A video moves on with no frame of the window's core.
-        const videos = &app.windows.items[0].content.core.scene.videos;
-        videos.has_moved = true;
-        try wake(&app, &ready);
-        videos.has_moved = false;
-        try testing.expectEqual(is_glass, popup.frame_requests != frames);
-        try wake(&app, &ready);
-
         // The last row, whose left end no pop-up covers.
         try wake(&app, &.{ envelope(0, .{ .pointer_move = .{ .x = 10, .y = 100 } }), ready[0], ready[1] });
         try testing.expectEqual(is_glass, pixelOf(&entry.renderer.?, 30, 45)[0] > 200);

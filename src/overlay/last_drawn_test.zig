@@ -1,0 +1,302 @@
+//! What a pop-up draws of a change: its pixels, against those of a pop-up that
+//! opens after the change, and how many of them it drew.
+
+const std = @import("std");
+const testing = std.testing;
+const Io = std.Io;
+const App = @import("../app.zig").App;
+const geometry = @import("../geometry.zig");
+const image = @import("../image.zig");
+const input = @import("../input.zig");
+const scene = @import("../scene.zig");
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+const Ui = @import("../Ui.zig");
+const video = @import("../video.zig");
+const Color = geometry.Color;
+const Point = geometry.Point;
+
+const Popping = @import("popup_test.zig").Software;
+const TestApp = App(Popping);
+
+const size: geometry.Size = .{ .w = 200, .h = 160 };
+const menu_size: geometry.Size = .{ .w = 120, .h = 100 };
+/// Where the pop-up goes, past the window's right and bottom edges.
+const place: Point = .{ .x = 100, .y = 80 };
+
+/// Lines of words with a view for each, and a menu in a pop-up that holds a
+/// line, words, and boxes that an effect and a rotation draw.
+const Page = struct {
+    pub const Props = struct { state: *const State };
+    const State = struct {
+        /// The color of a line that the pop-up is over, and of one that it is
+        /// not.
+        under: Color = blue,
+        beside: Color = blue,
+        /// The color of what is in the menu.
+        caret: Color = blue,
+        blurred: Color = blue,
+        turned: Color = blue,
+        words: []const u8 = "words",
+        has_more: bool = false,
+        opacity: f32 = 1,
+        /// A picture in the menu and one under it.
+        inside: ?image.Source = null,
+        behind: ?image.Source = null,
+        /// A video in the menu, or under it.
+        player: ?*video.Player = null,
+        is_playing_inside: bool = false,
+        look: style.Box = glass,
+    };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        const state = props.state;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x102030) });
+        defer ui.close(page);
+        for (0..8) |index| _ = ui.mount(Line, .{ .color = if (index == 1) state.beside else if (index == 5) state.under else .rgb(0x804010) }, .{ .id = .index(index), .width = .fill });
+        if (state.behind) |source| _ = ui.image(source, placed(110, 90, 20, 10), .{});
+        if (state.player) |player| if (!state.is_playing_inside) ui.video(player, placed(140, 130, 40, 20), .{});
+        const menu = ui.open(state.look.with(.{
+            .id = .named("menu"),
+            .position = .{ .anchored = .{ .to = page, .side = .bottom } },
+            .width = .{ .fixed = menu_size.w },
+            .height = .{ .fixed = menu_size.h },
+            .opacity = state.opacity,
+        }));
+        defer ui.close(menu);
+        ui.popOut(menu);
+        ui.close(ui.open(placed(6, 6, 2, 12).with(.{ .background = state.caret })));
+        ui.close(ui.open(placed(10, 24, 30, 10).with(.{ .background = .rgb(0x204060), .hover = .{ .background = red }, .clickable = true })));
+        const blurred = ui.open(placed(50, 30, 30, 20).with(.{ .filter = &.{.{ .blur = 3 }} }));
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = state.blurred }));
+        ui.close(blurred);
+        _ = ui.mount(Turned, .{ .color = state.turned }, placed(86, 40, 20, 14));
+        if (state.inside) |source| _ = ui.image(source, placed(10, 40, 20, 10), .{});
+        if (state.player) |player| if (state.is_playing_inside) ui.video(player, placed(40, 40, 40, 20), .{});
+        const words = ui.open(placed(10, 70, 90, 20));
+        defer ui.close(words);
+        if (state.has_more) ui.write("more", .{ .size = 10, .color = .rgb(0xf0f0f0) });
+        ui.write(state.words, .{ .size = 10, .color = .rgb(0xf0f0f0) });
+    }
+
+    /// A view of its own, since a paint of a view draws its 3D contexts again.
+    const Turned = struct {
+        pub const Props = struct { color: Color };
+
+        pub fn render(_: *Turned, ui: *Ui, props: Turned.Props) !void {
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .transform = .rotationZ(0.5), .background = props.color }));
+        }
+    };
+
+    const Line = struct {
+        pub const Props = struct { color: Color };
+
+        pub fn render(_: *Line, ui: *Ui, props: Line.Props) !void {
+            const line = ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = props.color });
+            defer ui.close(line);
+            ui.write("some words of a line as wide as the window", .{ .size = 10, .color = .rgb(0xf0f0f0) });
+        }
+    };
+};
+
+const blue: Color = .rgb(0x20c0e0);
+const red: Color = .rgb(0xf02020);
+const glass: style.Box = .{ .backdrop_filter = &.{.{ .blur = 4 }}, .background = .rgba(0x20406080), .radius = .all(12) };
+const opaque_menu: style.Box = .{ .background = .rgb(0x204060) };
+
+fn placed(comptime x: f32, comptime y: f32, w: f32, h: f32) style.Box {
+    return .{ .position = .absolute, .inset = &.{ .left = .{ .fixed = x }, .top = .{ .fixed = y } }, .width = .{ .fixed = w }, .height = .{ .fixed = h } };
+}
+
+fn envelope(window: u32, event: input.Event) input.Envelope {
+    return .{ .window = @fromBackingInt(window), .event = event };
+}
+
+/// An app whose `Page` has its menu in a pop-up.
+const Popped = struct {
+    app: TestApp,
+    window: *TestApp.Window,
+
+    fn init(popped: *Popped, state: *const Page.State) !void {
+        popped.app = try .init(testing.allocator, testing.io, .{});
+        errdefer popped.app.deinit();
+        popped.window = try popped.app.openWindow(Page, .{ .state = state }, .{ .size = size });
+        try popped.wake(&.{ envelope(0, .{ .resize = .{ .size = size, .scale = 1 } }), envelope(0, .frame_ready) });
+        const popup = popped.app.platform.popups.items[0];
+        popup.at = place;
+        try popped.wake(&.{ envelope(@backingInt(popup.id()), .{ .resize = .{ .size = menu_size, .scale = 1 } }), envelope(0, .frame_ready) });
+        try popped.ready();
+    }
+
+    fn deinit(popped: *Popped) void {
+        popped.app.deinit();
+    }
+
+    fn wake(popped: *Popped, events: []const input.Envelope) !void {
+        popped.app.platform.wakes = &.{events};
+        try popped.app.poll(.none);
+    }
+
+    /// Says that the platform takes a frame of the pop-up and of the window.
+    fn ready(popped: *Popped) !void {
+        try popped.wake(&.{ envelope(@backingInt(popped.app.platform.popups.items[0].id()), .frame_ready), envelope(0, .frame_ready) });
+    }
+
+    fn renderer(popped: *const Popped) *const Popping.Renderer {
+        return &popped.app.windows.items[0].popups.list.items[0].renderer.?;
+    }
+
+    /// How often the pop-up drew.
+    fn draws(popped: *const Popped) u32 {
+        return popped.app.platform.popups.items[0].frame_requests;
+    }
+
+    /// Fails unless the pop-up shows what one that opens now does.
+    fn expectFresh(popped: *const Popped, state: *const Page.State) !void {
+        var fresh: Popped = undefined;
+        try fresh.init(state);
+        defer fresh.deinit();
+        try testing.expectEqualSlices(u8, fresh.renderer().pixels(), popped.renderer().pixels());
+    }
+};
+
+test "a pop-up draws what changed and shows what a new one does, with and without the window blurred under it" {
+    for ([_]style.Box{ glass, opaque_menu }) |look| {
+        const is_glass = look.backdrop_filter.len != 0;
+        var state: Page.State = .{ .look = look };
+        const start = state;
+        var popped: Popped = undefined;
+        try popped.init(&state);
+        defer popped.deinit();
+        const all = menu_size.w * menu_size.h;
+        // What each change draws at most, and nothing for 0.
+        const changes = [_]struct { name: []const u8, state: Page.State, most: f32 }{
+            .{ .name = "caret", .state = blk: {
+                var next = start;
+                next.caret = red;
+                break :blk next;
+            }, .most = 4 * 14 },
+            .{ .name = "beside", .state = blk: {
+                var next = start;
+                next.caret = red;
+                next.beside = red;
+                break :blk next;
+            }, .most = 0 },
+            .{ .name = "under", .state = blk: {
+                var next = start;
+                next.caret = red;
+                next.under = red;
+                break :blk next;
+            }, .most = if (is_glass) 112 * 80 else 0 },
+            .{ .name = "words", .state = blk: {
+                var next = start;
+                next.words = "other words";
+                break :blk next;
+            }, .most = all },
+            .{ .name = "more", .state = blk: {
+                var next = start;
+                next.has_more = true;
+                break :blk next;
+            }, .most = all },
+            .{ .name = "blurred", .state = blk: {
+                var next = start;
+                next.blurred = red;
+                break :blk next;
+            }, .most = all },
+            .{ .name = "turned", .state = blk: {
+                var next = start;
+                next.turned = red;
+                break :blk next;
+            }, .most = all },
+            .{ .name = "faded", .state = blk: {
+                var next = start;
+                next.opacity = 0.5;
+                break :blk next;
+            }, .most = all },
+            .{ .name = "back", .state = start, .most = all },
+        };
+        for (changes) |change| {
+            errdefer std.debug.print("{s}, glass {}: drew {any}\n", .{ change.name, is_glass, popped.renderer().areas_drawn.rects() });
+            state = change.state;
+            popped.window.invalidate();
+            const draws = popped.draws();
+            try popped.ready();
+            try testing.expectEqual(change.most != 0, popped.draws() != draws);
+            if (change.most != 0) try testing.expect(@as(f32, @floatFromInt(popped.renderer().pixels_drawn)) <= change.most);
+            try popped.expectFresh(&state);
+            try popped.ready();
+        }
+    }
+}
+
+test "a look inside a pop-up draws its element alone" {
+    const state: Page.State = .{};
+    var popped: Popped = undefined;
+    try popped.init(&state);
+    defer popped.deinit();
+    try popped.wake(&.{envelope(0, .{ .pointer_move = .{ .x = place.x + 20, .y = place.y + 28 } })});
+    try popped.ready();
+    try testing.expect(popped.renderer().pixels_drawn > 0 and popped.renderer().pixels_drawn <= 32 * 12);
+}
+
+/// Two frames of one color each.
+fn makeBlinking() !image.Image {
+    const gpa = testing.allocator;
+    const frames = try gpa.alloc(image.Frame, 2);
+    for (frames, [2]u8{ 0, 255 }) |*frame, level| {
+        const pixels = try gpa.alloc(u8, 20 * 10 * 4);
+        for (0..pixels.len / 4) |texel| pixels[texel * 4 ..][0..4].* = .{ level, 128, 128, 255 };
+        frame.* = .{ .pixels = pixels, .duration = .fromMilliseconds(40) };
+    }
+    return .{ .width = 20, .height = 10, .pixels = frames[0].pixels, .animation = .{ .frames = frames, .plays = null } };
+}
+
+test "a picture that moves on under a pop-up or in it draws there alone" {
+    for ([_]bool{ false, true }) |is_inside| {
+        var state: Page.State = .{};
+        var popped: Popped = undefined;
+        try popped.init(&state);
+        defer popped.deinit();
+        popped.app.now = .fromNanoseconds(0);
+        const handle = try popped.window.content.addImage(try makeBlinking());
+        if (is_inside) state.inside = .{ .handle = handle } else state.behind = .{ .handle = handle };
+        popped.window.invalidate();
+        try popped.ready();
+        const at: usize = if (is_inside) (45 * 120 + 20) * 4 else (15 * 120 + 20) * 4;
+        var levels: [4]u8 = undefined;
+        for (&levels, 1..) |*level, turn| {
+            popped.app.now = .fromNanoseconds(@as(i96, @intCast(turn)) * 50 * std.time.ns_per_ms);
+            const draws = popped.draws();
+            try popped.ready();
+            try testing.expectEqual(draws + 1, popped.draws());
+            const most: u64 = if (is_inside) 22 * 12 else 112 * 92;
+            try testing.expect(popped.renderer().pixels_drawn <= most);
+            level.* = popped.renderer().pixels()[at];
+        }
+        try testing.expect(@max(levels[0], levels[1]) - @min(levels[0], levels[1]) > 40);
+        try testing.expectEqual(levels[0..2].*, levels[2..4].*);
+    }
+}
+
+test "a video that plays under a pop-up or in it draws there alone" {
+    for ([_]bool{ false, true }) |is_inside| {
+        const player = try video.Player.createMade(testing.allocator, testing.io, .{ .width = 40, .height = 20, .count = 10 });
+        defer player.destroy();
+        const state: Page.State = .{ .player = player, .is_playing_inside = is_inside };
+        var popped: Popped = undefined;
+        try popped.init(&state);
+        defer popped.deinit();
+        popped.app.now = .fromNanoseconds(0);
+        player.play();
+        try popped.ready();
+        for (1..4) |turn| {
+            player.waitQueued(1);
+            popped.app.now = .fromNanoseconds(@as(i96, @intCast(turn)) * 40 * std.time.ns_per_ms);
+            const draws = popped.draws();
+            try popped.ready();
+            try testing.expectEqual(draws + 1, popped.draws());
+            const most: u64 = if (is_inside) 42 * 22 else 112 * 92;
+            try testing.expect(popped.renderer().pixels_drawn <= most);
+        }
+    }
+}
