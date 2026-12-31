@@ -38,6 +38,10 @@ why: []const u8 = "",
 fuel: u32 = 1_000_000,
 /// How many calls are open.
 depth: u32 = 0,
+/// How many elements the scripts have put in the top layer.
+top_count: u32 = 0,
+/// The modal dialogs that are open, the innermost last.
+dialogs: std.ArrayList(Dialog) = .empty,
 globals: Scope = .{ .parent = null, .is_function = true },
 /// What the statement that ended a function returned.
 returned: Value = .undefined,
@@ -87,14 +91,28 @@ pub const Stage = struct {
 };
 
 pub const Scroll = struct {
+    /// The element whose content scrolls, the root for the window, or the one
+    /// that comes into view.
     node: Dom.Index,
     /// The offset on each axis, or null where it stays.
-    x: ?f32,
-    y: ?f32,
+    x: ?f32 = null,
+    y: ?f32 = null,
     /// Whether they add to the offset it has.
     is_relative: bool = false,
+    /// Where the element goes in each box around it that scrolls, or null for a
+    /// scroll of its own content.
+    into_view: ?IntoView = null,
     /// The time on the harness's clock, in milliseconds.
     time: u32 = 0,
+};
+
+/// Where `scrollIntoView` puts an element (CSSOM View
+/// §dictdef-scrollintoviewoptions).
+pub const IntoView = struct {
+    block: Place = .start,
+    @"inline": Place = .nearest,
+
+    pub const Place = enum { start, center, end, nearest };
 };
 
 pub const Result = union(enum) {
@@ -115,6 +133,10 @@ const Source = struct {
     /// How many nodes the parser has read when it comes to the script.
     parsed_len: Dom.Index,
 };
+
+/// A modal dialog, and the element that had the focus before it, which takes it
+/// again once the dialog closes (HTML §4.11.4).
+pub const Dialog = struct { node: Dom.Index, focus_before: ?Dom.Index };
 
 pub const Value = union(enum) {
     undefined,
@@ -183,6 +205,7 @@ pub const Native = enum {
     parse_int,
     request_animation_frame,
     scroll_window,
+    scroll_window_by,
     set_timeout,
     set_up_test,
     take_screenshot,
@@ -198,7 +221,7 @@ const window_functions = std.StaticStringMap(Native).initComptime(.{
     .{ "parseInt", .parse_int },
     .{ "requestAnimationFrame", .request_animation_frame },
     .{ "scroll", .scroll_window },
-    .{ "scrollBy", .scroll_window },
+    .{ "scrollBy", .scroll_window_by },
     .{ "scrollTo", .scroll_window },
     .{ "setTimeout", .set_timeout },
 });
@@ -609,10 +632,12 @@ pub fn endStage(script: *Script) Error!void {
     script.stages.appendAssumeCapacity(.{ .document = document, .time = script.now });
 }
 
-/// Scrolls an element once the page is laid out as it is now.
+/// Scrolls an element or the window once the page is laid out as it is now.
 pub fn scroll(script: *Script, wanted: Scroll) Error!void {
-    if (wanted.node == script.dom.root or script.dom.isHtml(wanted.node, "body")) return script.fail("scrolls the window", .{});
+    // Whether the body scrolls by itself only a layout says.
+    if (wanted.into_view == null and script.dom.isHtml(wanted.node, "body")) return script.fail("scrolls the body", .{});
     if (!script.dom.isInPage(wanted.node)) return;
+    if (script.dom.mentions("scroll-behavior")) return script.fail("a scroll that may take time", .{});
     try script.endStage();
     const stage = &script.stages.items[script.stages.items.len - 1];
     if (stage.checks.items.len != 0) return script.fail("scrolls what it has compared", .{});
@@ -1127,7 +1152,9 @@ fn expectPicture(script: *Script, node: Dom.Index) Error!void {
 
 fn setOnload(script: *Script, value: Value) Error!void {
     script.onload = switch (value) {
-        .null, .undefined => null,
+        // What is no function runs nothing, such as the number of a frame that a
+        // page gives it by mistake (HTML §8.1.8.1).
+        .null, .undefined, .boolean, .number, .string, .unknown => null,
         else => .{ .call = .{ .callee = value, .argument = .undefined } },
     };
     // A handler set once the page has loaded never runs.
@@ -1202,7 +1229,6 @@ fn evaluateCall(script: *Script, scope: *Scope, call: *const Syntax.Expression.C
         },
     };
     try script.checkOrder();
-    if (callee == .native and callee.native == .scroll_window) return script.fail("scrolls the window", .{});
     return script.callValue(callee, arguments);
 }
 
@@ -1327,7 +1353,10 @@ fn callNative(script: *Script, native: Native, arguments: []const Value) Error!V
             return .{ .promise = promise };
         },
         .method => return script.fail("a method without its object", .{}),
-        .scroll_window => return script.fail("scrolls the window", .{}),
+        .scroll_window, .scroll_window_by => {
+            try members.scroll(script, script.dom.root orelse return script.fail("a page with no root", .{}), arguments, native == .scroll_window_by);
+            return .undefined;
+        },
     }
 }
 

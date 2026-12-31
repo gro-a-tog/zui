@@ -24,6 +24,15 @@ parsed_len: Index,
 
 pub const Index = Document.Index;
 
+/// The attributes that hold what a script gave an element beside those of the
+/// page: the focus, and its number in the top layer as a popover that is open
+/// or as a modal dialog. A node that leaves its place loses them.
+pub const states = struct {
+    pub const focus = "zui-wpt-focus";
+    pub const popover = "zui-wpt-popover";
+    pub const modal = "zui-wpt-modal";
+};
+
 pub const Node = struct {
     kind: Kind,
     namespace: Document.Namespace = .html,
@@ -176,6 +185,7 @@ fn link(dom: *Dom, node: Index, parent: Index, sibling: ?Index) void {
 /// Takes `node` out of its parent, if it has one.
 pub fn remove(dom: *Dom, node: Index) void {
     const items = dom.nodes.items;
+    dom.dropStates(node);
     if (dom.root == node) dom.root = null;
     const parent = items[node].parent orelse return;
     if (items[node].previous) |found| items[found].next = items[node].next else items[parent].first = items[node].next;
@@ -183,6 +193,32 @@ pub fn remove(dom: *Dom, node: Index) void {
     items[node].parent = null;
     items[node].previous = null;
     items[node].next = null;
+}
+
+/// Takes the `states` from `node` and from all inside it.
+fn dropStates(dom: *Dom, node: Index) void {
+    var at: ?Index = node;
+    while (at) |inside| : (at = dom.after(inside, node)) {
+        for ([_][]const u8{ states.focus, states.popover, states.modal }) |state| dom.removeAttribute(inside, state);
+    }
+}
+
+/// The first element of the page that `state` holds for, or null.
+pub fn holderOf(dom: *const Dom, state: []const u8) ?Index {
+    const root = dom.root orelse return null;
+    var at: ?Index = root;
+    while (at) |node| : (at = dom.after(node, root)) if (dom.attribute(node, state) != null) return node;
+    return null;
+}
+
+/// Whether a sheet in the page or the style of an element holds `name`.
+pub fn mentions(dom: *const Dom, name: []const u8) bool {
+    for (dom.nodes.items, 0..) |*item, i| {
+        const is_sheet = item.kind == .text and item.parent != null and dom.isHtml(item.parent.?, "style");
+        const text = if (is_sheet) item.bytes else dom.attribute(@intCast(i), "style") orelse continue;
+        if (std.ascii.findIgnoreCase(text, name) != null) return true;
+    }
+    return false;
 }
 
 /// Moves `node`, or what it holds where it is a fragment, into `parent`
@@ -259,6 +295,7 @@ pub fn clone(dom: *Dom, node: Index, is_deep: bool) Allocator.Error!Index {
         .uri = from.uri,
         .attributes = try from.attributes.clone(dom.arena),
     });
+    for ([_][]const u8{ states.focus, states.popover, states.modal }) |state| dom.removeAttribute(made, state);
     if (!is_deep) return made;
     var child = from.first;
     while (child) |inside| : (child = dom.nodes.items[inside].next) {
