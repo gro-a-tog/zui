@@ -2,8 +2,8 @@
 //! ask a browser: which values a property takes, what they compute to and what
 //! lies between two of them.
 //!
-//!     wpt-values run <root> <out> <record> [--quick] [--gains <file> <lost>] [--jobs <n>]
-//!     wpt-values worker <root> <page>...
+//!     wpt-values run <root> <out> <record> [--quick | --starting] [--gains <file> <lost>] [--jobs <n>]
+//!     wpt-values worker <start> <root> <page>...
 //!
 //! `run` finds the pages under `css/` of the checkout at `<root>`, runs their
 //! checks in worker processes, and writes each check with what came of it to
@@ -12,8 +12,10 @@
 //! pages of the record alone, and `--gains` writes the record with each new
 //! pass to `<file>`. It then fails on nothing, since the build copies what a run
 //! wrote only when the run succeeds, and writes to `<lost>` what it would have
-//! failed on. A worker prints a line for each check of a page, and then one for
-//! the page. The driver is modelled on std/Build/Step/Run.zig.
+//! failed on. `--starting` runs the transitions of the record from a starting style
+//! in the place of a style before, into `starting.tsv`, and fails on each that
+//! passes the other way alone. A worker prints a line for each check of a page, and
+//! then one for the page. The driver is modelled on std/Build/Step/Run.zig.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -52,12 +54,14 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len < 4) usage(args[0]);
-    var root = Io.Dir.cwd().openDir(io, args[2], .{}) catch |err|
-        std.process.fatal("cannot open the checkout of web-platform-tests at {s}: {t}; tests/wpt/fetch.sh makes it", .{ args[2], err });
+    if (args.len < 5) usage(args[0]);
+    const is_worker = std.mem.eql(u8, args[1], "worker");
+    const root_path = args[if (is_worker) 3 else 2];
+    var root = Io.Dir.cwd().openDir(io, root_path, .{}) catch |err|
+        std.process.fatal("cannot open the checkout of web-platform-tests at {s}: {t}; tests/wpt/fetch.sh makes it", .{ root_path, err });
     defer root.close(io);
-    if (std.mem.eql(u8, args[1], "worker")) return worker(gpa, io, root, args[3..]);
-    if (!std.mem.eql(u8, args[1], "run") or args.len < 5) usage(args[0]);
+    if (is_worker) return worker(gpa, io, root, std.meta.stringToEnum(judge.Start, args[2]) orelse usage(args[0]), args[4..]);
+    if (!std.mem.eql(u8, args[1], "run")) usage(args[0]);
     var driver: Driver = .{
         .arena = arena,
         .gpa = gpa,
@@ -72,6 +76,8 @@ pub fn main(init: std.process.Init) !void {
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--quick")) {
             driver.is_quick = true;
+        } else if (std.mem.eql(u8, args[i], "--starting")) {
+            driver.start = .starting_style;
         } else if (std.mem.eql(u8, args[i], "--gains") and i + 2 < args.len) {
             driver.gains = .{ .record_path = args[i + 1], .lost_path = args[i + 2] };
             i += 2;
@@ -85,15 +91,15 @@ pub fn main(init: std.process.Init) !void {
 
 fn usage(name: []const u8) noreturn {
     std.process.fatal(
-        \\usage: {s} run <root> <out> <record> [--quick] [--gains <file> <lost>] [--jobs <n>]
-        \\       {s} worker <root> <page>...
+        \\usage: {s} run <root> <out> <record> [--quick | --starting] [--gains <file> <lost>] [--jobs <n>]
+        \\       {s} worker <start> <root> <page>...
     , .{ name, name });
 }
 
 /// What stands before a line about one check.
 const check_mark = "\t";
 
-fn worker(gpa: Allocator, io: Io, root: Io.Dir, pages: []const []const u8) !void {
+fn worker(gpa: Allocator, io: Io, root: Io.Dir, start: judge.Start, pages: []const []const u8) !void {
     limitMemory();
     var buffer: [16 << 10]u8 = undefined;
     var stdout = Io.File.stdout().writerStreaming(io, &buffer);
@@ -101,7 +107,7 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, pages: []const []const u8) !void
     for (pages) |path| {
         var arena_state: std.heap.ArenaAllocator = .init(gpa);
         defer arena_state.deinit();
-        try runPage(arena_state.allocator(), gpa, io, root, path, out);
+        try runPage(arena_state.allocator(), gpa, io, root, start, path, out);
         try out.flush();
     }
 }
@@ -116,15 +122,16 @@ fn limitMemory() void {
 }
 
 /// Prints what comes of each check of the page at `path`, and then the page.
-fn runPage(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out: *Io.Writer) !void {
+fn runPage(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, start: judge.Start, path: []const u8, out: *Io.Writer) !void {
     const bytes = try root.readFileAlloc(io, path, arena, .limited(16 << 20));
+    if (start == .starting_style and !Checks.hasMotions(bytes)) return out.print("{s}\t0\t0\t\n", .{path});
     const document = load(arena, path, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.MalformedXml => return out.print("{s}\t0\t0\tXML that the reader refuses\n", .{path}),
     };
     var checks: Checks = .{};
     const why = try Script.runChecks(gpa, arena, io, root, path, &document, &checks);
-    const results = try judge.judge(Backend, arena, .{ .gpa = gpa, .io = io, .root = root, .path = path }, .{ .stack = .{ .stem_darkening = false } }, &checks);
+    const results = try judge.judge(Backend, arena, .{ .gpa = gpa, .io = io, .root = root, .path = path }, .{ .stack = .{ .stem_darkening = false } }, &checks, start);
     for (checks.list.items, results) |*check, result| {
         try out.print(check_mark ++ "{t}\t{t}\t{s}\t", .{ result.verdict, check.kind, if (check.property.len == 0) "-" else check.property });
         try writePlain(out, try names.nameOf(arena, check));
@@ -188,6 +195,7 @@ const Driver = struct {
     self_path: []const u8,
     gains: ?Gains = null,
     is_quick: bool = false,
+    start: judge.Start = .before_change,
     jobs: u32 = 0,
     pages: []const []const u8 = &.{},
     outcomes: []Outcome = &.{},
@@ -216,7 +224,9 @@ const Driver = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.MalformedRecord => std.process.fatal("{s} has a line that names no checks of a page", .{driver.record_path}),
         };
-        driver.pages = if (driver.is_quick) record.pages.keys() else try driver.discover();
+        // Only a check of the record starts wrong from a starting style alone.
+        const is_whole = !driver.is_quick and driver.start == .before_change;
+        driver.pages = if (is_whole) try driver.discover() else record.pages.keys();
         driver.outcomes = try arena.alloc(Outcome, driver.pages.len);
         @memset(driver.outcomes, .{});
         const jobs = if (driver.jobs != 0) driver.jobs else @as(u32, @intCast(std.Thread.getCpuCount() catch 1));
@@ -287,7 +297,7 @@ const Driver = struct {
         const gpa = driver.gpa;
         var argv: std.ArrayList([]const u8) = .empty;
         defer argv.deinit(gpa);
-        try argv.appendSlice(gpa, &.{ driver.self_path, "worker", driver.root_path });
+        try argv.appendSlice(gpa, &.{ driver.self_path, "worker", @tagName(driver.start), driver.root_path });
         try argv.appendSlice(gpa, driver.pages[first..stop]);
         const result = try std.process.run(gpa, driver.io, .{
             .argv = argv.items,
@@ -328,6 +338,17 @@ const Driver = struct {
         return "no reason";
     }
 
+    /// Prints why the run from starting styles left checks out, and how many each time.
+    fn printLeftOut(driver: *const Driver, out: *Io.Writer) !void {
+        var reasons: std.array_hash_map.String(usize) = .empty;
+        for (driver.outcomes) |*outcome| for (outcome.checks) |check| {
+            if (!std.mem.startsWith(u8, check, "unread\t")) continue;
+            const entry = try reasons.getOrPutValue(driver.arena, check[std.mem.findScalarLast(u8, check, '\t').? + 1 ..], 0);
+            entry.value_ptr.* += 1;
+        };
+        for (reasons.keys(), reasons.values()) |reason, count| try out.print("  left out, {s}: {d}\n", .{ reason, count });
+    }
+
     fn report(driver: *Driver, record: *Record, start: Io.Timestamp) !void {
         const arena = driver.arena;
         const io = driver.io;
@@ -347,7 +368,7 @@ const Driver = struct {
             if (outcome.is_crash) crashed += 1 else unread += 1;
         }
         // The quick run leaves the results of a whole one where they are.
-        if (!driver.is_quick) try out_dir.writeFile(io, .{ .sub_path = "values.tsv", .data = tsv.written() });
+        if (!driver.is_quick) try out_dir.writeFile(io, .{ .sub_path = if (driver.start == .starting_style) "starting.tsv" else "values.tsv", .data = tsv.written() });
 
         var buffer: [4096]u8 = undefined;
         var stdout = Io.File.stdout().writerStreaming(io, &buffer);
@@ -355,9 +376,10 @@ const Driver = struct {
         defer out.flush() catch {};
         var total: usize = 0;
         for (counts.values) |count| total += count;
-        try out.print("{d} checks of values on {d} pages in {d}s:", .{ total, driver.pages.len, start.durationTo(Io.Clock.awake.now(io)).toSeconds() });
+        try out.print("{d} checks of values on {d} pages{s} in {d}s:", .{ total, driver.pages.len, if (driver.start == .starting_style) ", their transitions from a starting style," else "", start.durationTo(Io.Clock.awake.now(io)).toSeconds() });
         for (std.enums.values(judge.Verdict)) |verdict| try out.print(" {d} {t}", .{ counts.get(verdict), verdict });
         try out.print("; {d} pages not read to their end, {d} crashed\n", .{ unread, crashed });
+        if (driver.start == .starting_style) try driver.printLeftOut(out);
 
         var failures: Io.Writer.Allocating = .init(arena);
         var lost: usize = 0;
@@ -366,18 +388,22 @@ const Driver = struct {
             const passes = record.pages.get(path) orelse continue;
             for (passes.keys()) |key| {
                 if (outcome.passes.contains(key)) continue;
+                const found = for (outcome.checks) |check| {
+                    if (!Outcome.isPassed(check) and std.mem.eql(u8, &Outcome.keyOf(check), &key)) break check;
+                } else null;
+                // The other run tells of what this one does not read.
+                if (driver.start == .starting_style and (found == null or std.mem.startsWith(u8, found.?, "unread\t"))) continue;
                 lost += 1;
                 if (lost > max_named) continue;
-                const check = for (outcome.checks) |check| {
-                    if (!Outcome.isPassed(check) and std.mem.eql(u8, &Outcome.keyOf(check), &key)) break check;
-                } else {
+                const check = found orelse {
                     try failures.writer.print("  {s}: the check {s} is no longer made\n", .{ path, key });
                     continue;
                 };
-                try failures.writer.print("  {s} no longer passes: {s}\n", .{ path, check });
+                const how = if (driver.start == .starting_style) "passes, but not from a starting style" else "no longer passes";
+                try failures.writer.print("  {s} {s}: {s}\n", .{ path, how, check });
             }
         }
-        if (lost != 0) try failures.writer.print("{d} recorded checks no longer pass\n", .{lost});
+        if (lost != 0) try failures.writer.print("{d} recorded checks {s}\n", .{ lost, if (driver.start == .starting_style) "do not pass from a starting style" else "no longer pass" });
 
         if (driver.gains) |gains| {
             const cwd = Io.Dir.cwd();

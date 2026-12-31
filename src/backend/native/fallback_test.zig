@@ -15,6 +15,7 @@ const Ui = zui.Ui;
 // into another module for a value.
 const Renderer: type = @import("native").Renderer;
 const Software: type = zui.software.Renderer;
+const Vulkan: type = @import("vulkan");
 const wayland = @import("wayland");
 
 /// What the window shows, which a test changes from one frame to the next.
@@ -205,9 +206,15 @@ fn largestDifference(a: []const u8, b: []const u8) u8 {
     return largest;
 }
 
+/// Keeps the GPU's driver loaded from the first test to the end of the
+/// process. NVIDIA's takes static TLS with each load that glibc never gives
+/// back, and beside the validation layer a process has room for 14 loads.
+var driver: ?Vulkan.Context = null;
+
 /// A context whose retries wait a millisecond, and twice as long after
 /// each failure, so that a test waits for no seconds.
 fn initContext() !Renderer.Context {
+    if (driver == null) driver = try .init(gpa, io);
     var context: Renderer.Context = try .init(gpa, io);
     context.first_retry = .fromMilliseconds(1);
     return context;

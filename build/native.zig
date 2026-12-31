@@ -19,6 +19,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .imports = &.{
             .{ .name = "zui", .module = zui },
             .{ .name = "native", .module = native },
+            .{ .name = "vulkan", .module = @import("vulkan.zig").module(b, zui) },
             .{ .name = "wayland", .module = @import("wayland.zig").module(b, zui) },
         },
     }) });

@@ -243,6 +243,11 @@ pub fn isPage(bytes: []const u8) bool {
     } else false;
 }
 
+/// Whether the page that is `bytes` loads the file whose functions check motions.
+pub fn hasMotions(bytes: []const u8) bool {
+    return std.mem.find(u8, bytes, "support/interpolation-testcommon.js") != null;
+}
+
 /// Records what a call of `function` checks.
 pub fn call(checks: *Checks, script: *Script, function: Function, arguments: []const Value) Error!Value {
     const recorder: Recorder = .{ .checks = checks, .script = script };
