@@ -3219,6 +3219,7 @@ fn moveRelative(comptime can_turn: bool, scratch: *Scratch, tape: *Tape, begin: 
     const records = scratch.records.items;
     // What a box out of flow holds moves again once that box has its place.
     if (scratch.shifts.items.len != 0) forgetShifts(scratch, begin, end);
+    if (begin != 0 and scratch.met.has_part_shift) forgetMoved(scratch, tape, begin, end);
     var next = std.sort.lowerBound(Tape.Position, records, begin, orderRecord);
     while (findRelativePos(records, next, end)) |i| {
         next = i + 1;
@@ -3245,6 +3246,18 @@ noinline fn forgetShifts(scratch: *Scratch, begin: u32, end: u32) void {
     const first = std.sort.lowerBound(Shift, shifts, begin, orderShift);
     const last = first + std.sort.lowerBound(Shift, shifts[first..], end, orderShift);
     scratch.shifts.replaceRangeAssumeCapacity(first, last - first, &.{});
+}
+
+/// Forgets where `moveEdges` had what the paragraphs from `begin` up to `end`
+/// hold. The layout since then has noted every other element there again.
+noinline fn forgetMoved(scratch: *Scratch, tape: *const Tape, begin: u32, end: u32) void {
+    const paragraphs = tape.paragraphScratch() orelse return;
+    const ends = tape.nodes.items(.end);
+    const declared = paragraphs.declared.items;
+    for (declared[std.sort.lowerBound(Tape.Paragraph, declared, begin, orderParagraph)..]) |paragraph| {
+        if (paragraph.node >= end) break;
+        @memset(scratch.noted.exact.items[paragraph.node + 1 .. ends[paragraph.node]], .{});
+    }
 }
 
 /// Moves each edge in element `n` to the device pixel where the rest of `shift`

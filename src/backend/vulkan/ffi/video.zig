@@ -577,9 +577,9 @@ pub const Timeline = struct {
 /// The most images of FFmpeg's one submission reads.
 pub const max_timelines = 16;
 
-/// Submits `commands` as `vk.Device.submit` does, and has them also wait
-/// for each of `timelines` before a fragment shader runs, and signal each
-/// when they have finished.
+/// Submits `commands`, after those of `options.first`, as `vk.Device.submit`
+/// does, and has them also wait for each of `timelines` before a fragment
+/// shader runs, and signal each when they have finished.
 pub fn submit(device: vk.Device, commands: vk.CommandBuffer, options: vk.Device.Submit, timelines: []const Timeline) vk.Error!void {
     assert(timelines.len <= max_timelines);
     var waits: [max_timelines + 1]c.VkSemaphore = undefined;
@@ -618,14 +618,15 @@ pub fn submit(device: vk.Device, commands: vk.CommandBuffer, options: vk.Device.
         .signalSemaphoreValueCount = signal_count,
         .pSignalSemaphoreValues = &signal_values,
     };
+    const buffers = [2]c.VkCommandBuffer{ if (options.first) |first| first.handle else commands.handle, commands.handle };
     const info: c.VkSubmitInfo = .{
         .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .pNext = &values,
         .waitSemaphoreCount = wait_count,
         .pWaitSemaphores = &waits,
         .pWaitDstStageMask = &wait_stages,
-        .commandBufferCount = 1,
-        .pCommandBuffers = &commands.handle,
+        .commandBufferCount = if (options.first != null) 2 else 1,
+        .pCommandBuffers = &buffers,
         .signalSemaphoreCount = signal_count,
         .pSignalSemaphores = &signals,
     };
