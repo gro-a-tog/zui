@@ -170,6 +170,14 @@ pub fn waitIdle(context: *Context, io: std.Io) void {
 }
 
 const testing = std.testing;
+const test_context = @import("test_context.zig");
+
+/// The context of a program of its own. The one that the other tests share
+/// stays beside it, so that no test loads the driver again.
+fn initProgram(options: Options) !Context {
+    _ = try test_context.get();
+    return initOptions(testing.allocator, testing.io, options);
+}
 
 /// Whether every pipeline of `renderer` came from its context's pipeline
 /// cache, and none was compiled.
@@ -184,7 +192,7 @@ fn isEveryPipelineCached(renderer: *const Renderer) bool {
 /// and returns whether the renderer took every pipeline from the cache.
 /// Saves the cache when `is_saved`.
 fn makeRenderer(dir: []const u8, is_saved: bool) !bool {
-    var context: Context = try .initOptions(testing.allocator, testing.io, .{ .pipeline_cache_dir = dir });
+    var context = try initProgram(.{ .pipeline_cache_dir = dir });
     defer context.deinit();
     const is_cached = try makeRendererOf(&context);
     if (is_saved) try context.savePipelineCache(testing.io);
@@ -238,7 +246,7 @@ test "a renderer has its records' pipelines compiled by tasks only where no file
     const dir = try std.Io.Dir.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
     defer testing.allocator.free(dir);
     for ([_]bool{ true, false }) |is_first| {
-        var context: Context = try .initOptions(testing.allocator, io, .{ .pipeline_cache_dir = dir });
+        var context = try initProgram(.{ .pipeline_cache_dir = dir });
         defer context.deinit();
         try testing.expectEqual(is_first, context.pipeline_cache.isCold(io));
         var renderer: Renderer = try .init(testing.allocator, io, &context, .headless, .{ 8, 8 });
@@ -254,7 +262,7 @@ test "a renderer has its records' pipelines compiled by tasks only where no file
 
 test "a build that is canceled while tasks compile for it ends after they do" {
     const io = testing.io;
-    var context: Context = try .init(testing.allocator, io);
+    var context = try initProgram(.{});
     defer context.deinit();
     try testing.expect(context.pipeline_cache.isCold(io));
     var build = io.async(Renderer.init, .{ testing.allocator, io, &context, .headless, .{ 8, 8 } });
@@ -275,7 +283,7 @@ test "programs with other shaders that start at once each keep a pipeline cache 
     for (0..2) |start| {
         var contexts: [2]Context = undefined;
         for (&contexts, 0..) |*context, program| {
-            context.* = try .init(testing.allocator, testing.io);
+            context.* = try initProgram(.{});
             errdefer for (contexts[0 .. program + 1]) |*made| made.deinit();
             try setShaders(context, dir, program);
         }
@@ -333,7 +341,7 @@ test "a pipeline cache past its limit starts anew with the next program" {
     defer testing.allocator.free(dir);
     try testing.expect(!try makeRenderer(dir, true));
     {
-        var context: Context = try .initOptions(testing.allocator, testing.io, .{ .pipeline_cache_dir = dir });
+        var context = try initProgram(.{ .pipeline_cache_dir = dir });
         defer context.deinit();
         const cache = &context.pipeline_cache;
         cache.limit = cache.saved_len;
