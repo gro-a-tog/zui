@@ -576,6 +576,8 @@ pub const Device = struct {
         /// The semaphores of the images of a video decoder that the
         /// commands read.
         timelines: []const video.Timeline = &.{},
+        /// Other commands that run before them, where `timelines` has any.
+        first: ?CommandBuffer = null,
     };
 
     pub fn submit(device: Device, commands: CommandBuffer, options: Submit) Error!void {

@@ -152,6 +152,9 @@ pub const Frame = struct {
     /// The semaphores of those images, which the frame's submission waits
     /// for and signals.
     timelines: std.ArrayList(ffi.Timeline) = .empty,
+    /// Moves those images to the sampled layout, from the renderer's pool.
+    /// Made for the first picture that a decoder left in another.
+    moves: ?vk.CommandBuffer = null,
 
     /// The GPU must have finished the frame.
     pub fn deinit(frame: *Frame, gpa: Allocator, device: vk.Device) void {
@@ -182,6 +185,14 @@ pub const Frame = struct {
 const Hold = struct {
     player: *Player,
     slot: u8,
+
+    fn image(held: Hold) Player.File.Image {
+        return held.player.pictureAt(held.slot).held.image.?;
+    }
+
+    fn isBefore(_: void, a: Hold, b: Hold) bool {
+        return @intFromPtr(a.player) < @intFromPtr(b.player);
+    }
 };
 
 /// A picture to copy from the frame's staging buffer into a texture.
@@ -347,7 +358,6 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     const device = options.device;
     frame.uploads.clearRetainingCapacity();
     frame.draws.clearRetainingCapacity();
-    frame.timelines.clearRetainingCapacity();
     video.placed += 1;
     errdefer video.unplace(frame);
     if (!video.has_looked) {
@@ -614,7 +624,6 @@ fn borrow(video: *Video, gpa: Allocator, frame: *Frame, device: vk.Device, pipel
     if (frame.holds.items.len == ffi.max_timelines) return null;
     try frame.holds.ensureUnusedCapacity(gpa, 1);
     try frame.timelines.ensureTotalCapacity(gpa, frame.holds.items.len + 1);
-    const handle, const pool = image.name();
     var found: ?usize = null;
     var at: usize = 0;
     while (at < video.textures.items.len) {
@@ -624,25 +633,25 @@ fn borrow(video: *Video, gpa: Allocator, frame: *Frame, device: vk.Device, pipel
             continue;
         }
         const borrowed = texture.source.borrowed;
-        if (borrowed.pool != pool) {
+        if (borrowed.pool != image.pool) {
             // The decoder made its images again, as it does when the size
             // of the pictures changes, and those of the pool before are
             // gone or going.
             video.retire(at);
             continue;
         }
-        if (borrowed.image == handle) found = at;
+        if (borrowed.image == image.handle) found = at;
         at += 1;
     }
     if (found) |known| return &video.textures.items[known];
     try video.reserve(gpa);
-    var planes: ffi.Planes = try .init(device, handle, image.is_deep);
+    var planes: ffi.Planes = try .init(device, image.handle, image.is_deep);
     errdefer planes.deinit(device);
     const set = try pipeline.allocateSet(device, sampler, planes.luma, planes.chroma);
     video.textures.appendAssumeCapacity(.{
         .index = index,
         .generation = generation,
-        .source = .{ .borrowed = .{ .image = handle, .pool = pool, .planes = planes } },
+        .source = .{ .borrowed = .{ .image = image.handle, .pool = image.pool, .planes = planes } },
         .set = set,
     });
     video.stats.borrowed += 1;
@@ -689,19 +698,10 @@ fn textureFor(video: *Video, gpa: Allocator, device: vk.Device, pipeline: ffi.Pi
     return &video.textures.items[video.textures.items.len - 1];
 }
 
-/// Records the copies of the frame's pictures into their textures, and the
-/// move of each decoder's image it samples to the sampled layout. Call it
-/// outside a render pass on the thread that submits, which must then
-/// submit: the decoder now waits for that submission.
-pub fn recordUploads(commands: vk.CommandBuffer, frame: *Frame) void {
+/// Records the copies of the frame's pictures into their textures. Call it
+/// outside a render pass.
+pub fn recordUploads(commands: vk.CommandBuffer, frame: *const Frame) void {
     if (!is_enabled) return;
-    frame.timelines.clearRetainingCapacity();
-    for (frame.holds.items) |hold| {
-        const image = hold.player.pictureAt(hold.slot).held.image orelse continue;
-        const use = image.use(ffi.sampled_layout, ffi.sampled_access);
-        if (use.layout != ffi.sampled_layout) ffi.makeSampled(commands, use.image, use.layout);
-        frame.timelines.appendAssumeCapacity(.{ .semaphore = use.semaphore, .wait = use.value, .signal = use.value + 1 });
-    }
     for (frame.uploads.items) |upload| {
         const from: vk.Layout = if (upload.is_filled) .shader_read else .undefined;
         commands.transition(upload.luma, from, .transfer_destination);
@@ -712,6 +712,40 @@ pub fn recordUploads(commands: vk.CommandBuffer, frame: *Frame) void {
         commands.copyBufferToImage(frame.staging.?, upload.offsets[1], chroma, 0, .{ .w = upload.pairs[0], .h = upload.pairs[1] });
         commands.transition(chroma, .transfer_destination, .shader_read);
     }
+}
+
+/// Submits `commands`, which draw what `frame` lists, with `options`, to run
+/// once the decoders have written the pictures that they sample. `pool` is the
+/// one that `commands` came from.
+pub fn submit(frame: *Frame, context: *Context, io: std.Io, pool: vk.CommandPool, commands: vk.CommandBuffer, options: vk.Device.Submit) vk.Error!void {
+    if (!is_enabled or frame.holds.items.len == 0) return context.submit(io, commands, options);
+    // Each image stays locked until the submission is in the queue. A renderer
+    // that submitted in between would wait there for a signal after it, and the
+    // queue for good. Every renderer locks in the order of the players, so that
+    // no two of them wait for each other.
+    std.sort.insertion(Hold, frame.holds.items, {}, Hold.isBefore);
+    frame.timelines.clearRetainingCapacity();
+    defer for (frame.holds.items[0..frame.timelines.items.len]) |hold| hold.image().unlock();
+    var moves: ?vk.CommandBuffer = null;
+    for (frame.holds.items) |hold| {
+        const image = hold.image();
+        const use = image.lock();
+        // `borrow` made room.
+        frame.timelines.appendAssumeCapacity(.{ .semaphore = use.semaphore, .wait = use.value, .signal = use.value + 1 });
+        if (use.layout == ffi.sampled_layout) continue;
+        if (moves == null) {
+            if (frame.moves == null) frame.moves = try pool.allocate(context.device);
+            try frame.moves.?.begin();
+            moves = frame.moves;
+        }
+        ffi.makeSampled(moves.?, image.handle, use.layout);
+    }
+    if (moves) |recorded| try recorded.end();
+    var waiting = options;
+    waiting.first = moves;
+    waiting.timelines = frame.timelines.items;
+    try context.submit(io, commands, waiting);
+    for (frame.holds.items, frame.timelines.items) |hold, timeline| hold.image().noteUse(timeline.signal, ffi.sampled_layout, ffi.sampled_access);
 }
 
 /// The target of a draw, and how the renderer cuts and fades it.
