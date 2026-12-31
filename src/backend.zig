@@ -13,6 +13,8 @@ const style = @import("style.zig");
 const text = @import("text.zig");
 const windowing = @import("windowing.zig");
 
+pub const glibc = @import("ffi/glibc.zig");
+
 /// A Wayland display connection, as a platform hands it to a renderer.
 pub const WaylandDisplay = opaque {};
 

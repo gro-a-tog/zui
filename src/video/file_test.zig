@@ -1230,7 +1230,7 @@ test "a player of bytes destroyed while a frame holds its picture reads none of 
     try testing.expect(is_kept);
 }
 
-const glibc = @import("ffi/glibc.zig");
+const glibc = @import("../ffi/glibc.zig");
 
 /// The memory that glibc's arenas other than the main one keep resident,
 /// in KiB: the mappings of `/proc/self/smaps` that are anonymous, writable
