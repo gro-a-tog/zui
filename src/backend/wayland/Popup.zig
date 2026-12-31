@@ -32,10 +32,14 @@ xdg_surface: *xdg.Surface,
 xdg_popup: *xdg.Popup,
 /// Shows a buffer at the pop-up's logical size, as a window's does.
 viewport: ?*wp.Viewport,
-/// The size in logical pixels, as asked for and then as configured.
+/// The size of its element in logical pixels, as asked for and then as
+/// configured. The compositor places the pop-up by it.
 extent: Window.Extent,
-/// Where its top-left corner is in the window, in logical pixels, as the
-/// compositor last configured it.
+/// How far the surface reaches past each side of `extent`, in whole logical
+/// pixels.
+outset: geometry.Edges,
+/// Where the top-left corner of its element is in the window, in logical
+/// pixels, as the compositor last configured it.
 origin: geometry.Point,
 /// What the last `xdg_popup.configure` proposed, which the next
 /// `xdg_surface.configure` takes on.
@@ -93,6 +97,7 @@ pub fn create(parent: *Window, placement: zui.backend.PopupPlacement) Allocator.
         .xdg_popup = xdg_popup,
         .viewport = viewport,
         .extent = extent,
+        .outset = placement.outset,
         .origin = .{ .x = placement.anchor.x, .y = placement.anchor.y + placement.anchor.h },
         .proposed = .{ .origin = .{}, .extent = extent },
     };
@@ -120,10 +125,19 @@ pub fn id(popup: *const Popup) input.WindowId {
     return popup.number;
 }
 
-/// The size in logical pixels, which the first `resize` event of the
-/// pop-up says it has.
+/// The size of its surface in logical pixels, which the first `resize` event of
+/// the pop-up says it has.
 pub fn size(popup: *const Popup) geometry.Size {
-    return .{ .w = @floatFromInt(popup.extent.width), .h = @floatFromInt(popup.extent.height) };
+    return .{
+        .w = @as(f32, @floatFromInt(popup.extent.width)) + popup.outset.left + popup.outset.right,
+        .h = @as(f32, @floatFromInt(popup.extent.height)) + popup.outset.top + popup.outset.bottom,
+    };
+}
+
+/// Has the surface reach `outset` past its element from the next frame on.
+pub fn setOutset(popup: *Popup, outset: geometry.Edges) void {
+    popup.outset = outset;
+    popup.stretch();
 }
 
 /// The scale of the window it belongs to, which it draws at.
@@ -131,10 +145,16 @@ pub fn scale(popup: *const Popup) f32 {
     return popup.parent.scale();
 }
 
-/// Where its top-left corner is in the window, in logical pixels, as the
-/// compositor last configured it. It may lie outside the window.
+/// Where the top-left corner of its element is in the window, in logical pixels,
+/// as the compositor last configured it. It may lie outside the window.
 pub fn position(popup: *const Popup) geometry.Point {
     return popup.origin;
+}
+
+/// Where the top-left corner of its surface is in the window, which the
+/// compositor counts the pointer from.
+pub fn corner(popup: *const Popup) geometry.Point {
+    return .{ .x = popup.origin.x - popup.outset.left, .y = popup.origin.y - popup.outset.top };
 }
 
 pub fn surface(popup: *Popup) zui.backend.Surface {
@@ -201,9 +221,8 @@ fn configured(popup: *Popup) void {
     popup.origin = popup.proposed.origin;
     popup.extent = popup.proposed.extent;
     popup.is_configured = true;
-    if (popup.viewport) |viewport| {
-        viewport.setDestination(popup.extent.width, popup.extent.height);
-    } else {
+    popup.stretch();
+    if (popup.viewport == null) {
         const buffer_scale: u31 = @intCast(@max(1, popup.parent.scale_120 / 120));
         if (buffer_scale != popup.buffer_scale) {
             popup.wl_surface.setBufferScale(buffer_scale);
@@ -211,6 +230,22 @@ fn configured(popup: *Popup) void {
         }
     }
     popup.connection.pushId(popup.number, .{ .resize = .{ .size = popup.size(), .scale = popup.scale() } });
+}
+
+/// Tells the compositor how large the surface shows, which part of it is the
+/// element that it places, and that the pointer is over the pop-up there alone.
+/// The commit of the next frame carries it.
+fn stretch(popup: *Popup) void {
+    const logical = popup.size();
+    if (popup.viewport) |viewport| viewport.setDestination(@trunc(logical.w), @trunc(logical.h));
+    if (std.meta.eql(popup.outset, .{})) return;
+    const x: i32 = @trunc(popup.outset.left);
+    const y: i32 = @trunc(popup.outset.top);
+    popup.xdg_surface.setWindowGeometry(x, y, popup.extent.width, popup.extent.height);
+    const region = popup.connection.compositor.?.createRegion() catch |err| return popup.connection.fail(err);
+    defer region.destroy();
+    region.add(x, y, popup.extent.width, popup.extent.height);
+    popup.wl_surface.setInputRegion(region);
 }
 
 /// What the positioner's anchor and gravity are for a pop-up on `side` of

@@ -89,7 +89,12 @@ pub const Popup = struct {
     }
 
     pub fn size(popup: *const Popup) geometry.Size {
-        return popup.placement.size;
+        const outset = popup.placement.outset;
+        return .{ .w = popup.placement.size.w + outset.left + outset.right, .h = popup.placement.size.h + outset.top + outset.bottom };
+    }
+
+    pub fn setOutset(popup: *Popup, outset: geometry.Edges) void {
+        popup.placement.outset = outset;
     }
 
     pub fn scale(popup: *const Popup) f32 {
