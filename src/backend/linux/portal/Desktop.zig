@@ -28,9 +28,13 @@ const settings = @import("settings.zig");
 
 shared: *Shared,
 
-/// How a test points the desktop at a bus of its own, in place of what the
-/// environment names.
+/// What the desktop knows of the program, and how a test points it at a
+/// bus of its own in place of what the environment names.
 pub const Options = struct {
+    /// The program's application id, which its desktop file is named after.
+    /// With it the portal can call the program when a person clicks a
+    /// notification, which brings the token that raises a window.
+    app_id: ?[]const u8 = null,
     /// The address of the session bus. Null reads
     /// `DBUS_SESSION_BUS_ADDRESS` from the environment the process started
     /// with.
@@ -46,6 +50,7 @@ pub const InitError = Allocator.Error || Signal.InitError;
 const Shared = struct {
     gpa: Allocator,
     io: Io,
+    app_id: ?[]u8,
     session_bus_address: ?[]u8,
     launch_limit: Io.Duration,
     /// Guards every field below but `signal` and `task`, and the answers of
@@ -294,19 +299,22 @@ pub const Window = struct {
     }
 };
 
-/// Starts the task that speaks to the portal for every window of an app, on
-/// the session bus that the environment names. It waits for nothing.
-pub fn init(gpa: Allocator, io: Io) InitError!Desktop {
-    return initWith(gpa, io, .{});
+/// Starts the task that speaks to the portal for every window of the app
+/// `app_id`, on the session bus that the environment names. It waits for
+/// nothing.
+pub fn init(gpa: Allocator, io: Io, app_id: ?[]const u8) InitError!Desktop {
+    return initWith(gpa, io, .{ .app_id = app_id });
 }
 
 /// Starts the task with what `options` names in place of the environment.
 pub fn initWith(gpa: Allocator, io: Io, options: Options) InitError!Desktop {
     const shared = try gpa.create(Shared);
     errdefer gpa.destroy(shared);
+    const app_id = if (options.app_id) |text| try gpa.dupe(u8, text) else null;
+    errdefer if (app_id) |text| gpa.free(text);
     const address = if (options.session_bus_address) |text| try gpa.dupe(u8, text) else null;
     errdefer if (address) |text| gpa.free(text);
-    shared.* = .{ .gpa = gpa, .io = io, .session_bus_address = address, .launch_limit = options.launch_limit, .signal = try .init() };
+    shared.* = .{ .gpa = gpa, .io = io, .app_id = app_id, .session_bus_address = address, .launch_limit = options.launch_limit, .signal = try .init() };
     shared.task = io.concurrent(run, .{shared}) catch |err| switch (err) {
         error.ConcurrencyUnavailable => task: {
             log.info("the desktop's settings and dialogs are not reached: this io runs nothing concurrently", .{});
@@ -331,6 +339,7 @@ pub fn deinit(the_desktop: *Desktop) void {
     shared.closed.deinit(gpa);
     shared.signal.deinit();
     if (shared.session_bus_address) |text| gpa.free(text);
+    if (shared.app_id) |text| gpa.free(text);
     gpa.destroy(shared);
     the_desktop.* = undefined;
 }
@@ -518,6 +527,8 @@ const Environment = struct {
 const Serving = struct {
     shared: *Shared,
     session: Connection,
+    /// The serial of `Register`, until its reply arrives.
+    register_serial: ?u32 = null,
     /// The serial of `ReadAll`, until its reply arrives.
     read_serial: ?u32 = null,
     /// What the portal said so far.
@@ -680,14 +691,25 @@ const Serving = struct {
         serving.session.deinit();
     }
 
-    /// Asks the bus for the signals the task follows, then asks the portal
-    /// for its settings, whose reply `onReply` reads.
+    /// Asks the bus for the signals the task follows, then tells the portal
+    /// which program this is and asks for its settings, whose replies
+    /// `onReply` reads.
     fn start(serving: *Serving) !void {
         const session = &serving.session;
         try session.addMatch(settings.changed_rule);
         try session.addMatch(settings.interface_changed_rule);
         var rule_buffer: [requests.max_path_len + 128]u8 = undefined;
         try session.addMatch(requests.responseRule(&rule_buffer, session.uniqueName()));
+        // Before every other call to the portal, which takes a program for
+        // one with no id from its first call on. It answers the calls of a
+        // connection in order, so none waits for this one.
+        if (serving.shared.app_id) |id| {
+            if (application.isId(id)) {
+                const register_serial = try requests.writeRegister(session, id);
+                try session.send();
+                serving.register_serial = register_serial;
+            }
+        }
         const serial = try session.beginCall(requests.portal_name, requests.portal_path, settings.interface, "ReadAll", "as");
         const namespaces = try session.out.beginArray(.string);
         for (settings.namespaces) |name| try session.out.writeString(name);
@@ -835,6 +857,12 @@ const Serving = struct {
                 return;
             };
             serving.shared.tell(.{ .notification_failed = .{ .id = ended.id, .err = err } });
+            return;
+        }
+        if (serial == serving.register_serial) {
+            serving.register_serial = null;
+            // An older portal has no such call, and does the rest.
+            if (message.kind == .@"error") log.info("the portal does not know the program as {s}, so a click on a notification raises no window: {s}", .{ serving.shared.app_id.?, message.error_name.? });
             return;
         }
         if (serial == serving.read_serial) {

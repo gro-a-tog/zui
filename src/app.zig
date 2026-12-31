@@ -513,7 +513,8 @@ pub fn App(comptime Backend: type) type {
             trace.mark("context-started");
             var providers: ProviderContext = if (ProviderContext == void) {} else try .init(gpa, io);
             errdefer if (ProviderContext != void) providers.deinit();
-            const the_desktop: Desktop = try .init(gpa, io);
+            const app_id: ?[]const u8 = if (@hasField(Options, "app_id")) options.app_id else null;
+            const the_desktop: Desktop = try .init(gpa, io, app_id);
             return .{
                 .gpa = gpa,
                 .io = io,
@@ -2888,7 +2889,7 @@ const ScriptedDesktop = struct {
     /// The events the app has not taken, oldest first.
     events: std.ArrayList(desktop.Event) = .empty,
 
-    pub fn init(gpa: Allocator, io: Io) error{}!ScriptedDesktop {
+    pub fn init(gpa: Allocator, io: Io, _: ?[]const u8) error{}!ScriptedDesktop {
         return .{ .gpa = gpa, .io = io, .arena = .init(gpa) };
     }
 

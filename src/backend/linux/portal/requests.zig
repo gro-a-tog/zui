@@ -20,6 +20,7 @@ pub const portal_path = "/org/freedesktop/portal/desktop";
 pub const file_chooser_interface = "org.freedesktop.portal.FileChooser";
 pub const open_uri_interface = "org.freedesktop.portal.OpenURI";
 pub const inhibit_interface = "org.freedesktop.portal.Inhibit";
+pub const registry_interface = "org.freedesktop.host.portal.Registry";
 pub const request_interface = "org.freedesktop.portal.Request";
 
 /// Where the paths of a connection's requests start, before its sender.
@@ -154,6 +155,18 @@ pub fn writeInhibit(connection: *Connection, parent: []const u8, token: []const 
     try writeStringOption(out, "handle_token", token);
     try writeStringOption(out, "reason", inhibit_reason);
     out.endArray(options);
+    return serial;
+}
+
+/// Writes the call of `Register` that tells the portal the application id
+/// of a program outside a sandbox, and returns its serial. The portal takes
+/// it as the first call of a connection only, and refuses an id that no
+/// desktop file is named after.
+pub fn writeRegister(connection: *Connection, app_id: []const u8) Allocator.Error!u32 {
+    const out = &connection.out;
+    const serial = try connection.beginCall(portal_name, portal_path, registry_interface, "Register", "sa{sv}");
+    try out.writeString(app_id);
+    out.endArray(try out.beginArray(.dict_entry_begin));
     return serial;
 }
 

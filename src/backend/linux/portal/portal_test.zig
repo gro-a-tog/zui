@@ -137,6 +137,50 @@ test "the settings the portal holds at start reach a window, and one that opens 
     try testing.expectEqual(said, later.takePreferences().?);
 }
 
+const NoDesktopFiles = struct {
+    fn apply(_: NoDesktopFiles, fake: *portal.testing.Portal) void {
+        fake.has_desktop_files = false;
+        fake.color_scheme = 1;
+    }
+};
+
+test "the program tells the portal its application id before anything else" {
+    var fixture: Fixture = undefined;
+    try fixture.start(Plain{});
+    defer fixture.stop();
+    var desktop: Desktop = try .initWith(gpa, io, .{ .app_id = "dev.zui.Test", .session_bus_address = fixture.bus.address() });
+    defer desktop.deinit();
+    try awaitLogged(&fixture, "ReadAll");
+    const logged = try fixture.fake.logged(gpa);
+    defer gpa.free(logged);
+    try testing.expectEqualStrings("Register dev.zui.Test\nReadAll\n", logged);
+}
+
+test "a program whose desktop file the portal does not find still follows the desktop's settings" {
+    var fixture: Fixture = undefined;
+    try fixture.start(NoDesktopFiles{});
+    defer fixture.stop();
+    var desktop: Desktop = try .initWith(gpa, io, .{ .app_id = "dev.zui.Test", .session_bus_address = fixture.bus.address() });
+    defer desktop.deinit();
+    var woken: Woken = .{};
+    var window = try desktop.open(&woken.wake);
+    defer window.close();
+    try testing.expectEqual(.dark, (try awaitPreferences(&window)).color_scheme);
+    try testing.expect(try fixture.hasLogged("Register dev.zui.Test"));
+}
+
+test "a program with no application id, or a name that is none, registers nothing" {
+    for ([_]?[]const u8{ null, "zui" }) |app_id| {
+        var fixture: Fixture = undefined;
+        try fixture.start(Plain{});
+        defer fixture.stop();
+        var desktop: Desktop = try .initWith(gpa, io, .{ .app_id = app_id, .session_bus_address = fixture.bus.address() });
+        defer desktop.deinit();
+        try awaitLogged(&fixture, "ReadAll");
+        try testing.expect(!try fixture.hasLogged("Register"));
+    }
+}
+
 /// A swatch that a sheet colors by the color scheme.
 const Swatch = struct {
     pub const Props = struct {};
@@ -387,7 +431,7 @@ test "on a bus with no portal a dialog fails, and the window keeps zui's default
 
 test "with no session bus at all a dialog fails, a link goes nowhere, and the window keeps zui's defaults" {
     // The build gives this test a session bus address that nothing serves.
-    var desktop: Desktop = try .init(gpa, io);
+    var desktop: Desktop = try .init(gpa, io, "dev.zui.Test");
     defer desktop.deinit();
     var woken: Woken = .{};
     var window = try desktop.open(&woken.wake);
@@ -910,7 +954,7 @@ test "a portal that shows no notifications fails one with an error that says so"
 
 test "with no session bus at all a program that claims its name runs alone, and a notification and a secret fail with an error that says so" {
     // The build gives this test a session bus address that nothing serves.
-    var desktop: Desktop = try .init(gpa, io);
+    var desktop: Desktop = try .init(gpa, io, "dev.zui.Test");
     defer desktop.deinit();
     var woken: Woken = .{};
     desktop.attach(&woken.wake);

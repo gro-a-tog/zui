@@ -125,7 +125,8 @@ const Queued = struct {
 
 pub const Options = struct {
     /// Names the application to the compositor, which groups windows and
-    /// finds the desktop entry by it.
+    /// finds the desktop entry by it. The desktop portal finds that entry too,
+    /// and only then may a click on a notification raise a window.
     app_id: []const u8 = "zui",
     /// The display to connect to: the name of a socket in the runtime
     /// directory, or an absolute path. Null leaves the choice to

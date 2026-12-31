@@ -810,7 +810,7 @@ pub fn activationToken(window: anytype, allocator: Allocator) Allocator.Error![]
 
 /// Fails to compile unless `Desktop` is a desktop. A desktop declares:
 ///
-///     init(gpa: Allocator, io: std.Io) !Desktop
+///     init(gpa: Allocator, io: std.Io, app_id: ?[]const u8) !Desktop
 ///     deinit(desktop: *Desktop) void
 ///     open(desktop: *Desktop, wake: *input.Wake) Allocator.Error!Window
 ///     attach(desktop: *Desktop, wake: *input.Wake) void
@@ -823,13 +823,14 @@ pub fn activationToken(window: anytype, allocator: Allocator) Allocator.Error![]
 ///         takeAnswer(window: *Window) ?Answered
 ///
 /// `init` must not wait on the desktop, so that an app with none starts as
-/// fast as one on a backend with no desktop. `open` starts keeping a window
-/// whose loop `wake` wakes, and `close` stops. `takePreferences` returns
-/// the preferences the desktop said since the last call, or null when it
-/// said none. `ask` copies a request and returns at once: the desktop
-/// works on it, with the dialog above the window `parent` identifies, and
-/// keeps the answer of a dialog for `takeAnswer`, which hands the oldest
-/// over. A link has no answer.
+/// fast as one on a backend with no desktop. `app_id` is the application id
+/// the platform was opened with, or null when it takes none. `open` starts
+/// keeping a window whose loop `wake` wakes, and `close` stops.
+/// `takePreferences` returns the preferences the desktop said since the last
+/// call, or null when it said none. `ask` copies a request and returns at
+/// once: the desktop works on it, with the dialog above the window `parent`
+/// identifies, and keeps the answer of a dialog for `takeAnswer`, which hands
+/// the oldest over. A link has no answer.
 ///
 /// `request` takes what concerns the app and no one window: a claim, a
 /// notification, a withdrawal and the three requests about a secret. It
@@ -889,7 +890,8 @@ pub const Null = struct {
     /// The events the app has not taken, oldest first.
     events: std.ArrayList(Event) = .empty,
 
-    pub fn init(gpa: Allocator, io: std.Io) error{}!Null {
+    pub fn init(gpa: Allocator, io: std.Io, app_id: ?[]const u8) error{}!Null {
+        _ = app_id;
         return .{ .gpa = gpa, .io = io };
     }
 
@@ -975,7 +977,7 @@ test Null {
         }
     };
     var counted: Counted = .{};
-    var desktop: Null = try .init(testing.allocator, testing.io);
+    var desktop: Null = try .init(testing.allocator, testing.io, null);
     defer desktop.deinit();
     var window = try desktop.open(&counted.wake);
     defer window.close();
@@ -1007,7 +1009,7 @@ test "a desktop with no service answers each request of the app with an event th
         }
     };
     var counted: Counted = .{};
-    var desktop: Null = try .init(testing.allocator, testing.io);
+    var desktop: Null = try .init(testing.allocator, testing.io, null);
     defer desktop.deinit();
     desktop.attach(&counted.wake);
     try testing.expectEqual(null, desktop.takeEvent());

@@ -1,6 +1,6 @@
 //! A fake XDG desktop portal on a private bus, so that no test or proof
-//! reaches the desktop's portal. It answers `Settings`, `FileChooser`,
-//! `OpenURI`, `Notification` and `Inhibit`, refuses a picture as
+//! reaches the desktop's portal. It answers `Registry`, `Settings`,
+//! `FileChooser`, `OpenURI`, `Notification` and `Inhibit`, refuses a picture as
 //! `xdg-desktop-portal-validate-icon` does, and at version 1 what came with
 //! version 2. `control_interface` changes what it holds, and `Quit` ends it.
 
@@ -42,6 +42,8 @@ pub const Portal = struct {
     /// cancelled, and the URIs a success gives.
     answer_code: u32 = 0,
     answer_uris: std.ArrayList([]u8) = .empty,
+    /// Whether it finds the desktop file of a program that registers.
+    has_desktop_files: bool = true,
     /// Whether it answers `org.freedesktop.portal.Notification`.
     has_notifications: bool = true,
     /// The version of that interface it says it has.
@@ -177,7 +179,16 @@ pub const Portal = struct {
 
     fn answer(portal: *Portal, call: *const Message) !void {
         const connection = &portal.connection;
-        if (call.isCall(settings.interface, "ReadAll")) {
+        if (call.isCall(requests.registry_interface, "Register")) {
+            var body = call.decoder();
+            const app_id = try body.readString();
+            if (portal.has_desktop_files) {
+                try portal.replyEmpty(call);
+            } else {
+                try connection.sendError(call, "org.freedesktop.portal.Error.Failed", "Could not register app ID: App info not found");
+            }
+            try portal.note("Register {s}", .{app_id});
+        } else if (call.isCall(settings.interface, "ReadAll")) {
             try connection.beginReply(call, "a{sa{sv}}");
             const namespaces = try connection.out.beginArray(.dict_entry_begin);
             try connection.out.beginStruct();
