@@ -4,14 +4,10 @@
 //! answers for this run. The binary still builds from the cache. The run is
 //! a `std.Build.Step.Run` with `has_side_effects` set.
 //!
-//! The library's tests are two programs, `library` and `tables`.
+//! The library's tests are two programs, `zui`, which runs in several
+//! processes at once, and `tables`.
 
 const std = @import("std");
-
-/// The program of the tests of `zui`, or of those that match `filters`.
-pub fn library(b: *std.Build, zui: *std.Build.Module, filters: []const []const u8) *std.Build.Step.Compile {
-    return b.addTest(.{ .name = "zui", .root_module = zui, .filters = filters, .test_runner = runnerOf(b, filters) });
-}
 
 /// The runner of a program with the tests that match `filters`, null for
 /// std's own.
@@ -81,8 +77,8 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// The program of the tests of the files that `src/tables.zig` names, each of
-/// which takes seconds, so that they run beside those of `library`. In the
-/// safe mode std's test runner keeps no stack traces of allocations.
+/// which takes seconds, so that they run beside those of `zui`. In the safe
+/// mode std's test runner keeps no stack traces of allocations.
 pub fn tables(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
     const root = b.createModule(.{
         .root_source_file = b.path("src/tables.zig"),
@@ -93,7 +89,7 @@ pub fn tables(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.C
     return b.addTest(.{
         .name = "tables",
         .root_module = root,
-        // The files that those import have tests of their own, which `library`
+        // The files that those import have tests of their own, which `zui`
         // runs.
         .filters = &.{ "space.scenes.", "text.bidi.tables." },
         .use_llvm = false,
