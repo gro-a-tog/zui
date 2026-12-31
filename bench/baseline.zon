@@ -21,7 +21,7 @@
         .{ .name = "paragraph cold", .instructions_per_frame = 3971892 },
         .{ .name = "paragraph warm", .instructions_per_frame = 981272 },
         .{ .name = "paragraph unchanged", .instructions_per_frame = 144538 },
-        .{ .name = "sheet apply", .instructions_per_frame = 71026570 },
+        .{ .name = "sheet apply", .instructions_per_frame = 70981760 },
         .{ .name = "sheet class", .instructions_per_frame = 1166304 },
         .{ .name = "sheet hover", .instructions_per_frame = 9121 },
         .{ .name = "gradients radius", .instructions_per_frame = 353307 },
@@ -44,7 +44,7 @@
         .{ .name = "hovers fade", .instructions_per_frame = 103084 },
         .{ .name = "planes flat", .instructions_per_frame = 8858 },
         .{ .name = "planes rest", .instructions_per_frame = 8914 },
-        .{ .name = "planes move", .instructions_per_frame = 614262 },
+        .{ .name = "planes move", .instructions_per_frame = 613712 },
         .{ .name = "light pointer", .instructions_per_frame = 25266 },
     },
 }
