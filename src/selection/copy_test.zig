@@ -4,6 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
+const image = @import("../image.zig");
 const Harness = @import("../testing.zig").Harness;
 const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
@@ -158,4 +159,121 @@ test "a hidden text takes no part in a selection, and the pointer is no I-beam o
         try w.act(&.{.{ .pointer_move = .{ .x = 15, .y = @floatFromInt(10 + (20 * line)) } }});
         try testing.expectEqual(shape, w.cursor());
     }
+}
+
+/// The line "one two three" whose second word is in a span that hides, or a
+/// hidden line whose second word is in a span that shows.
+const HiddenWord = struct {
+    pub const Props = struct { shows_word: bool = false };
+
+    pub fn render(_: *HiddenWord, ui: *Ui, props: Props) !void {
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        if (props.shows_word) ui.styleVisibility(.hidden);
+        ui.write("one ", look);
+        {
+            const span = ui.open(.{ .display = .@"inline" });
+            defer ui.close(span);
+            ui.styleVisibility(if (props.shows_word) .visible else .hidden);
+            ui.write("two", look);
+            ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } }));
+        }
+        ui.write(" three", look);
+    }
+};
+
+fn widthOfHighlight(w: *Harness.Driver) f32 {
+    const lit = w.window.core.scene.inserted.highlight orelse return 0;
+    var width: f32 = 0;
+    for (lit.shown.items) |shown| width += shown.rect.w;
+    return width;
+}
+
+test "a selection leaves out the words of a line that are hidden, as in a browser (CSS 2.2 §11.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(HiddenWord, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    try testing.expectEqualStrings("one  three", try copyBetween(w, .{ .x = 1, .y = 10 }, .{ .x = 199, .y = 10 }));
+    try testing.expectEqual(100, widthOfHighlight(w));
+    // A drag may start and end on what is hidden.
+    try testing.expectEqualStrings(" three", try copyBetween(w, .{ .x = 51, .y = 10 }, .{ .x = 199, .y = 10 }));
+    try testing.expectEqualStrings("one ", try copyBetween(w, .{ .x = 1, .y = 10 }, .{ .x = 61, .y = 10 }));
+    try testing.expectEqual(40, widthOfHighlight(w));
+    for ([_]struct { f32, style.Cursor }{ .{ 15, .text }, .{ 55, .default }, .{ 95, .text } }) |case| {
+        try w.act(&.{.{ .pointer_move = .{ .x = case[0], .y = 10 } }});
+        try testing.expectEqual(case[1], w.cursor());
+    }
+
+    const shown = try harness.openWindow(HiddenWord, .{ .shows_word = true }, .{ .size = .{ .w = 200, .h = 100 } });
+    try testing.expectEqualStrings("two", try copyBetween(shown, .{ .x = 1, .y = 10 }, .{ .x = 199, .y = 10 }));
+    for ([_]struct { f32, style.Cursor }{ .{ 15, .default }, .{ 55, .text } }) |case| {
+        try shown.act(&.{.{ .pointer_move = .{ .x = case[0], .y = 10 } }});
+        try testing.expectEqual(case[1], shown.cursor());
+    }
+}
+
+/// A line, a picture 30 by 20, two pictures beside each other in a row before a
+/// word, and a last picture, all but the last of the row with a name.
+const Standing = struct {
+    pub const Props = struct { picture: *const ?image.Handle };
+
+    pub fn render(_: *Standing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.write("before", look);
+        const handle = props.picture.* orelse return;
+        show(ui, handle, "a cat");
+        {
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            show(ui, handle, "Ada");
+            show(ui, handle, "Bob");
+            show(ui, handle, null);
+            ui.write("words", look);
+        }
+        show(ui, handle, "a dog");
+    }
+
+    fn show(ui: *Ui, handle: image.Handle, name: ?[]const u8) void {
+        const holder = ui.open(.{});
+        defer ui.close(holder);
+        ui.describe(holder, .{ .role = .image, .name = name });
+        _ = ui.image(.{ .handle = handle }, .{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 } }, .{});
+    }
+};
+
+test "a selection tints a picture that stands in no line and a copy names it, and no press starts there, as in Chrome" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var picture: ?image.Handle = null;
+    const w = try harness.openWindow(Standing, .{ .picture = &picture }, .{ .size = .{ .w = 200, .h = 120 } });
+    picture = try w.window.addImage(.{ .width = 1, .height = 1, .pixels = try testing.allocator.dupe(u8, &.{ 255, 160, 0, 255 }) });
+    w.window.invalidate();
+    try w.settle();
+
+    try testing.expectEqualStrings("before\na cat\nAdaBob\nwor", try copyBetween(w, .{ .x = 1, .y = 10 }, .{ .x = 121, .y = 50 }));
+    const lit = w.window.core.scene.inserted.highlight.?;
+    const expected = [_]geometry.Rect{
+        .{ .x = 0, .y = 0, .w = 60, .h = 20 },
+        .{ .x = 0, .y = 20, .w = 30, .h = 20 },
+        .{ .x = 0, .y = 40, .w = 30, .h = 20 },
+        .{ .x = 30, .y = 40, .w = 30, .h = 20 },
+        .{ .x = 60, .y = 40, .w = 30, .h = 20 },
+        .{ .x = 90, .y = 40, .w = 30, .h = 20 },
+    };
+    try testing.expectEqual(expected.len, lit.shown.items.len);
+    for (expected) |rect| {
+        for (lit.shown.items) |shown| {
+            if (std.meta.eql(shown.rect, rect)) break;
+        } else {
+            std.debug.print("nothing shows at {any}\n", .{rect});
+            return error.TestExpectedHighlight;
+        }
+    }
+
+    // The left half of a picture is before it and the right half after it.
+    try testing.expectEqualStrings("before", try copyBetween(w, .{ .x = 1, .y = 10 }, .{ .x = 5, .y = 30 }));
+    try testing.expectEqualStrings("before\na cat", try copyBetween(w, .{ .x = 1, .y = 10 }, .{ .x = 25, .y = 30 }));
+    // Below everything is after the last picture.
+    try testing.expectEqualStrings("words\na dog", try copyBetween(w, .{ .x = 91, .y = 50 }, .{ .x = 60, .y = 110 }));
 }

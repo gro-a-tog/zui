@@ -18,15 +18,23 @@ pub const Found = struct {
     at: Point,
 };
 
-/// The source for `point`, in window coordinates, among those of `layer`, or
-/// of every layer for null. Null for none.
-pub fn find(core: *const Core, point: Point, layer: ?u32) ?Found {
-    const first, const end = around(core, point, layer);
+/// Which sources a search looks at.
+pub const Wanted = struct {
+    /// The layer they are in, or null for every layer.
+    layer: ?u32,
+    /// Whether a picture that stands in no line is one of them.
+    takes_pictures: bool,
+};
+
+/// The source for `point`, in window coordinates, among those of `wanted`, or
+/// null for none.
+pub fn find(core: *const Core, point: Point, wanted: Wanted) ?Found {
+    const first, const end = around(core, point, wanted);
     var best: ?Found = null;
     var best_along = std.math.inf(f32);
     var best_across = std.math.inf(f32);
     for (core.selection.sources.items[first..end], first..) |source, i| {
-        if (!isShown(source, layer)) continue;
+        if (!isShown(source, wanted)) continue;
         const at = source.pointOf(core, point) orelse continue;
         var column: ?u32 = null;
         const box = source.shownPart(boxAt(core, source, at, &column));
@@ -47,22 +55,23 @@ pub fn find(core: *const Core, point: Point, layer: ?u32) ?Found {
     return best;
 }
 
-/// Whether `source` is one of `layer` that a press could find.
-fn isShown(source: Source, layer: ?u32) bool {
-    if (source.used == .none or (layer != null and source.layer != layer.?)) return false;
+/// Whether `source` is one of `wanted` that shows and can be selected.
+fn isShown(source: Source, wanted: Wanted) bool {
+    if (source.used == .none or (wanted.layer != null and source.layer != wanted.layer.?)) return false;
+    if (source.is_picture and !wanted.takes_pictures) return false;
     return source.is_turned or (source.visible.w > 0 and source.visible.h > 0);
 }
 
 /// The sources inside the innermost element under `point` that shows one of
-/// `layer`, from the first up to the end, or all of them where none is under
+/// `wanted`, from the first up to the end, or all of them where none is under
 /// the point.
-fn around(core: *const Core, point: Point, layer: ?u32) [2]usize {
+fn around(core: *const Core, point: Point, wanted: Wanted) [2]usize {
     const sources = core.selection.sources.items;
     var innermost: ?hit.Element = null;
     var first: usize = 0;
     var before: ?Before = null;
     for (sources, 0..) |source, i| {
-        if (!isShown(source, layer)) continue;
+        if (!isShown(source, wanted)) continue;
         const holder = holderUnder(core, source, before, point);
         if (holder) |found| {
             if (innermost == null or !innermost.?.isOver(core, found)) {

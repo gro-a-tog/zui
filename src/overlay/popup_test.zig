@@ -169,6 +169,7 @@ comptime {
 
 const trigger_color: Color = .rgb(0x808080);
 const menu_color: Color = .rgb(0x204060);
+const selected_color: Color = .rgb(0xf0c030);
 const item_color: Color = .rgb(0x40a060);
 
 /// A window of 400 by 300 with a button at its bottom left, 80 by 30 at
@@ -307,4 +308,56 @@ test "a menu that fits inside its window and does not ask stays in the window" {
     try testing.expectEqual(0, app.platform.popups.items.len);
     try testing.expectEqual(geometry.Rect{ .x = 10, .y = 136, .w = 200, .h = 120 }, (try findColor(&window.content.renderer, menu_color)).?);
     _ = scene;
+}
+
+/// A `Menus` whose menu holds a line of text, which its class gives a color to
+/// select in.
+const Texts = struct {
+    pub const Props = struct {};
+    const sheet = ".menu::selection { background-color: #f0c030 }";
+
+    pub fn render(_: *Texts, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .end, .padding = .all(10) });
+        defer ui.close(page);
+        const trigger = ui.open(.{ .id = .named("trigger"), .width = .{ .fixed = 80 }, .height = .{ .fixed = 30 } });
+        ui.close(trigger);
+        const menu = ui.open(.{
+            .id = .named("menu"),
+            .classes = &.{.named("menu")},
+            .position = .{ .anchored = .{ .to = trigger, .side = .bottom, .gap = 4 } },
+            .width = .{ .fixed = 200 },
+            .height = .{ .fixed = 120 },
+            .background = menu_color,
+        });
+        defer ui.close(menu);
+        ui.popOut(menu);
+        ui.write("copy me", .{ .size = 20 });
+    }
+};
+
+test "a selection in a pop-up shows in the pop-up's window, also where that reaches past the app's window" {
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Texts, .{}, .{ .size = .{ .w = 400, .h = 300 } });
+    try window.content.setSheet(Texts.sheet, null);
+    try wake(&app, &.{ envelope(0, .{ .resize = .{ .size = .{ .w = 400, .h = 300 }, .scale = 1 } }), envelope(0, .frame_ready) });
+    const popup = app.platform.popups.items[0];
+    // One pop-up is under the window, and one over it.
+    for ([_]Point{ .{ .x = 10, .y = 320 }, .{ .x = 10, .y = 136 } }) |at| {
+        popup.at = at;
+        try wake(&app, &.{ envelope(@backingInt(popup.id()), .{ .resize = .{ .size = .{ .w = 200, .h = 120 }, .scale = 1 } }), envelope(0, .frame_ready) });
+        const from: Point = .{ .x = at.x + 1, .y = at.y + 10 };
+        const to: Point = .{ .x = at.x + 41, .y = at.y + 10 };
+        try wake(&app, &.{
+            envelope(0, .{ .pointer_move = from }),
+            envelope(0, .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } }),
+            envelope(0, .{ .pointer_move = to }),
+            envelope(0, .{ .pointer_button = .{ .position = to, .button = .left, .pressed = false } }),
+            envelope(0, .frame_ready),
+        });
+        try wake(&app, &.{ envelope(@backingInt(popup.id()), .frame_ready), envelope(0, .frame_ready) });
+        const drawn = &app.windows.items[0].popups.list.items[0].renderer.?;
+        try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 40, .h = 20 }, (try findColor(drawn, selected_color)).?);
+        try testing.expectEqual(null, try findColor(&window.content.renderer, selected_color));
+    }
 }
