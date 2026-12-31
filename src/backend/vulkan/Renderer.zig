@@ -124,6 +124,9 @@ buffer_failures: ?*std.atomic.Value(u32) = null,
 /// How many of the next acquires of a swapchain image find the surface out
 /// of date. Only a test has it.
 acquire_failures: if (builtin.is_test) ?*std.atomic.Value(u32) else void = if (builtin.is_test) null else {},
+/// Where the worker stops before it submits a frame it recorded. Only a test
+/// has it.
+submit_gate: if (builtin.is_test) ?*Gate else void = if (builtin.is_test) null else {},
 /// Whether a headless renderer presents and draws as one with a window's
 /// surface does. Only a test has it.
 is_as_shown: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
@@ -262,6 +265,17 @@ pub const Stats = struct {
 };
 
 const frame_count = 2;
+
+/// Holds a worker until a test lets it go on.
+pub const Gate = struct {
+    is_reached: std.Io.Event = .unset,
+    is_open: std.Io.Event = .unset,
+
+    fn pass(gate: *Gate, io: std.Io) void {
+        gate.is_reached.set(io);
+        gate.is_open.waitUncancelable(io);
+    }
+};
 const atlas_count = @typeInfo(scene.AtlasFormat).@"enum".field_names.len;
 /// The format of each atlas's texture, in the order of `scene.AtlasFormat`.
 const atlas_formats = [atlas_count]vk.Format{ .r8_unorm, .r8g8b8a8_unorm };
@@ -2039,11 +2053,12 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     if (acquired) |index| renderer.recordCopy(commands, index, &drawing);
     commands.writeTimestamp(frame.timestamps, .end);
     try commands.end();
+    if (builtin.is_test) if (renderer.submit_gate) |gate| gate.pass(renderer.io);
 
     try device.resetFence(frame.finished);
     switch (renderer.target) {
         .headless => {
-            try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished, .timelines = frame.video.timelines.items });
+            try Video.submit(&frame.video, renderer.context, renderer.io, renderer.pool, commands, .{ .fence = frame.finished });
             renderer.is_kept = true;
             renderer.submitted = frame;
             return drawn.presents;
@@ -2051,7 +2066,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
         .window => |*window| {
             const index = acquired.?;
             const rendered = window.rendered[index];
-            try renderer.context.submit(renderer.io, commands, .{ .wait = frame.acquired, .signal = rendered, .fence = frame.finished, .timelines = frame.video.timelines.items });
+            try Video.submit(&frame.video, renderer.context, renderer.io, renderer.pool, commands, .{ .wait = frame.acquired, .signal = rendered, .fence = frame.finished });
             renderer.is_kept = true;
             renderer.submitted = frame;
             var changed: [scene.Damage.capacity]vk.Area = undefined;
@@ -2103,7 +2118,7 @@ fn recordUnseen(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     Video.recordUploads(commands, &frame.video);
     try commands.end();
     try renderer.device.resetFence(frame.finished);
-    try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished, .timelines = frame.video.timelines.items });
+    try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
     return false;
 }
 
