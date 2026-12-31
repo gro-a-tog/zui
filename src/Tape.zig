@@ -1740,6 +1740,9 @@ pictures_end: u32 = 0,
 /// Whether a text of this tape, now or in a render before, was given the
 /// direction right to left.
 has_turned_text: bool = false,
+/// Whether the slot that mounts the view makes no box, as the sheet of the window
+/// found it.
+is_boxless: bool = false,
 /// The window's spacings, which the `spacing` of a text names, or null
 /// while no text of the tape names one. The window keeps the table where
 /// it is for as long as the tape lives.
@@ -2113,7 +2116,7 @@ fn swapSpared(a: *Tape, b: *Tape) bool {
 /// and the clips go to the tape's own lists of the render before, and what
 /// layout and the cascade keep stays with the tape.
 fn isSpared(comptime name: []const u8) bool {
-    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "pictures_end", "has_turned_text", "spacings", "text_shadows", "bullets" };
+    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch", "pictures_end", "has_turned_text", "is_boxless", "spacings", "text_shadows", "bullets" };
     // Every field of the tape asks, and each compares its name with each
     // that stays, byte by byte, as `StaticStringMap.initComptime` scales
     // its quota by the work it does.

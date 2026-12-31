@@ -1775,7 +1775,7 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
         s += @intFromBool(given != null);
         if (record) |found| found.functions = motions.functions;
         if (motions.isNone()) continue;
-        try takeInElement(core, row, motions, isHiddenAmong(table.hidden_nodes.items, tape, node));
+        try takeInElement(core, row, motions, tape.is_boxless or isHiddenAmong(table.hidden_nodes.items, tape, node));
         // A record given to an element that a sheet moves the transform of
         // goes where the walk stands.
         if (tape.declaredTransforms().len != records.len) {
@@ -1816,7 +1816,11 @@ fn givenOf(core: *const Core, row: u32, node: u32) ?*const Declared {
 /// Takes in the element of the view at row `row` that declares `motions`, and
 /// writes what moves into its columns. `is_hidden` says whether it or one
 /// around it has `display: none`.
-fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Allocator.Error!void {
+fn takeInElement(core: *Core, row: u32, taken: Motions, is_hidden: bool) Allocator.Error!void {
+    var motions = taken;
+    // Nothing animates it, and what did starts anew once it makes a box
+    // (css-animations-1 §animations).
+    if (is_hidden) motions.animation = null;
     const node = motions.node;
     const transition = motions.transition;
     const animated = motions.animation;
@@ -3122,10 +3126,11 @@ pub fn nodeOf(tape: *const Tape, key: Tape.Key) ?u32 {
     return if (std.mem.findScalar(Tape.Key, tape.nodes.items(.key), key)) |node| @intCast(node) else null;
 }
 
-/// Whether element `node` of `tape`, or one around it, declares
-/// `display: none`, and so makes no box. A tape's rare layout records need
+/// Whether element `node` of `tape`, or one around it, there or in the views
+/// around it, declares `display: none`, and so makes no box. A tape's rare layout records need
 /// not follow its elements, so this walks them.
 pub fn isHidden(tape: *const Tape, node: u32) bool {
+    if (tape.is_boxless) return true;
     const ends = tape.nodes.items(.end);
     return for (tape.rare_layouts.items) |*flexbox| {
         if (flexbox.display == .none and flexbox.node <= node and node < ends[flexbox.node]) break true;

@@ -1827,6 +1827,11 @@ pub fn isInherit(rules: *const Rules, value: u32) bool {
     return value & (contextual_value | scaled_value) == 0 and rules.values[value] == .inherit;
 }
 
+/// Whether `value`, of an application, is the same on every element.
+pub fn isFixed(rules: *const Rules, value: u32) bool {
+    return value & (contextual_value | scaled_value) == 0 and rules.values[value] != .inherit;
+}
+
 /// Whether `application` may give an element what the element around it
 /// holds of a property that CSS does not inherit: its value is `inherit`, or
 /// one that a substitution may make it. The style keeps `text-align` as one

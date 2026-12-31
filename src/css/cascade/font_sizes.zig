@@ -15,6 +15,7 @@ const Core = @import("../../Window.zig");
 const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
+const boxless = @import("boxless.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
@@ -32,10 +33,7 @@ pub fn apply(styles: *Styles, core: *const Core, entries: []const u32, declared:
         styles.custom_motions.dropSize(element);
         return compute(styles, entries, declared, up, styled, animated orelse end, null);
     };
-    // Neither does an element that is not drawn start a transition
-    // (css-transitions-1 §3).
-    const is_held = animated != null or styled.computed.display == .none;
-    const moved = try transit(styles, core, up.element, step, end, transition, is_held);
+    const moved = try transit(styles, core, up.element, step, end, transition, animated != null);
     try compute(styles, entries, declared, up, styled, animated orelse moved, if (animated == null) step else null);
 }
 
@@ -151,7 +149,7 @@ fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, k
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
     const view = &styles.views.items[element.view];
     const groups = view.groups.items;
-    if (groups.len != tape.nodes.len or animation.isHidden(tape, node)) return null;
+    if (groups.len != tape.nodes.len or animation.isHidden(tape, node) or boxless.wasIn(styles, core, element)) return null;
     const size = core.groups.get(groups[node]).size;
     // The groups hold sizes that the zoom of that restyle multiplied.
     return if (node < view.zooms.items.len) size / view.zooms.items[node] else size;

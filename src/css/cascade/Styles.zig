@@ -51,6 +51,7 @@ const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const anchors = @import("anchors.zig");
+const boxless_cascade = @import("boxless.zig");
 const text_field = @import("../../field.zig");
 const timelines = @import("../../animation/timelines.zig");
 const view_transition = @import("../../view_transition.zig");
@@ -231,6 +232,8 @@ firsts: firsts_cascade.Scratch = .{},
 /// What restyling keeps for the elements that a rule inside `@starting-style`
 /// matches.
 starting: starting_styles.Kept = .{},
+/// What restyling keeps for the elements that make no box.
+boxless: boxless_cascade.Kept = .{},
 
 /// An element whose `::after` box `Ui` declares once the element has
 /// closed, at the next append of its body or at the end of the body.
@@ -857,6 +860,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.afters.deinit(gpa);
     styles.firsts.deinit(gpa);
     styles.starting.deinit(gpa);
+    styles.boxless.deinit(gpa);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
 }
@@ -888,7 +892,7 @@ noinline fn takeLooks(styles: *Styles, core: *Core) Allocator.Error!void {
 /// declared, before a restyle of it with no body, so that the take-in after
 /// it tells the values the restyle changed from those a motion wrote.
 /// `takeInMotions` takes them in again.
-fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator.Error!void {
+pub fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator.Error!void {
     if (core.scene.animations.entries.count() == 0) return;
     // `inherit` reads the columns of an element that is not restyled.
     if (styles.rules.hands_down) try animation.restoreMoving(core);
@@ -910,6 +914,8 @@ noinline fn followWidened(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.motions.has_widened = false;
     styles.moves_customs = styles.movesCustoms();
     if (styles.motions.stepping.len != 0) styles.noteStepping();
+    boxless_cascade.noteSheet(styles);
+    try boxless_cascade.begin(styles, core);
     styles.pass +%= 1;
     try styles.restyleAll(core);
 }
@@ -928,6 +934,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         if (styles.makesBoxes()) runAll(core, Core.root);
         animation.restoreDeclared(core);
         styles.restoreAll(core);
+        boxless_cascade.forget(styles, core);
         text_shadows.forgetAll(core);
         core.scene.animations.keepLists(core);
         anchors.forgetAll(core);
@@ -1062,6 +1069,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
 /// what the pointer and the focus were doing, so that an element that loses
 /// a state before the sheet follows them is still found.
 fn restyleWhole(styles: *Styles, core: *Core) Allocator.Error!void {
+    try boxless_cascade.begin(styles, core);
     try styles.restyleNow(core);
     try styles.seen.keepInput(core.gpa, core, &styles.matched.input);
 }
@@ -1145,7 +1153,7 @@ pub noinline fn forget(styles: *Styles, core: *const Core, row: u32) void {
     if (core.views.items(.tape)[row].layout_scratch) |scratch| scratch.is_right_to_left = false;
     view.handed_visibility = .visible;
     view.handed_pointer_events = .auto;
-    if (styles.starting.hidden.count() != 0) styles.starting.forgetView(core.views.items(.key)[row]);
+    boxless_cascade.forgetView(styles, core, row);
     if (styles.custom_motions.hasPlaces() or styles.custom_motions.sizes.count() != 0) {
         const key = core.views.items(.key)[row];
         styles.custom_motions.dropView(core.gpa, &styles.customs, key);
@@ -1244,6 +1252,7 @@ fn noteMotions(styles: *Styles) void {
     if (styles.motions.follows_flow) styles.rules.features.insert(.flow);
     if (styles.motions.waits) styles.rules.features.insert(.waiting_motions);
     if (styles.rules.starting_runs.len != 0) styles.noteStarting();
+    boxless_cascade.noteSheet(styles);
     if (styles.motions.has_stated or styles.motions.has_stated_oklab) styles.rules.may_state_unlooked = true;
     styles.matched.marked = if (styles.rules.has_records) &styles.rules.record_rules else null;
 }
@@ -1269,7 +1278,6 @@ noinline fn noteStepping(styles: *Styles) void {
 /// have one.
 noinline fn noteStarting(styles: *Styles) void {
     styles.rules.features.insert(.starting_styles);
-    styles.rules.reaches_inside = true;
     // `readMoves` leaves out a start with no `display`.
     if (!starting_styles.declaresDisplay(&styles.rules)) return;
     styles.motions.waits = true;
@@ -1333,6 +1341,9 @@ noinline fn endCascade(styles: *Styles, core: *Core, entries: []const u32, decla
     }
     const place = styles.placeOf(core, up.element);
     const built = try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = up.element });
+    if (boxless_cascade.isInside(core, up.element) or (computed.display == .none and !boxless_cascade.isLeaving(styles, core, up.element, &built))) {
+        return motions.dropElement(gpa, &styles.customs, place.element);
+    }
     const animations = if (built.custom_animations.len == 0) built.custom_animations else try motions.placed(gpa, place, built.custom_animations);
     if (steps_animations) try motions.stepAnimations(gpa, &styles.customs, place, animations, now);
     var step: CustomMotions.Step = .{
@@ -2408,7 +2419,7 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 /// none of that work compiled in. Each helper takes the copy that calls it
 /// as `extended`, so that the compiler inlines each instance; shared, they
 /// cost the benchmark's sheet scenes half a percent.
-fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+pub fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
     const is_plain_forced = if (builtin.is_test) styles.is_plain_forced else false;
     if (!is_plain_forced and styles.isExtended(core, row))
@@ -2425,7 +2436,7 @@ noinline fn restyleExtended(styles: *Styles, core: *Core, row: u32) Allocator.Er
     if (features.count() == 0) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
     if (features.contains(.moved_customs)) try styles.keepMaps(core, row);
     defer styles.custom_motions.forgetKept();
-    if (features.contains(.starting_styles)) try starting_styles.beginView(styles, core, row);
+    if (features.contains(.starting_styles)) starting_styles.beginView(styles, core, row);
     try @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
     if (features.contains(.starting_styles)) try starting_styles.endView(styles, core, row);
 }
@@ -3889,8 +3900,11 @@ pub fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Alloc
 /// `Rules.reaches_inside` says that it may ask for it. Out of line, as few sheets
 /// do.
 noinline fn reachInside(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    const turned = styles.boxless.turned;
+    styles.boxless.turned = null;
+    styles.rules.reaches_inside = styles.rules.hands_down;
     if (styles.rules.hands_down) try styles.handDown(core, element);
-    if (styles.rules.features.contains(.starting_styles)) try starting_styles.follow(styles, core, element);
+    if (turned) |one| try boxless_cascade.follow(styles, core, one);
 }
 
 /// Whether a rule of `element` sets what `Rules.hands_inside` names, in
@@ -3917,10 +3931,11 @@ noinline fn handDown(styles: *Styles, core: *Core, element: tree.Element) Alloca
 }
 
 /// `handDown` for the slots of view `row`, which was restyled whole, and what
-/// they hand of `zoom`.
+/// they hand of `zoom` and of a `display` of `none`.
 noinline fn handToViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.rules.has_zoom) try zooming.noteView(styles, core, row);
     if (styles.rules.hands_down) for (core.views.items(.children)[row].items) |child| try styles.follow(core, .{ .view = child, .node = 0 });
+    if (styles.boxless.is_active) try boxless_cascade.endView(styles, core, row);
 }
 
 fn follow(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
@@ -4168,7 +4183,9 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             // §defining-before-change-style).
             if (current.isHidden() != next_records.isHidden()) {
                 if (view.motions.items.len != 0) try animation.noteStyled(core, row, view.motions.items);
+                if (tape.declaredTransforms().len != 0) try animation.note(&core.scene.animations, gpa, row);
                 try styles.restoreMotions(core, row, null);
+                if (styles.boxless.is_active) boxless_cascade.turn(styles, element);
             }
             try Style.writeRecords(tape, gpa, node, &next_records, &current);
             if ((has_new_visibility or has_new_pointer_events) and styles.hasMotions(core)) try styles.noteHanded(core, element);
@@ -5415,6 +5432,11 @@ fn followCustomMotions(styles: *Styles, core: *Core, element: tree.Element, entr
         if (motions.is_still) _ = motions.showed.swapRemove(place.element);
         return target;
     }
+    if (try boxless_cascade.isHiding(styles, core, element, entries, target, &built)) {
+        motions.dropElement(gpa, &styles.customs, place.element);
+        motions.shown.clearRetainingCapacity();
+        return target;
+    }
     const was_moving = motions.transitionsOf(place.element).len != 0;
     // The rule that changes a value may bring the first transition of it.
     if (built.customs.len != 0 and !motions.showed.contains(place.element)) {
@@ -5485,7 +5507,7 @@ fn mapBefore(styles: *const Styles, core: *const Core, element: tree.Element, ke
     const tape = kept orelse &core.views.items(.tape)[element.view];
     if (maps.len != tape.nodes.len) return null;
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
-    return if (animation.isHidden(tape, node)) null else maps[node];
+    return if (animation.isHidden(tape, node) or boxless_cascade.wasIn(styles, core, element)) null else maps[node];
 }
 
 /// Offers the custom properties that `element` declared with
@@ -5841,6 +5863,25 @@ pub fn bodyDeclared(styles: *const Styles, core: *const Core, arena: Allocator, 
         }
     }
     return Style.declared(arena, tape, element.node);
+}
+
+/// Whether the body gave `element` a `display` of `none`, which the tape does not say
+/// once a rule gave it another.
+pub fn declaresNoDisplay(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    if (element.view < styles.views.items.len) {
+        const view = &styles.views.items[element.view];
+        var saved: Saved = undefined;
+        if (std.sort.binarySearch(Kept, view.saved.items, element.node, orderSaved)) |at| {
+            view.saved.items[at].read(view.extras.items, &saved);
+            return saved.records.isHidden();
+        }
+        // A restyle of the whole view has yet to reach it.
+        if (styles.isRestyled(element.view)) if (std.sort.binarySearch(Kept, view.last_saved.items, element.node, orderSaved)) |at| {
+            view.last_saved.items[at].read(view.last_extras.items, &saved);
+            return saved.records.isHidden();
+        };
+    }
+    return core.views.items(.tape)[element.view].hasNoDisplay(element.node);
 }
 
 /// Puts back what every view the sheet restyled declared, for a window that

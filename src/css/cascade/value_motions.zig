@@ -25,6 +25,7 @@ const classes = @import("../classes.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const anchors = @import("anchors.zig");
+const boxless = @import("boxless.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const flips = @import("flips.zig");
 const font_mixes = @import("font_mixes.zig");
@@ -137,7 +138,7 @@ pub const Moving = struct {
         } else true;
     }
 
-    fn runOf(moving: *const Moving, property: Property) ?usize {
+    pub fn runOf(moving: *const Moving, property: Property) ?usize {
         return for (moving.runs.items, 0..) |*run, i| {
             if (run.property == property) break i;
         } else null;
@@ -516,7 +517,7 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
     const arena = scratch.allocator();
     const place = styles.placeOf(core, element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
-        if (changes == .resting) return true;
+        if (changes == .resting or boxless.makesNone(core, element, computed)) return true;
         break :begun try begin(styles, arena, core, element, &place, around, computed);
     };
     const properties = styles.motions.value_steps;
@@ -524,7 +525,8 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
     var last: Moving.Last = .of(moving);
     var each = properties.iterator();
     while (each.next()) |property| if (!eql(last.next(property), try valueOf(arena, computed, around, property))) return false;
-    if (changes == .resting) {
+    // One that makes no box has nothing to start from.
+    if (changes == .resting or boxless.makesNone(core, element, computed)) {
         motions.dropValues(core.gpa, place.element);
         return true;
     }
@@ -568,7 +570,7 @@ fn valuesBefore(styles: *const Styles, arena: Allocator, core: *const Core, elem
     const tape = kept orelse &core.views.items(.tape)[element.view];
     if (groups.len != tape.nodes.len) return null;
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
-    if (animation.isHidden(tape, node)) return null;
+    if (animation.isHidden(tape, node) or boxless.wasIn(styles, core, element)) return null;
     const group = core.groups.get(groups[node]);
     var before: Style = try .declared(arena, tape, node);
     if (before.lengths) |lengths| try before.setRare(arena, .columns, .of(&lengths.columns));
@@ -642,7 +644,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
         }
     }
     if (step.transitions.moves.intersectWith(Stepped.valued).count() != 0) {
-        try transit(styles, arena, core, up, step, own, &around, computed, held, shown, need.changes);
+        try transit(styles, arena, core, entries, up, step, own, &around, computed, held, shown, need.changes);
     } else styles.custom_motions.dropValues(core.gpa, step.place.element);
     var moves_anchor = false;
     var each = properties.iterator();
@@ -670,7 +672,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
 /// Gives each of `shown` that the transitions of `step` move what it is now on
 /// its way to that of `own`, but for those of `held`, which start none. Reads what
 /// the element had into `arena`.
-fn transit(styles: *Styles, arena: Allocator, core: *const Core, up: *Styles.Parent, step: *const CustomMotions.Step, own: []const Value, around: *Around, computed: *const Style, held: Stepped.Set, shown: []Value, changes: bool) Allocator.Error!void {
+fn transit(styles: *Styles, arena: Allocator, core: *const Core, entries: []const u32, up: *Styles.Parent, step: *const CustomMotions.Step, own: []const Value, around: *Around, computed: *const Style, held: Stepped.Set, shown: []Value, changes: bool) Allocator.Error!void {
     const place = &step.place;
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
@@ -687,7 +689,7 @@ fn transit(styles: *Styles, arena: Allocator, core: *const Core, up: *Styles.Par
     moving.node = place.node;
     moving.stamp = place.stamp;
     const was_moving = moving.isMoving();
-    var steps: Steps = .{ .core = core, .up = up, .step = step, .moving = moving, .was_moving = was_moving, .mixer = .of(styles, up, computed) };
+    var steps: Steps = .{ .core = core, .up = up, .step = step, .moving = moving, .was_moving = was_moving, .mixer = .of(styles, up, computed), .entries = entries };
     const before = try moving.all(arena, properties);
     // An element that is not drawn, before the change or after it, starts no
     // transition (css-transitions-1 §3), and one that keeps its `display` on the
@@ -723,6 +725,7 @@ const Steps = struct {
     moving: *Moving,
     was_moving: bool,
     mixer: Mixer,
+    entries: []const u32,
     /// Whether the element's declarations make another value of one.
     has_changed: bool = false,
 
@@ -738,10 +741,21 @@ const Steps = struct {
         const change: Change = if (is_held)
             .jumps
         else if (steps.step.transitions.get(property)) |timed|
-            if (!is_same and !steps.step.comes and font_sizes.isCarried(steps.core, &steps.core.styles.?.custom_motions, steps.up.element, true, now)) .follows else .{ .moves = timed }
+            if (!is_same and !steps.step.comes and steps.isCarried(property)) .follows else .{ .moves = timed }
         else
             .jumps;
         return steps.moving.step(&steps.mixer, property, before, end, change, now);
+    }
+
+    /// Whether the change of `property` comes from something that moves on the
+    /// element or around it, as `font_sizes.isCarried` says. A declaration that
+    /// reads none of that gives one value wherever they are.
+    fn isCarried(steps: *const Steps, property: Property) bool {
+        const styles = steps.mixer.styles;
+        if (!font_sizes.isCarried(steps.core, &styles.custom_motions, steps.up.element, true, steps.step.now)) return false;
+        if (property.isInherited()) return true;
+        const winner = Styles.winnerBelow(&styles.rules, steps.entries, property, .highest, null, steps.up) orelse return false;
+        return !styles.rules.isFixed(winner.value);
     }
 };
 

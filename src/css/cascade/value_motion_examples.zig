@@ -1373,3 +1373,32 @@ fn expectWarm(comptime sheet: []const u8) !void {
         if (i > 2) try testing.expectEqual(allocations, failing.allocations);
     }
 }
+
+test "a value that a rule gives outright moves beside a custom property and a font size of its element" {
+    const sheet =
+        \\@property --n { syntax: "<integer>"; inherits: false; initial-value: 0 }
+        \\@keyframes counts { to { --n: 100 } }
+        \\@keyframes grows { to { font-size: 100px } }
+        \\.counts { animation: counts 10s linear }
+        \\.grows { font-size: 10px; animation: grows 10s linear }
+        \\.a { order: 0; transition: order 1s linear }
+        \\.b { order: 100 }
+        \\.reads { order: calc(100 + var(--n)) }
+    ;
+    for ([_][]const u8{ "counts a", "grows a" }, [_][]const u8{ "counts a b", "grows a b" }) |before, after| {
+        errdefer std.debug.print("{s}\n", .{after});
+        var names: []const []const u8 = &.{before};
+        var window = try Bars.open(&names, sheet);
+        defer window.deinit();
+        try stepTo(&window, 100);
+        try Bars.show(&window, &names, &.{after});
+        try stepTo(&window, 600);
+        try expectShown(&window, .index(0), .order, .{ .integer = 50 });
+    }
+    // What the custom property moves goes along it.
+    var names: []const []const u8 = &.{"counts a reads"};
+    var window = try Bars.open(&names, sheet);
+    defer window.deinit();
+    try stepTo(&window, 1000);
+    try expectShown(&window, .index(0), .order, .{ .integer = 110 });
+}

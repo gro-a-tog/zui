@@ -640,7 +640,6 @@ test "a sheet without @starting-style keeps nothing for it, and an element with 
         try stage.open(source);
         defer stage.window.deinit();
         const kept = &stage.window.core.styles.?.starting;
-        try testing.expectEqual(starts, kept.hidden.capacity() != 0);
         try testing.expectEqual(0, kept.count);
         try testing.expect(!stage.isMoving());
         try stage.show(comptime .{ .children = &.{box("a", &.{"a"}, &.{box("in", &.{"a"}, &.{})})} });

@@ -38,6 +38,7 @@ test {
     _ = @import("cascade/oklab_motion_examples.zig");
     _ = @import("cascade/resting_motion_examples.zig");
     _ = @import("cascade/moving_value_examples.zig");
+    _ = @import("cascade/boxless_examples.zig");
     _ = @import("cascade/full_table_examples.zig");
     _ = @import("cascade/size_motion_examples.zig");
     _ = @import("cascade/transform_motion_examples.zig");

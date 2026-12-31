@@ -15,6 +15,7 @@ const Core = @import("../../Window.zig");
 const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
+const boxless = @import("boxless.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const font_sizes = @import("font_sizes.zig");
 const Holes = @import("Holes.zig");
@@ -189,12 +190,10 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     const has_transition = for (properties) |property| {
         if (step.transitions.get(property) != null) break true;
     } else false;
-    if (has_transition) {
-        // Neither does an element that is not drawn start a transition
-        // (css-transitions-1 §3).
-        if (styled.computed.display == .none) animated = Motions.Stepped.float_shape;
-        try transit(styles, core, up, step, own, animated, &shown);
-    } else styles.custom_motions.dropShape(core.gpa, element);
+    if (has_transition)
+        try transit(styles, core, up, step, own, animated, &shown)
+    else
+        styles.custom_motions.dropShape(core.gpa, element);
     if (!Style.eqlDeep(shown, own.*)) try styled.computed.setRare(up.arena, .float_shape, shown);
 }
 
@@ -262,7 +261,7 @@ fn shapeBefore(styles: *const Styles, core: *const Core, element: tree.Element, 
     const kept = animation.keptTape(core, element.view);
     const tape = kept orelse &core.views.items(.tape)[element.view];
     const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
-    if (styles.views.items[element.view].groups.items.len != tape.nodes.len or animation.isHidden(tape, node)) return null;
+    if (styles.views.items[element.view].groups.items.len != tape.nodes.len or animation.isHidden(tape, node) or boxless.wasIn(styles, core, element)) return null;
     const lengths = for (tape.rare_layouts.items) |*record| {
         if (record.node == node) break tape.lengthsOf(record);
     } else null;
