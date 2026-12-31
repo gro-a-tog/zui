@@ -179,6 +179,21 @@ pub const Frame = struct {
         for (frame.holds.items) |hold| hold.player.release(hold.slot);
         frame.holds.clearRetainingCapacity();
     }
+
+    /// As `release`, but for the pictures of a player that was destroyed, whose
+    /// images go with its last hold. `place` retires the views of them first. The
+    /// GPU must have finished the frame.
+    pub fn releaseLive(frame: *Frame) void {
+        if (!is_enabled) return;
+        var kept: usize = 0;
+        for (frame.holds.items) |hold| {
+            if (hold.player.is_destroyed) {
+                frame.holds.items[kept] = hold;
+                kept += 1;
+            } else hold.player.release(hold.slot);
+        }
+        frame.holds.shrinkRetainingCapacity(kept);
+    }
 };
 
 /// A picture on the GPU that a frame samples.

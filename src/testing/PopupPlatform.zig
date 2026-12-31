@@ -81,6 +81,8 @@ pub const Popup = struct {
     at: Point,
     pixel_ratio: f32,
     frame_requests: u32 = 0,
+    /// How many of its frames were asked to bring the request.
+    present_requests: u32 = 0,
 
     pub fn id(popup: *const Popup) input.WindowId {
         return popup.number;
@@ -105,6 +107,10 @@ pub const Popup = struct {
 
     pub fn requestFrame(popup: *Popup) void {
         popup.frame_requests += 1;
+    }
+
+    pub fn requestFrameOnPresent(popup: *Popup) void {
+        popup.present_requests += 1;
     }
 };
 

@@ -528,6 +528,39 @@ test "two renderers that draw one picture of the GPU's decoder both finish when 
     try testing.expectEqualSlices(u8, pixels[0], pixels[1]);
 }
 
+test "a renderer that draws nothing more gives the pictures of the GPU's decoder back" {
+    const io = testing.io;
+    var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
+    defer renderer.deinit();
+    if (renderer.device.decoding == null) return error.SkipZigTest;
+    const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
+    defer samples.close(io);
+    const player = try Player.openPath(gpa, io, samples, "clip.mkv", .{});
+    defer player.destroy();
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &.{ player, null } }, .{ .size = .{ .w = 640, .h = 180 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    // The decoder starts for the renderer with its first draw.
+    try renderer.draw(drawn);
+    for (1..4) |turn| {
+        player.waitQueued(1);
+        try window.runTimers(at(@intCast(40 * turn)));
+        try window.runFrameTimers();
+        drawn.damageAll();
+        try renderer.draw(drawn);
+    }
+    try testing.expectEqual(.gpu, player.showing().?.format);
+    try testing.expect(player.held != 0);
+    try renderer.waitIdle();
+    renderer.releaseVideos();
+    try testing.expectEqual(0, player.held);
+    // The next frame takes the picture again.
+    drawn.damageAll();
+    try renderer.draw(drawn);
+    try testing.expectEqual(1, player.held);
+}
+
 test "a picture the GPU decoded draws in the frame that holds it after its player of bytes is destroyed and the bytes are gone" {
     const io = testing.io;
     var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });

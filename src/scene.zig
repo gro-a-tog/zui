@@ -30,6 +30,7 @@ pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
 const changes = @import("scene/changes.zig");
 pub const covering = @import("scene/covering.zig");
+pub const popped = @import("scene/popped.zig");
 pub const mounted_reach = @import("scene/mounted_reach.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
 pub const group_stamp = @import("scene/group_stamp.zig");
@@ -2016,6 +2017,9 @@ pub const Scene = struct {
     /// draws them, which damage reads to find where a record of one shows.
     /// A renderer does not read it.
     top_layer: std.ArrayList(Top) = .empty,
+    /// The runs that the window's pop-ups draw, which `compose` passes over, for
+    /// `popped.isShown`.
+    popped: std.ArrayList(Top) = .empty,
     /// The effect groups of each segment, by the segment's index. A segment
     /// past the end has none.
     effects: std.ArrayList(Effects) = .empty,
@@ -2208,6 +2212,7 @@ pub const Scene = struct {
         scene.paths.deinit(gpa);
         scene.videos.deinit(gpa);
         scene.top_layer.deinit(gpa);
+        scene.popped.deinit(gpa);
         for (scene.effects.items) |*effects| effects.deinit(gpa);
         scene.effects.deinit(gpa);
         for (scene.contours.items) |*traces| traces.deinit(gpa);

@@ -38,23 +38,17 @@ fn isSaid(scene: *const Scene, spatial: *const scenes.Spatial) bool {
 
 /// A hash of what the context that `record` of segment `segment` stands for
 /// draws. A look or a scroll in a plane changes it, and so does a view that
-/// a plane mounts, though none moves the generation of the segment.
+/// a plane mounts, but not a paint that wrote the same records again.
 /// `half_planes` is the renderer's, as `emitContext` takes it.
 pub fn of(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(space.HalfPlane), segment: u32, record: Record) Allocator.Error!u64 {
     var hasher: std.hash.Wyhash = .init(0);
-    // The record holds the context's stamp, which moves on with its planes,
-    // and that of a part that `PlaneGroups` made says all the part draws.
     hasher.update(std.mem.asBytes(&record));
-    const spatial = &scene.spatial.items[segment];
-    var is_said = true;
-    if (spatial.segment == scenes.Plane.none) {
+    if (scene.spatial.items[segment].segment == scenes.Plane.none) {
+        // The stamp in the record of a part that `PlaneGroups` made says all
+        // that the part draws but the texels and the pictures of videos.
         hasher.update(std.mem.asBytes(&texelsOfParts(scene)));
-    } else {
-        // Each paint counts the context's stamp from the start again.
-        hasher.update(std.mem.asBytes(&[_]u32{ scene.segments.items[spatial.segment].generation, scene.texelMovesOf(spatial.segment) }));
-        is_said = isSaid(scene, spatial);
+        if (scene.videos.entries.items.len == 0) return hasher.final();
     }
-    if (is_said and scene.videos.entries.items.len == 0) return hasher.final();
     var visitor: Visitor = .{ .scene = scene, .hasher = &hasher };
     try scenes.emitContext(scene, gpa, half_planes, segment, record.contextIndex().?, .{}, &visitor);
     return hasher.final();
@@ -67,14 +61,16 @@ const Visitor = struct {
     pub fn drawItem(visitor: *Visitor, item: scenes.PlaneItem) void {
         const hasher = visitor.hasher;
         const segment = &visitor.scene.segments.items[item.segment];
-        hasher.update(std.mem.asBytes(&[_]u32{ item.segment, segment.generation, visitor.scene.texelMovesOf(item.segment), item.first, item.len }));
+        const records = segment.records.items[item.first..][0..item.len];
+        hasher.update(std.mem.asBytes(&[_]u32{ item.segment, visitor.scene.texelMovesOf(item.segment), item.first, item.len }));
+        hasher.update(std.mem.sliceAsBytes(records));
         hasher.update(std.mem.asBytes(&item.matrix));
         hasher.update(std.mem.asBytes(&item.opacity));
         hasher.update(std.mem.asBytes(&item.letter_shift));
         hasher.update(std.mem.sliceAsBytes(item.half_planes));
         const videos = &visitor.scene.videos;
         if (videos.entries.items.len == 0) return;
-        for (segment.records.items[item.first..][0..item.len]) |record| {
+        for (records) |record| {
             const player = videos.playerAt(record.videoIndex() orelse continue) orelse continue;
             const shown = player.showing() orelse continue;
             hasher.update(std.mem.asBytes(&shown.stamp));
@@ -95,7 +91,7 @@ const Tile = struct {
     }
 };
 
-test "a paint that leaves a context where it stood gives what it draws another hash and another version" {
+test "a paint that leaves a context where it stood gives what it draws another hash and another version, and one that changes nothing the same hash" {
     const gpa = testing.allocator;
     var color: Color = .rgb(0xff0000);
     var window: @import("../testing.zig").Window = try .init(gpa, testing.io, Tile, .{ .color = &color }, .{});
@@ -103,10 +99,10 @@ test "a paint that leaves a context where it stood gives what it draws another h
     var half_planes: std.ArrayList(space.HalfPlane) = .empty;
     defer half_planes.deinit(gpa);
     const scene = &window.core.scene;
-    var records: [2]Record = undefined;
-    var hashes: [2]u64 = undefined;
-    var versions: [2]Version = undefined;
-    for ([_]Color{ .rgb(0xff0000), .rgb(0x0000ff) }, 0..) |shown, i| {
+    var records: [3]Record = undefined;
+    var hashes: [3]u64 = undefined;
+    var versions: [3]Version = undefined;
+    for ([_]Color{ .rgb(0xff0000), .rgb(0x0000ff), .rgb(0x0000ff) }, 0..) |shown, i| {
         color = shown;
         window.invalidate();
         try window.frame();
@@ -118,4 +114,6 @@ test "a paint that leaves a context where it stood gives what it draws another h
     try testing.expectEqual(records[0], records[1]);
     try testing.expect(hashes[0] != hashes[1]);
     try testing.expect(!std.meta.eql(versions[0], versions[1]));
+    // The third paint wrote what the second did.
+    try testing.expectEqual(hashes[1], hashes[2]);
 }

@@ -1745,14 +1745,22 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
         }
         try next.append(renderer.gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = backdrop.stamp, .behind = behind, .reads = reads });
     };
-    // A backdrop inside another group reads that group's texture. One that
-    // reads all it reads again may reach another, so this goes on until
-    // none adds to the damage.
+    // A backdrop inside another group reads that group's texture, and carries
+    // on what changed there. One that reads all it reads again may reach
+    // another, so this goes on until none adds to the damage.
     var is_widened = true;
     while (is_widened) {
         is_widened = false;
-        for (plan.draws.items) |group| {
-            if (group.end_backdrop == group.first_backdrop or group.parent != Effects.none or group.backdrop.mode != .none) continue;
+        for (plan.draws.items, 0..) |group, index| {
+            if (group.end_backdrop == group.first_backdrop or group.backdrop.mode != .none) continue;
+            if (group.parent != Effects.none) {
+                if (!renderer.isTextureChanged(plan, index)) continue;
+                const reads = Effects.backdropReads(plan, group, renderer.target.size());
+                if (damage.holds(reads) or !touches(damage, reads)) continue;
+                damage.add(reads);
+                is_widened = true;
+                continue;
+            }
             const behind = plan.steps.items[group.first_backdrop].rect;
             // A texture that holds the picture draws all of itself again.
             const reaches = touches(damage, behind) or (group.holds_backdrop and touches(damage, group.rect));
@@ -1767,7 +1775,8 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
 /// A hash of all that the backdrop filter of group `index` of `plan` reads:
 /// what `group_stamp.behind` finds, and what a filter carries there from
 /// farther away, which is what is behind each of `before`, the backdrops that
-/// draw earlier, and what each earlier group that is not local draws.
+/// draw earlier, and what each earlier group that is not local, or that has a
+/// backdrop inside it, draws.
 fn behindOf(renderer: *Renderer, plan: *const Effects.Plan, drawn: *const scene.Scene, index: usize, before: []const Planned.Backdrop) Allocator.Error!u64 {
     const group = plan.draws.items[index];
     const reads = plan.steps.items[group.first_backdrop].rect;
@@ -1776,9 +1785,19 @@ fn behindOf(renderer: *Renderer, plan: *const Effects.Plan, drawn: *const scene.
         if (backdrop.reads.overlaps(reads)) hasher.update(std.mem.asBytes(&backdrop.behind));
     }
     for (plan.draws.items[0..index]) |earlier| {
-        if (!earlier.is_local and earlier.parent == Effects.none and earlier.rect.overlaps(reads)) hasher.update(std.mem.asBytes(&earlier.stamp));
+        if ((!earlier.is_local or earlier.has_inner_backdrop) and earlier.parent == Effects.none and earlier.rect.overlaps(reads)) hasher.update(std.mem.asBytes(&earlier.stamp));
     }
     return hasher.final();
+}
+
+/// Whether the texture of the outermost group around group `index` of `plan`
+/// draws something else than in the last frame.
+fn isTextureChanged(renderer: *const Renderer, plan: *const Effects.Plan, index: usize) bool {
+    var outer = plan.draws.items[index];
+    while (outer.parent != Effects.none) outer = plan.draws.items[outer.parent];
+    return for (renderer.planned.groups.items) |planned| {
+        if (planned.segment == outer.segment and planned.record == outer.open_record) break planned.stamp != outer.stamp;
+    } else true;
 }
 
 /// Whether any rectangle of `damage` overlaps `rect`.
@@ -1964,6 +1983,21 @@ pub fn takeMissedPresent(renderer: *Renderer) bool {
 pub fn waitIdle(renderer: *Renderer) !void {
     try renderer.waitForWorker(0);
     for (renderer.frames) |frame| try renderer.device.waitForFence(frame.finished);
+}
+
+/// Gives the decoders back the pictures that only frames which the GPU has
+/// finished still hold, as the next draw does, for a renderer that has nothing
+/// to draw while a video plays on. It does not wait.
+pub fn releaseVideos(renderer: *Renderer) void {
+    if (!Video.is_enabled) return;
+    {
+        renderer.lock.lockUncancelable(renderer.io);
+        defer renderer.lock.unlock(renderer.io);
+        if (renderer.handed != renderer.finished) return;
+    }
+    for (&renderer.frames) |*frame| {
+        if (!frame.video.isIdle() and renderer.device.isFenceSignaled(frame.finished)) frame.video.releaseLive();
+    }
 }
 
 /// Records the commands of `frame` from its snapshot, submits them, and on a

@@ -96,6 +96,9 @@ open_groups: std.ArrayList(OpenGroup) = .empty,
 /// The texture of each effect group the last draw drew, which a group whose
 /// records did not change composites again with no drawing.
 kept: std.ArrayList(Kept) = .empty,
+/// The segment and the open record of each group with a backdrop filter that
+/// the draw under way reaches, in the order they draw.
+backdrops: std.ArrayList([2]u32) = .empty,
 /// The curves of the rounded clips that cut what draws now, innermost
 /// first, in device pixels, kept for their capacity. Empty where no rounded
 /// clip cuts.
@@ -162,6 +165,7 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.half_planes.deinit(renderer.gpa);
     for (renderer.kept.items) |*kept| kept.deinit(renderer.gpa);
     renderer.kept.deinit(renderer.gpa);
+    renderer.backdrops.deinit(renderer.gpa);
     renderer.open_groups.deinit(renderer.gpa);
     renderer.cuts.deinit(renderer.gpa);
     for (renderer.cut_rows.items) |*rows| rows.deinit(renderer.gpa);
@@ -246,14 +250,7 @@ fn drawArea(renderer: *Renderer, scene: *const Scene, area: PixelRect) Allocator
         var part = parts[len];
         // What is left of a part is four more at most.
         if (len + 4 <= parts.len) if (renderer.coveredPart(scene, part)) |covered| {
-            const below = covered.y + covered.h;
-            const past = covered.x + covered.w;
-            for ([4]PixelRect{
-                .{ .x = part.x, .y = part.y, .w = part.w, .h = covered.y - part.y },
-                .{ .x = part.x, .y = below, .w = part.w, .h = part.y + part.h - below },
-                .{ .x = part.x, .y = covered.y, .w = covered.x - part.x, .h = covered.h },
-                .{ .x = past, .y = covered.y, .w = part.x + part.w - past, .h = covered.h },
-            }) |rest| {
+            for (restOf(part, covered)) |rest| {
                 if (rest.isEmpty()) continue;
                 parts[len] = rest;
                 len += 1;
@@ -275,6 +272,18 @@ fn drawArea(renderer: *Renderer, scene: *const Scene, area: PixelRect) Allocator
         // here with straight alpha.
         renderer.unpremultiplyArea(part);
     }
+}
+
+/// What is left of `whole` above, below and beside `part`, which it holds.
+fn restOf(whole: PixelRect, part: PixelRect) [4]PixelRect {
+    const below = part.y + part.h;
+    const past = part.x + part.w;
+    return .{
+        .{ .x = whole.x, .y = whole.y, .w = whole.w, .h = part.y - whole.y },
+        .{ .x = whole.x, .y = below, .w = whole.w, .h = whole.y + whole.h - below },
+        .{ .x = whole.x, .y = part.y, .w = part.x - whole.x, .h = part.h },
+        .{ .x = past, .y = part.y, .w = whole.x + whole.w - past, .h = part.h },
+    };
 }
 
 /// The fewest pixels that are worth a part of their own.
@@ -615,6 +624,9 @@ const Kept = struct {
     /// Whether some of its records draw a mask, an element's or the one that
     /// clips a background to its text.
     is_masked: bool = false,
+    /// Whether it shows a record elsewhere than where that draws, as a blur
+    /// does.
+    carries: bool = false,
     /// The item of its open record, and the segment and the open record of
     /// the group around it.
     item: u32 = 0,
@@ -648,6 +660,11 @@ const Kept = struct {
         return !kept.is_masked and patchesUnmasked(group);
     }
 
+    /// Whether its group opens before that of `other`.
+    fn isBefore(kept: *const Kept, other: *const Kept) bool {
+        return kept.item < other.item or (kept.item == other.item and kept.record < other.record);
+    }
+
     fn find(list: []Kept, segment: u32, record: u32) ?u32 {
         for (list, 0..) |kept, i| {
             if (kept.segment == segment and kept.record == record) return @intCast(i);
@@ -670,16 +687,26 @@ const Backdrop = struct {
     /// into the group's own texture, which is drawn whole and keeps none.
     is_there: bool = false,
     is_held: bool = false,
-    /// The pixels its filter reads and covers.
+    /// The pixels its filter reads and covers, and those of the window where
+    /// it shows.
     reads: filter_reach.Extent = .{},
-    /// A hash of what was behind the group and of how the filter drew it when
-    /// the copy was made, or null for no copy.
-    stamp: ?u64 = null,
-    /// The same hash of the draw under way, once something asked for it.
-    now: ?u64 = null,
+    shown: PixelRect = .{},
+    /// What the copy was made of, or null for no copy.
+    stamp: ?Stamp = null,
+    /// The same of the draw under way, once something asked for it.
+    now: ?Stamp = null,
+    /// How far a pixel that the filter draws reads, in device pixels, or null
+    /// for one that does not say.
+    reach: ?u32 = null,
+    /// The part of `reads` that the draw under way filters again where the copy
+    /// has the rest.
+    patch: ?PixelRect = null,
     /// The copy, in the one that `reads` is of: the image or a texture.
     bytes: std.ArrayList([4]u8) = .empty,
     colors: std.ArrayList(effects.Color) = .empty,
+
+    /// A hash of what was behind the group, and one of how the filter drew it.
+    const Stamp = struct { behind: u64, look: u64 };
 
     fn deinit(backdrop: *Backdrop, gpa: Allocator) void {
         backdrop.bytes.deinit(gpa);
@@ -689,9 +716,40 @@ const Backdrop = struct {
 
     /// Whether the copy is what the draw under way would make again.
     fn isKept(backdrop: *const Backdrop) bool {
-        return backdrop.stamp != null and backdrop.now != null and backdrop.stamp.? == backdrop.now.?;
+        const stamp = backdrop.stamp orelse return false;
+        const now = backdrop.now orelse return false;
+        return std.meta.eql(stamp, now);
+    }
+
+    /// The part of `reads`, in the window, that a change inside `changed`
+    /// reaches, which is empty where none is in it, or null where the filter
+    /// has to draw all of it.
+    fn patchOf(backdrop: *const Backdrop, changed: *const Damage, reads: PixelRect) ?PixelRect {
+        const reach = backdrop.reach orelse return null;
+        if ((backdrop.stamp orelse return null).look != backdrop.now.?.look) return null;
+        var reached: PixelRect = .{};
+        for (changed.rects()) |rect| {
+            const inside = rect.intersect(reads);
+            if (inside.isEmpty()) continue;
+            reached = if (reached.isEmpty()) inside else reached.join(inside);
+        }
+        return grownInside(reached, reach, reads);
+    }
+
+    /// What the filter reads to draw `patch`, a part of `reads`.
+    fn readsFor(backdrop: *const Backdrop, patch: PixelRect, reads: PixelRect) PixelRect {
+        return grownInside(patch, backdrop.reach.?, reads);
     }
 };
+
+/// `rect` grown by `reach` pixels on every side, inside `within`. Empty where
+/// `rect` is.
+fn grownInside(rect: PixelRect, reach: u32, within: PixelRect) PixelRect {
+    if (rect.isEmpty()) return .{};
+    const x = rect.x -| reach;
+    const y = rect.y -| reach;
+    return within.intersect(.{ .x = x, .y = y, .w = rect.x + rect.w + reach - x, .h = rect.y + rect.h + reach - y });
+}
 
 /// Works out the stamp of every effect group, keeps a texture for each, drops
 /// those of groups that are gone, and adds to `areas` the whole of each group
@@ -702,10 +760,12 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
     for (renderer.kept.items) |*kept| {
         kept.is_seen = false;
         kept.backdrop.now = null;
+        kept.backdrop.patch = null;
         if (renderer.is_kept) continue;
         kept.is_whole = false;
         kept.backdrop.stamp = null;
     }
+    renderer.backdrops.clearRetainingCapacity();
     const items = scene.items.items;
     // The groups open at each step of the walk, as indices into `kept`.
     var stack: [32]u32 = undefined;
@@ -758,6 +818,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     const outer: ?*const Kept = if (depth == 0) null else &renderer.kept.items[stack[depth - 1]];
                     const around: filter_reach.Extent = if (outer) |held| held.held else .ofWindow(renderer.size);
                     kept.item = @intCast(item_index);
+                    kept.carries = group.filter.len != 0 or group.picture != null;
                     const outer_open: ?[2]u32 = if (outer) |held| .{ held.segment, held.record } else null;
                     if (!std.meta.eql(kept.around, outer_open)) kept.backdrop.stamp = null;
                     kept.around = outer_open;
@@ -786,10 +847,14 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     const backdrop = &kept.backdrop;
                     backdrop.is_there = group.backdrop_filter.len != 0;
                     if (backdrop.is_there) {
+                        try renderer.backdrops.append(renderer.gpa, .{ item.segment, index });
+                        backdrop.reach = if (effects.RowFilter.of(group.backdrop_filter)) |blurring| @intCast(effects.radiusOf(blurring.deviation * scene.scale)) else null;
                         const box: Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
                         const reads = filter_reach.Extent.of(box, scene.scale).intersect(around);
                         if (!std.meta.eql(backdrop.reads, reads)) backdrop.stamp = null;
                         backdrop.reads = reads;
+                        backdrop.shown = reads.inWindow(renderer.size);
+                        if (group.clip_path != null) backdrop.shown = backdrop.shown.intersect(bounds);
                         backdrop.is_held = group.holdsBackdrop();
                     }
                     if (!backdrop.is_there or backdrop.is_held) {
@@ -837,16 +902,21 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
     if (renderer.is_kept) try renderer.widenToBackdrops(scene, areas);
 }
 
-/// Adds to `areas` all that each backdrop filter reads which they reach and
-/// which has something new behind it. One of those may reach another, so this
-/// goes on until none adds to them.
+/// Adds to `areas` what each backdrop filter reads again: all that it reads
+/// where they reach it and something new is behind it, or enough to filter the
+/// part that a change reaches where the copy has the rest. One of those may
+/// reach another filter, so this goes on until none adds to them.
 fn widenToBackdrops(renderer: *Renderer, scene: *const Scene, areas: *Damage) Allocator.Error!void {
+    if (renderer.backdrops.items.len == 0) return;
+    const first = areas.*;
     var is_widened = true;
     while (is_widened) {
         is_widened = false;
-        for (renderer.kept.items) |*kept| {
+        // What looks otherwise than before, which is not all that draws again.
+        var changed = first;
+        for (renderer.backdrops.items) |opened| {
+            const kept = &renderer.kept.items[Kept.find(renderer.kept.items, opened[0], opened[1]).?];
             const backdrop = &kept.backdrop;
-            if (!backdrop.is_there) continue;
             const reads = backdrop.reads.inWindow(renderer.size);
             // A texture that holds the picture is drawn whole.
             const bounds: PixelRect = if (backdrop.is_held) kept.bounds else .{};
@@ -854,25 +924,60 @@ fn widenToBackdrops(renderer: *Renderer, scene: *const Scene, areas: *Damage) Al
             if (backdrop.stamp != null) {
                 try renderer.stampBackdrop(scene, kept);
                 if (backdrop.isKept()) continue;
+                backdrop.patch = backdrop.patchOf(&changed, reads);
+                if (backdrop.patch) |patch| if (patch.isEmpty()) {
+                    // The stamp counts more than what it reads.
+                    backdrop.patch = null;
+                    backdrop.stamp = backdrop.now;
+                    continue;
+                };
             }
-            if (areas.holds(reads) and areas.holds(bounds)) continue;
-            areas.add(reads);
-            areas.add(bounds);
+            changed.add((backdrop.patch orelse reads).intersect(backdrop.shown));
+            changed.add(bounds);
+            const again = [2]PixelRect{ if (backdrop.patch) |patch| backdrop.readsFor(patch, reads) else reads, bounds };
+            if (areas.holds(again[0]) and areas.holds(again[1])) continue;
+            for (again) |rect| areas.add(rect);
             is_widened = true;
         }
     }
+    // Once a draw passes one over, its copy has no part that is right.
+    for (renderer.kept.items) |*kept| {
+        if (kept.backdrop.patch != null) kept.backdrop.stamp = null;
+    }
 }
 
-/// Gives the backdrop of `kept` the hash of the draw under way.
+/// Gives the backdrop of `kept` the hash of the draw under way: of what
+/// `group_stamp.behind` finds, and of what an earlier group carries there from
+/// farther away, which is what is behind each earlier backdrop filter and what
+/// each earlier group draws that shows it elsewhere.
 fn stampBackdrop(renderer: *Renderer, scene: *const Scene, kept: *Kept) Allocator.Error!void {
     if (kept.backdrop.now != null) return;
+    const reads = kept.backdrop.reads.inWindow(renderer.size);
+    var behind: std.hash.Wyhash = .init(try group_stamp.behind(scene, renderer.gpa, &renderer.half_planes, .{ .item = kept.item, .segment = kept.segment, .record = kept.record }, reads, renderer.size));
+    for (renderer.kept.items) |*earlier| {
+        if (!earlier.isBefore(kept) or !earlier.bounds.overlaps(reads) or renderer.isInside(kept, earlier)) continue;
+        if (earlier.backdrop.is_there) {
+            try renderer.stampBackdrop(scene, earlier);
+            behind.update(std.mem.asBytes(&earlier.backdrop.now.?.behind));
+        }
+        if (earlier.carries) behind.update(std.mem.asBytes(&earlier.stamp));
+    }
     const item = scene.items.items[kept.item];
-    var hasher: std.hash.Wyhash = .init(try group_stamp.behind(scene, renderer.gpa, &renderer.half_planes, .{ .item = kept.item, .segment = kept.segment, .record = kept.record }, kept.backdrop.reads.inWindow(renderer.size), renderer.size));
-    hasher.update(std.mem.asBytes(&kept.look));
-    hasher.update(std.mem.asBytes(&scene.placements.items[item.placement]));
-    hasher.update(std.mem.asBytes(&scene.scale));
-    group_stamp.hashCurves(&hasher, scene, scene.curveOf(item.placement));
-    kept.backdrop.now = hasher.final();
+    var look: std.hash.Wyhash = .init(kept.look);
+    look.update(std.mem.asBytes(&scene.placements.items[item.placement]));
+    look.update(std.mem.asBytes(&scene.scale));
+    group_stamp.hashCurves(&look, scene, scene.curveOf(item.placement));
+    kept.backdrop.now = .{ .behind = behind.final(), .look = look.final() };
+}
+
+/// Whether the group of `kept` is in that of `outer`.
+fn isInside(renderer: *const Renderer, kept: *const Kept, outer: *const Kept) bool {
+    var around = kept.around;
+    while (around) |opened| {
+        if (opened[0] == outer.segment and opened[1] == outer.record) return true;
+        around = renderer.kept.items[Kept.find(renderer.kept.items, opened[0], opened[1]).?].around;
+    }
+    return false;
 }
 
 /// Adds to `hasher` where `item` draws in `placement`, and `version`, that of
@@ -947,7 +1052,7 @@ fn openGroup(
             try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, held.w) * held.h);
             @memset(kept.pixels.items, @splat(0));
             kept.layer = .{ .x = held.x, .y = held.y, .width = held.w, .height = held.h, .pixels = kept.pixels.items };
-            if (holds_backdrop) try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, &kept.layer);
+            if (holds_backdrop) try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, &kept.layer, kept.backdrop.reads, kept.backdrop.reads);
         }
     }
     try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = placement, .curve = scene.curveOf(item.placement), .group = group, .was_kept = was_kept });
@@ -957,14 +1062,27 @@ fn openGroup(
 }
 
 /// Draws the backdrop filter of `group` over what is behind it `inside` a part
-/// of what draws now, or puts the pixels there that it left before.
+/// of what draws now, or puts the pixels there that it left before, or some of
+/// both where the draw patches it.
 fn drawUnder(renderer: *Renderer, scene: *const Scene, kept: *Kept, group: *const Group, placement: Placement, inside: filter_reach.Extent) Allocator.Error!void {
     const backdrop = &kept.backdrop;
     const reads = backdrop.reads;
     const area = reads.intersect(inside);
     if (area.isEmpty()) return;
     if (backdrop.isKept()) return renderer.copyUnder(backdrop, area, .back);
-    try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, null);
+    if (backdrop.patch) |patch| {
+        const inner = area.inWindow(renderer.size);
+        const needed = backdrop.readsFor(patch, reads.inWindow(renderer.size));
+        // Another part of the draw holds all that the patch reads.
+        if (!inner.contains(needed)) return renderer.copyUnder(backdrop, area, .back);
+        try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, null, .ofPixels(needed), .ofPixels(patch));
+        for (restOf(inner, patch)) |rest| if (!rest.isEmpty()) renderer.copyUnder(backdrop, .ofPixels(rest), .back);
+        renderer.copyUnder(backdrop, .ofPixels(patch), .out);
+        backdrop.stamp = backdrop.now;
+        backdrop.patch = null;
+        return;
+    }
+    try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, null, reads, reads);
     // Only a stamp of all it read says when to read it again, and only what
     // is in the window has one.
     if (!std.meta.eql(area, reads) or !std.meta.eql(reads, reads.intersect(.ofWindow(renderer.size)))) return;
@@ -1139,20 +1257,20 @@ fn compositeArea(renderer: *Renderer, layer: *const effects.Layer, mode: style.B
 /// box, filtered, over it inside the box's rounded corners, or into
 /// `target`, a layer that holds nothing yet. A filter that runs a row at a
 /// time keeps no plane of what is under the box, as `drawBackdropRows` says.
-/// Any other takes a plane of it.
-fn drawBackdrop(renderer: *Renderer, group: *const Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer) Allocator.Error!void {
+/// Any other takes a plane of it. It reads `area` and draws `shown`, a part of
+/// it.
+fn drawBackdrop(renderer: *Renderer, group: *const Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer, area: filter_reach.Extent, shown: filter_reach.Extent) Allocator.Error!void {
     try renderer.setCutRows();
     // A texture that holds the backdrop fades with the group.
     const alpha = group.backdrop_alpha * placement.opacity * (if (target == null) group.alpha else 1);
     if (!(alpha > 0)) return;
     const box = effectBox(group.box, placement, scale);
-    const area = filter_reach.Extent.of(.{ .x = box.min[0] / scale, .y = box.min[1] / scale, .w = (box.max[0] - box.min[0]) / scale, .h = (box.max[1] - box.min[1]) / scale }, scale).intersect(renderer.canvasExtent());
     if (area.isEmpty()) return;
     const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = group.radii });
     const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);
     const cut: Box = .init(placement.clip, .{}, scale);
     if (group.backdrop_path == null and group.clip_path == null) if (effects.RowFilter.of(group.backdrop_filter)) |row_filter| {
-        return renderer.drawBackdropRows(row_filter, area, .{ .min = box.min, .max = box.max }, quad, cut, scale, alpha, target);
+        return renderer.drawBackdropRows(row_filter, area, shown, .{ .min = box.min, .max = box.max }, quad, cut, scale, alpha, target);
     };
     const count = @as(usize, area.w) * area.h;
     try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, count + effects.scratchLength(group.backdrop_filter, filters, scale, area.w, area.h));
@@ -1166,7 +1284,9 @@ fn drawBackdrop(renderer: *Renderer, group: *const Group, placement: Placement, 
     const clip = if (target == null) group.clip_path else null;
     if (clip) |figure| try renderer.clip_cut.set(renderer.gpa, figure.placed(placement.offset, scale), 0, renderer.size[0]);
     if (group.backdrop_path) |figure| try renderer.backdrop_cut.set(renderer.gpa, figure.placed(placement.offset, scale), 0, renderer.size[0]);
-    var it = renderer.pixelsInside((Box{ .min = box.min, .max = box.max }).grown(margin), cut);
+    const inside_box = renderer.pixelsInside((Box{ .min = box.min, .max = box.max }).grown(margin), cut);
+    // The path of a backdrop may cover a pixel past the area by the margin.
+    var it: PixelIterator = if (std.meta.eql(area, shown)) inside_box else .init(inside_box.columns.intersect(.of(shown.x, shown.w)), inside_box.rows.intersect(.of(shown.y, shown.h)));
     while (it.next()) |pixel| {
         const inside = if (group.backdrop_path != null) renderer.backdrop_cut.coverage(pixel.center) else quad.coverageAt(pixel.center)[0];
         const clipped = if (clip != null) renderer.clip_cut.coverage(pixel.center) else 1;
@@ -1188,8 +1308,9 @@ fn storeBackdrop(renderer: *Renderer, target: ?*effects.Layer, pixel: PixelItera
 /// keeping no plane of what is behind it: each row goes across into a ring
 /// before any row within its radius comes down onto the canvas inside the
 /// box's corners, so the canvas still holds what was behind where a row goes
-/// across, and each pixel gets the sum a plane gives it.
-fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: filter_reach.Extent, box: Box, quad: Quad, cut: Box, scale: f32, alpha: f32, target: ?*effects.Layer) Allocator.Error!void {
+/// across, and each pixel gets the sum a plane gives it. It reads `area` and
+/// draws `shown`, a part of it.
+fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: filter_reach.Extent, shown: filter_reach.Extent, box: Box, quad: Quad, cut: Box, scale: f32, alpha: f32, target: ?*effects.Layer) Allocator.Error!void {
     const width: usize = area.w;
     const height: usize = area.h;
     const deviation = row_filter.deviation * scale;
@@ -1201,8 +1322,8 @@ fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: fi
     var blurred: ?effects.Ring = if (deviation > 0) .init(renderer.scratch.items[0..ring_length], width, height, radius) else null;
     const it = renderer.pixelsInside(box, cut);
     // The area holds every pixel the box covers.
-    const columns = it.columns.intersect(.of(area.x, area.w));
-    const rows = it.rows.intersect(.of(area.y, area.h));
+    const columns = it.columns.intersect(.of(shown.x, shown.w));
+    const rows = it.rows.intersect(.of(shown.y, shown.h));
     if (columns.start == columns.end) return;
     const first: usize = @intCast(columns.start - area.x);
     const drawn = line[first..@intCast(columns.end - area.x)];
@@ -6302,6 +6423,97 @@ test "a backdrop filter that the area of a later one reaches filters again" {
     }
 }
 
+/// Tiles, each a view of its own, under panes of glass that may cover each
+/// other.
+const Panes = struct {
+    pub const Props = struct { look: *const Look };
+
+    const columns = 9;
+    const rows = 6;
+
+    const Look = struct {
+        tiles: [columns * rows]Color = @splat(.rgb(0xf4f1ea)),
+        panes: [3]Pane,
+        fade: f32 = 1,
+    };
+
+    const Pane = struct { rect: Rect, filters: [2]style.Filter, radius: f32, opacity: f32, is_cut: bool, tint: Color = .rgba(0xffffff50) };
+
+    pub fn render(_: *Panes, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x204060), .opacity = props.look.fade });
+        defer ui.close(page);
+        for (props.look.tiles, 0..) |color, index| {
+            const left: f32 = @floatFromInt(16 * (index % columns));
+            const top: f32 = @floatFromInt(16 * (index / columns));
+            _ = ui.mount(Tile, .{ .color = color }, .{ .id = .index(index), .position = .absolute, .inset = &.{ .left = .{ .fixed = left }, .top = .{ .fixed = top } }, .width = .{ .fixed = 11 }, .height = .{ .fixed = 13 } });
+        }
+        for (&props.look.panes) |*pane| ui.close(ui.open(.{
+            .position = .absolute,
+            .inset = &.{ .left = .{ .fixed = pane.rect.x }, .top = .{ .fixed = pane.rect.y } },
+            .width = .{ .fixed = pane.rect.w },
+            .height = .{ .fixed = pane.rect.h },
+            .radius = .all(pane.radius),
+            .opacity = pane.opacity,
+            .background = pane.tint,
+            .clip_path = if (pane.is_cut) comptime &.{ .shape = .{ .inset = .{ .left = .pixels(4), .top = .pixels(3) } } } else null,
+            .backdrop_filter = &pane.filters,
+        }));
+    }
+
+    const Tile = struct {
+        pub const Props = struct { color: Color };
+
+        pub fn render(_: *Tile, ui: *Ui, props: Tile.Props) !void {
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = props.color }));
+        }
+    };
+};
+
+test "a change behind backdrop filters of any size and blur draws what a whole redraw draws, and less" {
+    var prng: std.Random.DefaultPrng = .init(83);
+    const random = prng.random();
+    var drawn: u64 = 0;
+    var most: u64 = 0;
+    for (0..12) |round| {
+        const scale: f32 = ([_]f32{ 1, 1.5, 2 })[round % 3];
+        // Every fourth page is a group of its own around the panes.
+        var look: Panes.Look = .{ .panes = undefined, .fade = if (round % 4 == 3) 0.8 else 1 };
+        for (&look.panes) |*pane| pane.* = .{
+            .rect = .{ .x = random.float(f32) * 90 - 10, .y = random.float(f32) * 60 - 10, .w = 6 + random.float(f32) * 90, .h = 6 + random.float(f32) * 70 },
+            .filters = .{ .{ .blur = if (random.boolean()) 1.5 else random.float(f32) * 6 }, .{ .saturate = 1.5 } },
+            .radius = random.float(f32) * 12,
+            .opacity = if (random.boolean()) 1 else 0.7,
+            .is_cut = random.boolean(),
+        };
+        var window: TestWindow = try .init(testing.allocator, testing.io, Panes, .{ .look = &look }, .{ .has_damage = true, .size = .{ .w = 140, .h = 96 }, .scale = scale });
+        defer window.deinit();
+        const size = window.core.scene.pixelSize();
+        var partial: Renderer = try .init(testing.allocator, testing.io, .headless, size);
+        defer partial.deinit();
+        for (0..24) |turn| {
+            errdefer std.debug.print("round {d}, turn {d}, scale {d}, fade {d}: {any}\n", .{ round, turn, scale, look.fade, look.panes });
+            if (random.uintLessThan(u8, 6) == 0)
+                look.panes[random.uintLessThan(usize, 3)].tint = .rgba(random.int(u24) * @as(u32, 256) + 90)
+            else for (0..1 + random.uintLessThan(usize, 2)) |_| {
+                look.tiles[random.uintLessThan(usize, look.tiles.len)] = .rgb(random.int(u24));
+            }
+            window.invalidate();
+            try testing.expect(try window.core.update(&window.text));
+            try partial.draw(&window.core.scene);
+            window.core.scene.damage.clear();
+            var whole: Renderer = try .init(testing.allocator, testing.io, .headless, size);
+            defer whole.deinit();
+            try whole.draw(&window.core.scene);
+            try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
+            if (turn == 0) continue;
+            drawn += partial.pixels_drawn;
+            most += whole.pixels_drawn;
+        }
+    }
+    errdefer std.debug.print("{d} of {d} pixels\n", .{ drawn, most });
+    try testing.expect(drawn < most / 3);
+}
+
 /// A box whose text clips its background, in a color of its own.
 const ClippedText = struct {
     pub const Props = struct { color: *const Color };
@@ -6480,7 +6692,7 @@ test "a backdrop that runs a row at a time draws the bytes that a plane of what 
 fn listBytes(renderer: *const Renderer) usize {
     var bytes = renderer.half_planes.capacity * @sizeOf(space.HalfPlane) +
         renderer.open_groups.capacity * @sizeOf(OpenGroup) +
-        renderer.kept.capacity * @sizeOf(Kept) +
+        renderer.kept.capacity * @sizeOf(Kept) + renderer.backdrops.capacity * @sizeOf([2]u32) +
         renderer.cuts.capacity * @sizeOf(ClipCurve) + renderer.cut_rows.capacity * @sizeOf(Outline.Rows) +
         renderer.scratch.capacity * @sizeOf(effects.Color) +
         renderer.kernel.capacity * @sizeOf(f32) + renderer.clip_cut.capacityBytes() + renderer.backdrop_cut.capacityBytes();
