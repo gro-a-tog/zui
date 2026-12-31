@@ -5,10 +5,11 @@
 // Colors one pixel of a `scene.Record`. The output is premultiplied, for
 // blending with source `ONE` and destination `ONE_MINUS_SRC_ALPHA`.
 //
-// `record.vert` describes what each input holds, and `is_projective` and
-// `planes`.
+// `record.vert` describes what each input holds, and `is_projective`,
+// `draws_passes` and `planes`.
 
 layout(constant_id = 0) const bool is_projective = false;
+layout(constant_id = 1) const bool draws_passes = false;
 
 layout(set = 0, binding = 0) uniform sampler2DArray a8;
 layout(set = 0, binding = 1) uniform sampler2DArray rgba8;
@@ -619,305 +620,313 @@ vec4 styledBorder(vec2 p, vec4 background, vec2 from_outer, vec2 from_inner, vec
     return mix(background, color, shown);
 }
 
+// Draws a pass of an effect group into `pixel`.
+void drawPass() {
+    // `record.vert` gives a pass its source's rectangle in
+    // `texel_bounds`, where it draws in `outer`, and its `b` in
+    // `widths`.
+    vec2 at = texel_bounds.xy + (gl_FragCoord.xy - outer.xy);
+    // What the shape at `b.y` shows of a bake and of a backdrop's picture,
+    // and what the one before `b.x` does of the picture.
+    vec2 shown = vec2(1.0);
+    for (int i = 0; i < 2; i++) {
+        bool has_shape = record_kind == kind_backdrop && (i == 0 || widths.x > 0.5);
+        if (i == 0 && record_kind == kind_bake && widths.y < 65535.0) has_shape = true;
+        if (has_shape) shown[i] = shapeCoverage(i == 0 ? uint(widths.y + 0.5) : uint(widths.x + 0.5) - 1u, gl_FragCoord.xy);
+    }
+    if (record_kind == kind_blur_across || record_kind == kind_blur_down) {
+        float deviation = widths.x / 64.0;
+        int radius = int(ceil(3.0 * deviation));
+        vec2 step_by = record_kind == kind_blur_across ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+        bool mirrors = (uint(inner.x + 0.5) & 1u) != 0u;
+        vec4 sum = vec4(0.0);
+        float total = 0.0;
+        for (int i = -radius; i <= radius; i++) {
+            float x = float(i);
+            float weight = exp(-(x * x) / (2.0 * deviation * deviation));
+            total += weight;
+            vec2 tap = at + step_by * x;
+            sum += sourceAt(mirrors ? mirrored(tap) : tap) * weight;
+        }
+        pixel = sum / total;
+    } else if (record_kind == kind_color) {
+        float amount = uintBitsToFloat(uint(widths.x + 0.5) | (uint(widths.y + 0.5) << 16));
+        pixel = colorFunction(uint(widths.z + 0.5), amount, uint(widths.w + 0.5), sourceAt(at));
+    } else if (record_kind == kind_bake) {
+        vec4 color = sourceAt(at);
+        if ((uint(inner.x + 0.5) & 1u) != 0u) {
+            vec2 mask_at = gl_FragCoord.xy + vec2(0.0, widths.x);
+            color *= textureLod(layer_mask, vec3(mask_at / vec2(textureSize(layer_mask, 0).xy), 0.0), 0.0).a;
+        }
+        pixel = color * shown.x;
+    } else if (record_kind == kind_composite) {
+        vec4 source = sourceAt(at) * (1.0 - widths.y / 65535.0);
+        uint mode = uint(widths.x + 0.5);
+        if (mode == 0u || source.a <= 0.0) {
+            pixel = source;
+        } else {
+            // compositing-1 §generalformula: the source's colors mixed
+            // with the backdrop's, which the blending then adds under.
+            vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
+            vec3 cs = source.rgb / source.a;
+            vec3 cb = backdrop.a > 0.0 ? backdrop.rgb / backdrop.a : vec3(0.0);
+            pixel = mode == 16u
+                ? plusLighter(source, backdrop)
+                : vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * blend(mode, cb, cs)), source.a);
+        }
+    } else if (record_kind == kind_picture) {
+        // A picture of a view transition (`scene.Picture`): the source
+        // stretched over where the pass draws, between the centers of
+        // its texels, and faded by `b.y` of 65535. With `b.x` set it
+        // adds to what is behind it, as `mix-blend-mode: plus-lighter`
+        // does. The pipeline draws the pixel over what is behind it,
+        // so the pixel is the one that drawn over it gives the sum.
+        vec2 spot = texel_bounds.xy + (gl_FragCoord.xy - outer.xy) / outer.zw * texel_bounds.zw - 0.5;
+        vec2 low = texel_bounds.xy + 0.5;
+        vec2 high = texel_bounds.xy + texel_bounds.zw - 0.5;
+        vec2 first = floor(spot) + 0.5;
+        vec2 part = spot - floor(spot);
+        vec4 top = mix(sourceAt(clamp(first, low, high)), sourceAt(clamp(first + vec2(1.0, 0.0), low, high)), part.x);
+        vec4 bottom = mix(sourceAt(clamp(first + vec2(0.0, 1.0), low, high)), sourceAt(clamp(first + vec2(1.0, 1.0), low, high)), part.x);
+        vec4 source = mix(top, bottom, part.y) * (widths.y / 65535.0);
+        if (widths.x < 0.5) {
+            pixel = source;
+        } else {
+            vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
+            pixel = plusLighter(source, backdrop);
+        }
+    } else if (record_kind == kind_fold) {
+        // A layer of a mask, read from the mask's home at `b.xy`, folded
+        // into the mask the layers before it made, the source's alpha,
+        // by the composite in `b.z`, as `scene.Record.MaskLook` says.
+        uint flags = uint(widths.z + 0.5);
+        vec2 layer_at = widths.xy + (gl_FragCoord.xy - outer.xy);
+        vec4 drawn = textureLod(layer_mask, vec3(layer_at / vec2(textureSize(layer_mask, 0).xy), 0.0), 0.0);
+        float source = (flags & 4u) != 0u ? 0.2125 * drawn.r + 0.7154 * drawn.g + 0.0721 * drawn.b : drawn.a;
+        float destination = sourceAt(at).a;
+        uint op = flags & 3u;
+        float value = source;
+        if ((flags & 8u) == 0u) {
+            if (op == 0u) value = source + destination * (1.0 - source);
+            else if (op == 1u) value = source * (1.0 - destination);
+            else if (op == 2u) value = source * destination;
+            else value = source * (1.0 - destination) + destination * (1.0 - source);
+        }
+        pixel = vec4(value);
+    } else if (record_kind == kind_drop) {
+        // A drop shadow's first step: the source's alpha under the
+        // pixel the shadow moves to this one, by `b.xy`, signed device
+        // pixels, or, when `b.w` is set, where the three rows from
+        // `b.z` on in `planes` take this pixel, in the pass's color.
+        if (widths.w < 0.5) {
+            vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
+            pixel = fill * sourceAt(at - offset).a;
+        } else {
+            uint row = uint(widths.z + 0.5);
+            vec3 here = vec3(gl_FragCoord.xy, 1.0);
+            vec3 from = vec3(dot(planes[row].xyz, here), dot(planes[row + 1u].xyz, here), dot(planes[row + 2u].xyz, here));
+            if (from.z <= 0.0) {
+                pixel = vec4(0.0);
+            } else {
+                vec2 spot = from.xy / from.z - 0.5;
+                vec2 first = floor(spot) + 0.5;
+                vec2 part = spot - floor(spot);
+                float top = mix(sourceAt(first).a, sourceAt(first + vec2(1.0, 0.0)).a, part.x);
+                float bottom = mix(sourceAt(first + vec2(0.0, 1.0)).a, sourceAt(first + vec2(1.0, 1.0)).a, part.x);
+                pixel = fill * mix(top, bottom, part.y);
+            }
+        }
+    } else {
+        // A backdrop filter's picture inside the element's rounded
+        // border box, and inside its clip path, the shape before `b.x`,
+        // unless that is 0, faded by `b.z` of 65535.
+        float covered = shown.x * (1.0 - widths.z / 65535.0);
+        pixel = sourceAt(at) * (covered * shown.y);
+    }
+}
+
 void main() {
     vec2 at_pixel = gl_FragCoord.xy;
-    if (record_kind >= kind_blur_across) {
-        // `record.vert` gives a pass its source's rectangle in
-        // `texel_bounds`, where it draws in `outer`, and its `b` in
-        // `widths`.
-        vec2 at = texel_bounds.xy + (gl_FragCoord.xy - outer.xy);
-        if (record_kind == kind_blur_across || record_kind == kind_blur_down) {
-            float deviation = widths.x / 64.0;
-            int radius = int(ceil(3.0 * deviation));
-            vec2 step_by = record_kind == kind_blur_across ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-            bool mirrors = (uint(inner.x + 0.5) & 1u) != 0u;
-            vec4 sum = vec4(0.0);
-            float total = 0.0;
-            for (int i = -radius; i <= radius; i++) {
-                float x = float(i);
-                float weight = exp(-(x * x) / (2.0 * deviation * deviation));
-                total += weight;
-                vec2 tap = at + step_by * x;
-                sum += sourceAt(mirrors ? mirrored(tap) : tap) * weight;
-            }
-            pixel = sum / total;
-        } else if (record_kind == kind_color) {
-            float amount = uintBitsToFloat(uint(widths.x + 0.5) | (uint(widths.y + 0.5) << 16));
-            pixel = colorFunction(uint(widths.z + 0.5), amount, uint(widths.w + 0.5), sourceAt(at));
-        } else if (record_kind == kind_bake) {
-            vec4 color = sourceAt(at);
-            if ((uint(inner.x + 0.5) & 1u) != 0u) {
-                vec2 mask_at = gl_FragCoord.xy + vec2(0.0, widths.x);
-                color *= textureLod(layer_mask, vec3(mask_at / vec2(textureSize(layer_mask, 0).xy), 0.0), 0.0).a;
-            }
-            if (widths.y < 65535.0) color *= shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy);
-            pixel = color;
-        } else if (record_kind == kind_composite) {
-            vec4 source = sourceAt(at) * (1.0 - widths.y / 65535.0);
-            uint mode = uint(widths.x + 0.5);
-            if (mode == 0u || source.a <= 0.0) {
-                pixel = source;
-            } else {
-                // compositing-1 §generalformula: the source's colors mixed
-                // with the backdrop's, which the blending then adds under.
-                vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
-                vec3 cs = source.rgb / source.a;
-                vec3 cb = backdrop.a > 0.0 ? backdrop.rgb / backdrop.a : vec3(0.0);
-                pixel = mode == 16u
-                    ? plusLighter(source, backdrop)
-                    : vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * blend(mode, cb, cs)), source.a);
-            }
-        } else if (record_kind == kind_picture) {
-            // A picture of a view transition (`scene.Picture`): the source
-            // stretched over where the pass draws, between the centers of
-            // its texels, and faded by `b.y` of 65535. With `b.x` set it
-            // adds to what is behind it, as `mix-blend-mode: plus-lighter`
-            // does. The pipeline draws the pixel over what is behind it,
-            // so the pixel is the one that drawn over it gives the sum.
-            vec2 spot = texel_bounds.xy + (gl_FragCoord.xy - outer.xy) / outer.zw * texel_bounds.zw - 0.5;
-            vec2 low = texel_bounds.xy + 0.5;
-            vec2 high = texel_bounds.xy + texel_bounds.zw - 0.5;
-            vec2 first = floor(spot) + 0.5;
-            vec2 part = spot - floor(spot);
-            vec4 top = mix(sourceAt(clamp(first, low, high)), sourceAt(clamp(first + vec2(1.0, 0.0), low, high)), part.x);
-            vec4 bottom = mix(sourceAt(clamp(first + vec2(0.0, 1.0), low, high)), sourceAt(clamp(first + vec2(1.0, 1.0), low, high)), part.x);
-            vec4 source = mix(top, bottom, part.y) * (widths.y / 65535.0);
-            if (widths.x < 0.5) {
-                pixel = source;
-            } else {
-                vec4 backdrop = textureLod(layer_backdrop, vec3(gl_FragCoord.xy / vec2(textureSize(layer_backdrop, 0).xy), 0.0), 0.0);
-                pixel = plusLighter(source, backdrop);
-            }
-        } else if (record_kind == kind_fold) {
-            // A layer of a mask, read from the mask's home at `b.xy`, folded
-            // into the mask the layers before it made, the source's alpha,
-            // by the composite in `b.z`, as `scene.Record.MaskLook` says.
-            uint flags = uint(widths.z + 0.5);
-            vec2 layer_at = widths.xy + (gl_FragCoord.xy - outer.xy);
-            vec4 drawn = textureLod(layer_mask, vec3(layer_at / vec2(textureSize(layer_mask, 0).xy), 0.0), 0.0);
-            float source = (flags & 4u) != 0u ? 0.2125 * drawn.r + 0.7154 * drawn.g + 0.0721 * drawn.b : drawn.a;
-            float destination = sourceAt(at).a;
-            uint op = flags & 3u;
-            float value = source;
-            if ((flags & 8u) == 0u) {
-                if (op == 0u) value = source + destination * (1.0 - source);
-                else if (op == 1u) value = source * (1.0 - destination);
-                else if (op == 2u) value = source * destination;
-                else value = source * (1.0 - destination) + destination * (1.0 - source);
-            }
-            pixel = vec4(value);
-        } else if (record_kind == kind_drop) {
-            // A drop shadow's first step: the source's alpha under the
-            // pixel the shadow moves to this one, by `b.xy`, signed device
-            // pixels, or, when `b.w` is set, where the three rows from
-            // `b.z` on in `planes` take this pixel, in the pass's color.
-            if (widths.w < 0.5) {
-                vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
-                pixel = fill * sourceAt(at - offset).a;
-            } else {
-                uint row = uint(widths.z + 0.5);
-                vec3 here = vec3(gl_FragCoord.xy, 1.0);
-                vec3 from = vec3(dot(planes[row].xyz, here), dot(planes[row + 1u].xyz, here), dot(planes[row + 2u].xyz, here));
-                if (from.z <= 0.0) {
-                    pixel = vec4(0.0);
-                } else {
-                    vec2 spot = from.xy / from.z - 0.5;
-                    vec2 first = floor(spot) + 0.5;
-                    vec2 part = spot - floor(spot);
-                    float top = mix(sourceAt(first).a, sourceAt(first + vec2(1.0, 0.0)).a, part.x);
-                    float bottom = mix(sourceAt(first + vec2(0.0, 1.0)).a, sourceAt(first + vec2(1.0, 1.0)).a, part.x);
-                    pixel = fill * mix(top, bottom, part.y);
-                }
-            }
-        } else {
-            // A backdrop filter's picture inside the element's rounded
-            // border box, and inside its clip path, the shape before `b.x`,
-            // unless that is 0, faded by `b.z` of 65535.
-            float covered = shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy) * (1.0 - widths.z / 65535.0);
-            if (widths.x > 0.5) covered *= shapeCoverage(uint(widths.x + 0.5) - 1u, gl_FragCoord.xy);
-            pixel = sourceAt(at) * covered;
-        }
-        // A group's composite and its backdrop's picture are cut by the
-        // curves around the group, which the renderer moved to where the
-        // pass draws.
-        if (cuts.y != 0u) pixel *= clipCoverage(cuts, gl_FragCoord.xy);
-        return;
-    }
-    vec2 dx = vec2(0.0);
-    vec2 dy = vec2(0.0);
-    if (is_projective) {
-        // The point of the plane under the center of the pixel, and how far
-        // it moves for a step of one device pixel across and down the
-        // screen: its difference from the point of the neighboring pixel.
-        // The map bends between the two, so where a plane is seen nearly
-        // edge on, an edge's smoothing strays a few steps of 255 from what
-        // the Jacobian at the center gives. The inverse map would give that
-        // and costs the GPU more.
-        vec2 point = plane;
-        dx = dFdx(plane);
-        dy = dFdy(plane);
-        if (isCutAway(cuts, point)) terminateInvocation;
-        at_pixel = point;
-    }
-
-    if (record_kind == kind_ramp) {
-        // `record.vert` puts the ramp's origin and sizes in `texel_bounds`,
-        // and its range, its angle and its flags in `inner`. The shape is
-        // the quad's, with no border.
-        vec2 from_outer = at_pixel - outer.xy;
-        uint flags = uint(inner.w + 0.5);
-        float covered;
-        if ((flags & 32u) != 0u) {
-            covered = cutCoverage(at_pixel, from_outer, dx, dy);
-        } else {
-            covered = is_projective
-                ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
-                : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
-        }
-        uint shape = flags & 3u;
-        bool repeating = (flags & 4u) != 0u;
-        vec2 from_origin = at_pixel - texel_bounds.xy;
-        float t;
-        if (shape == 0u) {
-            vec2 direction = vec2(sin(inner.z), -cos(inner.z));
-            if (repeating) {
-                t = dot(from_origin, direction) / max(texel_bounds.z, 1e-6);
-            } else {
-                // css-images-3: through the box's center, its ends where
-                // lines across it through the farthest corners cross it.
-                vec2 box_size = texel_bounds.zw;
-                float line = max(abs(box_size.x * direction.x) + abs(box_size.y * direction.y), 1e-6);
-                t = dot(from_origin - box_size * 0.5, direction) / line + 0.5;
-            }
-        } else if (shape == 1u) {
-            t = length(from_origin / max(texel_bounds.zw, vec2(1e-6))) - inner.z;
-        } else {
-            // In the gradient's own box, its stretch taken out across, or
-            // down where `record.vert` made it negative.
-            vec2 own = texel_bounds.w < 0.0 ? vec2(from_origin.x, from_origin.y * -texel_bounds.w) : vec2(from_origin.x * texel_bounds.w, from_origin.y);
-            float turn = atan(own.x, -own.y) / 6.28318530717959;
-            t = mod(turn - inner.z, 1.0) / max(texel_bounds.z, 1e-6);
-        }
-        if (repeating) t -= floor(t);
-        bool is_inside = ((flags & 8u) != 0u || t >= inner.x) && ((flags & 16u) != 0u || t < inner.y);
-        float share = inner.y > inner.x ? clamp((t - inner.x) / (inner.y - inner.x), 0.0, 1.0) : (t >= inner.y ? 1.0 : 0.0);
-        pixel = is_inside ? mix(fill, fill_end, share) * covered : vec4(0.0);
-    } else if (record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_styled) {
-        vec2 from_outer = at_pixel - outer.xy;
-        float outer_coverage = is_projective
-            ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
-            : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
-
-        // What the border surrounds: the rectangle moved in by the width of
-        // each side, with each corner's radius less the two widths that
-        // meet there. In a plane the corner is round, less the wider of the
-        // two.
-        vec2 from_inner = at_pixel - inner.xy;
-        vec2 width_at = vec2(
-            from_inner.x < 0.0 ? widths.w : widths.y,
-            from_inner.y < 0.0 ? widths.x : widths.z);
-        float inner_coverage = min(outer_coverage, is_projective
-            ? coverageInPlane(from_inner, inner.zw, max(cornerRadius(from_inner) - max(width_at.x, width_at.y), 0.0), dx, dy)
-            : innerCoverage(from_inner, inner.zw, radii, widths, limits.y));
-
-        vec4 background = fill;
-        vec4 border = band;
-        if (record_kind == kind_styled && outer_coverage > inner_coverage) {
-            border = styledBorder(at_pixel, background, from_outer, from_inner, width_at);
-        }
-        if (record_kind == kind_gradient) {
-            // The border over a mix of two colors is the mix of the border
-            // over each. Past what the border surrounds, the gradient
-            // starts again at each multiple of its size.
-            float t = clamp(along - tileShift(at_pixel), 0.0, 1.0);
-            background = mix(fill, fill_end, t);
-            border = mix(band, band_end, t);
-        }
-        pixel = background * inner_coverage + border * (outer_coverage - inner_coverage);
-        // A styled border's background reaches under it, where `border`
-        // already holds it.
-    } else if (record_kind == kind_shadow) {
-        // `record.vert` says where each of the shadow's values is. In a
-        // plane the blur is measured there.
-        pixel = fill * blurredAlpha(at_pixel);
-    } else if (record_kind == kind_cut) {
-        // css-backgrounds-3 §shadow-shape: what of the shadow is outside the
-        // border box, which is in `texel_bounds` with its corners in
-        // `fill_end`.
-        vec2 from_box = at_pixel - texel_bounds.xy;
-        float box_coverage = is_projective
-            ? coverageInPlane(from_box, texel_bounds.zw, cornerOf(fill_end, from_box), dx, dy)
-            : coverageNear(from_box, texel_bounds.zw, fill_end, fill_end, band.x);
-        float covered;
-        if (layer > 0.5) {
-            covered = blurredAlpha(at_pixel);
-        } else {
-            vec2 from_outer = at_pixel - outer.xy;
-            covered = is_projective
-                ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
-                : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
-        }
-        pixel = fill * (covered * (1.0 - box_coverage));
-    } else if (record_kind == kind_inset) {
-        // css-backgrounds-3 §shadow-shape: the padding box less the hole,
-        // blurred. The blur of what is outside the hole is one less the
-        // blur of the hole. The padding box cuts it as a quad's border
-        // surrounds it, from the border box and its widths in
-        // `texel_bounds`, `fill_end` and `band_end`.
-        vec2 from_box = at_pixel - texel_bounds.xy;
-        float box_coverage = is_projective
-            ? coverageInPlane(from_box, texel_bounds.zw, cornerOf(fill_end, from_box), dx, dy)
-            : coverageNear(from_box, texel_bounds.zw, fill_end, fill_end, band.x);
-        vec2 padding_center = texel_bounds.xy + vec2(band_end.w - band_end.y, band_end.x - band_end.z) * 0.5;
-        vec2 padding_half = texel_bounds.zw - vec2(band_end.w + band_end.y, band_end.x + band_end.z) * 0.5;
-        vec2 from_padding = at_pixel - padding_center;
-        vec2 width_at = vec2(
-            from_padding.x < 0.0 ? band_end.w : band_end.y,
-            from_padding.y < 0.0 ? band_end.x : band_end.z);
-        float inside = min(box_coverage, is_projective
-            ? coverageInPlane(from_padding, padding_half, max(cornerOf(fill_end, from_padding) - max(width_at.x, width_at.y), 0.0), dx, dy)
-            : innerCoverage(from_padding, padding_half, fill_end, band_end, band.y));
-        float hole;
-        if (layer > 0.5) {
-            hole = blurredAlpha(at_pixel);
-        } else {
-            vec2 from_hole = at_pixel - outer.xy;
-            hole = is_projective
-                ? coverageInPlane(from_hole, outer.zw, cornerRadius(from_hole), dx, dy)
-                : coverageNear(from_hole, outer.zw, radii, radii, limits.x);
-        }
-        pixel = fill * (inside * (1.0 - hole));
+    if (draws_passes) {
+        drawPass();
     } else {
-        vec2 at = clamp(texel, texel_bounds.xy, texel_bounds.zw);
-        // At the center of the texel it falls in, a lookup that mixes the
-        // four nearest takes that texel alone. Between two texels it is the
-        // earlier one.
-        if (record_kind == kind_nearest) at = floor(at - nearest_bias) + 0.5;
-        // The atlases have one level, and naming it keeps the lookup free of
-        // derivatives, which are undefined inside a branch.
-        if (record_kind == kind_glyph || record_kind == kind_corrected) {
-            vec3 uv = vec3(at / vec2(textureSize(a8, 0).xy), layer);
-            float covered = textureLod(a8, uv, 0.0).r;
-            if (record_kind == kind_corrected) covered = correctedCoverage(covered, fill);
-            pixel = fill * covered;
-        } else {
-            vec3 uv = vec3(at / vec2(textureSize(rgba8, 0).xy), layer);
-            // The atlas holds a picture with its alpha multiplied in, so the
-            // lookup mixes no color of a clear texel.
-            pixel = fill * textureLod(rgba8, uv, 0.0);
-            // `record.vert` gives an image cut by rounded corners their
-            // radii and the box they round, and the rest none.
-            if (radii != vec4(0.0)) {
-                vec2 from_outer = at_pixel - outer.xy;
-                pixel *= is_projective
+        vec2 dx = vec2(0.0);
+        vec2 dy = vec2(0.0);
+        if (is_projective) {
+            // The point of the plane under the center of the pixel, and how far
+            // it moves for a step of one device pixel across and down the
+            // screen: its difference from the point of the neighboring pixel.
+            // The map bends between the two, so where a plane is seen nearly
+            // edge on, an edge's smoothing strays a few steps of 255 from what
+            // the Jacobian at the center gives. The inverse map would give that
+            // and costs the GPU more.
+            vec2 point = plane;
+            dx = dFdx(plane);
+            dy = dFdy(plane);
+            if (isCutAway(cuts, point)) terminateInvocation;
+            at_pixel = point;
+        }
+
+        if (record_kind == kind_ramp) {
+            // `record.vert` puts the ramp's origin and sizes in `texel_bounds`,
+            // and its range, its angle and its flags in `inner`. The shape is
+            // the quad's, with no border.
+            vec2 from_outer = at_pixel - outer.xy;
+            uint flags = uint(inner.w + 0.5);
+            float covered;
+            if ((flags & 32u) != 0u) {
+                covered = cutCoverage(at_pixel, from_outer, dx, dy);
+            } else {
+                covered = is_projective
                     ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
                     : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
+            }
+            uint shape = flags & 3u;
+            bool repeating = (flags & 4u) != 0u;
+            vec2 from_origin = at_pixel - texel_bounds.xy;
+            float t;
+            if (shape == 0u) {
+                vec2 direction = vec2(sin(inner.z), -cos(inner.z));
+                if (repeating) {
+                    t = dot(from_origin, direction) / max(texel_bounds.z, 1e-6);
+                } else {
+                    // css-images-3: through the box's center, its ends where
+                    // lines across it through the farthest corners cross it.
+                    vec2 box_size = texel_bounds.zw;
+                    float line = max(abs(box_size.x * direction.x) + abs(box_size.y * direction.y), 1e-6);
+                    t = dot(from_origin - box_size * 0.5, direction) / line + 0.5;
+                }
+            } else if (shape == 1u) {
+                t = length(from_origin / max(texel_bounds.zw, vec2(1e-6))) - inner.z;
+            } else {
+                // In the gradient's own box, its stretch taken out across, or
+                // down where `record.vert` made it negative.
+                vec2 own = texel_bounds.w < 0.0 ? vec2(from_origin.x, from_origin.y * -texel_bounds.w) : vec2(from_origin.x * texel_bounds.w, from_origin.y);
+                float turn = atan(own.x, -own.y) / 6.28318530717959;
+                t = mod(turn - inner.z, 1.0) / max(texel_bounds.z, 1e-6);
+            }
+            if (repeating) t -= floor(t);
+            bool is_inside = ((flags & 8u) != 0u || t >= inner.x) && ((flags & 16u) != 0u || t < inner.y);
+            float share = inner.y > inner.x ? clamp((t - inner.x) / (inner.y - inner.x), 0.0, 1.0) : (t >= inner.y ? 1.0 : 0.0);
+            pixel = is_inside ? mix(fill, fill_end, share) * covered : vec4(0.0);
+        } else if (record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_styled) {
+            vec2 from_outer = at_pixel - outer.xy;
+            float outer_coverage = is_projective
+                ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
+                : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
+
+            // What the border surrounds: the rectangle moved in by the width of
+            // each side, with each corner's radius less the two widths that
+            // meet there. In a plane the corner is round, less the wider of the
+            // two.
+            vec2 from_inner = at_pixel - inner.xy;
+            vec2 width_at = vec2(
+                from_inner.x < 0.0 ? widths.w : widths.y,
+                from_inner.y < 0.0 ? widths.x : widths.z);
+            float inner_coverage = min(outer_coverage, is_projective
+                ? coverageInPlane(from_inner, inner.zw, max(cornerRadius(from_inner) - max(width_at.x, width_at.y), 0.0), dx, dy)
+                : innerCoverage(from_inner, inner.zw, radii, widths, limits.y));
+
+            vec4 background = fill;
+            vec4 border = band;
+            if (record_kind == kind_styled && outer_coverage > inner_coverage) {
+                border = styledBorder(at_pixel, background, from_outer, from_inner, width_at);
+            }
+            if (record_kind == kind_gradient) {
+                // The border over a mix of two colors is the mix of the border
+                // over each. Past what the border surrounds, the gradient
+                // starts again at each multiple of its size.
+                float t = clamp(along - tileShift(at_pixel), 0.0, 1.0);
+                background = mix(fill, fill_end, t);
+                border = mix(band, band_end, t);
+            }
+            pixel = background * inner_coverage + border * (outer_coverage - inner_coverage);
+            // A styled border's background reaches under it, where `border`
+            // already holds it.
+        } else if (record_kind == kind_shadow) {
+            // `record.vert` says where each of the shadow's values is. In a
+            // plane the blur is measured there.
+            pixel = fill * blurredAlpha(at_pixel);
+        } else if (record_kind == kind_cut) {
+            // css-backgrounds-3 §shadow-shape: what of the shadow is outside the
+            // border box, which is in `texel_bounds` with its corners in
+            // `fill_end`.
+            vec2 from_box = at_pixel - texel_bounds.xy;
+            float box_coverage = is_projective
+                ? coverageInPlane(from_box, texel_bounds.zw, cornerOf(fill_end, from_box), dx, dy)
+                : coverageNear(from_box, texel_bounds.zw, fill_end, fill_end, band.x);
+            float covered;
+            if (layer > 0.5) {
+                covered = blurredAlpha(at_pixel);
+            } else {
+                vec2 from_outer = at_pixel - outer.xy;
+                covered = is_projective
+                    ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
+                    : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
+            }
+            pixel = fill * (covered * (1.0 - box_coverage));
+        } else if (record_kind == kind_inset) {
+            // css-backgrounds-3 §shadow-shape: the padding box less the hole,
+            // blurred. The blur of what is outside the hole is one less the
+            // blur of the hole. The padding box cuts it as a quad's border
+            // surrounds it, from the border box and its widths in
+            // `texel_bounds`, `fill_end` and `band_end`.
+            vec2 from_box = at_pixel - texel_bounds.xy;
+            float box_coverage = is_projective
+                ? coverageInPlane(from_box, texel_bounds.zw, cornerOf(fill_end, from_box), dx, dy)
+                : coverageNear(from_box, texel_bounds.zw, fill_end, fill_end, band.x);
+            vec2 padding_center = texel_bounds.xy + vec2(band_end.w - band_end.y, band_end.x - band_end.z) * 0.5;
+            vec2 padding_half = texel_bounds.zw - vec2(band_end.w + band_end.y, band_end.x + band_end.z) * 0.5;
+            vec2 from_padding = at_pixel - padding_center;
+            vec2 width_at = vec2(
+                from_padding.x < 0.0 ? band_end.w : band_end.y,
+                from_padding.y < 0.0 ? band_end.x : band_end.z);
+            float inside = min(box_coverage, is_projective
+                ? coverageInPlane(from_padding, padding_half, max(cornerOf(fill_end, from_padding) - max(width_at.x, width_at.y), 0.0), dx, dy)
+                : innerCoverage(from_padding, padding_half, fill_end, band_end, band.y));
+            float hole;
+            if (layer > 0.5) {
+                hole = blurredAlpha(at_pixel);
+            } else {
+                vec2 from_hole = at_pixel - outer.xy;
+                hole = is_projective
+                    ? coverageInPlane(from_hole, outer.zw, cornerRadius(from_hole), dx, dy)
+                    : coverageNear(from_hole, outer.zw, radii, radii, limits.x);
+            }
+            pixel = fill * (inside * (1.0 - hole));
+        } else {
+            vec2 at = clamp(texel, texel_bounds.xy, texel_bounds.zw);
+            // At the center of the texel it falls in, a lookup that mixes the
+            // four nearest takes that texel alone. Between two texels it is the
+            // earlier one.
+            if (record_kind == kind_nearest) at = floor(at - nearest_bias) + 0.5;
+            vec3 uv = vec3(at / inner.xy, layer);
+            // The atlases have one level, and naming it keeps the lookup free of
+            // derivatives, which are undefined inside a branch.
+            if (record_kind == kind_glyph || record_kind == kind_corrected) {
+                float covered = textureLod(a8, uv, 0.0).r;
+                if (record_kind == kind_corrected) covered = correctedCoverage(covered, fill);
+                pixel = fill * covered;
+            } else {
+                // The atlas holds a picture with its alpha multiplied in, so the
+                // lookup mixes no color of a clear texel.
+                pixel = fill * textureLod(rgba8, uv, 0.0);
+                // `record.vert` gives an image cut by rounded corners their
+                // radii and the box they round, and the rest none.
+                if (radii != vec4(0.0)) {
+                    vec2 from_outer = at_pixel - outer.xy;
+                    pixel *= is_projective
+                        ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
+                        : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
+                }
             }
         }
     }
     // A rounded clip cuts what it holds by its curves, css-backgrounds-3
-    // §corner-clipping. A piece of a plane keeps its half-planes in `cuts`,
-    // and its map before them says where its curves are.
+    // §corner-clipping. A group's composite and its backdrop's picture have
+    // theirs moved to where the pass draws. A piece of a plane keeps its
+    // half-planes in `cuts`, and its map before them says where its curves
+    // are.
     uvec2 curves = cuts;
     if (is_projective) curves = uvec2(planes[cuts.x - 3u].w, planes[cuts.x - 2u].w);
     if (curves.y != 0u) pixel *= clipCoverage(curves, gl_FragCoord.xy);

@@ -736,6 +736,7 @@ fn createView(device: Device, image: c.VkImage, format: Format, layers: ?u32) Er
 /// `CommandBuffer.bindVariant` keeps the descriptor set and push constants.
 pub const Pipeline = struct {
     handle: c.VkPipeline,
+    /// Null in a pipeline that `Options.draws_passes`.
     projective: c.VkPipeline,
     layout: c.VkPipelineLayout,
     set_layout: c.VkDescriptorSetLayout,
@@ -749,8 +750,8 @@ pub const Pipeline = struct {
     /// The binding of the storage buffer, the one after the textures.
     buffer_binding: u32,
     push_constant_size: u32,
-    /// Whether the driver took both pipelines from the cache in
-    /// `Options.cache` and compiled neither, as it reports through
+    /// Whether the driver took what it made from the cache in
+    /// `Options.cache` and compiled nothing, as it reports through
     /// pipeline creation feedback.
     is_cached: bool,
 
@@ -782,7 +783,7 @@ pub const Pipeline = struct {
         attributes: []const Attribute,
         /// The size of the push constant block, which the vertex stage reads.
         push_constant_size: u32,
-        /// Bound in set 0 as combined image samplers for the fragment stage,
+        /// Bound in set 0 as combined image samplers for both stages,
         /// at bindings 0, 1 and so on, and expected in the layout
         /// `shader_read` when a draw runs.
         textures: []const Texture,
@@ -792,6 +793,10 @@ pub const Pipeline = struct {
         sets: u32,
         /// The format of the one color attachment.
         target_format: Format,
+        /// Specialization constant 1: whether the shaders draw the passes of
+        /// effect groups and not the records of a scene. No pass is drawn
+        /// projective, so that variant is not made.
+        draws_passes: bool = false,
         /// Where the driver looks for the compiled pipelines first, and puts
         /// what it compiles. Null compiles them with no cache of the
         /// program's own, though the driver may keep one of its own.
@@ -810,7 +815,7 @@ pub const Pipeline = struct {
             .binding = @intCast(index),
             .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .descriptorCount = 1,
-            .stageFlags = c.VK_SHADER_STAGE_FRAGMENT_BIT,
+            .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT | c.VK_SHADER_STAGE_FRAGMENT_BIT,
         };
         bindings[texture_count] = .{
             .binding = texture_count,
@@ -892,12 +897,17 @@ pub const Pipeline = struct {
         defer c.vkDestroyShaderModule(device.handle, fragment, null);
 
         // A boolean specialization constant takes four bytes.
-        const constants = [_]c.VkBool32{ c.VK_FALSE, c.VK_TRUE };
-        const entry: c.VkSpecializationMapEntry = .{ .constantID = 0, .offset = 0, .size = @sizeOf(c.VkBool32) };
+        const draws_passes: c.VkBool32 = if (options.draws_passes) c.VK_TRUE else c.VK_FALSE;
+        const constants = [_][2]c.VkBool32{ .{ c.VK_FALSE, draws_passes }, .{ c.VK_TRUE, draws_passes } };
+        const entries = [_]c.VkSpecializationMapEntry{
+            .{ .constantID = 0, .offset = 0, .size = @sizeOf(c.VkBool32) },
+            .{ .constantID = 1, .offset = @sizeOf(c.VkBool32), .size = @sizeOf(c.VkBool32) },
+        };
+        const variant_count: u32 = if (options.draws_passes) 1 else constants.len;
         var specializations: [constants.len]c.VkSpecializationInfo = undefined;
         var stages: [constants.len][2]c.VkPipelineShaderStageCreateInfo = undefined;
         for (&specializations, &stages, &constants) |*specialization, *pair, *constant| {
-            specialization.* = .{ .mapEntryCount = 1, .pMapEntries = &entry, .dataSize = @sizeOf(c.VkBool32), .pData = constant };
+            specialization.* = .{ .mapEntryCount = entries.len, .pMapEntries = &entries, .dataSize = @sizeOf([2]c.VkBool32), .pData = constant };
             pair.* = .{
                 .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main", .pSpecializationInfo = specialization },
                 .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main", .pSpecializationInfo = specialization },
@@ -994,10 +1004,10 @@ pub const Pipeline = struct {
         };
         var handles: [constants.len]c.VkPipeline = @splat(null);
         const cache: c.VkPipelineCache = if (options.cache) |given| given.handle else null;
-        try check(c.vkCreateGraphicsPipelines(device.handle, cache, infos.len, &infos, null, &handles));
+        try check(c.vkCreateGraphicsPipelines(device.handle, cache, variant_count, &infos, null, &handles));
         const hit = c.VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT | c.VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
         var is_cached = options.cache != null;
-        for (feedbacks) |feedback| is_cached = is_cached and (feedback.flags & hit) == hit;
+        for (feedbacks[0..variant_count]) |feedback| is_cached = is_cached and (feedback.flags & hit) == hit;
         return .{
             .handle = handles[0],
             .projective = handles[1],
@@ -1415,6 +1425,7 @@ pub const CommandBuffer = struct {
             .flat => pipeline.handle,
             .projective => pipeline.projective,
         };
+        assert(handle != null);
         c.vkCmdBindPipeline(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, handle);
     }
 

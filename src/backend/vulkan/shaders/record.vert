@@ -26,6 +26,11 @@
 // `frame.plane` names and cut by its half-planes, or are drawn flat.
 layout(constant_id = 0) const bool is_projective = false;
 
+// Whether the pipeline draws the passes of effect groups, which the renderer
+// writes and no scene holds, or the records of a scene. No pass is drawn in
+// a plane. A driver compiles neither kind's code for the other's pipeline.
+layout(constant_id = 1) const bool draws_passes = false;
+
 layout(location = 0) in vec4 rect;
 layout(location = 1) in uvec4 a;
 layout(location = 2) in uvec4 b;
@@ -54,6 +59,9 @@ layout(push_constant) uniform Frame {
     uint plane;
     uint half_planes;
 } frame;
+
+layout(set = 0, binding = 0) uniform sampler2DArray a8;
+layout(set = 0, binding = 1) uniform sampler2DArray rgba8;
 
 // The maps and the half-planes of the pieces a frame draws through planes,
 // each a vector of three numbers. A piece's map is three rows, which take a
@@ -88,7 +96,8 @@ layout(location = 1) flat out vec4 texel_bounds;
 // and the half size, with the longer side pulled in.
 layout(location = 2) flat out vec4 outer;
 // Quads: the center and the half size of what the border surrounds.
-// Shadows: the scale of the alpha near each corner.
+// Shadows: the scale of the alpha near each corner. Sprites: the size of
+// the atlas, which takes the texture unit's time to ask for at each pixel.
 layout(location = 3) flat out vec4 inner;
 // Quads: top-left, top-right, bottom-right, bottom-left. Shadows: the
 // radius of the superellipse at each corner, in that order.
@@ -148,9 +157,6 @@ const uint kind_corrected = 8;
 const uint kind_nearest = 9;
 // A shadow with `scene.Record.outside_flag` in its flags, likewise.
 const uint kind_cut = 10;
-// The first kind of a pass of an effect group, as `Effects.zig` numbers
-// them.
-const uint kind_pass = 16u;
 
 // The number of steps in a turn of a gradient's angle, as `scene.Record`
 // has it.
@@ -315,6 +321,20 @@ void main() {
     cuts = uvec2(frame.plane, frame.half_planes);
     plane = vec2(0.0);
 
+    if (draws_passes) {
+        // `rect` is where the pass draws, in logical pixels with no
+        // offset, `a` the source it reads, in the source's texels, and `b`
+        // and `flags` what `record.frag` says each pass reads of them.
+        record_kind = kind;
+        corner = rect.xy + unit * size;
+        texel_bounds = vec4(a);
+        outer = vec4(rect.xy * frame.scale, size * frame.scale);
+        widths = vec4(b);
+        inner = vec4(float(flags), 0.0, 0.0, 0.0);
+        gl_Position = vec4(corner / frame.viewport * 2.0 - 1.0, 0.0, 1.0);
+        return;
+    }
+
     if (record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled) {
         vec2 half_size = size * (frame.scale * 0.5);
         vec2 center = (origin + size * 0.5) * frame.scale;
@@ -470,6 +490,7 @@ void main() {
         // the source in the atlas.
         vec2 inset = min(extent * 0.5, 0.5);
         texel_bounds = vec4(source + inset, source + extent - inset);
+        inner.xy = vec2(kind == kind_image ? textureSize(rgba8, 0).xy : textureSize(a8, 0).xy);
         // An image cut by rounded corners holds their radii in `b`, which
         // its pixels then take a quad's coverage from, of the box that
         // `scene.Record.cutBy` puts around it.
@@ -484,21 +505,6 @@ void main() {
             radii = fitRadii(vec4(b) * (frame.scale / fixed_steps), 2.0 * half_size);
             limits = vec2(coverageLimit(half_size), 0.0);
         }
-    }
-
-    if (kind >= kind_pass) {
-        // A pass of an effect group, which the renderer writes and no scene
-        // holds: `rect` is where it draws, in logical pixels with no
-        // offset, `a` the source it reads, in the source's texels, and `b`
-        // and `flags` what `record.frag` says each pass reads of them.
-        record_kind = kind;
-        corner = rect.xy + unit * size;
-        texel_bounds = vec4(a);
-        outer = vec4(rect.xy * frame.scale, size * frame.scale);
-        widths = vec4(b);
-        inner = vec4(float(flags), 0.0, 0.0, 0.0);
-        gl_Position = vec4(corner / frame.viewport * 2.0 - 1.0, 0.0, 1.0);
-        return;
     }
 
     if (is_cut) {
