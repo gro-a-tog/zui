@@ -79,6 +79,10 @@ pub const Request = struct {
 /// The installed fonts and the rules that rank them.
 pub const Config = struct {
     handle: *c.FcConfig,
+    /// `FcConfigSetDefaultSubstitute`, or null in a Fontconfig before 2.17.
+    setDefaults: ?SetDefaults,
+
+    const SetDefaults = *const fn (?*c.FcConfig, ?*c.FcPattern) callconv(.c) void;
 
     pub const InitError = error{FontconfigUnavailable};
 
@@ -86,7 +90,13 @@ pub const Config = struct {
     /// into a configuration of its own, so that nothing here touches the
     /// one the process shares.
     pub fn init() InitError!Config {
-        return .{ .handle = c.FcInitLoadConfigAndFonts() orelse return error.FontconfigUnavailable };
+        // Looked up as `std.DynLib.lookup` does, in every library that the
+        // process has, so that a program starts beside an older Fontconfig.
+        const set_defaults = @call(.never_tail, std.c.dlsym, .{ null, "FcConfigSetDefaultSubstitute" });
+        return .{
+            .handle = c.FcInitLoadConfigAndFonts() orelse return error.FontconfigUnavailable,
+            .setDefaults = if (set_defaults) |call| @ptrCast(@alignCast(call)) else null,
+        };
     }
 
     pub fn deinit(config: *Config) void {
@@ -108,7 +118,7 @@ pub const Config = struct {
             if (c.FcPatternAddString(pattern, c.FC_LANG, language.ptr) == 0) return error.OutOfMemory;
         }
         if (c.FcConfigSubstitute(config.handle, pattern, c.FcMatchPattern) == 0) return error.OutOfMemory;
-        c.FcDefaultSubstitute(pattern);
+        config.fillDefaults(pattern);
 
         // Untrimmed, because a caller that looks for one character tests
         // each font itself, and trimming costs a pass over every character
@@ -116,6 +126,14 @@ pub const Config = struct {
         var result: c.FcResult = undefined;
         const set: ?*c.FcFontSet = c.FcFontSort(config.handle, pattern, 0, null, &result);
         return .{ .handle = set orelse return error.OutOfMemory };
+    }
+
+    /// Fills in what `pattern` leaves open. `FcDefaultSubstitute` does it by
+    /// the configuration that the process shares, whose files and caches it
+    /// reads first.
+    fn fillDefaults(config: Config, pattern: *c.FcPattern) void {
+        if (config.setDefaults) |setDefaults| return setDefaults(config.handle, pattern);
+        c.FcDefaultSubstitute(pattern);
     }
 
     /// Returns every installed font whose full name or PostScript name is
@@ -146,7 +164,7 @@ pub const Config = struct {
         defer c.FcPatternDestroy(pattern);
         if (c.FcPatternAddString(pattern, c.FC_FAMILY, name.ptr) == 0) return error.OutOfMemory;
         if (c.FcConfigSubstitute(config.handle, pattern, c.FcMatchPattern) == 0) return error.OutOfMemory;
-        c.FcDefaultSubstitute(pattern);
+        config.fillDefaults(pattern);
 
         var last_strong: ?c_int = null;
         var id: c_int = 0;
@@ -315,3 +333,26 @@ pub const Pattern = struct {
         return c.FcCharSetHasChar(charset, code_point) != 0;
     }
 };
+
+test "an older Fontconfig ranks the fonts alike" {
+    var config: Config = try .init();
+    defer config.deinit();
+    const older: Config = .{ .handle = config.handle, .setDefaults = null };
+    for ([_]Request{
+        .{ .family = "sans-serif" },
+        .{ .family = "monospace", .weight = .bold, .slant = .italic },
+        .{ .family = "DejaVu Sans", .width = 75 },
+        .{ .family = "sans-serif", .language = "ja" },
+    }) |request| {
+        var set = try config.sort(request);
+        defer set.deinit();
+        var expected = try older.sort(request);
+        defer expected.deinit();
+        try std.testing.expectEqual(expected.len(), set.len());
+        for (0..set.len()) |i| {
+            try std.testing.expectEqualStrings(expected.pattern(i).file().?, set.pattern(i).file().?);
+            try std.testing.expectEqual(expected.pattern(i).index(), set.pattern(i).index());
+        }
+        try std.testing.expectEqual(try older.isStrongAlias("Arial", "Liberation Sans"), try config.isStrongAlias("Arial", "Liberation Sans"));
+    }
+}
