@@ -848,7 +848,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     backdrop.is_there = group.backdrop_filter.len != 0;
                     if (backdrop.is_there) {
                         try renderer.backdrops.append(renderer.gpa, .{ item.segment, index });
-                        backdrop.reach = if (effects.RowFilter.of(group.backdrop_filter)) |blurring| @intCast(effects.radiusOf(blurring.deviation * scene.scale)) else null;
+                        backdrop.reach = if (effects.RowFilter.of(group.backdrop_filter)) |blurring| @intCast(effects.reachOf(blurring.deviation * scene.scale)) else null;
                         const box: Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
                         const reads = filter_reach.Extent.of(box, scene.scale).intersect(around);
                         if (!std.meta.eql(backdrop.reads, reads)) backdrop.stamp = null;
@@ -1075,7 +1075,7 @@ fn drawUnder(renderer: *Renderer, scene: *const Scene, kept: *Kept, group: *cons
         const needed = backdrop.readsFor(patch, reads.inWindow(renderer.size));
         // Another part of the draw holds all that the patch reads.
         if (!inner.contains(needed)) return renderer.copyUnder(backdrop, area, .back);
-        try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, null, .ofPixels(needed), .ofPixels(patch));
+        try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, null, reads, .ofPixels(patch));
         for (restOf(inner, patch)) |rest| if (!rest.isEmpty()) renderer.copyUnder(backdrop, .ofPixels(rest), .back);
         renderer.copyUnder(backdrop, .ofPixels(patch), .out);
         backdrop.stamp = backdrop.now;
@@ -1257,8 +1257,8 @@ fn compositeArea(renderer: *Renderer, layer: *const effects.Layer, mode: style.B
 /// box, filtered, over it inside the box's rounded corners, or into
 /// `target`, a layer that holds nothing yet. A filter that runs a row at a
 /// time keeps no plane of what is under the box, as `drawBackdropRows` says.
-/// Any other takes a plane of it. It reads `area` and draws `shown`, a part of
-/// it.
+/// Any other takes a plane of it. `area` is what the filter reads for all of
+/// the box, and `shown` the part of it to draw.
 fn drawBackdrop(renderer: *Renderer, group: *const Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer, area: filter_reach.Extent, shown: filter_reach.Extent) Allocator.Error!void {
     try renderer.setCutRows();
     // A texture that holds the backdrop fades with the group.
@@ -1305,43 +1305,30 @@ fn storeBackdrop(renderer: *Renderer, target: ?*effects.Layer, pixel: PixelItera
 }
 
 /// Draws a backdrop whose filter runs a row at a time (`effects.RowFilter`),
-/// keeping no plane of what is behind it: each row goes across into a ring
-/// before any row within its radius comes down onto the canvas inside the
-/// box's corners, so the canvas still holds what was behind where a row goes
-/// across, and each pixel gets the sum a plane gives it. It reads `area` and
-/// draws `shown`, a part of it.
+/// keeping no plane of what is behind it: the canvas still holds what was
+/// behind where `effects.RowBlur` reads a row, since it reads none above the
+/// one that it draws. Of `area`, what the filter reads for all of the box, it
+/// draws `shown` and reads as far around that as the blur reaches, so a part
+/// gets the colors that all of it gets.
 fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: filter_reach.Extent, shown: filter_reach.Extent, box: Box, quad: Quad, cut: Box, scale: f32, alpha: f32, target: ?*effects.Layer) Allocator.Error!void {
     const width: usize = area.w;
     const height: usize = area.h;
     const deviation = row_filter.deviation * scale;
-    try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, row_filter.scratchLength(scale, width, height));
-    const ring_length = effects.blurLength(width, height, deviation);
-    const line = renderer.scratch.items[ring_length..][0..width];
-    const taps: effects.Taps = if (deviation > 0) try .init(&renderer.kernel, renderer.gpa, deviation, .mirror, width, height) else .{ .across = &.{}, .down = &.{} };
-    const radius = taps.down.len / 2;
-    var blurred: ?effects.Ring = if (deviation > 0) .init(renderer.scratch.items[0..ring_length], width, height, radius) else null;
     const it = renderer.pixelsInside(box, cut);
     // The area holds every pixel the box covers.
     const columns = it.columns.intersect(.of(shown.x, shown.w));
     const rows = it.rows.intersect(.of(shown.y, shown.h));
     if (columns.start == columns.end) return;
+    try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, row_filter.scratchLength(scale, width, height));
+    const line = renderer.scratch.items[0..width];
     const first: usize = @intCast(columns.start - area.x);
-    const drawn = line[first..@intCast(columns.end - area.x)];
+    const drawn = line[0..@intCast(columns.end - columns.start)];
+    const behind: Behind = .{ .renderer = renderer, .area = area, .functions = row_filter.before, .line = line };
+    var blurred: ?effects.RowBlur = if (deviation > 0) try .init(renderer.scratch.items[width..], &renderer.kernel, renderer.gpa, deviation, .mirror, width, height, first, drawn.len) else null;
     var y = rows.start;
     while (y < rows.end) : (y += 1) {
         const row: usize = @intCast(y - area.y);
-        if (blurred) |*ring| {
-            ring.skipTo(row -| radius);
-            while (ring.next < @min(height, row + radius + 1)) {
-                renderer.readRow(area, ring.next, 0, line);
-                effects.applyColors(row_filter.before, line);
-                effects.blurAcross(taps.across, .mirror, line, ring.take());
-            }
-            ring.blurDown(taps.down, .mirror, height, row, first, drawn);
-        } else {
-            renderer.readRow(area, row, first, drawn);
-            effects.applyColors(row_filter.before, drawn);
-        }
+        if (blurred) |*blur| blur.blurRow(behind, row, drawn) else _ = behind.rowOf(row, first, drawn.len);
         effects.applyColors(row_filter.after, drawn);
         // Where the box and every curve let a pixel through whole.
         const whole: PixelRange = if (target == null) renderer.uncutRun(y, quad.evenRun(y, columns)) else .of(columns.start, 0);
@@ -1359,6 +1346,22 @@ fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: fi
         }
     }
 }
+
+/// The rows of the canvas behind a backdrop, after the color functions before
+/// its blur, each in `line` until the next.
+const Behind = struct {
+    renderer: *const Renderer,
+    area: filter_reach.Extent,
+    functions: []const style.Filter,
+    line: []effects.Color,
+
+    pub fn rowOf(behind: Behind, index: usize, start: usize, len: usize) []const effects.Color {
+        const colors = behind.line[0..len];
+        behind.renderer.readRow(behind.area, index, start, colors);
+        effects.applyColors(behind.functions, colors);
+        return colors;
+    }
+};
 
 /// Reads into `colors` the premultiplied colors of the canvas along row
 /// `row` of `area`, from its column `start`.
@@ -6472,25 +6475,31 @@ const Panes = struct {
 test "a change behind backdrop filters of any size and blur draws what a whole redraw draws, and less" {
     var prng: std.Random.DefaultPrng = .init(83);
     const random = prng.random();
-    var drawn: u64 = 0;
-    var most: u64 = 0;
-    for (0..12) |round| {
+    // Of narrow blurs and of wide ones, which run over cells of several pixels.
+    var drawn: [2]u64 = @splat(0);
+    var most: [2]u64 = @splat(0);
+    for (0..24) |round| {
+        const is_wide = round >= 12;
         const scale: f32 = ([_]f32{ 1, 1.5, 2 })[round % 3];
+        const page: geometry.Size = if (is_wide) .{ .w = 260 / scale, .h = 180 / scale } else .{ .w = 140, .h = 96 };
         // Every fourth page is a group of its own around the panes.
         var look: Panes.Look = .{ .panes = undefined, .fade = if (round % 4 == 3) 0.8 else 1 };
         for (&look.panes) |*pane| pane.* = .{
-            .rect = .{ .x = random.float(f32) * 90 - 10, .y = random.float(f32) * 60 - 10, .w = 6 + random.float(f32) * 90, .h = 6 + random.float(f32) * 70 },
-            .filters = .{ .{ .blur = if (random.boolean()) 1.5 else random.float(f32) * 6 }, .{ .saturate = 1.5 } },
+            .rect = if (is_wide)
+                .{ .x = random.float(f32) * 40 - 20, .y = random.float(f32) * 40 - 20, .w = (0.5 + random.float(f32) * 0.6) * page.w, .h = (0.5 + random.float(f32) * 0.6) * page.h }
+            else
+                .{ .x = random.float(f32) * 90 - 10, .y = random.float(f32) * 60 - 10, .w = 6 + random.float(f32) * 90, .h = 6 + random.float(f32) * 70 },
+            .filters = .{ .{ .blur = if (is_wide) ([_]f32{ 5.99, 6, 12, 15.99, 16, 40 })[random.uintLessThan(usize, 6)] / scale else if (random.boolean()) 1.5 else random.float(f32) * 6 }, .{ .saturate = 1.5 } },
             .radius = random.float(f32) * 12,
             .opacity = if (random.boolean()) 1 else 0.7,
             .is_cut = random.boolean(),
         };
-        var window: TestWindow = try .init(testing.allocator, testing.io, Panes, .{ .look = &look }, .{ .has_damage = true, .size = .{ .w = 140, .h = 96 }, .scale = scale });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Panes, .{ .look = &look }, .{ .has_damage = true, .size = page, .scale = scale });
         defer window.deinit();
         const size = window.core.scene.pixelSize();
         var partial: Renderer = try .init(testing.allocator, testing.io, .headless, size);
         defer partial.deinit();
-        for (0..24) |turn| {
+        for (0..@as(usize, if (is_wide) 8 else 24)) |turn| {
             errdefer std.debug.print("round {d}, turn {d}, scale {d}, fade {d}: {any}\n", .{ round, turn, scale, look.fade, look.panes });
             if (random.uintLessThan(u8, 6) == 0)
                 look.panes[random.uintLessThan(usize, 3)].tint = .rgba(random.int(u24) * @as(u32, 256) + 90)
@@ -6506,12 +6515,13 @@ test "a change behind backdrop filters of any size and blur draws what a whole r
             try whole.draw(&window.core.scene);
             try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
             if (turn == 0) continue;
-            drawn += partial.pixels_drawn;
-            most += whole.pixels_drawn;
+            drawn[@intFromBool(is_wide)] += partial.pixels_drawn;
+            most[@intFromBool(is_wide)] += whole.pixels_drawn;
         }
     }
-    errdefer std.debug.print("{d} of {d} pixels\n", .{ drawn, most });
-    try testing.expect(drawn < most / 3);
+    errdefer std.debug.print("{any} of {any} pixels\n", .{ drawn, most });
+    try testing.expect(drawn[0] < most[0] / 3);
+    try testing.expect(drawn[1] < most[1] / 3 * 2);
 }
 
 /// A box whose text clips its background, in a color of its own.

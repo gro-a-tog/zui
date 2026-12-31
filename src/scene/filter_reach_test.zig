@@ -124,6 +124,49 @@ test "a blur reads what the window's edge cuts, and so do the groups inside it" 
     }
 }
 
+/// A box of two colors with a hole, which `filter` spreads, whose left and top
+/// edges are at `at`.
+const Spread = struct {
+    pub const Props = struct { filter: []const style.Filter, at: f32 };
+
+    const size = 300;
+
+    pub fn render(_: *Spread, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
+        defer ui.close(root);
+        const box = ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = props.at }, .top = .{ .fixed = props.at } }, .width = .{ .fixed = size }, .height = .{ .fixed = size }, .filter = props.filter });
+        defer ui.close(box);
+        for ([_]geometry.Rect{ .{ .w = 150, .h = 170 }, .{ .x = 150, .y = 20, .w = 130, .h = 280 }, .{ .y = 210, .w = 90, .h = 90 } }, [_]Color{ blue, .rgb(0x000000), white }) |rect, color| {
+            ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = rect.x }, .top = .{ .fixed = rect.y } }, .width = .{ .fixed = rect.w }, .height = .{ .fixed = rect.h }, .background = color }));
+        }
+    }
+};
+
+test "a wide blur and the blur of a shadow draw at the window's edge what they draw of the element inside" {
+    for ([_]f32{ 6, 8, 15.99, 16, 17, 39.99, 40, 42 }) |deviation| {
+        for ([_]style.Filter{ .{ .blur = deviation }, .{ .drop_shadow = .{ .offset = .{ .x = 9, .y = -7 }, .blur = deviation, .color = green } } }) |filter| {
+            errdefer std.debug.print("{any}\n", .{filter});
+            const half = Spread.size / 2;
+            var cut: Window = try .init(testing.allocator, testing.io, Spread, .{ .filter = &.{filter}, .at = -half }, .{ .size = .{ .w = half, .h = half } });
+            defer cut.deinit();
+            var inside: Window = try .init(testing.allocator, testing.io, Spread, .{ .filter = &.{filter}, .at = 2 * half }, .{ .size = .{ .w = 6 * half, .h = 6 * half } });
+            defer inside.deinit();
+            for ([_]*Window{ &cut, &inside }) |window| {
+                window.core.scene.background = white;
+                try window.frame();
+            }
+            var most: u8 = 0;
+            for (0..half) |y| for (0..half) |x| {
+                const a = colorAt(&cut, x, y);
+                const b = colorAt(&inside, x + 3 * half, y + 3 * half);
+                inline for (.{ "r", "g", "b" }) |channel| most = @max(most, @max(@field(a, channel), @field(b, channel)) - @min(@field(a, channel), @field(b, channel)));
+            };
+            errdefer std.debug.print("{d} of 255\n", .{most});
+            try testing.expect(most <= 1);
+        }
+    }
+}
+
 test "an extent holds the pixels a rectangle reaches into, in the window or past it" {
     const reached: filter_reach.Extent = .of(.{ .x = -10.5, .y = 3, .w = 20, .h = 1.25 }, 2);
     try testing.expectEqual(filter_reach.Extent{ .x = -21, .y = 6, .w = 40, .h = 3 }, reached);
