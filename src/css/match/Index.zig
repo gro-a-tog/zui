@@ -12,6 +12,7 @@ const tokenizer = @import("../tokenizer.zig");
 const Generated = @import("Generated.zig");
 const Input = @import("Input.zig");
 const Typographic = @import("Typographic.zig");
+const Recall = @import("Recall.zig");
 const scope = @import("scope.zig");
 const namespaces = @import("namespaces.zig");
 const Tape = @import("../../Tape.zig");
@@ -70,6 +71,9 @@ generated: Generated = .empty,
 typographic: Typographic = .empty,
 /// Where the entries of the `@position-try` rules start in `entries`.
 first_position_try: u32,
+/// What the lists matched, for a sheet whose lists nest deep or come to many
+/// selectors, or null.
+recall: ?*Recall = null,
 
 pub const none = std.math.maxInt(u32);
 
@@ -181,14 +185,14 @@ pub const Compound = struct {
 pub const Prepared = struct {
     /// For a type, the atom of its `Tape.Tag`, or 0 for `*`. For an id, the
     /// `Tape.Id`. For a class, the `Tape.Class`. For an attribute, its
-    /// `Tape.Attribute.Name`.
+    /// `Tape.Attribute.Name`. For `recalled`, the rule that holds the part.
     atom: u64 = 0,
     /// For an attribute, its value in `values`.
     value: Sheet.Range = .empty,
     /// The index past it and the arguments that follow it.
     next: u32,
     kind: Kind,
-    /// For `namespaced`, what else it tests.
+    /// For `namespaced` and `recalled`, what else it tests.
     inner: Kind = .any,
     /// For `state` and `not_state`, the state.
     state: Tape.Selectable.State = .disabled,
@@ -218,11 +222,16 @@ pub const Prepared = struct {
         /// The element's namespace, which `Index.namespace_tests` holds,
         /// and what `inner` says.
         namespaced,
+        /// A selector list of a sheet with a `recall`, which keeps what
+        /// `inner` answers: `nesting`, `pseudo` or, for a pseudo-class with
+        /// a namespace to test first, `namespaced`.
+        recalled,
     };
 
     /// What it tests of an element past its namespace.
     pub fn tested(prepared: Prepared) Kind {
-        return if (prepared.kind == .namespaced) prepared.inner else prepared.kind;
+        if (@backingInt(prepared.kind) < @backingInt(Kind.namespaced)) return prepared.kind;
+        return if (prepared.kind == .namespaced or prepared.inner == .nesting) prepared.inner else .pseudo;
     }
 
     pub fn isNever(prepared: Prepared) bool {
@@ -254,11 +263,14 @@ pub fn initScoped(gpa: Allocator, sheet: *const Sheet, scopes: []const scope.Sco
     try builder.fileComplexes();
     if (builder.has_namespaces) try builder.resolveNamespaces();
     try builder.addEntries();
+    const is_tangled = (builder.nests or scopes.len > Recall.max_depth) and try builder.isTangled();
+    if (is_tangled) try builder.recallLists();
     var index = try builder.finish();
     errdefer index.deinit(gpa);
     index.generated = try .init(gpa, &index);
     index.typographic = try .init(gpa, &index);
     try index.addPositionTries(gpa);
+    if (is_tangled) index.recall = try .create(gpa);
     return index;
 }
 
@@ -308,7 +320,16 @@ pub fn deinit(index: *Index, gpa: Allocator) void {
     index.tags.deinit(gpa);
     index.generated.deinit(gpa);
     index.typographic.deinit(gpa);
+    if (index.recall) |recall| recall.destroy();
     index.* = undefined;
+}
+
+/// Whether the complex selector at `part` is relative to the rule around it,
+/// with no `&` that says so. Its first compound is that rule in a sheet with a
+/// `recall`, and its `lead` in another.
+pub fn isRelative(index: *const Index, part: u32) bool {
+    const complex = index.complexes[part];
+    return complex.lead == .parent or index.compounds[complex.compounds.start].start == part;
 }
 
 /// The entries filed under `atom` in `buckets`, as indices into `entries`.
@@ -494,6 +515,11 @@ const Builder = struct {
     filings: std.ArrayList(Filing) = .empty,
     /// A name with its escapes decoded.
     name: std.ArrayList(u8) = .empty,
+    /// Whether a rule stands inside another, or lists stand in each other
+    /// deeper than `Recall.max_depth`, without which `isTangled` is false.
+    nests: bool = false,
+    /// How many lists the list being filed stands in.
+    list_depth: u32 = 0,
 
     const Filing = struct { key: Key, entry: u32 };
 
@@ -665,6 +691,7 @@ const Builder = struct {
                 }
             }
             if (b.is_scoped.isSet(i)) b.scope_of[i] = innermostScope(b.scopes, rules, open.items);
+            if (b.parents[i] != none) b.nests = true;
             if (rule.end > i + 1) try open.append(b.gpa, @intCast(i));
         }
         // A rule comes after the style rule around it, whose own `parents`
@@ -802,11 +829,117 @@ const Builder = struct {
         i = at + 1;
         while (i < end) : (i = partEnd(parts, i)) {
             switch (parts[i]) {
-                .pseudo_class => |pseudo| try b.fileList(.{ .start = i + 1, .end = pseudo.end }, if (pseudo.kind == .has) .anchor else .none),
+                .pseudo_class => |pseudo| if (pseudo.end != i + 1) {
+                    const depth = b.list_depth;
+                    defer b.list_depth = depth;
+                    b.list_depth += depthOf(pseudo.kind);
+                    if (b.list_depth > Recall.max_depth) b.nests = true;
+                    try b.fileList(.{ .start = i + 1, .end = pseudo.end }, if (pseudo.kind == .has) .anchor else .none);
+                },
                 .pseudo_element => |pseudo| try b.fileList(.{ .start = i + 1, .end = pseudo.end }, .none),
                 else => {},
             }
         }
+    }
+
+    /// How deep the lists in a selector list nest, and how many selectors it
+    /// comes to with each list in it, and each that `&` stands for, written
+    /// out.
+    const Extent = struct {
+        depth: u32 = 0,
+        len: u32 = 0,
+
+        fn add(extent: *Extent, inner: Extent, depth: u32) void {
+            extent.depth = @max(extent.depth, inner.depth + depth);
+            extent.len +|= inner.len;
+        }
+    };
+
+    /// Whether matching keeps what the lists of the sheet matched.
+    noinline fn isTangled(b: *const Builder) Allocator.Error!bool {
+        const extents = try b.gpa.alloc(Extent, b.sheet.rules.len);
+        defer b.gpa.free(extents);
+        for (b.sheet.rules, extents, 0..) |rule, *extent, i| {
+            extent.* = if (rule.kind == .style) b.extentOf(rule.selectors, if (b.parents[i] == none) .{} else extents[b.parents[i]]) else .{};
+            if (extent.depth > Recall.max_depth or extent.len > Recall.max_len) return true;
+        }
+        for (b.scopes, 0..) |known, i| {
+            if (known.is_invalid) continue;
+            for ([_]Sheet.Range{ known.start, known.limit }) |list| {
+                const extent = b.extentOf(list, .{});
+                if (extent.depth > Recall.max_depth or extent.len > Recall.max_len) return true;
+            }
+            var depth: u32 = 0;
+            var at: u32 = @intCast(i);
+            while (at != none and depth <= Recall.max_depth) : (at = b.scopes[at].outer) depth += 1;
+            if (depth > Recall.max_depth) return true;
+        }
+        return false;
+    }
+
+    /// Has matching keep what each part that asks a list answers.
+    fn recallLists(b: *Builder) Allocator.Error!void {
+        for (b.sheet.rules, 0..) |rule, i| if (rule.kind == .style) try b.recallList(rule.selectors, @intCast(i));
+        for (b.scopes) |known| {
+            if (known.is_invalid) continue;
+            try b.recallList(known.start, known.rule);
+            try b.recallList(known.limit, known.rule);
+        }
+    }
+
+    fn recallList(b: *Builder, range: Sheet.Range, rule: u32) Allocator.Error!void {
+        const parts = b.sheet.selectors;
+        var at = range.start;
+        while (at < range.end) : (at = parts[at].complex.end) {
+            const complex = &b.complexes[at];
+            if (complex.lead != .parent) continue;
+            // The rule around it becomes a compound, whose part is the
+            // selector's own.
+            const first: u32 = @intCast(b.compounds.items.len);
+            try b.compounds.ensureUnusedCapacity(b.gpa, complex.compounds.len() + 1);
+            b.compounds.appendAssumeCapacity(.{ .start = at, .end = at + 1, .combinator = .descendant });
+            b.compounds.appendSliceAssumeCapacity(b.compounds.items[complex.compounds.start..complex.compounds.end]);
+            b.prepared[at] = .{ .next = at + 1, .kind = .nesting };
+            complex.compounds = .{ .start = first, .end = @intCast(b.compounds.items.len) };
+            complex.lead = .none;
+        }
+        for (b.sheet.selectors[range.start..range.end], b.prepared[range.start..range.end], range.start..) |part, *prepared, i| {
+            const asks = switch (prepared.tested()) {
+                .nesting => true,
+                .pseudo => part.pseudo_class.end != i + 1,
+                else => false,
+            };
+            if (!asks) continue;
+            prepared.inner, prepared.kind = .{ prepared.kind, .recalled };
+            prepared.atom = rule;
+        }
+    }
+
+    /// How many lists in each other the argument of a pseudo-class counts as.
+    /// `:nth-child(n of S)` asks `S` of every sibling, so it counts as many.
+    fn depthOf(kind: selector.PseudoClass) u32 {
+        return if (kind == .nth_child or kind == .nth_last_child) Recall.max_depth - 1 else 1;
+    }
+
+    /// The extent of the list in `range`, whose `&` stands for a list of the
+    /// extent `around`.
+    fn extentOf(b: *const Builder, range: Sheet.Range, around: Extent) Extent {
+        const parts = b.sheet.selectors;
+        var extent: Extent = .{};
+        var at = range.start;
+        while (at < range.end) : (at = parts[at].complex.end) {
+            extent.len +|= 1;
+            if (b.complexes[at].lead == .parent) extent.add(around, 1);
+            var i = at + 1;
+            while (i < parts[at].complex.end) : (i = partEnd(parts, i)) switch (parts[i]) {
+                .nesting => extent.add(around, 1),
+                .pseudo_class => |pseudo| if (pseudo.end != i + 1) {
+                    extent.add(b.extentOf(.{ .start = i + 1, .end = pseudo.end }, around), depthOf(pseudo.kind));
+                },
+                else => {},
+            };
+        }
+        return extent;
     }
 
     /// The box that `last`, the last part of a complex selector, names:
@@ -922,7 +1055,7 @@ const Builder = struct {
         while (i < subject.end) : (i = b.prepared[i].next) {
             switch (b.prepared[i].tested()) {
                 .any, .never, .tag, .id, .class, .attribute, .state, .not_state => {},
-                .user_state, .nesting, .namespaced => return false,
+                .user_state, .nesting, .namespaced, .recalled => return false,
                 .pseudo => switch (parts[i].pseudo_class.kind) {
                     .is, .where, .not => {
                         var at = i + 1;

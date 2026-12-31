@@ -1209,9 +1209,15 @@ pub const GlyphKey = struct {
     size: u32,
     subpixel_x: u2,
 
+    /// The largest size a key holds. Text of a larger one is shaped at it, as
+    /// in WebKit on FreeType. Blink takes no font past 10,000 pixels, and Gecko
+    /// draws none past 2,000.
+    pub const max_size = 32_767 * 64;
+
     /// The key's size for a font size in device pixels.
     pub fn sizeFromPixels(px: f32) u32 {
-        return @round(px * 64);
+        const size = px * 64;
+        return @round(if (size < max_size) size else max_size);
     }
 };
 

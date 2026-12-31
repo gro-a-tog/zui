@@ -5,6 +5,7 @@
 //! unwinds to the rule or declaration it is in, which is dropped.
 
 const std = @import("std");
+const Brackets = @import("Brackets.zig");
 const Diagnostics = @import("Diagnostics.zig");
 const properties = @import("properties.zig");
 const selector = @import("selector.zig");
@@ -241,6 +242,8 @@ const Parser = struct {
     noted: u32 = 0,
     /// Whether the end of the sheet inside a block is listed.
     is_end_noted: bool = false,
+    /// How many blocks and functions are open around what is being read.
+    depth: u32 = 0,
 
     const Phase = enum { imports, namespaces, body };
 
@@ -398,6 +401,14 @@ const Parser = struct {
         }
     }
 
+    /// Counts the block or function that `opener` opened, which `depth` keeps
+    /// until its reader takes it off again. One that nests too deep is an error,
+    /// so that no reader of the sheet runs out of stack.
+    inline fn enter(p: *Parser, opener: Token) Error!void {
+        if (p.depth == Brackets.max_depth) return p.fail(.nested_too_deep, opener.loc);
+        p.depth += 1;
+    }
+
     /// Consume a component value, section 5.5.8, with the block or function
     /// it opens consumed whole. A `)` or `]` that closes nothing, a bad
     /// string and a bad url are errors, since no selector and no value
@@ -415,6 +426,8 @@ const Parser = struct {
             .bad_url => return if (p.keeps_stray) {} else p.fail(.bad_url, token.loc),
             else => return,
         };
+        try p.enter(token);
+        defer p.depth -= 1;
         if (token.tag == .function and values.takesFallback(p.text(token))) return p.substitutionArguments(span);
         try p.blockUntil(close, span);
     }
@@ -467,21 +480,12 @@ const Parser = struct {
     /// consumes what it then drops. Only its own closing token or the end
     /// of the sheet ends a block or a function.
     fn skipComponentValue(p: *Parser) void {
-        const token, _ = p.consume() catch unreachable;
-        const close: Token.Tag = switch (token.tag) {
-            .l_brace => .r_brace,
-            .l_bracket => .r_bracket,
-            .l_paren, .function => .r_paren,
-            else => return,
-        };
+        var brackets: Brackets = .{};
         while (true) {
-            const next = p.peek() catch unreachable;
-            if (next.tag == .eof) return;
-            if (next.tag == close) {
-                _ = p.consume() catch unreachable;
-                return;
-            }
-            p.skipComponentValue();
+            const token, _ = p.consume() catch unreachable;
+            brackets.next(token.tag);
+            if (brackets.len == 0) return;
+            if ((p.peek() catch unreachable).tag == .eof) return;
         }
     }
 
@@ -620,6 +624,8 @@ const Parser = struct {
         var declarations: Range = .empty;
         if (has_block) {
             const open, _ = try p.consume();
+            try p.enter(open);
+            defer p.depth -= 1;
             const block_start = p.storage.tokens.len;
             const outer_start = p.sheet_start;
             defer p.sheet_start = outer_start;
@@ -814,7 +820,9 @@ const Parser = struct {
             _ = try selector.parseListIn(p.tokenizer.buffer, p.sheet_start, prelude.bytes(), if (context == .style) .relative else .complex, &p.storage.selectors, p.diagnostics);
             parts = .{ .start = start, .end = p.storage.selectors.len };
         }
-        _ = try p.consume();
+        const open, _ = try p.consume();
+        try p.enter(open);
+        defer p.depth -= 1;
         const block_start = p.storage.tokens.len;
         const declarations = try p.blockContents(inner, null);
         const block: Range = .{ .start = block_start, .end = p.storage.tokens.len };
