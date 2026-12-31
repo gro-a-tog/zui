@@ -40,11 +40,11 @@
         .{ .name = "variables typing", .instructions_per_frame = 140769 },
         .{ .name = "sizes width", .instructions_per_frame = 118559 },
         .{ .name = "sizes font", .instructions_per_frame = 632498 },
-        .{ .name = "hovers rest", .instructions_per_frame = 35472 },
+        .{ .name = "hovers rest", .instructions_per_frame = 35437 },
         .{ .name = "hovers fade", .instructions_per_frame = 103825 },
         .{ .name = "planes flat", .instructions_per_frame = 8853 },
         .{ .name = "planes rest", .instructions_per_frame = 8909 },
-        .{ .name = "planes move", .instructions_per_frame = 618043 },
+        .{ .name = "planes move", .instructions_per_frame = 617240 },
         .{ .name = "light pointer", .instructions_per_frame = 25404 },
     },
 }
