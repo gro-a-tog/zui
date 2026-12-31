@@ -35,8 +35,16 @@ const menu_size: zui.geometry.Size = .{ .w = 150, .h = 110 };
 
 const State = struct {
     stripe: Color = .rgb(0x20c0e0),
+    /// The color of the last line, which the menu is not over.
+    last: Color = .rgb(0x804010),
+    /// The color of a caret in the menu.
+    caret: Color = .rgb(0xffffff),
     look: *const style.Box,
 };
+
+/// Where the caret stands in the menu, and a box that lights up there.
+const caret: zui.geometry.Rect = .{ .x = 60, .y = 30, .w = 2, .h = 12 };
+const lit: zui.geometry.Rect = .{ .x = 20, .y = 60, .w = 40, .h = 14 };
 
 /// Lines of words over stripes, a turned box, one with a filter of its own,
 /// and a menu that asks for a pop-up.
@@ -47,7 +55,7 @@ const Page = struct {
         const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x102030) });
         defer ui.close(page);
         for (0..10) |line| {
-            const row = ui.open(.{ .direction = .row, .width = .fill, .height = .{ .fixed = 16 }, .background = if (line % 2 == 0) props.state.stripe else .rgb(0x804010) });
+            const row = ui.open(.{ .direction = .row, .width = .fill, .height = .{ .fixed = 16 }, .background = if (line == 9) props.state.last else if (line % 2 == 0) props.state.stripe else .rgb(0x804010) });
             defer ui.close(row);
             ui.write("some words of a line as wide as the window", .{ .size = 12, .color = .rgb(0xf0f0f0) });
         }
@@ -69,11 +77,17 @@ const Page = struct {
         defer ui.close(menu);
         ui.popOut(menu);
         ui.write("a menu", .{ .size = 12, .color = .rgb(0xffffff) });
+        placedIn(ui, caret, .{ .background = props.state.caret });
+        placedIn(ui, lit, .{ .background = .rgb(0x204060), .hover = .{ .background = .rgb(0x40a060) }, .clickable = true });
     }
 
     fn placed(ui: *Ui, at: zui.geometry.Point, look: style.Box) void {
+        placedIn(ui, .{ .x = at.x, .y = at.y, .w = 50, .h = 30 }, look.with(.{ .background = .rgb(0x30a040) }));
+    }
+
+    fn placedIn(ui: *Ui, at: zui.geometry.Rect, look: style.Box) void {
         const inset: style.Inset = .{ .left = .{ .fixed = at.x }, .top = .{ .fixed = at.y } };
-        ui.close(ui.open(look.with(.{ .position = .absolute, .inset = &inset, .width = .{ .fixed = 50 }, .height = .{ .fixed = 30 }, .background = .rgb(0x30a040) })));
+        ui.close(ui.open(look.with(.{ .position = .absolute, .inset = &inset, .width = .{ .fixed = at.w }, .height = .{ .fixed = at.h } })));
     }
 };
 
@@ -118,6 +132,18 @@ fn Popped(comptime Backend: type) type {
         fn draw(popped: *Self) !void {
             popped.app.windows.items[0].invalidate();
             try popped.wake(&.{ envelope(@backingInt(popped.app.platform.popups.items[0].id()), .frame_ready), envelope(0, .frame_ready) });
+        }
+
+        /// Fails unless the pop-up shows what one that opens now at `at` does.
+        fn expectFresh(popped: *Self, state: *const State, at: zui.geometry.Point) !void {
+            var fresh: Self = undefined;
+            try fresh.init(state, at, 1);
+            defer fresh.deinit();
+            const expected = try fresh.popupRenderer().readPixels(gpa);
+            defer gpa.free(expected);
+            const pixels = try popped.popupRenderer().readPixels(gpa);
+            defer gpa.free(pixels);
+            try testing.expectEqualSlices(u8, expected, pixels);
         }
 
         fn windowRenderer(popped: *Self) *Backend.Renderer {
@@ -175,6 +201,46 @@ test "a pop-up with a backdrop filter shows on the GPU what the element shows in
             try testing.expect(worst <= 3);
         }
     };
+}
+
+/// The pixels of `rect` and of one pixel around it.
+fn pixelsAround(rect: zui.geometry.Rect) u64 {
+    return @trunc((rect.w + 2) * (rect.h + 2));
+}
+
+test "a pop-up on the GPU draws what changed and shows what a new one does" {
+    _ = try test_context.get();
+    const plain: style.Box = .{ .background = .rgb(0x204060) };
+    const at: zui.geometry.Point = .{ .x = button.x, .y = button.y + button.h };
+    for ([_]*const style.Box{ &plain, &looks[0], &looks[1] }) |look| {
+        var state: State = .{ .look = look };
+        var popped: Popped(OnGpu) = undefined;
+        try popped.init(&state, at, 1);
+        defer popped.deinit();
+        const popup = popped.app.platform.popups.items[0];
+
+        state.caret = .rgb(0xf02020);
+        try popped.draw();
+        try testing.expect(try popped.popupRenderer().pixelsDrawn() <= pixelsAround(caret));
+        try popped.expectFresh(&state, at);
+
+        // A line beside the menu, and a body that says the same again.
+        const draws = popup.frame_requests;
+        state.last = .rgb(0xf02020);
+        try popped.draw();
+        try popped.draw();
+        try testing.expectEqual(draws, popup.frame_requests);
+
+        state.stripe = .rgb(0xf02020);
+        try popped.draw();
+        try testing.expectEqual(draws + @intFromBool(look != &plain), popup.frame_requests);
+        try popped.expectFresh(&state, at);
+
+        try popped.wake(&.{envelope(0, .{ .pointer_move = .{ .x = at.x + lit.x + 4, .y = at.y + lit.y + 4 } })});
+        try popped.wake(&.{ envelope(@backingInt(popup.id()), .frame_ready), envelope(0, .frame_ready) });
+        try testing.expectEqual(draws + 1 + @intFromBool(look != &plain), popup.frame_requests);
+        try testing.expect(try popped.popupRenderer().pixelsDrawn() <= pixelsAround(lit));
+    }
 }
 
 test "a pop-up past the edges of its window blurs on the GPU as on the CPU" {
