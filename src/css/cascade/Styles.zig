@@ -2704,15 +2704,15 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
                 if (moves.transition != null or moves.animation != null or moves.transform != null) {
                     if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list, .whole);
-                    const animated, const starting, const transform = if (features.contains(.waiting_motions))
-                        try styles.readMoves(core, element, outer, own, own_customs, subject.flow, computed, shared.applicable.items, &moves)
+                    const animated, const starting = if (features.contains(.waiting_motions))
+                        try styles.readMoves(core, element, outer, own, own_customs, subject.flow, computed, shared.applicable.items, moves.animation, moves.starting)
                     else
-                        .{ moves.animation, moves.starting, moves.transform };
+                        .{ moves.animation, moves.starting };
                     try view.motions.append(gpa, .{
                         .node = node,
                         .transition = moves.transition,
                         .animation = animated,
-                        .transform = transform,
+                        .transform = moves.transform,
                         .starting = starting,
                         .sizes = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only,
                     });
@@ -2818,14 +2818,16 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         styles.live_readers.dropView(key);
     }
     if (extended and stepsProperties(features)) styles.custom_motions.sweepStepped(gpa, core.views.items(.key)[row], styles.pass);
-    if (extended and features.intersectWith(comptime .initMany(&.{ .moved_inherited, .measures })).count() != 0) try styles.endWhole(core, row);
+    if (extended and features.intersectWith(comptime .initMany(&.{ .moved_inherited, .measures, .waiting_motions })).count() != 0) try styles.endWhole(core, row);
 }
 
 /// Does what few sheets ask once the view at row `row` was restyled whole: no
-/// value measures an element of it any more, and what moves inside its elements
-/// takes what they hand down. Out of line, as few sheets ask for either.
+/// value measures an element of it any more, the transforms of its elements take
+/// the functions that need these, and what moves inside its elements takes what
+/// they hand down. Out of line, as few sheets ask for any.
 noinline fn endWhole(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     styles.measured.at = null;
+    if (styles.motions.waiting_transforms.count() != 0 and styles.motions.waits) try styles.readTransforms(core, row);
     if (styles.rules.features.contains(.moved_inherited)) try styles.handInherited(core, row);
 }
 
@@ -4122,7 +4124,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // change starts them.
     if (view.flows.items.len > node) subject.flow = view.flowOf(tape, node, &styled.computed);
     var moves = try styles.motions.resolve(gpa, &styles.rules, applicable, &subject);
-    if (styles.motions.waits) moves.animation, moves.starting, moves.transform = try styles.readMoves(core, element, outer, own, own_customs, subject.flow, &styled.computed, applicable, &moves);
+    if (styles.motions.waits) {
+        moves.animation, moves.starting = try styles.readMoves(core, element, outer, own, own_customs, subject.flow, &styled.computed, applicable, moves.animation, moves.starting);
+        if (moves.transform) |list| moves.transform = try styles.readTransform(core, element, &.init(core, core.groups.get(outer), own), own_customs, moves.transition, list);
+    }
     try styles.setMotions(core, row, node, moves);
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
@@ -4297,37 +4302,57 @@ fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, outer: 
     }, tape, .{ .customs = &styles.customs, .resolver = &styles.resolver, .rules = &styles.rules, .motions = &styles.custom_motions });
 }
 
-/// The animation, the starting style and the functions of the transform among
-/// `moves`, which the sheet gives `element`, read where their values need what
-/// the element knows: its custom properties `customs`, the font and the color
-/// that its `own` over those of the group `outer` give it, its `flow`, and what
-/// the rules `entries` `computed` for it.
-noinline fn readMoves(styles: *Styles, core: *Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, flow: logical.Flow, computed: *const Style, entries: []const u32, moves: *const Motions.Built) Allocator.Error!struct { ?*const style.Animation, ?*const animation.Starting, ?*const style.TransformList } {
-    if (moves.animation == null and moves.starting == null and moves.transform == null) return .{ null, null, null };
+/// `animated` and `starting`, which the sheet gives `element`, read where their
+/// values need what the element knows: its custom properties `customs`, the
+/// font and the color that its `own` over those of the group `outer` give it,
+/// its `flow`, and what the rules `entries` `computed` for it.
+noinline fn readMoves(styles: *Styles, core: *Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, flow: logical.Flow, computed: *const Style, entries: []const u32, animated: ?*const style.Animation, starting: ?*const animation.Starting) Allocator.Error!struct { ?*const style.Animation, ?*const animation.Starting } {
+    if (animated == null and starting == null) return .{ null, null };
     const zoom = if (styles.rules.has_zoom) zooming.insideOf(styles, core, element) else 1;
     var up = styles.parentWith(core, element, &.init(core, core.groups.get(outer), own), customs, zoom);
     var inside = up;
     if (styles.rules.has_zoom) zooming.enter(&inside);
     const running: keyframe_words.Element = .{ .styles = styles, .up = &inside, .entries = entries, .own = computed, .zoom = zoom };
-    const own_animated = if (moves.animation) |list| try styles.own_keyframes.resolve(core.gpa, styles, &up, list, zoom, flow, &running) else null;
-    const own_starting = if (moves.starting) |values| (if (try starting_styles.isHiding(&styles.rules, entries, &inside)) null else try styles.own_keyframes.resolveStarting(core, &up, &running, values)) else null;
-    const own_transform = if (moves.transform) |list| (if (settledSize(styles, core, element, moves, &up)) try styles.own_keyframes.resolveTransform(core.gpa, styles, &up, list, zoom) else null) else null;
+    const own_animated = if (animated) |list| try styles.own_keyframes.resolve(core.gpa, styles, &up, list, zoom, flow, &running) else null;
+    const own_starting = if (starting) |values| (if (try starting_styles.isHiding(&styles.rules, entries, &inside)) null else try styles.own_keyframes.resolveStarting(core, &up, &running, values)) else null;
     if (up.failure) |err| return err;
-    return .{ own_animated, own_starting, own_transform };
+    return .{ own_animated, own_starting };
+}
+
+/// `readTransform` for each element of view `row`, which was restyled whole.
+fn readTransforms(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    for (styles.views.items[row].motions.items) |*declared| if (declared.transform) |list| {
+        const element: tree.Element = .{ .view = row, .node = declared.node };
+        declared.transform = try styles.readTransform(core, element, &.init(core, core.groups.get(styles.groupAt(row, declared.node).?), .{}), styles.customsOf(element), declared.transition, list);
+    };
+}
+
+/// `list`, the functions of the transform that the sheet gives `element`, read
+/// where they need what the element knows, which `shows` and has the custom
+/// properties `customs`, or null where a motion moves what they need. `transition`
+/// is that of the element.
+fn readTransform(styles: *Styles, core: *Core, element: tree.Element, shows: *const Measured.Shown, customs: Customs.Map, transition: ?*const style.Transition, list: *const style.TransformList) Allocator.Error!?*const style.TransformList {
+    if (!styles.motions.waiting_transforms.contains(list)) return list;
+    const zoom = if (styles.rules.has_zoom) zooming.insideOf(styles, core, element) else 1;
+    var up = styles.parentWith(core, element, shows, customs, zoom);
+    if (!settleSize(styles, core, element, transition, &up)) return null;
+    const read = try styles.own_keyframes.resolveTransform(core.gpa, styles, &up, list, zoom);
+    if (up.failure) |err| return err;
+    return read;
 }
 
 /// Gives `up`, the parent of `element`, the font size that its transition goes to,
-/// where the element's `moves` hold one of its transform too, which goes to
-/// what that size makes of it. Returns false where the size moves the transform
-/// itself, or what is around the element does.
-fn settledSize(styles: *const Styles, core: *const Core, element: tree.Element, moves: *const Motions.Built, up: *Parent) bool {
+/// where its `transition` moves its transform too, which goes to what that size
+/// makes of it. Returns false where the size moves the transform itself, or
+/// what is around the element does.
+fn settleSize(styles: *const Styles, core: *const Core, element: tree.Element, transition: ?*const style.Transition, up: *Parent) bool {
     const motions = &styles.custom_motions;
     if (!motions.hasElements() and motions.sizes.count() == 0 and motions.values.count() == 0) return true;
     if (font_sizes.isCarried(core, motions, element, true, core.scene.animations.now)) return false;
     const size = motions.sizes.getPtr(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]) orelse return true;
     if (size.transition == null) return true;
     up.font_size = size.end;
-    return if (moves.transition) |list| list.moves(.transform) else false;
+    return if (transition) |moves| moves.moves(.transform) else false;
 }
 
 /// The parent of `element`, whose zoom is `zoom`, as the cascade leaves it once
