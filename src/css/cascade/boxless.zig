@@ -44,6 +44,12 @@ pub const Kept = struct {
         kept.* = undefined;
     }
 
+    /// Whether a restyle of the whole view that `tape` declares may find that an
+    /// element has no box, or has one again.
+    pub inline fn mayTurn(kept: *const Kept, tape: *const Tape) bool {
+        return kept.hides or tape.mayHide() or kept.views != 0 or kept.elements.count() != 0;
+    }
+
     /// Forgets the elements of the view whose key is `view`.
     fn forgetElements(kept: *Kept, view: Tape.Key) void {
         var i = kept.elements.count();

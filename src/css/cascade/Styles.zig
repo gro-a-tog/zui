@@ -1476,6 +1476,8 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         return if (styles.rules.has_control_colors) text_field.blinkCaret(core);
     }
     if (styles.isCrowded()) styles.sweep(core);
+    // Not in these two, whose loops the compiler then makes longer.
+    styles.customs.beginStep();
     if (motions.running.items.len != 0) try styles.followRunning(core);
     if (motions.animated.items.len != 0) try styles.followAnimated(core);
     if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
@@ -1579,7 +1581,6 @@ pub fn followTimelines(styles: *Styles, core: *Core) Allocator.Error!bool {
 /// calls it once, so that the registers of its loop do not depend on what
 /// else the frame does.
 noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
-    styles.customs.beginStep();
     const motions = &styles.custom_motions;
     const readers = &styles.live_readers;
     const gpa = core.gpa;
@@ -1616,7 +1617,6 @@ noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
 /// `followRunning` for the elements whose custom properties an animation
 /// moves.
 noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
-    styles.customs.beginStep();
     const motions = &styles.custom_motions;
     const gpa = core.gpa;
     var i: u32 = 0;
@@ -4005,7 +4005,7 @@ noinline fn handDown(styles: *Styles, core: *Core, element: tree.Element) Alloca
 noinline fn handToViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.rules.has_zoom) try zooming.noteView(styles, core, row);
     if (styles.rules.hands_down) for (core.views.items(.children)[row].items) |child| try styles.follow(core, .{ .view = child, .node = 0 });
-    if (styles.boxless.is_active) try boxless_cascade.endView(styles, core, row);
+    if (styles.boxless.is_active and styles.boxless.mayTurn(&core.views.items(.tape)[row])) try boxless_cascade.endView(styles, core, row);
     if (styles.custom_motions.has_new_look) {
         styles.custom_motions.has_new_look = false;
         for (core.views.items(.children)[row].items) |child| try styles.restyleStale(core, child);
