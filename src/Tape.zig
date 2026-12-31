@@ -1965,6 +1965,19 @@ pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.E
     try room.records.ensureTotalCapacityPrecise(gpa, positions.records.capacity);
 }
 
+/// How many bytes a tape that `keepInto` keeps into takes, its rarest records left
+/// out.
+pub fn queryCapacity(spare: *const Tape) usize {
+    const info = @typeInfo(Tape).@"struct";
+    var size: usize = @sizeOf(Tape) + std.MultiArrayList(Element).capacityInBytes(spare.nodes.capacity);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime !isSpared(name) or !isList(Field)) continue;
+        size += @field(spare, name).capacity * @sizeOf(@typeInfo(@FieldType(Field, "items")).pointer.child);
+    }
+    if (spare.layout_scratch) |scratch| size += @sizeOf(@TypeOf(scratch.*)) + scratch.lengths.capacity * @sizeOf(style.Lengths);
+    return if (spare.transforms) |transforms| size + transforms.capacity * @sizeOf(Transform) else size;
+}
+
 /// Whether the tape declares what it declared before `keepInto` kept it in
 /// `spare`: the same elements and records, leaving out what layout and paint
 /// write, which `writtenBy` names.

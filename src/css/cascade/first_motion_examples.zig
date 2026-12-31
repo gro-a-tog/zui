@@ -218,3 +218,68 @@ test "a view keeps what it declared last only for a sheet with a transition, and
         try testing.expect(!window.core.keeping.is_for_motions);
     }
 }
+
+/// A list whose rows are views, each with a box that its flag turns on.
+const Rows = struct {
+    pub const Props = struct { on: *const [row_count]bool };
+
+    const row_count = 300;
+
+    pub fn render(_: *Rows, ui: *Ui, props: Props) !void {
+        const list = ui.open(.{ .direction = .column });
+        defer ui.close(list);
+        for (props.on, 0..) |is_on, i| _ = ui.mount(Inner, .{ .is_on = is_on }, .{ .id = .index(i) });
+    }
+
+    /// Turns `turned` of the rows, and has the window show it at `ms`.
+    fn turn(window: *TestWindow, on: *[row_count]bool, turned: []const u32, ms: i96) !void {
+        for (turned) |i| on[i] = !on[i];
+        window.invalidate();
+        try window.frame();
+        try stepTo(window, ms);
+    }
+
+    /// How many views have a tape of what they declared last, and how many bytes
+    /// those take.
+    fn keptBy(window: *const TestWindow) struct { usize, usize } {
+        var views: usize = 0;
+        var bytes: usize = 0;
+        for (window.core.spares.items) |*spare| if (spare.tape) |tape| {
+            views += 1;
+            bytes += tape.queryCapacity();
+        };
+        return .{ views, bytes };
+    }
+};
+
+test "rows whose bodies all run once leave no tapes behind, and those that run in every frame allocate nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var on: [Rows.row_count]bool = @splat(false);
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Rows, .{ .on = &on }, .{ .sheet = ".box { width: 20px; height: 20px } .on { opacity: 0.5; transition: opacity 1ms }" });
+    defer window.deinit();
+    try window.frame();
+    var every: [Rows.row_count]u32 = undefined;
+    for (&every, 0..) |*row, i| row.* = @intCast(i);
+    var ms: i96 = 100;
+    // The rows turn twice, with a frame of one row between.
+    for (0..2) |_| {
+        try Rows.turn(&window, &on, &every, ms);
+        try testing.expectEqual(.{ 0, 0 }, Rows.keptBy(&window));
+        try Rows.turn(&window, &on, every[0..1], ms + 100);
+        const views, const bytes = Rows.keptBy(&window);
+        try testing.expectEqual(2, views);
+        try testing.expect(bytes < 128 * 1024);
+        ms += 200;
+    }
+    for ([_][]const []const u32{ &.{&every}, &.{ every[0..1], every[1..2], every[2..5] } }) |turns| {
+        var allocations: usize = 0;
+        for (0..40) |i| {
+            if (i == 20) allocations = failing.allocations;
+            try Rows.turn(&window, &on, turns[i % turns.len], ms);
+            ms += 100;
+        }
+        try testing.expectEqual(allocations, failing.allocations);
+        const views, _ = Rows.keptBy(&window);
+        try testing.expectEqual(@as(usize, if (turns.len == 1) Rows.row_count + 1 else 6), views);
+    }
+}
