@@ -28,15 +28,22 @@ const Nest = struct {
     /// How deep the test nests it.
     levels: []const usize = &.{ Brackets.max_depth, Brackets.max_depth + 1, 40 * Brackets.max_depth },
 
-    /// The construct `levels` deep, with a rule for `.after` past it.
-    fn write(nest: *const Nest, gpa: std.mem.Allocator, levels: usize) ![:0]const u8 {
+    /// What starts a declaration of the `div`, for `write` to put it in a
+    /// keyframe.
+    const rule_start = "div { ";
+
+    /// The construct `levels` deep, with a rule for `.after` past it. With
+    /// `is_moving` a keyframe holds what would be a declaration of the `div`.
+    fn write(nest: *const Nest, gpa: std.mem.Allocator, levels: usize, is_moving: bool) ![:0]const u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
-        try out.appendSlice(gpa, nest.before);
+        if (is_moving) try out.appendSlice(gpa, "div { animation: k 1s linear -300ms } @keyframes k { from { ");
+        try out.appendSlice(gpa, if (is_moving) nest.before[rule_start.len..] else nest.before);
         for (nest.around..levels) |_| try out.appendSlice(gpa, nest.open);
         try out.appendSlice(gpa, nest.inside);
         for (nest.around..levels) |_| try out.appendSlice(gpa, nest.close);
         try out.appendSlice(gpa, nest.after);
+        if (is_moving) try out.appendSlice(gpa, " }");
         try out.appendSlice(gpa, "\n.after { padding: 3px }");
         return out.toOwnedSliceSentinel(gpa, 0);
     }
@@ -119,12 +126,16 @@ test "a construct nested to the limit or past it styles a window, and the rules 
         errdefer std.debug.print("{s}\n", .{nest.open});
         for (nest.levels) |levels| {
             errdefer std.debug.print("{d} levels of ", .{levels});
-            const source = try nest.write(testing.allocator, levels);
+            const source = try nest.write(testing.allocator, levels, false);
             defer testing.allocator.free(source);
             var sheet = try Sheet.parseRecovering(testing.allocator, source);
             defer sheet.deinit(testing.allocator);
             try testing.expectEqual(!nest.is_dropped and levels > Brackets.max_depth, hasTooDeep(sheet.errors));
             try expectAfter(source);
+            if (!std.mem.startsWith(u8, nest.before, Nest.rule_start)) continue;
+            const moving = try nest.write(testing.allocator, levels, true);
+            defer testing.allocator.free(moving);
+            try expectAfter(moving);
         }
     }
 }
