@@ -46,6 +46,8 @@ const State = struct {
         backdrop,
         /// A backdrop under a `Lid`.
         lidded,
+        /// A backdrop inside a group that fades everything.
+        faded,
         filter,
         /// No filter at all, so that the clip path alone makes the glass a
         /// group, whose own records change only their own pixels.
@@ -61,7 +63,7 @@ const Glass = struct {
 
     pub fn render(_: *Glass, ui: *Ui, props: Props) !void {
         const state = props.state;
-        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(40) });
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(40), .opacity = if (state.look == .faded) 0.8 else 1 });
         defer ui.close(root);
         ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 70 }, .radius = .all(16), .background = swatches[state.swatch] }));
         const glass = ui.open(.{
@@ -72,7 +74,7 @@ const Glass = struct {
             .radius = .all(14),
             .background = .rgba(0xffffff40),
             .backdrop_filter = switch (state.look) {
-                .backdrop, .lidded => &shell_filter,
+                .backdrop, .lidded, .faded => &shell_filter,
                 .filter, .clip => &.{},
             },
             .filter = if (state.look == .filter) &own_filter else &.{},
@@ -240,6 +242,16 @@ fn checkLid(step: Step, scale: f32, drawn: Drawn) !void {
 
 test "a texture that lies where the filter of glass draws is drawn again after it" {
     for (scales) |scale| try walk(scale, .lidded, checkLid);
+}
+
+fn checkFaded(step: Step, scale: f32, drawn: Drawn) !void {
+    const at = drawn.differs_at orelse return;
+    std.debug.print("{s} at scale {d}: the glass inside a group differs from the frame drawn whole at byte {d}\n", .{ step.name, scale, at });
+    return error.TestUnexpectedResult;
+}
+
+test "glass inside a group shows a change behind it as far as its blur carries it" {
+    for (scales) |scale| try walk(scale, .faded, checkFaded);
 }
 
 fn checkInside(step: Step, scale: f32, drawn: Drawn) !void {
