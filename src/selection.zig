@@ -138,6 +138,11 @@ pub const Source = struct {
     contain: Tape.Key,
     list: Tape.Key,
     row: u32,
+    /// Whether it is a picture that stands in no line, which counts as a text
+    /// of one U+FFFC. A drag may end at it, and no press starts there.
+    is_picture: bool = false,
+    /// Whether some element on its lines may be hidden, as `shows` tells.
+    may_hide: bool = false,
     /// Where it stands in the paragraph around it, for an annotation of ruby.
     annotated: ?Annotated = null,
     /// How many sources after it hold what is inside it up to its last
@@ -180,6 +185,12 @@ pub const Source = struct {
     pub fn shownRect(source: Source, rect: Rect) Rect {
         const local = source.mode.rectOf(rect, source.mode.sizeOf(source.size));
         return .{ .x = source.corner.x + local.x, .y = source.corner.y + local.y, .w = local.w, .h = local.h };
+    }
+
+    /// Whether element `n`, on the lines of the paragraph, shows. What is
+    /// hidden is in no selection, as in every browser.
+    pub fn shows(source: Source, core: *const Core, n: u32) bool {
+        return !source.may_hide or !visibility.isHiddenIn(core, source.view, n);
     }
 
     /// How far a break moved the row between `top` and `bottom`, in the flow.
@@ -389,7 +400,7 @@ pub fn press(core: *Core, at: Point, is_extending: bool) Allocator.Error!void {
     // A first press starts over, so what waited before it counts no more.
     if (is_plain) state.gestures_len = 0;
     try walk(core);
-    const target: ?Gesture.Target = if (findNearest(core, at)) |found| .of(core, found, at) else null;
+    const target: ?Gesture.Target = if (findNearest(core, at, is_extending)) |found| .of(core, found, at) else null;
     state.push(.{ .press = .{ .at = at, .count = count, .is_extending = is_extending, .target = target } });
     if (!is_plain or state.isActive() or (target != null and target.?.is_whole)) return ask(core);
     // It selects nothing yet, so it waits for a frame that something else
@@ -788,6 +799,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     const declared_transforms = tape.declaredTransforms();
     const rare_layouts = tape.rare_layouts.items;
     const described = tape.accessibles.items;
+    const decors = tape.decors.items;
     const live = liveLayer(core);
     const seen = visibility.inheritedBy(core, index);
     const hides = !seen.isShown() or visibility.hasHidden(tape);
@@ -796,6 +808,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     var clip: usize = 0;
     var rare_layout: usize = 0;
     var description: usize = 0;
+    var decor: usize = 0;
 
     var stack: [24]Context = undefined;
     stack[0] = inherited;
@@ -888,7 +901,10 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
 
         while (paragraph < paragraphs.len and ends[paragraphs[paragraph].node] <= n) paragraph += 1;
         const kind: Tape.Kind = kinds[n];
-        const is_source = switch (kind) {
+        while (decor < decors.len and decors[decor].node < n) decor += 1;
+        // One inside a paragraph is selected with the paragraph.
+        const is_picture = decor < decors.len and decors[decor].node == n and decors[decor].image != null and (paragraph == paragraphs.len or paragraphs[paragraph].node >= n);
+        const is_source = is_picture or switch (kind) {
             .slot => true,
             .text => text: {
                 // A text on the lines of a paragraph is the paragraph's.
@@ -903,8 +919,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
         const placed: Placed = .of(tape, n, scale);
         const rect = rects[n];
         const corner: Point = .{ .x = origin.x + rect.x - placed.shift.x, .y = origin.y + rect.y - placed.shift.y };
-        // No clip around an open element cuts it, and the window alone does.
-        const around: Rect = if (context.layer == inherited.layer) visible else .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
+        const around = if (context.layer == inherited.layer) visible else layerPart(core, context.layer);
         const shown = if (placed.cut) |cut| scene.intersect(around, .{ .x = origin.x + cut.x, .y = origin.y + cut.y, .w = cut.w, .h = cut.h }) else around;
         const is_turned = context.is_turned or (declared_transforms.len != 0 and css_position.planeAround(declared_transforms, ends, n) != Tape.Transform.none);
         if (kind == .slot) {
@@ -922,6 +937,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             annotated = annotatedAt(state, place);
             if (annotated) |found| state.sources.items[found.source].annotations = @intCast(state.sources.items.len - found.source);
         };
+        const is_hidden = hides and visibility.isHiddenUnder(tape, n, seen) and !(kind == .box and !is_picture and showsPart(tape, n, seen));
         try state.sources.append(core.gpa, .{
             .view = index,
             .node = n,
@@ -933,15 +949,37 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .is_turned = is_turned,
             // HTML §6.3.1: what a modal dialog makes inert acts as `none`. A
             // person cannot select what does not show, as in every browser.
-            .used = if (context.layer < live or (hides and visibility.isHiddenUnder(tape, n, seen))) .none else context.used,
+            .used = if (context.layer < live or is_hidden) .none else context.used,
             .layer = context.layer,
             .all = context.all,
             .contain = context.contain,
             .list = context.list,
             .row = context.row,
+            .is_picture = is_picture,
+            .may_hide = hides and kind == .box,
             .annotated = annotated,
         });
     }
+}
+
+/// The part of the window that shows what is in layer `layer`, an open element
+/// that no clip around it cuts: all of the window, or where the element shows
+/// for one in a pop-up window of its own, which may reach past it.
+fn layerPart(core: *const Core, layer: u32) Rect {
+    const entry = core.overlays.open.items[layer - 1];
+    if (!entry.is_popup) return .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
+    const rect = core.columns.items(.tape)[entry.view].nodes.items(.rect)[entry.node];
+    return .{ .x = entry.origin.x + rect.x, .y = entry.origin.y + rect.y, .w = rect.w, .h = rect.h };
+}
+
+/// Whether something on the lines of the hidden paragraph at `node` shows.
+/// `seen` is what the slot of its view hands it.
+pub fn showsPart(tape: *const Tape, node: u32, seen: visibility.Visibility) bool {
+    const scratch = tape.paragraphScratch() orelse return false;
+    const p = scratch.paragraphOfNode(node) orelse return false;
+    return for (scratch.kept.items[p].shaped.units.items) |unit| {
+        if (!visibility.isHiddenUnder(tape, node + unit.element, seen)) break true;
+    } else false;
 }
 
 /// Adds where a table parts the text before from the next one.
@@ -965,21 +1003,24 @@ fn isParagraph(paragraphs: []const Tape.Paragraph, from: usize, n: u32) bool {
 /// The text of source `index` and its rows, in `state.rows`.
 fn rowsOf(core: *Core, system: anytype, index: usize) @TypeOf(system.*).Error![]const u8 {
     const source = core.selection.sources.items[index];
+    if (source.is_picture) return core.selection.rows.setBox(core.gpa, source.mode.sizeOf(source.size));
     const tape = &core.columns.items(.tape)[source.view];
     return text_element.selectionRows(system, core.gpa, tape, source.node, core.scene.scale, core.frame, &core.selection.rows);
 }
 
 /// The text for `point`, in window coordinates, as `nearest.find` finds it,
-/// among those of the open element under the point where it has any. Null in a
-/// window that shows no text a person can select.
-fn findNearest(core: *const Core, point: Point) ?nearest.Found {
-    return nearest.find(core, point, layerAt(core, point)) orelse nearest.find(core, point, null);
+/// among those of the open element under the point where it has any, or with
+/// `takes_pictures` the picture. Null in a window that shows none a person can
+/// select.
+fn findNearest(core: *const Core, point: Point, takes_pictures: bool) ?nearest.Found {
+    return nearest.find(core, point, .{ .layer = layerAt(core, point), .takes_pictures = takes_pictures }) orelse
+        nearest.find(core, point, .{ .layer = null, .takes_pictures = takes_pictures });
 }
 
-/// The place for `point`, in window coordinates, in the text that
-/// `findNearest` finds.
+/// The place for `point`, in window coordinates, in the text or the picture
+/// that `findNearest` finds.
 fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?Place {
-    return try placeIn(core, system, findNearest(core, point) orelse return null);
+    return try placeIn(core, system, findNearest(core, point, true) orelse return null);
 }
 
 /// The byte of the text of `found` that shows nearest to its point.

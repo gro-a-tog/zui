@@ -489,6 +489,22 @@ const scenes = struct {
         },
     };
 
+    /// Pictures of one color drawn through the map of `doubled`: a whole one,
+    /// one in two pieces, and one that ends inside the round box that cuts
+    /// it. Each has its left edge a quarter of a pixel into a column, and
+    /// the two pieces meet three quarters of a pixel into column 18.
+    pub const pictured: Scene = .{
+        .name = "pictured",
+        .frame = .{ .plane = .{ .matrix = .scaling(.{ .x = 2, .y = 2, .z = 1 }) } },
+        .uploads = &image_uploads,
+        .records = &.{
+            .image(.{ .x = 5.125, .y = 4, .w = 8, .h = 6 }, image_source, 0, orange),
+            Record.image(.{ .x = 5.125, .y = 12, .w = 4.25, .h = 6 }, image_source, 0, orange).pieceOf(.{ .x = 5.125, .y = 12, .w = 8, .h = 6 }, .{}),
+            Record.image(.{ .x = 9.375, .y = 12, .w = 3.75, .h = 6 }, image_source, 0, orange).pieceOf(.{ .x = 5.125, .y = 12, .w = 8, .h = 6 }, .{}),
+            Record.image(.{ .x = 20.125, .y = 4, .w = 4, .h = 14 }, image_source, 0, orange).cutBy(.{ .x = 18.125, .y = 4, .w = 8, .h = 14 }, .all(4)),
+        },
+    };
+
     /// Two quads drawn through a plane whose map moves them by 8, 4, and cut
     /// by four half-planes that keep 20.3 to 40.6 across and 10 to 50 down
     /// in the records' coordinates.
@@ -1205,6 +1221,38 @@ test "through a plane, a quad lands where the map puts it and its edge is smooth
     });
 }
 
+test "through a plane, a picture's edge is smoothed as a quad's is, and its pieces meet with no share left out" {
+    const drawing: Drawing = try .init(scenes.pictured);
+    const most: [4]u8 = .{ 191, 96, 0, 191 };
+    const least: [4]u8 = .{ 64, 32, 0, 64 };
+    for ([_]u32{ 14, 30 }) |y| try drawing.expectPixels(&.{
+        .{ 9, y, nothing },
+        .{ 10, y, most },
+        .{ 11, y, orange_pixel },
+        .{ 18, y, orange_pixel },
+        .{ 19, y, orange_pixel },
+        .{ 25, y, orange_pixel },
+        .{ 26, y, least },
+        .{ 27, y, nothing },
+    });
+    try drawing.expectPixels(&.{
+        .{ 14, 7, nothing },
+        .{ 14, 8, orange_pixel },
+        .{ 14, 19, orange_pixel },
+        .{ 14, 20, nothing },
+        .{ 14, 23, nothing },
+        .{ 14, 24, orange_pixel },
+        .{ 14, 35, orange_pixel },
+        .{ 14, 36, nothing },
+        .{ 39, 22, nothing },
+        .{ 40, 22, most },
+        .{ 41, 22, orange_pixel },
+        .{ 47, 22, orange_pixel },
+        .{ 48, 22, least },
+        .{ 49, 22, nothing },
+    });
+}
+
 /// A letter of `image_source`, in colors of its own.
 fn coloredLetter(rect: zui.geometry.Rect) Record {
     var record: Record = .image(rect, image_source, 1, .rgb(0xffffff));
@@ -1228,8 +1276,9 @@ test "the offset of a plane moves its letters alone, and what cuts the plane sta
         .{ 30, 25, .{ 255, 0, 0, 255 } },
         .{ 31, 25, .{ 0, 128, 0, 128 } },
         .{ 30, 26, .{ 0, 0, 255, 255 } },
-        // The picture and the quad stay between two pixels: the picture from
-        // the center of row 24 on, halfway from red to blue in row 25.
+        // The picture and the quad stay between two pixels: each covers half
+        // of row 24, and the picture is halfway from red to blue in row 25.
+        .{ 40, 24, .{ 128, 0, 0, 128 } },
         .{ 40, 25, .{ 128, 0, 128, 255 } },
         .{ 52, 24, half_blue },
         .{ 52, 25, blue_pixel },

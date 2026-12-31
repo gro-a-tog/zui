@@ -244,6 +244,8 @@ fn expectNoAllocation(comptime View: type, size: zui.geometry.Size) !void {
 /// Two boxes that show one player each at its own size, side by side.
 const Pair = struct {
     pub const Props = struct { players: *const [2]?*Player };
+    /// How far apart the two halves may be in any channel.
+    const most_apart: u8 = 1;
 
     pub fn render(_: *Pair, ui: *zui.Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
@@ -256,6 +258,9 @@ const Pair = struct {
 /// its own, over a box of another shape with round corners.
 const TiltedPair = struct {
     pub const Props = Pair.Props;
+    /// The rasterizer rounds where each plane's corners stand to a part of a
+    /// pixel, which moves the picture of one half by as much.
+    const most_apart: u8 = 2;
 
     pub fn render(_: *TiltedPair, ui: *zui.Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
@@ -386,7 +391,7 @@ fn expectSameAsSoftware(comptime View: type, sub_path: []const u8) !void {
         // The same numbers through the same shader.
         const apart = halvesApart(pixels, 640);
         errdefer std.debug.print("picture {d}: the halves are {d} apart\n", .{ step, apart });
-        try testing.expect(apart <= 1);
+        try testing.expect(apart <= View.most_apart);
         // The top gray patch of the sample: luma 20 and 20 more for each
         // picture, which is no flat color the two halves could share by
         // drawing nothing.
@@ -425,7 +430,7 @@ fn expectSameAsSoftware(comptime View: type, sub_path: []const u8) !void {
     Renderer.unpremultiply(pixels);
     try testing.expectEqual(2480 * std.time.ns_per_ms, on_gpu.showing().?.time.nanoseconds);
     try testing.expectEqual(in_memory.showing().?.time.nanoseconds, on_gpu.showing().?.time.nanoseconds);
-    try testing.expect(halvesApart(pixels, 640) <= 1);
+    try testing.expect(halvesApart(pixels, 640) <= View.most_apart);
     try renderer.waitIdle();
 }
 
@@ -841,9 +846,8 @@ const Comparison = struct {
     /// of the picture, as large as the view draws them.
     reach: f32 = 2,
     /// How many pixels may differ by more than `tolerance`. A plane's picture
-    /// ends hard, and the rasterizer rounds where it does to a part of a
-    /// pixel, so a pixel whose center is that close to the edge may be on
-    /// either side. A seam that ends at an edge has a few more.
+    /// fades where it ends, and `isAtSeam` does not know the few pixels of a
+    /// seam that fade there.
     strays: usize = 0,
 };
 
@@ -921,7 +925,7 @@ const Letterboxed = struct {
 /// its foot.
 const Tilted = struct {
     pub const Props = struct { players: *const [3]*Player };
-    const comparison: Comparison = .{ .spots = .{ .{ 34, 30 }, .{ 76, 30 } }, .reach = 4, .strays = 16 };
+    const comparison: Comparison = .{ .spots = .{ .{ 34, 30 }, .{ 76, 30 } }, .reach = 4, .strays = 24 };
 
     pub fn render(_: *Tilted, ui: *zui.Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 20, .padding = .all(10) });
@@ -963,11 +967,32 @@ const TiltedLetterboxed = struct {
     }
 };
 
+/// The players of `Players` on black backgrounds of their own in tilted
+/// planes: one that covers its background, one that shows half of it through,
+/// and one that ends inside it.
+const TiltedOnBlack = struct {
+    pub const Props = struct { players: *const [3]*Player };
+    const comparison: Comparison = .{ .spots = .{ .{ 40, 42 }, .{ 70, 42 } }, .reach = 4, .strays = 24 };
+
+    pub fn render(_: *TiltedOnBlack, ui: *zui.Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 20, .padding = .all(10), .perspective = 400 });
+        defer ui.close(page);
+        const turns = [3]Mat4{ .rotationY(0.6), .rotationX(-0.6), .rotationZ(0.3) };
+        const sizes = [3][2]f32{ .{ 80, 60 }, .{ 80, 60 }, .{ 60, 80 } };
+        const looks = [3]zui.video.Look{ .{ .fit = .cover }, .{ .fit = .cover }, .{ .fit = .contain } };
+        for (props.players, turns, sizes, looks, 0..) |player, turn, box, look, index| {
+            const card = ui.open(.{ .transform = turn });
+            defer ui.close(card);
+            ui.video(player, .{ .width = .{ .fixed = box[0] }, .height = .{ .fixed = box[1] }, .background = .rgb(0x000000), .opacity = if (index == 1) 0.5 else 1 }, look);
+        }
+    }
+};
+
 /// Two of the players of `Players` in planes that pass through each other,
 /// so that each is split, and the third in a plane that shows its back.
 const Crossed = struct {
     pub const Props = struct { players: *const [3]*Player };
-    const comparison: Comparison = .{ .spots = .{ .{ 62, 50 }, .{ 122, 50 } }, .reach = 4, .strays = 16 };
+    const comparison: Comparison = .{ .spots = .{ .{ 62, 50 }, .{ 122, 50 } }, .reach = 4, .strays = 24 };
 
     pub fn render(_: *Crossed, ui: *zui.Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .direction = .row, .gap = 30, .padding = .all(10), .perspective = 500 });
@@ -1310,6 +1335,10 @@ test "a video in a plane draws on the GPU as the software renderer draws it, tur
 
 test "the round corners of a box in a plane cut a video that ends inside it, seen from both sides" {
     for ([_]f32{ 1, 2 }) |scale| try expectViewAsSoftware(TiltedLetterboxed, scale, &.{ 10, 50 });
+}
+
+test "a video in a plane covers the background under it, or shows it where the picture ends or is not opaque" {
+    for ([_]f32{ 1, 2 }) |scale| try expectViewAsSoftware(TiltedOnBlack, scale, &.{ 10, 50 });
 }
 
 test "videos in planes that pass through each other are split where they do" {

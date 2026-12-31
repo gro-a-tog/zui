@@ -290,7 +290,11 @@ fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(R
     }
     var across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
     var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
-    if (across.count > 1 or down.count > 1) spreadTiles(pictures, layer, if (is_rare) found.plain() else found, area, painted, position, &tile, &across, &down);
+    if (across.count > 1 or down.count > 1) {
+        // Tiles with a space between them end one by one, as rare ones may.
+        if (!is_rare and found == .picture and (layer.repeat_x == .space or layer.repeat_y == .space)) return appendRare(gpa, records, pictures, layer, area, painted, radii);
+        spreadTiles(pictures, layer, if (is_rare) found.plain() else found, area, painted, position, &tile, &across, &down);
+    }
 
     if (is_rare) {
         const placement: composed_image.Placement = .{
@@ -434,6 +438,9 @@ pub const Prepared = struct {
     is_nearest: bool,
     /// The size a gradient is drawn at before it is stretched to its tile.
     own: geometry.Size,
+    /// The box that the tiles of a picture fill, where they do not fill the
+    /// one that cuts them.
+    filled: ?Rect,
     /// How many records the list may hold once every tile of a gradient is in
     /// it, each of those to come in one piece. The list has room for them.
     most: usize,
@@ -450,6 +457,7 @@ pub const Prepared = struct {
         switch (found) {
             .missing => return false,
             .picture => |picture| {
+                prepared.filled = null;
                 prepared.is_nearest = pictures.isNearest();
                 const store = &pictures.target.images;
                 const scale = pictures.target.scale;
@@ -477,17 +485,22 @@ pub const Prepared = struct {
     pub fn appendTile(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), rect: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
         const shown = intersect(rect, painted) orelse return null;
         switch (prepared.image) {
-            .picture, .url => {
-                const first = records.items.len;
-                appendPicture(records, prepared.level, rect, shown, painted, radii);
-                if (prepared.is_nearest) scene.sampleNearest(records.items[first..]);
-            },
+            .picture, .url => prepared.appendPictures(records, rect, shown, painted, radii),
             else => {
                 var pieces: [4]Piece = undefined;
                 try appendGradient(gpa, records, prepared.image, rect, prepared.own, piecesOf(shown, painted, radii, &pieces), if (prepared.is_expanded) &prepared.expanded else null, &prepared.most);
             },
         }
         return shown;
+    }
+
+    /// Appends the records of one tile of a picture, `shown` of the tile at
+    /// `rect`. Out of line, so that a tile of a gradient saves no registers
+    /// for it.
+    noinline fn appendPictures(prepared: *const Prepared, records: *std.ArrayList(Record), rect: Rect, shown: Rect, painted: Rect, radii: geometry.Corners) void {
+        const first = records.items.len;
+        appendPicture(records, prepared.level, rect, shown, prepared.filled orelse painted, painted, radii);
+        if (prepared.is_nearest) scene.sampleNearest(records.items[first..]);
     }
 };
 
@@ -1256,10 +1269,11 @@ pub fn radiiOf(gradient: style.Radial, c: geometry.Point, tile: Rect) [2]f32 {
 /// `shown`: one for each atlas tile of `level`, the level the tile's size
 /// samples. Each is cut by `painted`, rounded by `radii` (css-backgrounds-3
 /// §corner-clipping), so a corner rounder than the tile rounds the tiles it
-/// reaches.
-fn appendPicture(records: *std.ArrayList(Record), level: Store.Level, rect: Rect, shown: Rect, painted: Rect, radii: geometry.Corners) void {
+/// reaches. The picture ends at the sides of `filled`, which the tiles fill.
+fn appendPicture(records: *std.ArrayList(Record), level: Store.Level, rect: Rect, shown: Rect, filled: Rect, painted: Rect, radii: geometry.Corners) void {
     const is_round = radii.top_left > 0 or radii.top_right > 0 or radii.bottom_right > 0 or radii.bottom_left > 0;
     const columns, const rows = level.tileCounts();
+    const is_pieces = columns * rows > 1 or !std.meta.eql(shown, filled);
     const scale_x = rect.w / @as(f32, @floatFromInt(level.width));
     const scale_y = rect.h / @as(f32, @floatFromInt(level.height));
     for (0..rows) |row| {
@@ -1273,7 +1287,9 @@ fn appendPicture(records: *std.ArrayList(Record), level: Store.Level, rect: Rect
                 cell.page,
                 .rgb(0xffffff),
             ).withSerial(cell.serial);
-            records.appendAssumeCapacity(if (is_round) record.cutBy(painted, radii) else record);
+            records.appendAssumeCapacity(if (is_pieces)
+                (if (is_round) record.pieceOf(painted, radii) else record.pieceOf(filled, .{}))
+            else if (is_round) record.cutBy(painted, radii) else record);
         }
     }
 }

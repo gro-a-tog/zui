@@ -840,6 +840,7 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
     picture.width = frame.width();
     picture.height = frame.height();
     picture.held.image = null;
+    picture.has_alpha = false;
     if (target.gpu != null) if (imageOf(frame, target.is_deep)) |image| {
         // The slot takes the decoder's frame, and the decoder the frame
         // the slot held, which its next `receive` empties.
@@ -893,7 +894,8 @@ pub fn next(file: *File, gpa: Allocator, picture: *Player.Picture, target: Playe
             .top_left => .top_left,
         },
     }, .tight(.rgba, bytes, picture.width, picture.height));
-    if (layout.hasAlpha()) alpha.multiply(bytes);
+    picture.has_alpha = layout.hasAlpha();
+    if (picture.has_alpha) alpha.multiply(bytes);
     return true;
 }
 

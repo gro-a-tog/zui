@@ -400,6 +400,9 @@ pub const Picture = struct {
     chroma_shift: [2]u1 = .{ 1, 1 },
     /// Where a pair of color differences lies among its luma.
     siting: Siting = .left,
+    /// Whether its texels have an alpha, which only RGBA of a file with one
+    /// has.
+    has_alpha: bool = false,
     /// Its texels as `format` says, or nothing for one on the GPU.
     bytes: []u8 = &.{},
     /// The memory `bytes` is the start of, which the slot keeps.

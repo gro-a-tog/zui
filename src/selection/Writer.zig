@@ -1,10 +1,11 @@
 //! Writes the text of a selection as a browser copies it: what is in two
 //! blocks on lines of their own, with a tab between two cells of a row of a
-//! table, and the name of a picture where it stands in a line.
+//! table, and the name of a picture in place of the picture.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Core = @import("../Window.zig");
+const hit = @import("../hit.zig");
 const Source = @import("../selection.zig").Source;
 const Tape = @import("../Tape.zig");
 const Writer = @This();
@@ -33,6 +34,9 @@ tabs: u32 = 0,
 is_line_open: bool = false,
 /// Whether the next bytes go on in the block of the last ones.
 is_joined: bool = false,
+/// The element that gave the last name of a picture that stands in no line,
+/// until a text follows it.
+picture: ?hit.Element = null,
 /// The length of `out` up to the end of the last text.
 end: usize,
 
@@ -78,17 +82,22 @@ pub fn block(writer: *Writer, bytes: []const u8) Allocator.Error!void {
 }
 
 /// Writes the bytes from `part[0]` up to `part[1]` of `bytes`, the text that
-/// `source` shows, with the name of each picture among them.
+/// `source` shows, with the name of each picture among them and nothing of what
+/// is hidden.
 pub fn writePart(writer: *Writer, source: Source, bytes: []const u8, part: [2]u32) Allocator.Error!void {
+    if (source.is_picture) return if (part[0] < part[1]) writer.writePicture(source);
+    writer.picture = null;
     var at = part[0];
     const tape = &writer.core.columns.items(.tape)[source.view];
     if (tape.paragraphScratch()) |scratch| if (scratch.paragraphOfNode(source.node)) |p| {
         var last: ?u32 = null;
         for (scratch.kept.items[p].shaped.units.items) |unit| {
-            if (!unit.is_atomic or unit.text_start < at) continue;
             if (unit.text_start >= part[1]) break;
-            try writer.write(bytes[at..unit.text_start]);
-            at = @min(unit.text_end, part[1]);
+            const is_shown = source.shows(writer.core, source.node + unit.element);
+            if (is_shown and (!unit.is_atomic or unit.text_start < at)) continue;
+            if (unit.text_start > at) try writer.write(bytes[at..unit.text_start]);
+            at = @max(at, @min(unit.text_end, part[1]));
+            if (!is_shown) continue;
             const picture = pictureAround(tape, source.node, source.node + unit.element) orelse continue;
             // One element may show its picture with several boxes.
             if (picture.node == last) continue;
@@ -99,15 +108,35 @@ pub fn writePart(writer: *Writer, source: Source, bytes: []const u8, part: [2]u3
     try writer.write(bytes[at..@max(at, part[1])]);
 }
 
+/// Writes the name of the picture `source`, which stands in no line. The names
+/// of two beside each other in one element stand on one line, as in Chrome.
+fn writePicture(writer: *Writer, source: Source) Allocator.Error!void {
+    const tape = &writer.core.columns.items(.tape)[source.view];
+    const picture = pictureAround(tape, null, source.node) orelse return;
+    const name = tape.accessibleName(picture) orelse return;
+    if (writer.picture) |last| if (last.view == source.view) {
+        // One element may show its picture with several boxes.
+        if (last.node == picture.node) return;
+        const parents = tape.nodes.items(.parent);
+        writer.is_joined = writer.is_line_open and parents[last.node] == parents[picture.node];
+    };
+    writer.picture = .{ .view = source.view, .node = picture.node };
+    try writer.write(name);
+}
+
 /// The innermost element from the one at `node` out to the paragraph at
-/// `paragraph` that describes itself as a picture, or null for none.
-fn pictureAround(tape: *const Tape, paragraph: u32, node: u32) ?Tape.Accessible {
+/// `paragraph`, or to the first of the view for null, that describes itself as
+/// a picture, or null for none.
+fn pictureAround(tape: *const Tape, paragraph: ?u32, node: u32) ?Tape.Accessible {
     if (tape.accessibles.items.len == 0) return null;
     const parents = tape.nodes.items(.parent);
     var at = node;
     while (at != paragraph) : (at = parents[at]) {
-        const record = tape.accessibles.items[tape.accessibleOf(at) orelse continue];
-        if (record.role == .image) return record;
+        if (tape.accessibleOf(at)) |found| {
+            const record = tape.accessibles.items[found];
+            if (record.role == .image) return record;
+        }
+        if (parents[at] == at) break;
     }
     return null;
 }

@@ -416,3 +416,59 @@ test "a frame that redraws only what a new picture damaged is the frame drawn wh
         }
     };
 }
+
+test "a background that a video in a plane covers shows no line around its picture, and shows until the picture is there" {
+    const black: style.Box = .{ .background = .rgb(0x000000) };
+    var rounded = black;
+    rounded.radius = .all(12);
+    for ([_]Mat4{ tilt, .rotationZ(0.3) }) |turn| for ([_]f32{ 1, 2 }) |scale| for ([_]style.Box{ black, rounded }) |box| {
+        var pixels: [2][]u8 = undefined;
+        var drawn: usize = 0;
+        defer for (pixels[0..drawn]) |kept| gpa.free(kept);
+        for (&pixels, 0..) |*kept, index| {
+            const player = try Player.createMade(gpa, testing.io, .{ .width = 80, .height = 40, .count = 4 });
+            defer player.destroy();
+            const shown: ?Shown = .{ .player = player };
+            var runs: u32 = 0;
+            var look = box;
+            if (index == 1) look.background = .transparent;
+            var window: DrawnWindow = try .init(gpa, testing.io, Card, .{ .shown = &shown, .turn = &turn, .box = &look, .runs = &runs }, .{ .size = .{ .w = 140, .h = 120 }, .scale = scale, .background = .rgb(0xffffff) });
+            defer window.deinit();
+            _ = try frameAt(&window, at(0));
+            const middle: usize = @intFromFloat(60 * scale);
+            const expected: [4]u8 = if (index == 0) .{ 0, 0, 0, 0xff } else paper;
+            try testing.expectEqual(expected, pixelAt(&window, middle, middle));
+            player.waitQueued(1);
+            _ = try frameAt(&window, at(10));
+            kept.* = try gpa.dupe(u8, window.renderer.pixels());
+            drawn += 1;
+        }
+        try testing.expectEqualSlices(u8, pixels[1], pixels[0]);
+    };
+}
+
+test "a background shows beside a video that does not cover it, and through one that is not opaque" {
+    const player = try Player.createMade(gpa, testing.io, .{ .width = 80, .height = 40, .count = 4 });
+    defer player.destroy();
+    const shown: ?Shown = .{ .player = player };
+    const turn: Mat4 = .rotationZ(0.3);
+    var box: style.Box = .{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 80 }, .background = .rgb(0x000000) };
+    var card: style.Box = .{};
+    var runs: u32 = 0;
+    var window: DrawnWindow = try .init(gpa, testing.io, Card, .{ .shown = &shown, .turn = &turn, .box = &box, .card = &card, .runs = &runs }, .{ .size = .{ .w = 140, .h = 120 }, .background = .rgb(0xffffff) });
+    defer window.deinit();
+    _ = try frameAt(&window, at(0));
+    player.waitQueued(1);
+    _ = try frameAt(&window, at(10));
+    try testing.expectEqual(left(0), pixelAt(&window, 58, 56));
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0xff }, pixelAt(&window, 70, 90));
+
+    // The card's own color is under a video that shows half of it.
+    box = .{ .opacity = 0.5 };
+    card = .{ .background = .rgb(0x000000) };
+    window.invalidate();
+    _ = try frameAt(&window, at(20));
+    const color = left(0);
+    const got = pixelAt(&window, 58, 56);
+    for (color[0..3], got[0..3]) |full, half| try testing.expect(@abs(@as(i32, full) - 2 * @as(i32, half)) <= 2);
+}

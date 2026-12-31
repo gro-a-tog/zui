@@ -219,6 +219,8 @@ export fn vertex() callconv(.spirv_vertex) void {
     var along: f32 = 0;
     var fill_end = vec4(0);
     var band_end = vec4(0);
+    // 1 along each axis whose side at this corner grows in a plane.
+    var grows = vec2(0);
 
     const a: Vec4 = @floatFromInt(record.a.*);
     const b: Vec4 = @floatFromInt(record.b.*);
@@ -374,7 +376,8 @@ export fn vertex() callconv(.spirv_vertex) void {
         const last = source + extent - inset;
         texel_bounds = .{ first[0], first[1], last[0], last[1] };
         const raw_b = record.b.*;
-        if (kind == kind_image and (raw_b[0] | raw_b[1] | raw_b[2] | raw_b[3]) != 0) {
+        const is_picture = isProjective() and kind == kind_image and flags & 2 != 0;
+        if (kind == kind_image and ((raw_b[0] | raw_b[1] | raw_b[2] | raw_b[3]) != 0 or is_picture)) {
             const near: @Vector(4, u32) = @intFromFloat(@round(record.border_color.* * vec4(255.0)));
             const far: @Vector(4, u32) = @intFromFloat(@round(record.end_color.* * vec4(255.0)));
             const reach = Vec4{
@@ -390,6 +393,16 @@ export fn vertex() callconv(.spirv_vertex) void {
             outer = .{ center[0], center[1], half_size[0], half_size[1] };
             radii = fitRadii(b * vec4(frame.scale / fixed_steps), half_size * vec2(2.0));
             limits = .{ coverageLimit(half_size), 0.0 };
+            if (is_picture) {
+                // Where the picture ends, and the sides that grow, as
+                // `record.vert` finds them.
+                const is_piece = flags & 4 != 0;
+                const own_half = size * vec2(frame.scale * 0.5);
+                const own_center = origin * vec2(frame.scale) + own_half;
+                widths = if (is_piece) outer else .{ own_center[0], own_center[1], own_half[0], own_half[1] };
+                const beside: Vec2 = .{ if (unit[0] == 0.0) reach[0] else reach[2], if (unit[1] == 0.0) reach[1] else reach[3] };
+                grows = .{ if (is_piece and beside[0] != 0.0) 0.0 else 1.0, if (is_piece and beside[1] != 0.0) 0.0 else 1.0 };
+            }
         }
     }
 
@@ -413,7 +426,6 @@ export fn vertex() callconv(.spirv_vertex) void {
         band = .{ coverageLimit(box_half), 0.0, 0.0, 0.0 };
     }
 
-    out.texel.* = texel;
     out.radii.* = radii;
     out.limits.* = limits;
     out.band.* = band;
@@ -425,6 +437,7 @@ export fn vertex() callconv(.spirv_vertex) void {
 
     if (kind >= kind_blur_across) {
         // A pass of an effect group, as `record.vert` lays one out.
+        out.texel.* = texel;
         out.kind.* = kind;
         const placed = Vec2{ rect[0], rect[1] } + unit * size;
         out.texel_bounds.* = a;
@@ -442,6 +455,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     out.widths.* = widths;
 
     if (!isProjective()) {
+        out.texel.* = texel;
         const clip = corner / frame.viewport * vec2(2.0) - vec2(1.0);
         position.* = .{ clip[0], clip[1], 0.0, 1.0 };
         return;
@@ -454,15 +468,18 @@ export fn vertex() callconv(.spirv_vertex) void {
     var grown = exact;
     const at = mapPoint(map_x, map_y, map_w, exact);
     const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled or is_blurred or is_inset or is_cut;
-    if (is_grown and at[2] > 0.0) {
+    if (is_grown) grows = vec2(1.0);
+    if ((grows[0] != 0.0 or grows[1] != 0.0) and at[2] > 0.0) {
         const at_xy: Vec2 = .{ at[0], at[1] };
         const along_x = (Vec2{ map_x[0], map_y[0] } * vec2(at[2]) - at_xy * vec2(map_w[0])) / vec2(at[2] * at[2]);
         const along_y = (Vec2{ map_x[1], map_y[1] } * vec2(at[2]) - at_xy * vec2(map_w[1])) / vec2(at[2] * at[2]);
         const area = @max(@abs(along_x[0] * along_y[1] - along_x[1] * along_y[0]), 1e-6);
         const reach = Vec2{ length(along_y), length(along_x) } / vec2(area);
         const blur: f32 = if (is_blurred) 3.0 * b[0] / fixed_steps * 0.5 else 0.0;
-        grown = exact + (unit * vec2(2.0) - vec2(1.0)) * (vec2(blur) + vec2(0.5) * reach);
+        grown = exact + (unit * vec2(2.0) - vec2(1.0)) * (vec2(blur) + vec2(0.5) * grows * reach);
+        if (!is_grown) texel += (grown - exact) / @max(size, vec2(1e-6)) * Vec2{ a[2], a[3] };
     }
+    out.texel.* = texel;
     if (drawn_kind == kind_gradient) {
         const from_center = grown * vec2(frame.scale) - Vec2{ inner[0], inner[1] };
         out.along.* = from_center[0] * texel_bounds[0] + from_center[1] * texel_bounds[1] + 0.5;
@@ -613,14 +630,18 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         } else {
             var image = fill * sample(rgba8, texel, in.layer.*);
             const radii = in.radii.*;
-            if (radii[0] != 0.0 or radii[1] != 0.0 or radii[2] != 0.0 or radii[3] != 0.0) {
-                const outer = in.outer.*;
-                const half_size: Vec2 = .{ outer[2], outer[3] };
-                const from_outer = at - Vec2{ outer[0], outer[1] };
-                image *= vec4(if (is_projective)
-                    coverageInPlane(from_outer, half_size, cornerRadius(from_outer, radii), dx, dy)
-                else
-                    coverageNear(from_outer, half_size, radii, radii, in.limits.*[0]));
+            const is_round = radii[0] != 0.0 or radii[1] != 0.0 or radii[2] != 0.0 or radii[3] != 0.0;
+            const outer = in.outer.*;
+            const half_size: Vec2 = .{ outer[2], outer[3] };
+            const from_outer = at - Vec2{ outer[0], outer[1] };
+            if (is_projective) {
+                const ends = in.widths.*;
+                var covered: f32 = 1.0;
+                if (ends[2] > 0.0) covered = coverageInPlane(at - Vec2{ ends[0], ends[1] }, .{ ends[2], ends[3] }, 0.0, dx, dy);
+                if (is_round) covered = @min(covered, coverageInPlane(from_outer, half_size, cornerRadius(from_outer, radii), dx, dy));
+                image *= vec4(covered);
+            } else if (is_round) {
+                image *= vec4(coverageNear(from_outer, half_size, radii, radii, in.limits.*[0]));
             }
             pixel.* = image;
         }

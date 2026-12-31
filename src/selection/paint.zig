@@ -160,6 +160,7 @@ pub fn add(core: *Core, system: anytype, highlight: *Highlight, source: Source, 
         .offset = .{ .x = source.corner.x - box.x, .y = source.corner.y - box.y },
     };
     core.selection.room.waiting.clearRetainingCapacity();
+    if (source.is_picture) return painter.standingPicture(source.node);
     if (tape.nodes.items(.kind)[source.node] == .text) {
         painter.last = painter.drawnBy(source.node);
         try painter.text(system, null, source.node, part, .{ 0, @intCast(bytes.len) });
@@ -228,6 +229,7 @@ const Painter = struct {
             u += 1;
             // A `::first-letter` cuts a text into two units.
             while (u < units.len and units[u].element == unit.element) : (u += 1) end = units[u].text_end;
+            if (!painter.source.shows(painter.core, n)) continue;
             const held: [2]u32 = .{ @max(part[0], unit.text_start), @min(part[1], end) };
             if (unit.is_atomic) {
                 // It is selected with every picture inside it.
@@ -433,6 +435,28 @@ const Painter = struct {
             .rect = painter.source.shownPart(painter.shown(part.rect)),
             .origin = if (color == null) i else Highlight.none,
         });
+    }
+
+    /// Adds the wash over element `n`, a picture that stands in no line, after
+    /// the last record that draws it, or nothing where none does.
+    fn standingPicture(painter: *Painter, n: u32) Allocator.Error!void {
+        const tape = painter.tape;
+        const target = &painter.core.scene;
+        const wash = painter.look.wash() orelse return;
+        const decor = tape.decors.items[tape.decorOf(n) orelse return];
+        const color = faded(wash, if (decor.opacity != 1) decor.alpha else looks.alphaOf(tape, n));
+        const rect = tape.nodes.items(.rect)[n];
+        if (color.a == 0 or !painter.isVisible(painter.shown(rect))) return;
+        const is_in_plane = position.planeAround(tape.declaredTransforms(), tape.nodes.items(.end), n) != Tape.Transform.none;
+        const segment = scene.heldSegment(target, tape, painter.segment, n) orelse painter.segment;
+        const planes_of = if (is_in_plane) painter.segment else Highlight.none;
+        var over: ?u32 = null;
+        for (target.segments.items[segment].records.items, 0..) |record, i| {
+            if (record.kind == .image and isInside(record.rect, rect)) over = @intCast(i);
+        }
+        const at = (over orelse return) + 1;
+        try painter.highlight.open(painter.gpa, .{ .segment = segment, .at = at, .end = at, .first = 0, .is_after = true, .planes_of = planes_of, .is_mounted = painter.source.is_turned and !is_in_plane });
+        try painter.highlight.append(painter.gpa, .quad(.{ .rect = rect, .background = color }), .{ .rect = painter.source.shownPart(painter.shown(rect)) });
     }
 
     /// Adds the wash over element `n` of the paragraph where it is a picture.
