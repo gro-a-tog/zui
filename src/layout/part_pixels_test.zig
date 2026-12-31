@@ -137,6 +137,18 @@ test "insets that move a box by a part of a pixel move each of its edges to the 
     const inside = comptime paragraph("page", &.{box("part", &.{out})});
     try expectOut(&inside, ".out { position: relative; left: .3px; top: .3px }", near);
     try expectOut(&inside, ".part { position: relative; left: .3px; top: .3px }", near);
+    // The inline block itself, and with a margin, from 5 to 15.4.
+    const own = comptime paragraph("page", &.{out});
+    try expectOut(&own, ".out { display: inline-block; vertical-align: top; position: relative; left: .3px; top: .3px }", near);
+    try expectOut(&own, ".out { display: inline-block; vertical-align: top; position: relative; left: .3px; top: .3px; margin: .3px }", near);
+    try expectOut(&own, ".page { margin: 0 } .out { display: inline-block; vertical-align: top; position: relative; left: .5px; margin-left: 2.5px }", .{ .x = 3, .y = 0, .w = 10, .h = 10 });
+    try expectOut(&own, ".out { float: left; position: relative; left: .3px; top: .3px }", near);
+    // In a box out of flow, which stands at the 4.4 of its margin.
+    const away = comptime box("page", &.{paragraph("moved", &.{box("part", &.{out})})});
+    const absolute = ".page { margin: 0 } .moved { position: absolute; left: 4.4px; top: 4.4px; width: 60px } ";
+    try expectOut(&away, absolute ++ ".part { position: relative; left: .3px; top: .3px }", near);
+    try expectOut(&away, absolute ++ ".out { position: relative; left: .3px; top: .3px }", near);
+    try expectOut(&away, absolute ++ ".part { float: left; position: relative; left: .3px; top: .3px }", near);
     // What stands in it takes its place from there, from 5 to 15.4.
     try expectOut(&page, ".moved { position: relative; left: .3px; top: .3px; height: 20px } .out { position: absolute; left: .3px; top: .3px }", .{ .x = 5, .y = 5, .w = 10, .h = 10 });
 }
