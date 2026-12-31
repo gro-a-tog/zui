@@ -128,29 +128,37 @@ test "a length that a math function gives moves on in each frame to where a movi
     try testing.expectEqual(allocations, failing.allocations);
 }
 
+/// A rule for `class` that says of each of `Lists` what the length `length` makes
+/// of it.
+fn resting(comptime class: []const u8, comptime length: []const u8) []const u8 {
+    return "." ++ class ++ " { width: min(" ++ length ++ ", 50%); height: 40px; filter: blur(" ++ length ++ "); " ++
+        "backdrop-filter: blur(" ++ length ++ ") sepia(1); clip-path: inset(" ++ length ++ "); " ++
+        "box-shadow: 0 0 " ++ length ++ " red, 1px 1px red, 2px 2px red; text-shadow: 0 0 " ++ length ++ " red, 1px 1px red } ";
+}
+
 test "an element keeps the lists of values that rest while those of others are swept" {
     const lists = "filter: blur(var(--l)); backdrop-filter: blur(var(--l)) sepia(1); clip-path: inset(var(--l)); width: min(var(--l), 50%); " ++
         "box-shadow: 0 0 var(--l) red, 1px 1px red, 2px 2px red; text-shadow: 0 0 var(--l) red, 1px 1px red";
     const sheet = comptime registered("false") ++ move ++ ".a { width: 40px; height: 40px; animation: move 100s linear; " ++ lists ++ " } " ++
         ".still { animation: move 100s linear -50s paused } " ++
-        // What it takes back once `cover` ends.
+        // What it takes back once `cover` ends, which no other element has.
         "@keyframes cover { from { filter: url(#a); clip-path: circle(1px) } to { filter: url(#b); clip-path: circle(2px) } } " ++
-        ".covered { animation: move 100s linear -50s paused, cover 9s linear } " ++
-        ".expected { width: min(20px, 50%); height: 40px; filter: blur(20px); backdrop-filter: blur(20px) sepia(1); clip-path: inset(20px); " ++
-        "box-shadow: 0 0 20px red, 1px 1px red, 2px 2px red; text-shadow: 0 0 20px red, 1px 1px red }";
+        ".covered { animation: move 100s linear -25s paused, cover 9s linear } " ++
+        resting("still_as", "20px") ++ resting("covered_as", "10px");
     const root: examples.Element = .{ .children = &.{
         .{ .box = .{ .id = .named("still"), .classes = examples.classes(&.{ "a", "still" }) }, .text = "x" },
         .{ .box = .{ .id = .named("covered"), .classes = examples.classes(&.{ "a", "covered" }) }, .text = "x" },
-        .{ .box = .{ .id = .named("expected"), .classes = examples.classes(&.{"expected"}) }, .text = "x" },
+        .{ .box = .{ .id = .named("still_as"), .classes = examples.classes(&.{"still_as"}) }, .text = "x" },
+        .{ .box = .{ .id = .named("covered_as"), .classes = examples.classes(&.{"covered_as"}) }, .text = "x" },
         .{ .box = .{ .classes = examples.classes(&.{"a"}) }, .text = "x" },
     } };
     var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &root }, .{ .sheet = sheet });
     defer window.deinit();
     for (0..warm) |step| {
         try stepTo(&window, @intCast(step * 16));
-        if (step % 50 == 0) try testing.expectEqualDeep(Lists.of(&window, .named("expected")), Lists.of(&window, .named("still")));
+        if (step % 50 == 0) try testing.expectEqualDeep(Lists.of(&window, .named("still_as")), Lists.of(&window, .named("still")));
     }
-    try testing.expectEqualDeep(Lists.of(&window, .named("expected")), Lists.of(&window, .named("covered")));
+    try testing.expectEqualDeep(Lists.of(&window, .named("covered_as")), Lists.of(&window, .named("covered")));
 }
 
 test "a registered property computed from one that moves reads its value where the tokens move to" {
