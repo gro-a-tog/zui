@@ -29,29 +29,44 @@ pub const Seen = struct {
     }
 };
 
-/// Sets the perspective of plane `plane`, which paint has just added to
-/// `spatial` with an unscrolled one, to where the scroll of its parent puts
-/// it, and keeps it for `follow`. Does nothing when the parent does not clip.
-/// `view` is the segment that holds the run of that clip.
-pub noinline fn note(gpa: Allocator, target: *Scene, tape: *const Tape, view: *const Segment, spatial: *Spatial, plane: u32, node: u32) Allocator.Error!void {
+/// Moves the perspective of each plane of view `index` of `target`, which a
+/// paint of `tape` just made, to where the scroll of the plane's parent puts it,
+/// and keeps the plane for `follow`. Before the view's contexts are sorted.
+pub noinline fn note(gpa: Allocator, target: *Scene, tape: *const Tape, index: u32) Allocator.Error!void {
     @branchHint(.cold);
-    const held = &spatial.planes.items[plane];
-    // An element that clips flattens what it holds, so its scroll moves no
-    // participant of a context around it.
-    if (held.role == .participant) return;
-    const clip = tape.clipOf(tape.nodes.items(.parent)[node]) orelse return;
-    if (!spatial.has_seen) spatial.seen.clearRetainingCapacity();
-    const seen = try spatial.seen.addOne(gpa);
-    seen.* = .{ .plane = plane, .clip = clip, .base = held.perspective, .scrolled = scrolledBy(view, clip) orelse .{} };
-    held.perspective = seen.perspective();
-    spatial.has_seen = true;
-    target.extras.perspectives = true;
+    const nodes = tape.nodes.slice();
+    const parents = nodes.items(.parent);
+    const ends = nodes.items(.end);
+    const transforms = tape.declaredTransforms();
+    const spatial = &target.spatial.items[index];
+    const planes = spatial.planes.items;
+    for (tape.clips.items, 0..) |*clip, i| {
+        const holder = tape.transformOf(clip.node) orelse continue;
+        if (transforms[holder].perspective == null) continue;
+        for (transforms[holder + 1 ..]) |*declared| {
+            if (declared.node >= ends[clip.node]) break;
+            // An element that clips flattens what it holds, so its scroll moves
+            // no participant of a context around it.
+            if (parents[declared.node] != clip.node or declared.role == .participant) continue;
+            var fragments = scene.PlaneFragment.of(spatial.fragments.items, declared.plane);
+            while (fragments.next()) |plane| {
+                const seen = try spatial.seen.addOne(gpa);
+                seen.* = .{
+                    .plane = plane,
+                    .clip = @intCast(i),
+                    .base = planes[plane].perspective,
+                    .scrolled = scrolledBy(&target.segments.items[index], @intCast(i)) orelse .{},
+                };
+                planes[plane].perspective = seen.perspective();
+                target.extras.perspectives = true;
+            }
+        }
+    }
 }
 
 /// Takes the perspective that plane `plane` of `spatial` has now as the
 /// unscrolled one, and moves it by the scroll that `note` or `follow` last saw.
 pub fn renew(spatial: *Spatial, plane: u32) void {
-    if (!spatial.has_seen) return;
     for (spatial.seen.items) |*seen| {
         if (seen.plane != plane) continue;
         seen.base = spatial.planes.items[plane].perspective;
@@ -64,7 +79,6 @@ pub fn renew(spatial: *Spatial, plane: u32) void {
 /// anything.
 pub fn follow(target: *Scene) Allocator.Error!void {
     for (target.spatial.items, 0..) |*spatial, index| {
-        if (!spatial.has_seen) continue;
         var is_moved = false;
         for (spatial.seen.items) |*seen| {
             const scrolled = scrolledBy(&target.segments.items[index], seen.clip) orelse continue;

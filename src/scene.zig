@@ -3430,7 +3430,7 @@ fn paintStacked(
             },
             .plane_open => drawn: {
                 if (!planes) unreachable;
-                try (if (broken) scene_fragments.openPlane(gpa, tape, view, held, spatial, scene, step.index) else openPlane(gpa, tape, view, held, spatial, scene, step.index));
+                try (if (broken) scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index));
                 inner_plane = step.index;
                 break :drawn null;
             },
@@ -4125,7 +4125,7 @@ fn paintHeldStep(
             if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, run, closed.group);
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
-        .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, scene, step.index) else try openPlane(gpa, tape, view, held, spatial, scene, step.index),
+        .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
         .plane_close => {
             if (broken) scene_fragments.closePlane(tape, held, spatial, step.index) else closePlane(tape, held, spatial, step.index);
             // Here and not in `closePlane`, which a tape that sticks nothing
@@ -5085,12 +5085,8 @@ fn appendEffect(
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect.*, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
-    quad.is_color_apart = layer_paint == .blended or layer_paint == .clipped_and_blended;
-    if (layer_paint == .attached) {
-        const bottom = effect.backgrounds[effect.backgrounds.len - 1];
-        quad.clip = attached_layers.boxOf(tape, @intCast(n), bottom);
-        quad.is_color_apart = attached_layers.scrollsColor(tape, @intCast(n), bottom);
-    }
+    quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
+    if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .decor = decor, .tape = tape };
     if (effect.images) |images| if (images.border) |*border| {
         quad.is_imaged = border_image.isReady(pictures, border.*);
@@ -5525,10 +5521,9 @@ pub const EffectQuad = struct {
     has_inset: bool,
     /// Whether a border image draws in place of the border's styles.
     is_imaged: bool = false,
-    /// Whether the color paints with the layers: in their group where one
-    /// blends with those under it, as `appendBlended` draws it, or in a run of
-    /// its own where it scrolls, as `attached_layers.appendColor` does.
-    is_color_apart: bool = false,
+    /// Whether a layer blends with those under it, so that the color
+    /// paints in the group of the layers, as `appendBlended` draws it.
+    is_blended: bool = false,
     /// The element's layout padding, which holds its border.
     insets: geometry.Edges,
     scale: f32,
@@ -5584,8 +5579,9 @@ pub const EffectQuad = struct {
             .rect = rect,
             // A color clipped to the text or to the border's area paints
             // in the group of the layers that are, as
-            // `appendClippedToText` draws it.
-            .background = if ((quad.clip != null and quad.clip.?.isShape()) or quad.is_color_apart) .transparent else look.background,
+            // `appendClippedToText` draws it, and so does a color that
+            // layers blend with. One that scrolls paints in a run of its own.
+            .background = if ((quad.clip != null and quad.clip.?.isShape()) or quad.is_blended) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
             .border_widths = if (quad.clip != null) .{} else look.border_widths,
             .corner_radii = look.radius,
@@ -8798,7 +8794,7 @@ pub const Spatial = struct {
     /// For a tape with columns, what fragment each plane draws, by the index
     /// of the plane.
     fragments: std.ArrayList(PlaneFragment) = .empty,
-    /// The planes whose perspective a scroll moves, while `has_seen` is set.
+    /// The planes whose perspective a scroll moves, which each paint finds.
     seen: std.ArrayList(scrolled_perspective.Seen) = .empty,
     /// The bounds of the view's segment less its contexts.
     flat_bounds: Rect = .{},
@@ -8815,8 +8811,6 @@ pub const Spatial = struct {
     /// that a sticky element moves, so that `reaches_out` holds whatever a pass
     /// finds.
     may_reach_out: bool = false,
-    /// Whether the last paint wrote `seen`.
-    has_seen: bool = false,
     /// Whether a paint found an element with a transform that draws over one
     /// after it.
     is_covering: bool = false,
@@ -8828,7 +8822,7 @@ pub const Spatial = struct {
     inline fn beginPaint(spatial: *Spatial) void {
         spatial.planes.clearRetainingCapacity();
         spatial.may_reach_out = false;
-        spatial.has_seen = false;
+        spatial.seen.clearRetainingCapacity();
         spatial.runs.clearRetainingCapacity();
         spatial.contexts.clearRetainingCapacity();
         spatial.fragments.clearRetainingCapacity();
@@ -9095,6 +9089,7 @@ noinline fn paintSpatial(
     try animation.takeIn(scene, gpa, tape, index);
     const held = scene.spatial.items[index].segment;
     if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasMarks(scene, held)) scene.extras.plane_groups = true;
+    if (tape.clips.items.len != 0) try scrolled_perspective.note(gpa, scene, tape, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
 }
@@ -9467,7 +9462,7 @@ fn paintPlanes(
                 const children_len: u32 = @intCast(view.children.items.len);
                 view.clips.appendAssumeCapacity(.{ .first = records_len, .end = records_len, .first_child = children_len, .end_child = children_len, .end_clip = @intCast(view.clips.items.len + 1), .origin = .{}, .rect = .{} });
             },
-            .open_plane => try openPlane(gpa, tape, view, held, spatial, scene, @intCast(run.start)),
+            .open_plane => try openPlane(gpa, tape, view, held, spatial, &scene.animations, @intCast(run.start)),
             .close_plane => closePlane(tape, held, spatial, @intCast(run.start)),
         }
         if (runs.alpha != 1 and run.kind != .ungroup) {
@@ -9578,11 +9573,10 @@ fn forgetPlanes(gpa: Allocator, tape: *Tape, spatial: *Spatial) Allocator.Error!
 /// root adds the context too, and its `context` record to the view's
 /// segment, which the sort fills in. The plane's origin and perspective are
 /// in the view's coordinates, from the rectangles layout gave the element
-/// and the elements around it, and its transform is the one the animations of
-/// `scene` say the element shows.
-pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, scene: *Scene, index: u32) Allocator.Error!void {
+/// and the elements around it, and its transform is the one `animations`
+/// says the element shows.
+pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
     const declared = &tape.declaredTransforms()[index];
-    const animations = &scene.animations;
     const rect = animation.referenceBox(tape, declared);
     const plane: u32 = @intCast(spatial.planes.items.len);
     const outer = if (declared.outer == Tape.Transform.none) Plane.none else tape.declaredTransforms()[declared.outer].plane;
@@ -9618,8 +9612,6 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .context = context,
         .backface = declared.backface,
     });
-    // A perspective alone sets this entry.
-    if (spatial.planes.items[plane].perspective.r3.z != 0) try scrolled_perspective.note(gpa, scene, tape, view, spatial, plane, declared.node);
     try spatial.runs.append(gpa, .{
         .first = @intCast(held.records.items.len),
         .end = 0,

@@ -738,8 +738,9 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     }
     if (element.has_look or (!is_collapsed and (element.look.background.a != 0 or element.decor.gradient != null))) {
         var quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
-        const clip: style.paint.BoxEdge = if (backgrounds.len != 0) attached_layers.boxOf(tape, @intCast(n), backgrounds[backgrounds.len - 1]) else .border_box;
-        quad.is_color_apart = backgrounds.len != 0 and attached_layers.scrollsColor(tape, @intCast(n), backgrounds[backgrounds.len - 1]);
+        const clip: style.paint.BoxEdge = if (backgrounds.len != 0) attached_layers.colorBox(tape, @intCast(n), backgrounds[backgrounds.len - 1]) else .border_box;
+        // A shape leaves the color out of the quad.
+        if (clip.isShape()) quad.clip = clip;
         const side, const rect = element.backgroundOf(clip, bleed);
         const cutting: Rect = if (is_collapsed) .{} else rect;
         const run = if (edge.shaped != null and element.decor.gradient != null)

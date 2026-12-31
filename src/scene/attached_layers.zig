@@ -69,8 +69,14 @@ pub const Element = struct {
     }
 };
 
-/// The box of the element that cuts what `layer` paints, and for the bottom
-/// layer the background color too.
+/// What cuts the background color of an element, whose bottom layer is `bottom`:
+/// the box that the layer paints in, or a shape where the color `scrollsColor`,
+/// which leaves it out of the element's quad.
+pub fn colorBox(tape: *const Tape, node: u32, bottom: Background) style.paint.BoxEdge {
+    return if (scrollsColor(tape, node, bottom)) .text else boxOf(tape, node, bottom);
+}
+
+/// The box of the element that cuts what `layer` paints.
 pub fn boxOf(tape: *const Tape, node: u32, layer: Background) style.paint.BoxEdge {
     if (layer.attachment != .local or layer.clip.isShape() or tape.clipOf(node) == null) return layer.clip;
     return .padding_box;
