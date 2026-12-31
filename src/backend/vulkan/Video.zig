@@ -189,6 +189,10 @@ const Hold = struct {
     fn image(held: Hold) Player.File.Image {
         return held.player.pictureAt(held.slot).held.image.?;
     }
+
+    fn isBefore(_: void, a: Hold, b: Hold) bool {
+        return @intFromPtr(a.player) < @intFromPtr(b.player);
+    }
 };
 
 /// A picture to copy from the frame's staging buffer into a texture.
@@ -717,7 +721,9 @@ pub fn submit(frame: *Frame, context: *Context, io: std.Io, pool: vk.CommandPool
     if (!is_enabled or frame.holds.items.len == 0) return context.submit(io, commands, options);
     // Each image stays locked until the submission is in the queue. A renderer
     // that submitted in between would wait there for a signal after it, and the
-    // queue for good.
+    // queue for good. Every renderer locks in the order of the players, so that
+    // no two of them wait for each other.
+    std.sort.insertion(Hold, frame.holds.items, {}, Hold.isBefore);
     frame.timelines.clearRetainingCapacity();
     defer for (frame.holds.items[0..frame.timelines.items.len]) |hold| hold.image().unlock();
     var moves: ?vk.CommandBuffer = null;
