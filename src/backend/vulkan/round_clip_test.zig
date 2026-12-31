@@ -488,7 +488,7 @@ test "border shapes and dashed outlines are drawn as the software renderer draws
     var report: std.Io.Writer.Allocating = .init(gpa);
     defer report.deinit();
     var failed = false;
-    for ([_][]const u8{ Shaped.sheet, Shaped.turned }, [_][]const u8{ "shaped", "turned" }) |sheet, name| for ([_]f32{ 1, 1.5, 2 }) |scale| {
+    for ([_][]const u8{ Shaped.sheet, Shaped.turned }, [_][]const u8{ "shaped", "shaped-turned" }) |sheet, name| for ([_]f32{ 1, 1.5, 2 }) |scale| {
         var window: zui.testing.Window = try .init(gpa, testing.io, Shaped, .{}, .{ .size = .{ .w = 370, .h = 90 }, .scale = scale, .background = .rgb(0xffffff), .sheet = sheet });
         defer window.deinit();
         try window.frame();
