@@ -470,6 +470,64 @@ test "a player destroyed while a frame draws its picture from the GPU is freed o
     // freed.
 }
 
+/// Waits until the GPU has finished what `renderer` drew.
+const Finish = struct {
+    renderer: *Renderer,
+    is_over: Io.Event = .unset,
+
+    fn run(finish: *Finish) anyerror!void {
+        defer finish.is_over.set(finish.renderer.io);
+        try finish.renderer.waitIdle();
+    }
+};
+
+test "two renderers that draw one picture of the GPU's decoder both finish when the later one submits first" {
+    const io = testing.io;
+    var first: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
+    defer first.deinit();
+    if (first.device.decoding == null) return error.SkipZigTest;
+    var second: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });
+    defer second.deinit();
+
+    const samples = try Io.Dir.cwd().openDir(io, "examples/video", .{});
+    defer samples.close(io);
+    const player = try Player.openPath(gpa, io, samples, "clip.mkv", .{});
+    defer player.destroy();
+    var window: zui.testing.Window = try .init(gpa, io, Pair, .{ .players = &.{ player, null } }, .{ .size = .{ .w = 640, .h = 180 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    try first.draw(drawn);
+    player.waitQueued(1);
+    try window.runTimers(at(40));
+    try window.runFrameTimers();
+    try testing.expectEqual(.gpu, player.showing().?.format);
+
+    // The first has recorded its frame of the picture and not submitted it.
+    var gate: Renderer.Gate = .{};
+    try first.waitIdle();
+    first.submit_gate = &gate;
+    drawn.damageAll();
+    try first.draw(drawn);
+    gate.is_reached.waitUncancelable(io);
+    try second.draw(drawn);
+    var finish: Finish = .{ .renderer = &second };
+    var finishing = try io.concurrent(Finish.run, .{&finish});
+    finish.is_over.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }) catch |err| switch (err) {
+        // Both frames go through one queue, which would wait for good.
+        error.Timeout => @panic("the frame that was submitted waits for one that was not"),
+        else => |e| return e,
+    };
+    try finishing.await(io);
+    gate.is_open.set(io);
+    try first.waitIdle();
+    first.submit_gate = null;
+
+    const pixels = [2][]u8{ try first.readPixels(gpa), try second.readPixels(gpa) };
+    defer for (pixels) |read| gpa.free(read);
+    try testing.expectEqualSlices(u8, pixels[0], pixels[1]);
+}
+
 test "a picture the GPU decoded draws in the frame that holds it after its player of bytes is destroyed and the bytes are gone" {
     const io = testing.io;
     var renderer: Renderer = try .init(gpa, io, try test_context.get(), .headless, .{ 640, 180 });

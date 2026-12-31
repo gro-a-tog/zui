@@ -184,6 +184,11 @@ pub const Held = struct {
 /// FFmpeg owns it, and it lives while the slot holds the picture.
 pub const Image = struct {
     picture: ffmpeg.vulkan.Picture,
+    /// The `VkImage`, as a number.
+    handle: u64,
+    /// The pool the image came out of. Another pool may give an image of the
+    /// same number.
+    pool: usize,
     /// Whether a sample is two bytes, with the picture in their top bits,
     /// and not one.
     is_deep: bool = false,
@@ -195,11 +200,6 @@ pub const Image = struct {
 
     /// What a renderer needs of the image to read it in a submission.
     pub const Use = struct {
-        /// The `VkImage`, as a number.
-        image: u64,
-        /// The pool the image came out of. Another pool may give an image
-        /// of the same number.
-        pool: usize,
         /// The `VkImageLayout` the image is in before the submission.
         layout: u32,
         /// The `VkSemaphore` of the image, a timeline, as a number, and
@@ -209,35 +209,29 @@ pub const Image = struct {
         value: u64,
     };
 
-    /// Says that the caller's next submission reads the image: returns
-    /// what the submission waits for and moves the image out of, and
-    /// tells FFmpeg that it leaves the image in `layout`, last used with
-    /// `access`, a `VkAccessFlags2`. The decoder's next use of the image
-    /// then waits for the submission. Threadsafe.
-    pub fn use(image: Image, layout: u32, access: u64) Use {
+    /// Keeps the decoder and every other renderer from the image until
+    /// `unlock`, and returns what a submission that reads it waits for. The
+    /// caller submits before it unlocks.
+    pub fn lock(image: Image) Use {
         image.picture.lock();
-        defer image.picture.unlock();
         const state = image.picture.image(0);
+        return .{ .layout = state.layout, .semaphore = @backingInt(state.semaphore), .value = state.semaphore_value };
+    }
+
+    /// Tells FFmpeg that a submission reads the locked image, which signals
+    /// `value` and leaves the image in `layout`, last used with `access`, a
+    /// `VkAccessFlags2`. The next use of the image waits for `value`.
+    pub fn noteUse(image: Image, value: u64, layout: u32, access: u64) void {
         image.picture.update(0, .{
             .layout = layout,
             .access = access,
-            .semaphore_value = state.semaphore_value + 1,
-            .queue_family = state.queue_family,
+            .semaphore_value = value,
+            .queue_family = image.picture.image(0).queue_family,
         });
-        return .{
-            .image = @backingInt(state.image),
-            .pool = @intFromPtr(image.picture.frames),
-            .layout = state.layout,
-            .semaphore = @backingInt(state.semaphore),
-            .value = state.semaphore_value,
-        };
     }
 
-    /// The `VkImage` and its pool, for a renderer to know the image by.
-    pub fn name(image: Image) [2]u64 {
-        image.picture.lock();
-        defer image.picture.unlock();
-        return .{ @backingInt(image.picture.image(0).image), @intFromPtr(image.picture.frames) };
+    pub fn unlock(image: Image) void {
+        image.picture.unlock();
     }
 };
 
@@ -1055,7 +1049,16 @@ fn imageOf(frame: *const ffmpeg.Frame, is_deep: bool) ?Image {
     };
     if (picture.image_count != 1 or picture.layer_count != 1) return null;
     if ((picture.usage & usage_sampled) == 0 or (picture.create_flags & create_mutable_format) == 0) return null;
-    return .{ .picture = picture, .is_deep = deep, .width = picture.image_width, .height = picture.image_height };
+    picture.lock();
+    defer picture.unlock();
+    return .{
+        .picture = picture,
+        .handle = @backingInt(picture.image(0).image),
+        .pool = @intFromPtr(picture.frames),
+        .is_deep = deep,
+        .width = picture.image_width,
+        .height = picture.image_height,
+    };
 }
 
 /// How `frame` stores its samples: the format of the image for a picture
