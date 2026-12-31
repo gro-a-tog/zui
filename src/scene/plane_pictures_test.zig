@@ -16,7 +16,6 @@ const Software = struct {
 };
 const Window = @import("../Window.zig").Window(Software);
 
-const blue: Color = .rgb(0x0000ff);
 const white: Color = .rgb(0xffffff);
 
 /// A card of the class `card` that holds a picture of the class `picture`,
