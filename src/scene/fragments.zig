@@ -5,7 +5,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const css_columns = @import("../layout/columns.zig");
-const animation = @import("../animation.zig");
 const css_fragments = @import("../layout/fragments.zig");
 const geometry = @import("../geometry.zig");
 const css_table = @import("../layout/table.zig");
@@ -680,8 +679,8 @@ const Repeater = struct {
 
 /// `scene.openPlane` for a tape that may have columns, where the plane may be
 /// that of one fragment of the element.
-pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *scene.Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
-    const columns = tape.columnScratch() orelse return scene.openPlane(gpa, tape, view, held, spatial, animations, index);
+pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *scene.Spatial, target: *scene.Scene, index: u32) Allocator.Error!void {
+    const columns = tape.columnScratch() orelse return scene.openPlane(gpa, tape, view, held, spatial, target, index);
     const cut = &columns.cut;
     const turn = cut.turns.items[cut.turned];
     cut.turned += 1;
@@ -694,7 +693,7 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
     if (turn.is_fragment) if (turn.spot) |spot| {
         rect.* = rectIn(tape, tape.declaredTransforms()[index].node, spot);
     };
-    return scene.openPlane(gpa, tape, view, held, spatial, animations, index);
+    return scene.openPlane(gpa, tape, view, held, spatial, target, index);
 }
 
 /// `scene.closePlane` for a tape that may have columns.

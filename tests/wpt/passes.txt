@@ -19719,6 +19719,7 @@ css/css-transforms/perspective-origin-003.html
 css/css-transforms/perspective-origin-004.html
 css/css-transforms/perspective-origin-005.html
 css/css-transforms/perspective-origin-006.html
+css/css-transforms/perspective-origin-scroll.html
 css/css-transforms/perspective-origin-x.html
 css/css-transforms/perspective-origin-xy.html
 css/css-transforms/perspective-split-by-zero-w.html

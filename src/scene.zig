@@ -23,6 +23,7 @@ const border_image = @import("scene/border_image.zig");
 const Highlight = @import("selection/Highlight.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
 const plane_views = @import("scene/plane_views.zig");
+const scrolled_perspective = @import("scene/scrolled_perspective.zig");
 const view_groups = @import("scene/view_groups.zig");
 pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
@@ -1111,7 +1112,11 @@ pub const Extras = bitpack struct(u8) {
     /// `PlaneGroups.spread` copied a group for this frame, by a stamp of what
     /// the group draws. A look that rewrites a record in it makes the copy old.
     group_copies: bool = false,
-    reserved: u2 = 0,
+    /// A paint put a plane in an element that has a perspective and scrolls.
+    /// `scrolled_perspective.follow` looks for those that a scroll moved. It
+    /// stays set too.
+    perspectives: bool = false,
+    reserved: u1 = 0,
 
     /// Whether what looks alone rewrote shows only once `compose` ran.
     pub fn composesLooks(extras: Extras) bool {
@@ -3425,7 +3430,7 @@ fn paintStacked(
             },
             .plane_open => drawn: {
                 if (!planes) unreachable;
-                try (if (broken) scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index));
+                try (if (broken) scene_fragments.openPlane(gpa, tape, view, held, spatial, scene, step.index) else openPlane(gpa, tape, view, held, spatial, scene, step.index));
                 inner_plane = step.index;
                 break :drawn null;
             },
@@ -4120,7 +4125,7 @@ fn paintHeldStep(
             if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, run, closed.group);
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
-        .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
+        .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, scene, step.index) else try openPlane(gpa, tape, view, held, spatial, scene, step.index),
         .plane_close => {
             if (broken) scene_fragments.closePlane(tape, held, spatial, step.index) else closePlane(tape, held, spatial, step.index);
             // Here and not in `closePlane`, which a tape that sticks nothing
@@ -7855,6 +7860,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
     if (has_damage) while (scene.drawn.items.len < scene.segments.items.len) {
         try scene.drawn.append(gpa, .{ .state = if (scene.segments.items[scene.drawn.items.len].planes_of != Plane.none) .held else .composed });
     };
+    if (scene.extras.perspectives) try scrolled_perspective.follow(scene);
     if (scene.extras.view_groups) view_groups.hold(scene);
     if (scene.extras.plane_groups) try plane_views.measure(scene, gpa);
     const is_damaged = if (has_damage) scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())) else {};
@@ -8786,6 +8792,8 @@ pub const Spatial = struct {
     /// For a tape with columns, what fragment each plane draws, by the index
     /// of the plane.
     fragments: std.ArrayList(PlaneFragment) = .empty,
+    /// The planes whose perspective a scroll moves, while `has_seen` is set.
+    seen: std.ArrayList(scrolled_perspective.Seen) = .empty,
     /// The bounds of the view's segment less its contexts.
     flat_bounds: Rect = .{},
     order: space.Order = .empty,
@@ -8801,6 +8809,8 @@ pub const Spatial = struct {
     /// that a sticky element moves, so that `reaches_out` holds whatever a pass
     /// finds.
     may_reach_out: bool = false,
+    /// Whether the last paint wrote `seen`.
+    has_seen: bool = false,
     /// Whether a paint found an element with a transform that draws over one
     /// after it.
     is_covering: bool = false,
@@ -8812,6 +8822,7 @@ pub const Spatial = struct {
     inline fn beginPaint(spatial: *Spatial) void {
         spatial.planes.clearRetainingCapacity();
         spatial.may_reach_out = false;
+        spatial.has_seen = false;
         spatial.runs.clearRetainingCapacity();
         spatial.contexts.clearRetainingCapacity();
         spatial.fragments.clearRetainingCapacity();
@@ -8827,6 +8838,7 @@ pub const Spatial = struct {
         spatial.clip_runs.deinit(gpa);
         spatial.looks.deinit(gpa);
         spatial.fragments.deinit(gpa);
+        spatial.seen.deinit(gpa);
         spatial.order.deinit(gpa);
         spatial.* = undefined;
     }
@@ -9449,7 +9461,7 @@ fn paintPlanes(
                 const children_len: u32 = @intCast(view.children.items.len);
                 view.clips.appendAssumeCapacity(.{ .first = records_len, .end = records_len, .first_child = children_len, .end_child = children_len, .end_clip = @intCast(view.clips.items.len + 1), .origin = .{}, .rect = .{} });
             },
-            .open_plane => try openPlane(gpa, tape, view, held, spatial, &scene.animations, @intCast(run.start)),
+            .open_plane => try openPlane(gpa, tape, view, held, spatial, scene, @intCast(run.start)),
             .close_plane => closePlane(tape, held, spatial, @intCast(run.start)),
         }
         if (runs.alpha != 1 and run.kind != .ungroup) {
@@ -9560,10 +9572,11 @@ fn forgetPlanes(gpa: Allocator, tape: *Tape, spatial: *Spatial) Allocator.Error!
 /// root adds the context too, and its `context` record to the view's
 /// segment, which the sort fills in. The plane's origin and perspective are
 /// in the view's coordinates, from the rectangles layout gave the element
-/// and the elements around it, and its transform is the one `animations`
-/// says the element shows.
-pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
+/// and the elements around it, and its transform is the one the animations of
+/// `scene` say the element shows.
+pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, scene: *Scene, index: u32) Allocator.Error!void {
     const declared = &tape.declaredTransforms()[index];
+    const animations = &scene.animations;
     const rect = animation.referenceBox(tape, declared);
     const plane: u32 = @intCast(spatial.planes.items.len);
     const outer = if (declared.outer == Tape.Transform.none) Plane.none else tape.declaredTransforms()[declared.outer].plane;
@@ -9599,6 +9612,8 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
         .context = context,
         .backface = declared.backface,
     });
+    // A perspective alone sets this entry.
+    if (spatial.planes.items[plane].perspective.r3.z != 0) try scrolled_perspective.note(gpa, scene, tape, view, spatial, plane, declared.node);
     try spatial.runs.append(gpa, .{
         .first = @intCast(held.records.items.len),
         .end = 0,
@@ -9945,11 +9960,13 @@ pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4, is
 /// it was painted with. Out of line, as few motions move an origin.
 pub noinline fn setOrigins(scene: *Scene, index: u32, tape: *const Tape) void {
     if (index >= scene.spatial.items.len) return;
-    const planes = scene.spatial.items[index].planes.items;
+    const spatial = &scene.spatial.items[index];
+    const planes = spatial.planes.items;
     for (tape.declaredTransforms(), 0..) |*declared, i| {
         if (declared.plane >= planes.len) continue;
         planes[declared.plane].origin = declared.origin.in(animation.referenceBox(tape, declared));
         planes[declared.plane].perspective = perspectiveOf(false, tape, @intCast(i));
+        scrolled_perspective.renew(spatial, declared.plane);
     }
 }
 
@@ -10663,6 +10680,7 @@ test {
     _ = @import("scene/plane_groups_test.zig");
     _ = @import("scene/stops_test.zig");
     _ = @import("scene/planes_test.zig");
+    _ = @import("scene/scrolled_perspective_test.zig");
     _ = @import("scene/mounted_planes_test.zig");
     _ = @import("scene/moved_letters_test.zig");
     _ = @import("scene/attached_layers_test.zig");
