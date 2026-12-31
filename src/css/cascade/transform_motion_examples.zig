@@ -146,6 +146,70 @@ test "a transition of transform starts from the matrix a body set over the sheet
     try expectShown(&window, &.{turned(75)});
 }
 
+fn along(px: f32) Function {
+    return .{ .translate = .{ .x = .{ .px = px } } };
+}
+
+test "a transform whose functions need the element moves them one by one, as one that does not (css-transforms-1 §interpolation-of-transforms)" {
+    const turns = "transform: rotate(0deg) translateX(2em)";
+    const turns_on = "transform: rotate(360deg) translateX(2em)";
+    for ([_]struct { []const u8, []const u8, [2]Function }{
+        .{ turns, turns_on, .{ turned(90), along(20) } },
+        .{ "--a: 0deg; transform: rotate(var(--a)) translateX(20px)", "--a: 360deg", .{ turned(90), along(20) } },
+        .{ "transform: rotate(0deg) translateX(var(--by)); --by: calc(1em + 2px)", "transform: rotate(360deg) translateX(var(--by))", .{ turned(90), along(12) } },
+        .{ "transform: rotate(0deg) translateX(10vw)", "transform: rotate(360deg) translateX(10vw)", .{ turned(90), along(80) } },
+        .{ "zoom: 2; " ++ turns, turns_on, .{ turned(90), along(40) } },
+        // The size moves too, and the turn goes to what its end makes of the list.
+        .{ turns, "font-size: 20px; " ++ turns_on, .{ turned(90), along(25) } },
+        // Keyframes with no start begin at the functions of the element.
+        .{ turns, "transition: none; animation: go 1s linear", .{ turned(90), along(20) } },
+    }) |case| {
+        errdefer std.debug.print("{s} to {s}\n", .{ case[0], case[1] });
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer,
+            \\@keyframes go {{ to {{ transform: rotate(360deg) translateX(2em) }} }}
+            \\.inner {{ width: 40px; height: 40px; font-size: 10px; transition: all 1s linear; {s} }}
+            \\.on .inner {{ {s} }}
+        , .{ case[0], case[1] }));
+        defer dial.window.deinit();
+        try testing.expectEqual(800, dial.window.core.scene.viewport.w);
+        try dial.turn(true);
+        try dial.step(250);
+        try testing.expectEqual(0, dial.window.core.stats.views_rendered);
+        try expectShown(&dial.window, &case[2]);
+        try dial.step(1001);
+        try testing.expect(!dial.window.hasFrameTimers());
+    }
+}
+
+test "a transform keeps no functions while a motion moves what they need" {
+    for ([_][]const u8{
+        ".card { font-size: 10px; transition: font-size 1s linear } .on { font-size: 20px } .inner { transform: rotate(0deg) translateX(2em) }",
+        ".inner { font-size: 10px; transition: font-size 1s linear; transform: rotate(0deg) translateX(2em) } .on .inner { font-size: 20px }",
+        "@property --by { syntax: '<length>'; inherits: true; initial-value: 20px } .inner { transition: --by 1s linear; transform: translateX(var(--by)) } .on .inner { --by: 40px }",
+    }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer, "{s} .hint {{ transition: transform 1s }}", .{sheet}));
+        defer dial.window.deinit();
+        const memo = &dial.window.core.styles.?.own_keyframes.memo;
+        try testing.expectEqual(1, memo.count());
+        for (0..3) |_| {
+            dial.window.invalidate();
+            try dial.window.frame();
+        }
+        try testing.expectEqual(1, memo.count());
+        try dial.turn(true);
+        for ([_]i96{ 250, 500, 750 }) |ms| {
+            try dial.step(ms);
+            try expectShown(&dial.window, &.{along(20 + 20 * @as(f32, @floatFromInt(ms)) / 1000)});
+        }
+        try testing.expectEqual(1, memo.count());
+    }
+}
+
 test "an element keeps the functions of its transform only in a sheet whose transitions may move them" {
     for ([_]struct { []const u8, bool }{
         .{ "transition: opacity 1s", false },

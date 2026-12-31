@@ -145,6 +145,9 @@ waiting_rules: []const u32 = &.{},
 /// The items of the animations of `built` whose keyframes hold such a value,
 /// which `OwnKeyframes` reads for each element.
 waiting: std.hash_map.Auto(*const style.Animation, Waiting) = .empty,
+/// The declaration of each `Built.transform` whose functions need the element,
+/// by the list with no function that stands for them.
+waiting_transforms: std.hash_map.Auto(*const style.TransformList, u32) = .empty,
 
 /// A longhand of `transition` or `animation`.
 pub const Longhand = enum(u4) {
@@ -218,8 +221,8 @@ pub const Item = union(enum) {
     direction: motion.css.Direction,
     fill: motion.css.Fill,
     play_state: style.Animation.PlayState,
-    /// The functions of a `transform`, or null for a value that needs the
-    /// element, such as one in `em`.
+    /// The functions of a `transform`, those of `waiting_transforms` for a value
+    /// that needs the element, or null for a keyword.
     transform: ?*const style.TransformList,
     composition: style.Animation.Composition,
     sizes: style.InterpolateSize,
@@ -325,8 +328,7 @@ pub const Built = struct {
     transition: ?*const style.Transition = null,
     animation: ?*const style.Animation = null,
     /// The functions of the element's `transform` as declared, when its
-    /// transition moves the transform and the winning value needs nothing
-    /// of the element.
+    /// transition moves the transform, or a list of `waiting_transforms`.
     transform: ?*const style.TransformList = null,
     /// What `@starting-style` gives the element, when it has a transition.
     starting: ?*const animation.Starting = null,
@@ -722,6 +724,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
             if (read.waits) break true;
         } else false,
         .waiting_rules = waiting_rules,
+        .waiting_transforms = builder.waiting_transforms,
         .gated = gated,
         .rare_parts = .{
             .starting = startings.len != 0,
@@ -747,6 +750,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
     motions.moves_transforms = motions.mayTransition(.initOne(.transform)) or for (reads) |read| {
         if (read.sets.contains(.transition_delay) and !read.sets.contains(.transition_property)) break true;
     } else false;
+    if (motions.waiting_transforms.count() != 0 and (motions.moves_transforms or motions.shows_transforms)) motions.waits = true;
     return motions;
 }
 
@@ -791,6 +795,7 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     motions.step_transitions.deinit(gpa);
     gpa.free(motions.waiting_rules);
     motions.waiting.deinit(gpa);
+    motions.waiting_transforms.deinit(gpa);
     motions.timelines.deinit(gpa);
     motions.built.deinit(gpa);
     var before = motions.built_before.valueIterator();
@@ -1861,6 +1866,26 @@ pub fn readStartingOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.
     return motions.startingOf(kept, place, &words);
 }
 
+/// The functions that `source`, a rule that sets `transform` to what a value
+/// computes to for an element, gives, with each length times `zoom`, or null for
+/// what is no list. They go into `arena`.
+pub fn readTransformOf(gpa: Allocator, arena: *std.heap.ArenaAllocator, source: [:0]const u8, zoom: f32) Allocator.Error!?*const style.TransformList {
+    var sheet = try Sheet.parseRecovering(gpa, source);
+    defer sheet.deinit(gpa);
+    if (sheet.declarations.len != 1) return null;
+    const value = sheet.declarations[0].value;
+    var cursor: Cursor = .{ .sheet = &sheet, .at = value.start, .end = value.end };
+    var functions: std.ArrayList(style.TransformFunction) = .empty;
+    defer functions.deinit(gpa);
+    const kept = arena.allocator();
+    if (!try readFunctions(gpa, kept, &cursor, &functions)) return null;
+    var frame: style.Keyframe = .{ .offset = 0, .functions = try kept.dupe(style.TransformFunction, functions.items) };
+    if (zoom != 1) try zooming.scaleKeyframe(kept, &frame, zoom);
+    const list = try kept.create(style.TransformList);
+    list.* = .{ .functions = frame.functions.? };
+    return list;
+}
+
 /// The duration that an item of `animation-duration` is on the clock.
 fn durationOf(item: Item) std.Io.Duration {
     return if (item == .auto) .zero else item.time;
@@ -2540,6 +2565,7 @@ const Builder = struct {
     step_frames: std.ArrayList(StepFrame) = .empty,
     step_runs: std.ArrayList(Sheet.Range) = .empty,
     waiting_rules: std.ArrayList(u32) = .empty,
+    waiting_transforms: std.hash_map.Auto(*const style.TransformList, u32) = .empty,
     reads: std.ArrayList(Read) = .empty,
     items: std.ArrayList(Item) = .empty,
     runs: []Sheet.Range = &.{},
@@ -2554,6 +2580,7 @@ const Builder = struct {
         b.step_frames.deinit(b.gpa);
         b.step_runs.deinit(b.gpa);
         b.waiting_rules.deinit(b.gpa);
+        b.waiting_transforms.deinit(b.gpa);
         b.reads.deinit(b.gpa);
         b.items.deinit(b.gpa);
         b.gpa.free(b.runs);
@@ -3360,9 +3387,9 @@ const Builder = struct {
 
     /// Reads a declaration of `transform` as its list of functions, in a
     /// sheet that moves its functions and when the cascade applies it.
-    /// A value the cascade applies that does not read so, such as one in
-    /// `em`, still wins over the declarations below it, with no list.
-    /// Returns whether it is read.
+    /// A value that needs the element, such as one in `em`, goes into
+    /// `waiting_transforms`, and a keyword still wins over the declarations
+    /// below it, with no list. Returns whether it is read.
     fn readTransform(b: *Builder, d: u32, read: *Read) Allocator.Error!bool {
         if (!(b.has_transitions or b.shows_transforms) or b.isSkipped(d)) return false;
         const value = b.sheet.declarations[d].value;
@@ -3373,6 +3400,11 @@ const Builder = struct {
         if (try readFunctions(b.gpa, b.arena.allocator(), &cursor, &functions)) {
             const kept = try b.arena.allocator().create(style.TransformList);
             kept.* = .{ .functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items) };
+            list = kept;
+        } else if (Rules.needsOf(b.sheet.tokens[value.start..value.end], b.sheet.source, .background).count() != 0) {
+            const kept = try b.arena.allocator().create(style.TransformList);
+            kept.* = .none;
+            try b.waiting_transforms.put(b.gpa, kept, d);
             list = kept;
         }
         const start: u32 = @intCast(b.items.items.len);

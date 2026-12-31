@@ -1,5 +1,6 @@
 //! The keyframes of the elements that run a `@keyframes` rule whose values
-//! need the element: `var()`, `em`, `vh` or `currentcolor`. The rule is
+//! need the element: `var()`, `em`, `vh` or `currentcolor`, and the functions
+//! of a `transform` that do. The rule is
 //! written out with what the element knows in place, and read as the
 //! sheet's own are. A memo keyed by what was written keeps each, so that a
 //! steady frame allocates nothing.
@@ -11,9 +12,11 @@ const style = @import("../../style.zig");
 const figure = @import("../../style/figure.zig");
 const animations = @import("../../animation.zig");
 const logical = @import("../logical.zig");
+const Motions = @import("../Motions.zig");
 const css_values = @import("../values.zig");
 const Core = @import("../../Window.zig");
 const keyframe_words = @import("keyframe_words.zig");
+const Resolver = @import("Resolver.zig");
 const starting_styles = @import("starting.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
@@ -32,9 +35,10 @@ text: std.ArrayList(u8) = .empty,
 limit: u32 = 256,
 
 /// What the sheet gives elements, or what one of them makes of it.
-const Made = union(enum) { animation: *const style.Animation, starting: *const animations.Starting };
+const Made = union(enum) { animation: *const style.Animation, starting: *const animations.Starting, transform: ?*const style.TransformList };
 
-/// What tells the animation or the starting style of one element from another's.
+/// What tells the animation, the starting style or the transform of one element
+/// from another's.
 const Key = struct {
     /// What the sheet gives them.
     given: Made,
@@ -151,6 +155,42 @@ pub fn resolveStarting(kept: *OwnKeyframes, core: *Core, around: *const Styles.P
     defer kept.arena = arena.state;
     const made = try motions.readStartingOf(gpa, &arena, place, &element, out.written()[0 .. out.written().len - 1 :0]);
     kept.memo.putAssumeCapacity(key, .{ .starting = made });
+    return made;
+}
+
+/// The functions that `list`, one of `Motions.waiting_transforms`, has for the
+/// element of `parent`, whose zoom is `zoom`, or null where a motion moves what
+/// they need, since each frame would make others. They live as long as what
+/// `resolve` gives.
+pub fn resolveTransform(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *Styles.Parent, list: *const style.TransformList, zoom: f32) Allocator.Error!?*const style.TransformList {
+    const motions = &styles.motions;
+    const d = motions.waiting_transforms.get(list) orelse return list;
+    const sheet = &styles.rules.sheet;
+    const value = sheet.declarations[d].value;
+    var tokens = sheet.tokens[value.start..value.end];
+    var contextual: Rules.Contextual = .{ .declaration = d, .property = .background, .needs = Rules.needsOf(tokens, sheet.source, .background) };
+    var context = parent.contextOf(styles, contextual);
+    if (contextual.needs.contains(.customs)) {
+        tokens = try styles.resolver.substitute(gpa, sheet, &styles.customs, context.customs, contextual.needs, tokens) orelse return null;
+        if (styles.customs.isMoving(tokens)) return null;
+        contextual.needs = Rules.needsOf(tokens, styles.customs.sourceOf(sheet.source), .background);
+        context = parent.contextOf(styles, contextual);
+    }
+    kept.text.clearRetainingCapacity();
+    var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
+    defer kept.text = out.toArrayList();
+    out.writer.writeAll("own { transform: ") catch return error.OutOfMemory;
+    if (!(Resolver.writeValue(&out.writer, styles.customs.sourceOf(sheet.source), .background, tokens, context, &styles.resolver.place, .regular) catch return error.OutOfMemory)) return null;
+    out.writer.writeAll(" }\x00") catch return error.OutOfMemory;
+    var hasher: std.hash.Wyhash = .init(@as(u32, @bitCast(zoom)));
+    hasher.update(out.written());
+    const key: Key = .{ .given = .{ .transform = list }, .digest = hasher.final() };
+    if (kept.memo.get(key)) |found| return found.transform;
+    try kept.memo.ensureUnusedCapacity(gpa, 1);
+    var arena = kept.arena.promote(gpa);
+    defer kept.arena = arena.state;
+    const made = try Motions.readTransformOf(gpa, &arena, out.written()[0 .. out.written().len - 1 :0], zoom);
+    kept.memo.putAssumeCapacity(key, .{ .transform = made });
     return made;
 }
 
