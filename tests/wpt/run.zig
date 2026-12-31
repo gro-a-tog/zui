@@ -2,7 +2,7 @@
 //! at 800 by 600, as wptrunner does, and walks the pairs to compare as
 //! wptrunner's `RefTestImplementation` does, under the difference the left
 //! page allows. For a test of positions it lays the page out and compares
-//! where the elements stand.
+//! where the elements stand. A crash test passes when its page is drawn.
 //! A page that its scripts change is one window that takes each change as a
 //! running program's, and at its end it must show what a new window of the
 //! page as it then is shows.
@@ -15,6 +15,7 @@ const Io = std.Io;
 const zui = @import("zui");
 const Picture = @import("compare").Picture;
 const Document = @import("Document.zig");
+const manifest = @import("manifest.zig");
 const Page = @import("Page.zig");
 const declare = @import("declare.zig");
 const namespaces = @import("namespaces.zig");
@@ -188,6 +189,10 @@ pub fn Renderer(comptime Backend: type) type {
 
         /// Runs the test at `path`, a path from the root.
         pub fn runTest(renderer: *Self, path: []const u8, report: ?*Report) !Outcome {
+            if (manifest.byName(path) == .crash) return switch (try renderer.draw(path, report)) {
+                .shot => .pass,
+                .not_run => |blocker| notRun(renderer.gpa, blocker.reason, blocker.detail),
+            };
             var test_page = try renderer.open(path);
             defer if (test_page) |*page| page.deinit();
             const gpa = renderer.gpa;
@@ -403,7 +408,15 @@ pub fn Renderer(comptime Backend: type) type {
             errdefer if (given) |*left| left.deinit(gpa);
             var arena: std.heap.ArenaAllocator = .init(gpa);
             defer arena.deinit();
-            const result = try Script.run(gpa, arena.allocator(), renderer.io, renderer.root, path, &document);
+            const result = Script.run(gpa, arena.allocator(), renderer.io, renderer.root, path, &document) catch |err| switch (err) {
+                // The script keeps all it makes and lays out nothing, so zui
+                // has no part in it.
+                error.OutOfMemory => result: {
+                    _ = arena.reset(.free_all);
+                    break :result @as(?Script.Result, .{ .unread = "a script that runs out of memory" });
+                },
+                error.Canceled => return error.Canceled,
+            };
             if (result) |of| if (of == .finished) {
                 given.?.deinit(gpa);
                 given = null;

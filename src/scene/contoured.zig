@@ -737,8 +737,10 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
         boxes = boxes.shrunk(bleed);
     }
     if (element.has_look or (!is_collapsed and (element.look.background.a != 0 or element.decor.gradient != null))) {
-        const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
+        var quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
         const clip: style.paint.BoxEdge = if (backgrounds.len != 0) attached_layers.colorBox(tape, @intCast(n), backgrounds[backgrounds.len - 1]) else .border_box;
+        // A shape leaves the color out of the quad.
+        if (clip.isShape()) quad.clip = clip;
         const side, const rect = element.backgroundOf(clip, bleed);
         const cutting: Rect = if (is_collapsed) .{} else rect;
         const run = if (edge.shaped != null and element.decor.gradient != null)
@@ -757,13 +759,16 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
             while (i > 0) {
                 i -= 1;
                 var layer = backgrounds[i];
-                const side, const rect = element.backgroundOf(attached_layers.colorBox(tape, @intCast(n), layer), bleed);
+                const side, const rect = element.backgroundOf(attached_layers.boxOf(tape, @intCast(n), layer), bleed);
                 const run = try painter.open(side, .{}, false, rect);
                 if (edge.shaped != null and layer.attachment != .local and !layer.clip.isShape()) {
                     // The run cuts the layer, which may reach out of the
                     // box that it is clipped to.
                     layer.clip = .border_box;
                     attached.boxes.border_clip = run.rect;
+                }
+                if (i == backgrounds.len - 1 and attached_layers.scrollsColor(tape, @intCast(n), layer)) {
+                    if (try attached_layers.appendColor(gpa, attached, layer, look.background)) |drawn| painter.reach(drawn);
                 }
                 if (try attached_layers.appendLayer(gpa, attached, layer)) |drawn| painter.reach(drawn);
                 painter.close(run);

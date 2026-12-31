@@ -925,7 +925,11 @@ const Reach = struct {
             low = @min(low, place - extent);
             high = @max(high, place + extent);
         } else {
-            const matrix = scene.perspectiveOf(false, tape, index).times(rest.about(pivot));
+            const seen = scene.perspectiveOf(false, tape, index);
+            // The perspective of an element that scrolls stays where it is as
+            // the content moves, which may show the element anywhere.
+            if (seen.r3.z != 0 and tape.clipOf(tape.nodes.items(.parent)[declared.node]) != null) return null;
+            const matrix = seen.times(rest.about(pivot));
             for ([_]f32{ low[0], high[0], low[0], high[0] }, [_]f32{ low[1], low[1], high[1], high[1] }) |x, y| {
                 const corner = matrix.timesVec4(.{ .x = x, .y = y, .z = 0, .w = 1 });
                 if (corner.w <= 0) return null;
