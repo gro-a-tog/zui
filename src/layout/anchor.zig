@@ -20,6 +20,7 @@ const scrolling = @import("../scroll.zig");
 const scroll_origin = @import("scroll_origin.zig");
 const scrollable_overflow = @import("../scene/scrollable_overflow.zig");
 const style = @import("../style.zig");
+const deep = @import("../style/deep.zig");
 const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
 const visibility = @import("../visibility.zig");
@@ -66,6 +67,8 @@ pub const Declared = struct {
     /// Whether a layout is under way that places the elements which take
     /// something.
     is_placing: bool = false,
+    /// Whether a restyle of the whole tape is under way, which fills `entries`.
+    is_filling: bool = false,
     /// Where `append` looks first for the entry of the restyle before.
     matched: usize = 0,
     /// What the element that lays out now takes from its anchors.
@@ -93,6 +96,7 @@ pub const Declared = struct {
         declared.entries.clearRetainingCapacity();
         declared.options.clearRetainingCapacity();
         declared.matched = 0;
+        declared.is_filling = true;
     }
 
     /// Adds `entry`, whose element comes after those before it, with the
@@ -130,6 +134,13 @@ pub const Declared = struct {
         declared.moves.clearRetainingCapacity();
         declared.outside.clearRetainingCapacity();
         declared.window = null;
+        declared.is_filling = false;
+    }
+
+    /// The entry that the element at `node`, whose key is `key`, had before the
+    /// restyle under way, or null where it had none.
+    pub fn entryBefore(declared: *Declared, node: u32, key: Tape.Key) ?*const Entry {
+        return if (declared.is_filling) declared.before(key) else declared.find(node);
     }
 
     /// Whether the entries are those of the restyle before `begin`.
@@ -478,7 +489,8 @@ pub const Entry = struct {
 
     pub fn isEmpty(entry: *const Entry) bool {
         const properties = &entry.properties;
-        return !entry.takes and properties.anchor_name.len == 0 and properties.anchor_scope == .none and properties.position_anchor == .normal;
+        return !entry.takes and properties.anchor_name.len == 0 and properties.anchor_scope == .none and properties.position_anchor == .normal and
+            properties.position_try_fallbacks.len == 0 and properties.position_try_order == .normal;
     }
 
     fn eql(a: *const Entry, b: *const Entry) bool {
@@ -487,6 +499,7 @@ pub const Entry = struct {
         return a.node == b.node and a.key == b.key and a.takes == b.takes and a.hash == b.hash and std.meta.eql(x.position_area, y.position_area) and
             std.meta.eql(x.position_visibility, y.position_visibility) and
             std.meta.eql(x.align_anchored, y.align_anchored) and std.meta.eql(x.justify_anchored, y.justify_anchored) and
+            x.position_try_order == y.position_try_order and deep.eql(x.position_try_fallbacks, y.position_try_fallbacks) and
             eqlNames(x.anchor_name, y.anchor_name) and eqlScope(x.anchor_scope, y.anchor_scope) and eqlDefault(x.position_anchor, y.position_anchor);
     }
 

@@ -1089,6 +1089,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     builder.corner_radii = .{};
     rules.corner_radii.keepDeclared();
     for (rules.applications) |application| rules.sets.insert(application.property);
+    rules.sets.setUnion(builder.framed_flips);
     rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.clip_path) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or rules.sets.contains(.outline_style) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_modes = setsVertical(rules);
@@ -1099,9 +1100,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_calc_size = mayWriteCalcSize(rules);
     rules.has_widthless_borders = leavesBorderWidth(rules);
     rules.hands_border_color = handsBorderColor(rules);
-    rules.sets_border_style = for (rules.applications) |application| {
-        if (Style.borderWidthOf(application.property) != null) break true;
-    } else false;
+    rules.sets_border_style = rules.sets.intersectWith(comptime .initMany(&.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style })).count() != 0;
     rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.has_filters = rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter);
@@ -2553,6 +2552,8 @@ const Builder = struct {
     has_control_colors: bool = false,
     has_color_scheme: bool = false,
     keyframe_needs: Needs = .empty,
+    /// Those of `Motions.Stepped.flips` that a keyframe declares.
+    framed_flips: Motions.Stepped.Set = .empty,
     starting_needs: Needs = .empty,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
@@ -2989,11 +2990,13 @@ const Builder = struct {
             if (needs.contains(.container)) b.has_container_customs = true;
             if (needs.contains(.siblings)) b.has_sibling_customs = true;
         }
-        for (sheet.rules) |rule| {
+        var names_layer = false;
+        for (sheet.rules, 0..) |rule, r| {
+            if (rule.kind == .at and rule.at == .keyframes) names_layer = namesLayer(sheet, @intCast(r));
             if (rule.kind != .keyframe) continue;
             b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
             for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| b.noteTaken(d);
-            try b.addKeyframeSteps(rule);
+            try b.addKeyframeSteps(rule, names_layer);
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -3596,16 +3599,51 @@ const Builder = struct {
         return false;
     }
 
+    /// Whether a `background` or a `mask` of a keyframe inside the rule `r` may
+    /// name an image or the box it paints in.
+    fn namesLayer(sheet: *const Sheet, r: u32) bool {
+        var inside = sheet.children(r);
+        while (inside.next()) |child| {
+            const rule = sheet.rules[child];
+            for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+                if (!isLayers(sheet.propertyName(d))) continue;
+                for (sheet.tokens[d.value.start..d.value.end]) |token| switch (token.tag) {
+                    .url => return true,
+                    .ident => if (tokenizer.eqlKeyword(token.loc.slice(sheet.source), "text") or std.ascii.endsWithIgnoreCase(token.loc.slice(sheet.source), "-box")) return true,
+                    .function => {
+                        const name = token.loc.slice(sheet.source);
+                        for ([_][]const u8{ "gradient(", "image-set(", "url(", "src(", "cross-fade(", "image(", "var(", "if(", "attr(" }) |end| {
+                            if (std.ascii.endsWithIgnoreCase(name, end)) return true;
+                        }
+                    },
+                    else => {},
+                };
+            }
+        }
+        return false;
+    }
+
+    /// Whether the property `name` is a shorthand of layers of images.
+    fn isLayers(name: []const u8) bool {
+        return for ([_][]const u8{ "background", "mask", "-webkit-mask" }) |shorthand| {
+            if (std.ascii.eqlIgnoreCase(name, shorthand)) break true;
+        } else false;
+    }
+
     /// Adds the contextual value of each declaration of the keyframe `rule`
     /// that gives a property of `Motions.Stepped`, which no entry applies:
     /// `Motions` finds it by its declaration, for each element that the
-    /// keyframes move.
-    fn addKeyframeSteps(b: *Builder, rule: Sheet.Rule) Allocator.Error!void {
+    /// keyframes move. A `background` or a `mask` gives those that flip only
+    /// where the keyframes say of a layer more than its color, as `names_layer`
+    /// has it.
+    fn addKeyframeSteps(b: *Builder, rule: Sheet.Rule, names_layer: bool) Allocator.Error!void {
         const sheet = b.sheet;
         for (sheet.declarations[rule.declarations.start..rule.declarations.end], rule.declarations.start..) |declaration, d| {
             if (declaration.important) continue;
             const name = sheet.propertyName(declaration);
-            const stepping = Motions.Stepped.setBy(name);
+            var stepping = Motions.Stepped.setBy(name);
+            if (!names_layer and isLayers(name)) stepping = stepping.differenceWith(Motions.Stepped.flips);
+            b.framed_flips.setUnion(stepping.intersectWith(Motions.Stepped.flips));
             const value = sheet.tokens[declaration.value.start..declaration.value.end];
             var each = stepping.iterator();
             while (each.next()) |property| {
