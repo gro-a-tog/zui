@@ -51,6 +51,8 @@ const Page = struct {
         player: ?*video.Player = null,
         is_playing_inside: bool = false,
         look: style.Box = glass,
+        /// The filters around the words of a `Letter`.
+        around: []const style.Filter = &.{},
     };
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
@@ -394,4 +396,55 @@ test "a pop-up draws nothing in a frame where a scroll moves the lines under it 
         if (is_moved) moved += 1 else stood += 1;
     }
     try testing.expect(moved > 10 and stood > 10);
+}
+
+/// A page with no text but the words of its menu in a pop-up.
+const Letter = struct {
+    pub const Props = Page.Props;
+
+    pub fn render(_: *Letter, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x102030) });
+        defer ui.close(page);
+        const menu = ui.open(props.state.look.with(.{
+            .id = .named("menu"),
+            .position = .{ .anchored = .{ .to = page, .side = .bottom } },
+            .width = .{ .fixed = menu_size.w },
+            .height = .{ .fixed = menu_size.h },
+        }));
+        defer ui.close(menu);
+        ui.popOut(menu);
+        const around = ui.open(.{ .filter = props.state.around });
+        defer ui.close(around);
+        ui.write(props.state.words, .{ .size = 40, .color = .rgb(0xf0f0f0) });
+    }
+};
+
+test "a pop-up shows a glyph where the atlas held another" {
+    const Shaded = struct {
+        pub const Platform = Popping.Platform;
+        pub const Renderer = Popping.Renderer;
+        pub const Text = @import("../testing/FallbackText.zig");
+    };
+    for ([_]Page.State{
+        .{ .look = opaque_menu },
+        .{ .look = opaque_menu, .around = &.{.{ .brightness = 1 }} },
+        .{ .look = glass },
+    }) |start| {
+        var state = start;
+        state.words = "x";
+        var popped: PoppedOf(Shaded, Letter) = undefined;
+        try popped.init(&state);
+        defer popped.deinit();
+        const last = &popped.app.windows.items[0].popups.list.items[0].last;
+        for ([_][]const u8{ "y", "x" }) |words| {
+            const was = last.lists[0].records.getLast();
+            // The next glyph takes the first place, where the last one is.
+            popped.app.windows.items[0].content.text.atlas.clear();
+            state.words = words;
+            popped.window.invalidate();
+            try popped.ready();
+            if (start.around.len == 0) try testing.expectEqual(was, last.lists[0].records.getLast());
+            try popped.expectFresh(&state);
+        }
+    }
 }
