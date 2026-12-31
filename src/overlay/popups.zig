@@ -195,7 +195,10 @@ pub fn Popups(comptime Backend: type) type {
             drawn.damageAll();
             try drawn.top_layer.append(gpa, .{ .segment = core.views.items(.segment)[open.view], .run = run, .offset = .{ .x = open.origin.x - at.x, .y = open.origin.y - at.y } });
             entry.drawn = drawn;
-            try scene.composeTop(&entry.drawn, gpa, false);
+            {
+                defer handBack(&core.scene, &entry.drawn);
+                try scene.composeTop(&entry.drawn, gpa, false);
+            }
             const is_on_present = backend.requestFrameOnPresent(entry.popup);
             try entry.renderer.?.draw(&entry.drawn);
             entry.uploads = entry.drawn.uploads;
@@ -254,6 +257,12 @@ fn None(comptime Backend: type) type {
             return false;
         }
     };
+}
+
+/// Gives `window` the lists that it shares with `drawn`, a pop-up's scene, which
+/// may have moved them to add to them.
+fn handBack(window: *scene.Scene, drawn: *const scene.Scene) void {
+    inline for (.{ "segments", "drawn", "spatial", "effects", "contours", "inserted", "extras" }) |name| @field(window, name) = @field(drawn, name);
 }
 
 /// Whether an open element of the window is a pop-up.
