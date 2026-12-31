@@ -390,13 +390,13 @@ pub const View = struct {
     }
 
     /// Makes room to keep one more element in `saved`.
-    fn ensureUnusedSaved(view: *View, gpa: Allocator, saved: *const Saved) Allocator.Error!void {
+    pub fn ensureUnusedSaved(view: *View, gpa: Allocator, saved: *const Saved) Allocator.Error!void {
         try view.saved.ensureUnusedCapacity(gpa, 1);
         if (!saved.isBare()) try view.extras.ensureUnusedCapacity(gpa, 1);
     }
 
     /// Keeps `saved` at `at` in `saved`, after `ensureUnusedSaved` made room.
-    fn insertSavedAssumeCapacity(view: *View, at: usize, saved: *const Saved) void {
+    pub fn insertSavedAssumeCapacity(view: *View, at: usize, saved: *const Saved) void {
         var kept: Kept = .{ .node = saved.node, .layout = saved.layout, .paint = saved.paint, .extra = Kept.none };
         if (!saved.isBare()) {
             kept.extra = @intCast(view.extras.items.len);
@@ -423,7 +423,7 @@ pub const Kept = struct {
     /// Gives `result` what the element declared, with its decor and records
     /// from `extras`, whose rare records it points at, good while `extras`
     /// stands.
-    fn read(kept: *const Kept, extras: []const Extra, result: *Saved) void {
+    pub fn read(kept: *const Kept, extras: []const Extra, result: *Saved) void {
         result.node = kept.node;
         result.layout = kept.layout;
         result.paint = kept.paint;
@@ -456,7 +456,7 @@ pub const Saved = struct {
     records: Style.Records = .{},
 
     /// Its style, with its rare groups written into `arena`.
-    fn style(saved: *const Saved, arena: Allocator) Allocator.Error!Style {
+    pub fn style(saved: *const Saved, arena: Allocator) Allocator.Error!Style {
         var result = try Style.fromColumns(arena, saved.layout, saved.paint, saved.decor);
         try result.putRecords(arena, &saved.records);
         return result;
@@ -1312,7 +1312,7 @@ fn endsGenerated(features: std.EnumSet(Rules.Feature)) bool {
 
 /// Whether a sheet that uses `features` has work left for `endCascade`, which
 /// one test keeps out of every other.
-fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
+pub fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
     return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .value_motions, .floats, .replaced, .measures })).count() != 0;
 }
 
@@ -1321,7 +1321,7 @@ fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
 /// a part of a table that floats (css-display-3 §2.7), notes the element for the
 /// values that measure it, and steps what moves the properties of
 /// `Motions.Stepped`. Out of line, as few sheets ask for any.
-noinline fn endCascade(styles: *Styles, core: *Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled, extent: Measured.Extent) Allocator.Error!void {
+pub noinline fn endCascade(styles: *Styles, core: *Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled, extent: Measured.Extent) Allocator.Error!void {
     if (up.failure != null) return;
     const computed = &styled.computed;
     const measures = styles.rules.features.contains(.measures);
@@ -1496,7 +1496,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 /// Whether values that moved left so many lists of layers, of filters or of
 /// shadows, grid templates, shapes of floats, motion paths, clips or radii that a
 /// sweep may find some that no element has.
-fn isCrowded(styles: *const Styles) bool {
+pub fn isCrowded(styles: *const Styles) bool {
     const rules = &styles.rules;
     return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull() or styles.custom_motions.clips.isFull() or styles.resolver.lists.is_full;
 }
@@ -1505,7 +1505,7 @@ fn isCrowded(styles: *const Styles) bool {
 /// the shapes of floats, the motion paths, the clips and the radii that no element
 /// of the window has: those that an element had before its values moved on, before
 /// its body ran, or before it went.
-noinline fn sweep(styles: *Styles, core: *const Core) void {
+pub noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
     const clips = &styles.custom_motions.clips;
     rules.moving.beginSweep(rules);
@@ -2026,7 +2026,7 @@ pub noinline fn unitsAt(styles: *Styles, core: *const Core, element: tree.Elemen
 
 /// The entries among `entries` of `element` whose gates are open, which
 /// hold until the next call. A sheet with no gate opens them all.
-fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {
+pub fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {
     const gates = &styles.rules.gates;
     if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries), .needs_environment = styles.needsEnvironment(entries) };
     styles.open.clearRetainingCapacity();
@@ -3801,7 +3801,7 @@ fn orderSavedTarget(node: u32, saved: SavedTarget) std.math.Order {
     return std.math.order(node, saved.node);
 }
 
-fn orderSaved(node: u32, saved: Kept) std.math.Order {
+pub fn orderSaved(node: u32, saved: Kept) std.math.Order {
     return std.math.order(node, saved.node);
 }
 
@@ -6247,7 +6247,7 @@ fn flowingOf(application: Rules.Application, parent: *const Parent) struct { Sty
 /// too (css-ui-4 §outline-color). Transparent for an element that draws
 /// neither, which reads nothing more.
 /// Inlined, as the restyle asks it of every element.
-inline fn currentOf(rules: *const Rules, computed: *const Style, parent: *const Parent) Color {
+pub inline fn currentOf(rules: *const Rules, computed: *const Style, parent: *const Parent) Color {
     const l = computed.layers orelse return .transparent;
     const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (l.outline_color == null and (!l.outline_style.isNone() or (rules.sets_outline_parts and !l.isOutlineInitial())));
     if (!is_read) return .transparent;

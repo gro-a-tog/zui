@@ -683,7 +683,7 @@ fn transit(styles: *Styles, arena: Allocator, core: *const Core, entries: []cons
     // A `var()` in a transition may name a property that none did before.
     if (motions.values.getPtr(place.element)) |known| if (known.known != own.len) motions.dropValues(gpa, place.element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
-        if (!changes and step.start == null) return;
+        if ((!changes and step.start == null) or styles.resolver.is_passing) return;
         const begun = try begin(styles, arena, core, up.element, place, around, computed);
         if (step.comes) try keepStart(begun, arena, gpa, properties, step, around, computed);
         break :begun begun;
@@ -739,12 +739,14 @@ const Steps = struct {
         const is_same = eql(before, end);
         const was_running = steps.was_moving and steps.moving.runOf(property) != null;
         if (is_same and !was_running) return null;
-        if (!is_same) steps.has_changed = true;
+        // One in a color that moves computes to what it did, and starts none.
+        const is_passing = steps.mixer.styles.resolver.is_passing;
+        if (!is_same and !is_passing) steps.has_changed = true;
         if (was_running and property.isInherited()) steps.moving.moved = now;
         const change: Change = if (is_held)
             .jumps
         else if (steps.step.transitions.get(property)) |timed|
-            if (!is_same and !steps.step.comes and steps.isCarried(property)) .follows else .{ .moves = timed }
+            if (is_passing or (!is_same and !steps.step.comes and steps.isCarried(property))) .follows else .{ .moves = timed }
         else
             .jumps;
         return steps.moving.step(&steps.mixer, property, before, end, change, now);
