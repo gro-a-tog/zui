@@ -10,6 +10,7 @@ const zui = @import("zui");
 const style = zui.style;
 const Tape = zui.Tape;
 const Document = @import("Document.zig");
+const states = @import("Dom.zig").states;
 const Page = @import("Page.zig");
 const namespaces = @import("namespaces.zig");
 const run = @import("run.zig");
@@ -59,7 +60,7 @@ pub const Display = struct {
     };
 
     pub fn of(display: ComputedDisplay, float: style.Float, position: style.Position) Display {
-        const is_out_of_flow = float != .none or position == .absolute or position == .fixed;
+        const is_out_of_flow = float != .none or position == .absolute or position == .fixed or position == .anchored;
         const of_display: Display = switch (display) {
             .none => .{ .outer = .none },
             // It has no box to float or to place.
@@ -75,7 +76,7 @@ pub const Display = struct {
             .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = if (is_out_of_flow) .flow else .table, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
         };
         var result = of_display;
-        result.is_floating = result.outer != .none and float != .none and position != .absolute and position != .fixed;
+        result.is_floating = result.outer != .none and float != .none and position != .absolute and position != .fixed and position != .anchored;
         result.is_offset = result.outer != .none and (position == .relative or position == .sticky);
         return result;
     }
@@ -616,7 +617,7 @@ pub const Plan = struct {
         // A root that inherits its font takes the window's, which is not `serif`,
         // the initial font here.
         const inherits_font = core.groups.get(core.styles.?.groupAt(0, root).?).font.family == .sans and std.ascii.findIgnoreCase(plan.page.sheet, "inherit") != null;
-        const has_place = has_width or is_table or position != .static or computed.float != .none or inherits_font;
+        const has_place = plan.page.scrolls_window or has_width or is_table or position != .static or computed.float != .none or inherits_font;
         // The images of a root belong to the canvas (css-backgrounds-3
         // §2.11.1), and zui paints them in its box, so such a root stays the
         // window's. One whose images hang from its top has the window's height
@@ -1091,6 +1092,10 @@ fn holdsSpace(document: *const Document, node: Document.Index) bool {
     return false;
 }
 
+/// Where a popover stands that no anchor of the program places: against the
+/// window, as the sheets say (css-position-4 §2).
+const in_top_layer: style.Position = .{ .anchored = .{ .to = @fromBackingInt(0), .is_fixed = true } };
+
 /// The box of element `node`, with the tag, id, classes, attributes and
 /// states that selectors read.
 fn boxOf(arena: Allocator, page: *const Page, node: Document.Index) Allocator.Error!style.Box {
@@ -1121,6 +1126,16 @@ fn boxOf(arena: Allocator, page: *const Page, node: Document.Index) Allocator.Er
     if (document.attribute(node, "id")) |id| if (id.len != 0) {
         box.id = zui.css.match.Index.idFromName(id);
     };
+    // What the page can focus takes the focus in zui too.
+    const has_place = if (document.attribute(node, "tabindex")) |index| index.len != 0 else false;
+    const is_link = document.attribute(node, "href") != null and (document.isHtml(node, "a") or document.isHtml(node, "area"));
+    box.focusable = has_place or is_link;
+    if (document.attribute(node, states.popover) != null) {
+        box.position = in_top_layer;
+        box.states.insert(.popover_open);
+    }
+    // It keeps its place in the top layer when elements before it come or go.
+    if (box.id == .none and (box.states.contains(.popover_open) or document.attribute(node, states.modal) != null)) box.id = .index(document.origin(node).?);
     if (document.attribute(node, "class")) |classes| {
         var list: std.ArrayList(Tape.Class) = .empty;
         var it = std.mem.tokenizeAny(u8, classes, " \t\n\r\x0c");
@@ -1383,12 +1398,14 @@ pub const Root = struct {
         @memset(props.plan.tape_nodes, Plan.no_node);
         if (props.plan.page.selectors.len != 0) try noteAreas(ui);
         var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document };
-        const placed = props.plan.placed_root orelse return walk.block(0);
-        const around = ui.open(if (placed.is_reversed) reversed_containing_block else initial_containing_block);
-        defer ui.close(around);
-        // `rem` measures the first element of the window.
-        ui.styleText(.{ .size = placed.size });
-        walk.block(0);
+        if (!props.plan.page.scrolls_window) return walk.page();
+        // The window scrolls inside a column of its size, since what scrolls
+        // the first element of a view moves what is fixed in it.
+        const column = ui.open(anonymous.with(.{ .display = .flex, .direction = .column, .width = .fill, .height = .fill }));
+        defer ui.close(column);
+        const viewport = ui.open(anonymous.with(.{ .display = .flow_root, .position = .relative, .width = .fill, .height = .fill, .scroll = .both }));
+        defer ui.close(viewport);
+        walk.page();
     }
 };
 
@@ -1461,8 +1478,22 @@ const Walk = struct {
     /// window's root view.
     top: ?Document.Index = null,
 
+    /// Declares the page's root, inside the initial containing block where it
+    /// has a width or a place of its own.
+    fn page(walk: *Walk) void {
+        const ui = walk.ui;
+        const placed = walk.plan.placed_root orelse return walk.block(0);
+        const around = ui.open(if (placed.is_reversed) reversed_containing_block else initial_containing_block);
+        defer ui.close(around);
+        // `rem` measures the first element of the window.
+        ui.styleText(.{ .size = placed.size });
+        walk.block(0);
+    }
+
     fn open(walk: *Walk, node: Document.Index) Tape.Node {
-        const opened = walk.ui.open(walk.plan.boxes[node]);
+        walk.backdrop(node);
+        const is_modal = walk.document.attribute(node, states.modal) != null;
+        const opened = if (is_modal) walk.ui.openModal(walk.plan.boxes[node], .{}).node else walk.ui.open(walk.plan.boxes[node]);
         walk.styleLine(node);
         walk.plan.tape_nodes[node] = @backingInt(opened);
         return opened;
@@ -1496,7 +1527,23 @@ const Walk = struct {
         return opened;
     }
 
+    /// Declares what stands behind `node` where that is a popover that is open,
+    /// as `Ui.openModal` does for a dialog.
+    fn backdrop(walk: *Walk, node: Document.Index) void {
+        if (walk.document.attribute(node, states.popover) == null) return;
+        walk.ui.close(walk.ui.open(.{
+            .id = .index(~@as(u64, walk.document.origin(node).?)),
+            .tag = zui.modal.backdrop_tag,
+            .position = in_top_layer,
+            .inset = &style.Inset.zero,
+            .width = .{ .percent = 1 },
+            .height = .{ .percent = 1 },
+        }));
+        walk.ui.core.overlays.has_backdrop = true;
+    }
+
     fn openParagraph(walk: *Walk, node: Document.Index) Tape.Node {
+        walk.backdrop(node);
         const opened = walk.ui.openParagraph(walk.plan.boxes[node], .{});
         walk.styleLine(node);
         walk.plan.tape_nodes[node] = @backingInt(opened);
@@ -1619,7 +1666,8 @@ const Walk = struct {
         };
         // A generated box on a line joins the text beside it only in one
         // paragraph with the blocks.
-        if (has_inline and (!has_block or (walk.plan.joins_text[node] and walk.plan.hasPlainBlocks(node)))) {
+        const is_modal = walk.document.attribute(node, states.modal) != null;
+        if (has_inline and !is_modal and (!has_block or (walk.plan.joins_text[node] and walk.plan.hasPlainBlocks(node)))) {
             const opened = walk.openParagraph(node);
             defer walk.ui.closeParagraph(opened);
             walk.inlineItems(node + 1, walk.document.end(node));

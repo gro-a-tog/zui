@@ -12,6 +12,7 @@ const encoding = @import("encoding.zig");
 const eqlKeyword = zui.css.tokenizer.eqlKeyword;
 const Document = @import("Document.zig");
 const manifest = @import("manifest.zig");
+const states = @import("Dom.zig").states;
 const Script = @import("Script.zig");
 const table_hints = @import("hints.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
@@ -64,6 +65,8 @@ scrolls: []const Script.Scroll = &.{},
 /// picture is due, in milliseconds.
 time: u32 = 0,
 end_time: u32 = 0,
+/// Whether something may scroll the window at one of those times.
+scrolls_window: bool = false,
 
 /// A font file, by the name the sheet gives it.
 pub const Font = struct {
@@ -175,7 +178,13 @@ pub fn initStages(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, stages
             if (std.mem.eql(u8, before.hints, page.hints)) break;
         } else try hints.appendSlice(gpa, page.hints);
     }
-    for (loaded.items) |*page| try page.compose(&styles, hints.items);
+    const scrolls_window = for (loaded.items) |*page| {
+        if (page.movesWindow()) break true;
+    } else false;
+    for (loaded.items) |*page| {
+        try page.compose(&styles, hints.items);
+        page.scrolls_window = scrolls_window;
+    }
     var last = loaded.items[loaded.items.len - 1];
     const earlier = try last.arena.allocator().dupe(Page, loaded.items[0 .. loaded.items.len - 1]);
     last.earlier = earlier;
@@ -187,6 +196,16 @@ pub fn initStages(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, stages
     };
     loaded.deinit(gpa);
     return last;
+}
+
+/// Whether the page scrolls the window, or an element of it into view, as the
+/// focus does too.
+fn movesWindow(page: *const Page) bool {
+    const document = &page.document;
+    for (page.scrolls) |scroll| if (scroll.into_view != null or scroll.node == document.origin(0)) return true;
+    return for (0..document.len()) |node| {
+        if (document.kind(@intCast(node)) == .element and document.attribute(@intCast(node), states.focus) != null) break true;
+    } else false;
 }
 
 fn hasFontsOf(page: *const Page, earlier: Page) bool {

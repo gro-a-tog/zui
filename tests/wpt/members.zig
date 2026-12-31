@@ -117,8 +117,18 @@ const Member = enum {
     resolve,
     scroll,
     scroll_by,
+    scroll_into_view,
     scroll_to,
+    scrolling_element,
     then,
+    // What moves the focus and fills the top layer.
+    blur,
+    close,
+    focus,
+    hide_popover,
+    show_modal,
+    show_popover,
+    toggle_popover,
 };
 
 const by_name = mapOf(Member);
@@ -305,6 +315,8 @@ pub fn get(script: *Script, object: Value, name: []const u8) Error!Value {
             .body => return valueOf(partOfPage(dom, "body")),
             .head => return valueOf(partOfPage(dom, "head")),
             .document_element => return valueOf(dom.root),
+            // In quirks mode it is the body, unless that scrolls by itself.
+            .scrolling_element => if (!dom.is_quirks) return valueOf(dom.root),
             .fonts => return .fonts,
             .ready_state => return .{ .string = switch (script.phase) {
                 .parsing => "loading",
@@ -436,8 +448,8 @@ pub fn set(script: *Script, object: Value, name: []const u8, value: Value) Error
                     if (dom.attribute(node, "src") != null and script.phase == .parsing) try script.startLoading(node);
                     return;
                 },
-                .scroll_top => return script.scroll(.{ .node = node, .x = null, .y = @floatCast(try script.numberOf(value)) }),
-                .scroll_left => return script.scroll(.{ .node = node, .x = @floatCast(try script.numberOf(value)), .y = null }),
+                .scroll_top => return script.scroll(.{ .node = node, .y = @floatCast(try script.numberOf(value)) }),
+                .scroll_left => return script.scroll(.{ .node = node, .x = @floatCast(try script.numberOf(value)) }),
                 else => {},
             }
         },
@@ -872,6 +884,33 @@ fn callNode(script: *Script, node: Index, member: Member, arguments: []const Val
             try scroll(script, node, arguments, member == .scroll_by);
             return .undefined;
         },
+        .scroll_into_view => {
+            try scrollIntoView(script, node, argument);
+            return .undefined;
+        },
+        .blur => {
+            if (dom.attribute(node, Dom.states.focus) != null) try moveFocus(script, null);
+            return .undefined;
+        },
+        .focus => {
+            if (arguments.len != 0) return script.fail("focus with options", .{});
+            try focus(script, node);
+            return .undefined;
+        },
+        .show_popover, .hide_popover, .toggle_popover => {
+            const is_open = dom.attribute(node, Dom.states.popover) != null;
+            if (member == .show_popover and is_open) return script.fail("showPopover of an open one", .{});
+            if (member == .hide_popover or is_open) hidePopover(script, node) else try showPopover(script, node);
+            return if (member == .toggle_popover) .{ .boolean = !is_open } else .undefined;
+        },
+        .show_modal => if (dom.isHtml(node, "dialog")) {
+            try showModal(script, node);
+            return .undefined;
+        },
+        .close => if (dom.isHtml(node, "dialog")) {
+            try closeDialog(script, node);
+            return .undefined;
+        },
         .add_event_listener => if (dom.root == node and argument == .string and std.mem.eql(u8, argument.string, "TestRendered")) return try script.listen(arguments),
         else => {},
     }
@@ -895,10 +934,165 @@ fn attributeName(script: *Script, node: Index, name: []const u8) Allocator.Error
     return std.ascii.allocLowerString(script.arena, name);
 }
 
+/// Whether the page has a handler that a move of the focus runs.
+fn hearsFocus(dom: *const Dom) bool {
+    for (dom.nodes.items) |*node| for (node.attributes.items) |attribute| {
+        for ([_][]const u8{ "onfocus", "onblur", "onfocusin", "onfocusout" }) |name| if (std.ascii.eqlIgnoreCase(attribute.name, name)) return true;
+    };
+    return false;
+}
+
+/// Gives `node` the focus where it takes it, as `focus()` does (HTML §6.6.4),
+/// from the element that has it once the page is laid out as it is now.
+fn focus(script: *Script, node: Index) Error!void {
+    const dom = &script.dom;
+    if (dom.attribute(node, "contenteditable") != null) return script.fail("focus of an editor", .{});
+    const is_link = (dom.isHtml(node, "a") or dom.isHtml(node, "area")) and dom.attribute(node, "href") != null;
+    const has_place = if (dom.attribute(node, "tabindex")) |index| isInteger(index) else false;
+    // The first summary of a details takes it too.
+    if (!has_place and dom.isHtml(node, "summary")) return script.fail("focus of a summary", .{});
+    if (!(is_link or has_place) or !dom.isInPage(node)) return;
+    // What is outside a modal dialog is inert (HTML §6.3.1).
+    if (innermostDialog(script)) |dialog| if (!dom.isInside(node, dialog)) return;
+    if (dom.attribute(node, Dom.states.focus) != null) return;
+    try script.endStage();
+    try moveFocus(script, node);
+    try script.endStage();
+}
+
+/// The modal dialog that opened last of those still open, or null.
+fn innermostDialog(script: *const Script) ?Index {
+    var i = script.dialogs.items.len;
+    while (i != 0) {
+        i -= 1;
+        const node = script.dialogs.items[i].node;
+        if (script.dom.attribute(node, Dom.states.modal) != null) return node;
+    }
+    return null;
+}
+
+/// Whether `text` is an integer as HTML reads one, with anything after it.
+fn isInteger(text: []const u8) bool {
+    const trimmed = std.mem.trimStart(u8, text, whitespace);
+    const digits = if (trimmed.len != 0 and (trimmed[0] == '-' or trimmed[0] == '+')) trimmed[1..] else trimmed;
+    return digits.len != 0 and std.ascii.isDigit(digits[0]);
+}
+
+/// Takes the focus from the element that has it and gives it to `to`.
+fn moveFocus(script: *Script, to: ?Index) Error!void {
+    const dom = &script.dom;
+    if (hearsFocus(dom)) return script.fail("moves the focus past a handler", .{});
+    if (dom.holderOf(Dom.states.focus)) |from| dom.removeAttribute(from, Dom.states.focus);
+    if (to) |node| try dom.setAttribute(node, Dom.states.focus, "");
+    script.change();
+}
+
+/// The number of an element that comes into the top layer now.
+fn nextTop(script: *Script) Allocator.Error![]const u8 {
+    script.top_count += 1;
+    return script.arena.print("{d}", .{script.top_count});
+}
+
+/// Shows the popover `node` over the page, and hides each other one that closes
+/// for it (HTML §6.12.1).
+fn showPopover(script: *Script, node: Index) Error!void {
+    const dom = &script.dom;
+    const kind = dom.attribute(node, "popover") orelse return script.fail("showPopover of no popover", .{});
+    if (!dom.isInPage(node) or dom.attribute(node, Dom.states.modal) != null) return script.fail("showPopover where none can show", .{});
+    if (std.ascii.eqlIgnoreCase(kind, "hint")) return script.fail("popover=hint", .{});
+    if (holdsAttribute(dom, node, "autofocus")) return script.fail("a popover that takes the focus", .{});
+    if (isAuto(dom, node)) hideAround(script, node);
+    try dom.setAttribute(node, Dom.states.popover, try nextTop(script));
+    script.change();
+}
+
+fn isAuto(dom: *const Dom, node: Index) bool {
+    const kind = dom.attribute(node, "popover") orelse return false;
+    return kind.len == 0 or std.ascii.eqlIgnoreCase(kind, "auto");
+}
+
+fn holdsAttribute(dom: *const Dom, top: Index, name: []const u8) bool {
+    var at: ?Index = top;
+    while (at) |node| : (at = dom.after(node, top)) if (dom.attribute(node, name) != null) return true;
+    return false;
+}
+
+/// Hides the popovers that are open, but for the manual ones and those that
+/// `node` is inside of.
+fn hideAround(script: *Script, node: Index) void {
+    const dom = &script.dom;
+    for (0..dom.nodes.items.len) |i| {
+        const other: Index = @intCast(i);
+        if (dom.attribute(other, Dom.states.popover) != null and isAuto(dom, other) and !dom.isInside(node, other)) hidePopover(script, other);
+    }
+}
+
+fn hidePopover(script: *Script, node: Index) void {
+    script.dom.removeAttribute(node, Dom.states.popover);
+    script.change();
+}
+
+/// Opens the dialog `node` as `showModal()` does (HTML §4.11.4). zui gives the
+/// focus to what takes it then.
+fn showModal(script: *Script, node: Index) Error!void {
+    const dom = &script.dom;
+    if (dom.attribute(node, "open") != null or dom.attribute(node, Dom.states.popover) != null or !dom.isInPage(node)) return script.fail("showModal where none can open", .{});
+    if (holdsAttribute(dom, node, "autofocus")) return script.fail("a dialog that names its focus", .{});
+    hideAround(script, node);
+    try script.dialogs.append(script.arena, .{ .node = node, .focus_before = dom.holderOf(Dom.states.focus) });
+    try moveFocus(script, null);
+    try dom.setAttribute(node, "open", "");
+    try dom.setAttribute(node, Dom.states.modal, try nextTop(script));
+}
+
+/// Closes the dialog `node`, and gives the focus back.
+fn closeDialog(script: *Script, node: Index) Error!void {
+    const dom = &script.dom;
+    if (dom.attribute(node, "open") == null) return;
+    dom.removeAttribute(node, "open");
+    script.change();
+    if (dom.attribute(node, Dom.states.modal) == null) return;
+    dom.removeAttribute(node, Dom.states.modal);
+    for (script.dialogs.items, 0..) |dialog, i| if (dialog.node == node) {
+        _ = script.dialogs.orderedRemove(i);
+        if (dialog.focus_before) |before| if (dom.isInPage(before)) try moveFocus(script, before);
+        return;
+    };
+}
+
+/// Scrolls each box around `node` that scrolls until it shows, as `argument`
+/// says (CSSOM View §dom-element-scrollintoview).
+fn scrollIntoView(script: *Script, node: Index, argument: Value) Error!void {
+    var into: Script.IntoView = .{};
+    switch (argument) {
+        .undefined => {},
+        .boolean => |is_top| if (!is_top) {
+            into.block = .end;
+        },
+        .object => |object| for (object.keys(), object.values()) |name, value| {
+            if (value != .string) return script.fail("scrollIntoView with {s}", .{name});
+            if (std.mem.eql(u8, name, "behavior")) {
+                if (!isAtOnce(value.string)) return script.fail("scrollIntoView with {s}", .{value.string});
+                continue;
+            }
+            const place = std.meta.stringToEnum(Script.IntoView.Place, value.string) orelse return script.fail("scrollIntoView to {s}", .{value.string});
+            if (std.mem.eql(u8, name, "block")) into.block = place else if (std.mem.eql(u8, name, "inline")) into.@"inline" = place else return script.fail("scrollIntoView with {s}", .{name});
+        },
+        else => return script.fail("scrollIntoView({t})", .{argument}),
+    }
+    try script.scroll(.{ .node = node, .into_view = into });
+}
+
+/// Whether a scroll of `behavior` moves at once, as `auto` does where no sheet
+/// asks for more.
+fn isAtOnce(behavior: []const u8) bool {
+    return std.mem.eql(u8, behavior, "instant") or std.mem.eql(u8, behavior, "auto");
+}
+
 /// Scrolls `node` as `scrollTo` and `scrollBy` do, by two numbers or by an
 /// object of them (CSSOM View §dom-element-scroll).
-fn scroll(script: *Script, node: Index, arguments: []const Value, is_relative: bool) Error!void {
-    var wanted: Script.Scroll = .{ .node = node, .x = null, .y = null, .is_relative = is_relative };
+pub fn scroll(script: *Script, node: Index, arguments: []const Value, is_relative: bool) Error!void {
+    var wanted: Script.Scroll = .{ .node = node, .is_relative = is_relative };
     if (arguments.len == 2) {
         wanted.x = @floatCast(try script.numberOf(arguments[0]));
         wanted.y = @floatCast(try script.numberOf(arguments[1]));
@@ -908,7 +1102,7 @@ fn scroll(script: *Script, node: Index, arguments: []const Value, is_relative: b
                 wanted.x = @floatCast(try script.numberOf(value));
             } else if (std.mem.eql(u8, name, "top")) {
                 wanted.y = @floatCast(try script.numberOf(value));
-            } else if (!std.mem.eql(u8, name, "behavior") or value != .string or !std.mem.eql(u8, value.string, "instant")) return script.fail("scrollTo with {s}", .{name});
+            } else if (!std.mem.eql(u8, name, "behavior") or value != .string or !isAtOnce(value.string)) return script.fail("scrollTo with {s}", .{name});
         }
     } else return script.fail("scrollTo with {d} arguments", .{arguments.len});
     try script.scroll(wanted);
