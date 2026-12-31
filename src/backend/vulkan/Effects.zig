@@ -328,6 +328,9 @@ pub const Draw = struct {
     /// draw: it has no filter, mask, blend mode or picture, each of which
     /// reads past a pixel or moves it. A clip path cuts each pixel alone.
     is_local: bool = false,
+    /// Whether a group inside it has a backdrop filter, which carries a change of
+    /// the texture on to pixels where no record changed.
+    has_inner_backdrop: bool = false,
     /// Whether its stamp says what its records are, and not only that some
     /// record of their segment changed. A change costs all of the texture of a
     /// group that is not local, of one inside another, and of one around
@@ -1612,6 +1615,19 @@ fn composited(extent: filter_reach.Extent, around: ?Draw) scene.PixelRect {
     return .{ .x = @intCast(extent.x), .y = @intCast(extent.y), .w = extent.w, .h = extent.h };
 }
 
+/// What the backdrop filter of `draw` reads, in device pixels of a window `size`
+/// large. Its picture shows nowhere else.
+pub fn backdropReads(of: *const Plan, draw: Draw, size: [2]u32) scene.PixelRect {
+    const behind = of.steps.items[draw.first_backdrop].rect;
+    if (draw.parent == none) return behind;
+    const outer = of.draws.items[draw.parent];
+    const held = outer.texture.held;
+    var extent: filter_reach.Extent = .ofPixels(behind);
+    extent.x += held.x - @as(i32, @intCast(outer.home.x));
+    extent.y += held.y - @as(i32, @intCast(outer.home.y));
+    return composited(extent.intersect(.ofWindow(size)), null);
+}
+
 /// How far `around`'s texture is from where it stands in the window, in
 /// device pixels, or nothing for no group.
 pub fn shiftOf(around: ?Draw) [2]f32 {
@@ -1672,6 +1688,12 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     const target = composited(held, around);
     const home = shelves.placeBackdrop(out.draws.items, draw.parent, target) orelse return;
     const into: ?Layer = if (around) |outer| outer.records else null;
+    var outer_index = draw.parent;
+    while (outer_index != none) {
+        const outer = &out.draws.items[outer_index];
+        outer.has_inner_backdrop = true;
+        outer_index = outer.parent;
+    }
     try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = target });
     const first_filter: u32 = @intCast(out.steps.items.len);
     const first_shape = out.shapes.items.len;

@@ -11,6 +11,7 @@ const input = @import("../input.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
+const LastDrawn = @import("LastDrawn.zig");
 const Layer = @import("Layer.zig");
 const Under = @import("Under.zig");
 
@@ -51,12 +52,15 @@ pub fn Popups(comptime Backend: type) type {
             generations: u64 = 0,
             /// What the window shows through it.
             under: Under = .empty,
+            last: LastDrawn = .empty,
         };
 
         const Pace = enum {
             ready,
             /// It asked for a frame and the platform has not said.
             waiting,
+            /// As `waiting`, where the present of its last frame asks.
+            presenting,
         };
 
         pub fn deinit(popups: *Self, gpa: Allocator, platform: *Platform) void {
@@ -92,7 +96,7 @@ pub fn Popups(comptime Backend: type) type {
             }
             // A video moves on with no frame of the window's core.
             if (core.scene.videos.has_moved) for (popups.list.items) |entry| {
-                if (entry.under.segment != Under.none) entry.needs_draw = true;
+                entry.needs_draw = true;
             };
 
             var i = popups.list.items.len;
@@ -131,6 +135,7 @@ pub fn Popups(comptime Backend: type) type {
                     .resize => {
                         entry.is_placed = true;
                         entry.needs_draw = true;
+                        entry.last.forget();
                         Layer.setPopupAt(&content.core, entry.view_key, entry.key, entry.popup.position());
                         if (entry.renderer) |*renderer| try renderer.resize(deviceSize(entry.popup));
                     },
@@ -174,10 +179,23 @@ pub fn Popups(comptime Backend: type) type {
             return null;
         }
 
-        /// Draws the pop-up of `entry` when the platform has placed it,
-        /// takes a frame, and something changed since it last drew.
+        /// Draws what of the pop-up of `entry` changed since it last drew, when
+        /// the platform has placed it and takes a frame, and nothing where
+        /// nothing did.
         fn draw(popups: *Self, gpa: Allocator, io: Io, core: *Core, contexts: *Content.RendererContext, entry: *Entry) !void {
-            if (!entry.is_placed or entry.pace != .ready or !entry.needs_draw) return;
+            if (!entry.is_placed) return;
+            var must_draw = false;
+            if (entry.renderer) |*renderer| {
+                if (entry.pace == .presenting and backend.takeMissedPresent(renderer)) {
+                    // Nothing it was to commit reached the surface.
+                    entry.popup.requestFrame();
+                    entry.pace = .waiting;
+                    entry.last.forget();
+                    entry.needs_draw = true;
+                }
+                must_draw = backend.needsRedraw(renderer);
+            }
+            if (entry.pace != .ready or !(entry.needs_draw or must_draw)) return;
             const open = findOpen(core, entry.view_key, entry.key) orelse return;
             const run = topRun(core, open) orelse return;
             if (entry.renderer == null) {
@@ -208,7 +226,6 @@ pub fn Popups(comptime Backend: type) type {
             drawn.curves.clearRetainingCapacity();
             drawn.placement_curves.clearRetainingCapacity();
             drawn.damage.clear();
-            drawn.damageAll();
             const top: scene.Top = .{ .segment = core.views.items(.segment)[open.view], .run = run, .offset = .{ .x = open.origin.x - at.x, .y = open.origin.y - at.y } };
             try drawn.top_layer.append(gpa, top);
             entry.drawn = drawn;
@@ -224,16 +241,26 @@ pub fn Popups(comptime Backend: type) type {
             defer if (backdrop) |found| {
                 found.group.backdrop_filter = filters;
             };
+            errdefer {
+                entry.last.forget();
+                entry.needs_draw = true;
+            }
+            try entry.last.damage(gpa, &entry.drawn, core.atlas_generation);
+            entry.needs_draw = false;
+            entry.generations = sumGenerations(&core.scene, entry.drawn.items.items);
+            // Texels that nothing here draws go to the renderer all the same.
+            if (entry.drawn.damage.isEmpty() and entry.uploads.items.len == 0 and !must_draw) {
+                if (core.scene.videos.has_moved) backend.releaseVideos(&entry.renderer.?);
+                return;
+            }
             const is_on_present = backend.requestFrameOnPresent(entry.popup);
             try entry.renderer.?.draw(&entry.drawn);
             entry.uploads = entry.drawn.uploads;
             entry.upload_bytes = entry.drawn.upload_bytes;
             entry.uploads.clearRetainingCapacity();
             entry.upload_bytes.clearRetainingCapacity();
-            entry.needs_draw = false;
-            entry.generations = sumGenerations(&core.scene, entry.drawn.items.items);
-            if (!(is_on_present and backend.takePresent(&entry.renderer.?))) entry.popup.requestFrame();
-            entry.pace = .waiting;
+            entry.pace = if (is_on_present and backend.takePresent(&entry.renderer.?)) .presenting else .waiting;
+            if (entry.pace == .waiting) entry.popup.requestFrame();
         }
 
         /// Gives `under` a segment of `window` that no other pop-up has.
@@ -264,6 +291,7 @@ pub fn Popups(comptime Backend: type) type {
             entry.uploads.deinit(gpa);
             entry.upload_bytes.deinit(gpa);
             entry.under.deinit(gpa);
+            entry.last.deinit(gpa);
             gpa.destroy(entry);
         }
 

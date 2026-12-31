@@ -143,7 +143,7 @@ const max_deviation = 65535.0 / 64.0;
 
 /// How many pixels a blur of `deviation` device pixels reaches on each
 /// side: three deviations, rounded up.
-fn radiusOf(deviation: f32) usize {
+pub fn radiusOf(deviation: f32) usize {
     return @trunc(@ceil(3 * std.math.clamp(deviation, 0, max_deviation)));
 }
 

@@ -723,3 +723,9 @@ pub fn takeMissedPresent(renderer: *Renderer) bool {
     const vulkan = &(renderer.vulkan orelse return false);
     return vulkan.takeMissedPresent();
 }
+
+/// Gives the decoders back the pictures that no frame draws any more, as the
+/// next draw does. The CPU holds none.
+pub fn releaseVideos(renderer: *Renderer) void {
+    if (renderer.vulkan) |*vulkan| vulkan.releaseVideos();
+}

@@ -234,7 +234,10 @@ fn findShown(entry: *Entry, index: u32, target: *scene.Scene, damages: bool) boo
             continue;
         }
         const rect = plane_views.shownRecord(target, place.segment, place.record);
-        if (!(rect.w > 0 and rect.h > 0)) continue;
+        if (!(rect.w > 0 and rect.h > 0)) {
+            shows = shows or scene.popped.isShown(target, place.segment, place.record);
+            continue;
+        }
         if (damages) target.damageRect(rect);
         shows = true;
     }

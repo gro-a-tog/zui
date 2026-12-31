@@ -342,6 +342,29 @@ pub fn takeMissedPresent(renderer: anytype) bool {
     return if (std.meta.hasFn(Renderer, "takeMissedPresent")) renderer.takeMissedPresent() else false;
 }
 
+/// Whether `renderer` can draw its last frame better now, or draw one that it
+/// could not, with nothing in it changed, where the renderer declares
+///
+///     needsRedraw(renderer: *Renderer) bool
+///
+/// and false where it does not.
+pub fn needsRedraw(renderer: anytype) bool {
+    const Renderer = @typeInfo(@TypeOf(renderer)).pointer.child;
+    return if (std.meta.hasFn(Renderer, "needsRedraw")) renderer.needsRedraw() else false;
+}
+
+/// Has `renderer` give back the pictures of videos that no frame of it draws any
+/// more, as its next draw would, where it declares
+///
+///     releaseVideos(renderer: *Renderer) void
+///
+/// and holds some between draws. Call it where a video plays on and the renderer
+/// has nothing to draw.
+pub fn releaseVideos(renderer: anytype) void {
+    const Renderer = @typeInfo(@TypeOf(renderer)).pointer.child;
+    if (std.meta.hasFn(Renderer, "releaseVideos")) renderer.releaseVideos();
+}
+
 /// What the renderers of one app share: `Renderer.Context` when the renderer
 /// declares one, and nothing otherwise.
 pub fn RendererContext(comptime Renderer: type) type {

@@ -260,7 +260,10 @@ pub fn sync(core: *Core) Allocator.Error!void {
         } else if (focus.firstInside(core, entry.view, entry.node)) |first| focus.set(core, first);
     }
     layer.is_active = layer.open.items.len != 0;
-    if (!layer.is_active) core.scene.top_layer.clearRetainingCapacity();
+    if (!layer.is_active) {
+        core.scene.top_layer.clearRetainingCapacity();
+        core.scene.popped.clearRetainingCapacity();
+    }
     layer.has_backdrop = for (layer.open.items) |entry| {
         if (entry.anchored.is_fixed) break true;
     } else false;
@@ -517,21 +520,24 @@ pub fn dismissPopup(core: *Core, view_key: Tape.Key, key: Tape.Key) Allocator.Er
     try dismissEntry(core, entry, entry.view);
 }
 
-/// Hands the run of each open element to `scene.composeTop`, in the order
-/// they opened, with where its view's origin is, and adds what each covers
+/// Hands the run of each open element that is no pop-up to `scene.composeTop`,
+/// in the order they opened, with where its view's origin is, and adds what each covers
 /// to the damage when it moved or its segment changed. `Window` calls this
 /// after `scene.compose`, while an element is open.
 pub fn compose(core: *Core) Allocator.Error!void {
     const views = core.views.slice();
     const tops = &core.scene.top_layer;
     tops.clearRetainingCapacity();
+    core.scene.popped.clearRetainingCapacity();
     for (core.overlays.open.items) |*entry| {
         entry.top = null;
-        // Its pop-up window draws it.
-        if (entry.is_popup) continue;
         const scratch = views.items(.tape)[entry.view].positionScratch() orelse continue;
         for (scratch.tops.items) |top| {
             if (top.node != entry.node) continue;
+            if (entry.is_popup) {
+                try core.scene.popped.append(core.gpa, .{ .segment = views.items(.segment)[entry.view], .run = top.run, .offset = entry.origin });
+                break;
+            }
             entry.top = @intCast(tops.items.len);
             var offset = entry.origin;
             if (entry.isPreview(core)) if (core.pointer.previewShift()) |shift| {
