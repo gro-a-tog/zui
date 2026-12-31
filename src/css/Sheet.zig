@@ -5,6 +5,7 @@
 //! what CSS Syntax Level 3 drops, read on, and keep each error in `errors`.
 
 const std = @import("std");
+const Brackets = @import("Brackets.zig");
 const Allocator = std.mem.Allocator;
 const Diagnostics = @import("Diagnostics.zig");
 const imports = @import("imports.zig");
@@ -248,7 +249,7 @@ pub fn isCutOff(sheet: *const Sheet) bool {
 
 /// Parses `source` in the compiler as `parseComptimeRecovering` does, and
 /// when its end cut something off, appends the text that closes it
-/// (`imports.writeClosing`), so every token the sheet keeps is whole.
+/// (`imports.appendClosing`), so every token the sheet keeps is whole.
 /// `errors` stays that of the text as written.
 pub fn parseComptimeClosed(comptime source: [:0]const u8) Sheet {
     comptime {
@@ -411,6 +412,33 @@ test "a sheet denser than its length suggests parses again, to the sheet that th
         var sheet = try parse(std.testing.allocator, source, null);
         defer sheet.deinit(std.testing.allocator);
         try std.testing.expectEqualDeep(expected, sheet);
+    }
+}
+
+test "the compiler reads a sheet that nests past the limit as a program does" {
+    const nested = struct {
+        fn nested(comptime before: []const u8, comptime open: []const u8, comptime inside: []const u8, comptime close: []const u8) [:0]const u8 {
+            @setEvalBranchQuota(100 * Brackets.max_depth);
+            var all: []const u8 = before;
+            for (0..Brackets.max_depth + 1) |_| all = all ++ open;
+            all = all ++ inside;
+            for (0..Brackets.max_depth + 1) |_| all = all ++ close;
+            return all ++ " { } .b { gap: 1px }";
+        }
+    }.nested;
+    const sources = comptime [_][:0]const u8{
+        nested("a { width: calc", "(", "1px", ")"),
+        nested("", ":is(", "a", ")"),
+        nested("", "a {", "gap: 0", "}"),
+        nested("@media ", "(", "width", ")"),
+        nested("a { width: calc", "(", "1px", ""),
+    };
+    inline for (sources) |source| {
+        const compiled = comptime parseComptimeRecovering(source);
+        var sheet = try parseRecovering(std.testing.allocator, source);
+        defer sheet.deinit(std.testing.allocator);
+        try std.testing.expectEqualDeep(sheet, compiled);
+        try std.testing.expectEqual(.nested_too_deep, sheet.errors[0].tag);
     }
 }
 

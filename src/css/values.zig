@@ -5,6 +5,7 @@
 //! Parsing uses a pool of fixed size, so nothing here allocates.
 
 const std = @import("std");
+const Brackets = @import("Brackets.zig");
 const tokenizer = @import("tokenizer.zig");
 const Truth = @import("query/evaluate.zig").Truth;
 const Customs = @import("cascade/Customs.zig");
@@ -1984,7 +1985,7 @@ pub const Custom = struct {
 /// §env-function). A custom property whose value takes part in a cycle is
 /// guaranteed-invalid, found by guarding the substitution contexts as
 /// css-values-5 says, and so is a value longer than `buffer` holds, as
-/// §long-substitution allows.
+/// §long-substitution allows, and one that nests deeper than a sheet may.
 ///
 /// Each custom property's computed value is kept once found, so a chain of
 /// references costs its length and not its count of paths. A failed
@@ -2014,6 +2015,9 @@ pub const Substitution = struct {
     len: u32 = 0,
     stack: [max_stack]u16 = undefined,
     depth: u16 = 0,
+    /// How many functions the value being replaced stands in, those of the
+    /// properties on `stack` among them.
+    nesting: u16 = 0,
 
     pub const Memo = struct {
         state: State = .unvisited,
@@ -2038,7 +2042,8 @@ pub const Substitution = struct {
         context,
     };
 
-    /// References deeper than this make the value invalid.
+    /// References deeper than this make the value invalid, and so do functions
+    /// in each other.
     const max_stack = 256;
     /// `var()` in one value at most.
     const max_references = 64;
@@ -2046,21 +2051,24 @@ pub const Substitution = struct {
     /// Substitutes every `var()`, `if()` and `env()` in `tokens`, a
     /// property's value.
     pub fn substitute(s: *Substitution, tokens: []const Token) Result {
-        const range = s.expand(tokens) catch |err| return switch (err) {
-            error.Invalid => .invalid,
-            error.Context => .context,
-        };
-        return .{ .tokens = s.buffer[range.start..][0..range.len] };
+        return s.resultOf(s.expand(tokens));
     }
 
     /// The computed value of the custom property `name`, or what keeps it
     /// from having one.
     pub fn computed(s: *Substitution, name: []const u8) Result {
-        const range = s.property(name) catch |err| return switch (err) {
+        return s.resultOf(s.property(name));
+    }
+
+    inline fn resultOf(s: *const Substitution, found: Error!Range) Result {
+        const range = found catch |err| return switch (err) {
             error.Invalid => .invalid,
             error.Context => .context,
         };
-        return .{ .tokens = s.buffer[range.start..][0..range.len] };
+        const tokens = s.buffer[range.start..][0..range.len];
+        // Values that nest little may nest deep in each other.
+        if (tokens.len > Brackets.max_depth and Brackets.nestTooDeep(tokens)) return .invalid;
+        return .{ .tokens = tokens };
     }
 
     const Range = struct { start: u32, len: u32 };
@@ -2108,6 +2116,14 @@ pub const Substitution = struct {
         return .{ .start = start, .len = s.len - start };
     }
 
+    /// `expand` for what stands in the arguments of a function.
+    fn expandInside(s: *Substitution, tokens: []const Token) Error!Range {
+        if (s.nesting == max_stack) return error.Invalid;
+        s.nesting += 1;
+        defer s.nesting -= 1;
+        return s.expand(tokens);
+    }
+
     /// Replaces a function that is no `var()`, given its arguments. Out of
     /// line, since few values hold one.
     noinline fn replaceOther(s: *Substitution, function: SubstitutionFunction, arguments: []const Token) Error!Range {
@@ -2143,7 +2159,7 @@ pub const Substitution = struct {
         const failure: Error = failed: {
             // Fast path. Most names are one token, which holds no function.
             const named = if (first.len == 1) first else named: {
-                const range = s.expand(if (is_braced) freeForm(first) orelse return error.Invalid else first) catch |err| break :failed err;
+                const range = s.expandInside(if (is_braced) freeForm(first) orelse return error.Invalid else first) catch |err| break :failed err;
                 break :named s.buffer[range.start..][0..range.len];
             };
             // Anything but a name, `--` among it, refers to the
@@ -2152,7 +2168,7 @@ pub const Substitution = struct {
             if (s.property(name)) |range| return range else |err| break :failed err;
         };
         if (failure == error.Context) return failure;
-        return s.expand(fallbackOf(arguments[(comma orelse return failure) + 1 ..]));
+        return s.expandInside(fallbackOf(arguments[(comma orelse return failure) + 1 ..]));
     }
 
     /// "Substitute an env()" (css-env-1 §env-function), given its arguments:
@@ -2162,11 +2178,11 @@ pub const Substitution = struct {
     fn replaceEnv(s: *Substitution, arguments: []const Token) Error!Range {
         const comma = atTop(arguments, .comma);
         const first = freeForm(arguments[0 .. comma orelse arguments.len]) orelse return error.Invalid;
-        const is_known = if (s.expand(first)) |range| isSafeAreaInset(s.buffer[range.start..][0..range.len], s.source) else |err| switch (err) {
+        const is_known = if (s.expandInside(first)) |range| isSafeAreaInset(s.buffer[range.start..][0..range.len], s.source) else |err| switch (err) {
             error.Invalid => false,
             error.Context => return err,
         };
-        if (!is_known) return if (comma) |c| s.expand(fallbackOf(arguments[c + 1 ..])) else error.Invalid;
+        if (!is_known) return if (comma) |c| s.expandInside(fallbackOf(arguments[c + 1 ..])) else error.Invalid;
         const value = (s.customs orelse return error.Context).zeroLength() orelse return error.Context;
         const start = s.len;
         try s.append(&.{value});
@@ -2191,9 +2207,9 @@ pub const Substitution = struct {
             const branch = rest[0..end];
             rest = rest[@min(end + 1, rest.len)..];
             const colon = atTop(branch, .colon) orelse return error.Invalid;
-            const condition = try s.expand(branch[0..colon]);
+            const condition = try s.expandInside(branch[0..colon]);
             const truth = try s.ifCondition(s.buffer[condition.start..][0..condition.len]);
-            if (truth == .true) return s.expand(trimmed(branch[colon + 1 ..]));
+            if (truth == .true) return s.expandInside(trimmed(branch[colon + 1 ..]));
         }
         return .{ .start = s.len, .len = 0 };
     }
@@ -2998,7 +3014,7 @@ test "a calculation parses alike at run time and in the compiler" {
 /// The declarations of `source`, `--name: value;` each, as custom
 /// properties, with the value of the last, which is not custom.
 const TestProperties = struct {
-    tokens: [256]Token = undefined,
+    tokens: [2048]Token = undefined,
     properties: [16]Custom = undefined,
     len: usize = 0,
     value: []const Token = &.{},
@@ -3196,6 +3212,35 @@ test "custom properties in a cycle are guaranteed-invalid" {
 test "a value too long for the buffer is invalid (css-values-5 §long-substitution)" {
     try expectSubstituted("lol lol lol lol lol lol lol lol", "--prop1: lol; --prop2: var(--prop1) var(--prop1); --prop3: var(--prop2) var(--prop2); --prop4: var(--prop3) var(--prop3); x: var(--prop4);");
     try expectSubstitution(.invalid, "--p1: lol; --p2: var(--p1) var(--p1); --p3: var(--p2) var(--p2); --p4: var(--p3) var(--p3); --p5: var(--p4) var(--p4); --p6: var(--p5) var(--p5); --p7: var(--p6) var(--p6); --p8: var(--p7) var(--p7); x: var(--p8);");
+}
+
+test "custom properties that nest in each other deeper than a sheet may are invalid" {
+    const levels = Brackets.max_depth / 8;
+    for ([_][2][]const u8{ .{ "calc(", ")" }, .{ "var(--none,", ")" }, .{ "env(none,", ")" }, .{ "if(else:", ")" } }) |function| {
+        for ([_]u32{ 0, 1 }) |more| {
+            errdefer std.debug.print("{s} and {d} more\n", .{ function[0], more });
+            var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+            defer out.deinit();
+            for (0..8) |i| {
+                try out.writer.print("--p{d}: ", .{i});
+                const count = if (i == 0) levels + more else levels;
+                for (0..count) |_| try out.writer.writeAll(function[0]);
+                if (i == 7) try out.writer.writeAll("1px") else try out.writer.print("var(--p{d})", .{i + 1});
+                for (0..count) |_| try out.writer.writeAll(function[1]);
+                try out.writer.writeAll("; ");
+            }
+            try out.writer.writeAll("x: var(--p0);");
+            const source = try out.toOwnedSliceSentinel(0);
+            defer std.testing.allocator.free(source);
+            var t: TestProperties = .{};
+            t.init(source);
+            var memo: [16]Substitution.Memo = @splat(.{});
+            var buffer: [4096]Token = undefined;
+            var s: Substitution = .{ .source = source, .properties = t.properties[0..t.len], .memo = memo[0..t.len], .buffer = &buffer };
+            const expected: std.meta.Tag(Substitution.Result) = if (more == 0) .tokens else .invalid;
+            try std.testing.expectEqual(expected, std.meta.activeTag(s.substitute(t.value)));
+        }
+    }
 }
 
 test "a custom property the caller does not know makes the value wait" {

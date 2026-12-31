@@ -291,15 +291,18 @@ pub const Face = struct {
         slant: f32 = 0,
         /// The share of its width that an outline keeps.
         width: f32 = 1,
+        /// How many pixels an outline may be wide and high.
+        max_side: u31 = std.math.maxInt(u15),
     };
 
     /// A quarter turn.
     pub const Turn = enum { none, clockwise, counterclockwise };
 
-    pub const RenderError = error{ OutOfMemory, GlyphNotRendered };
+    pub const RenderError = error{ OutOfMemory, GlyphNotRendered, GlyphTooLarge };
 
     /// Renders `glyph` at the size set last. The bitmap is the face's, and
-    /// the next `render` replaces it.
+    /// the next `render` replaces it. An outline past `max_side` is too large
+    /// before any memory is taken for it.
     pub fn render(face: Face, glyph: u32, options: RenderOptions) RenderError!Bitmap {
         // The light target hints along y only. An outline then keeps its
         // widths, so shifting it by a part of a pixel stays exact and it
@@ -342,6 +345,10 @@ pub const Face = struct {
                 var matrix: c.FT_Matrix = .{ .xx = 0, .xy = across, .yx = -across, .yy = 0 };
                 c.FT_Outline_Transform(&slot.outline, &matrix);
             }
+            var box: c.FT_BBox = undefined;
+            c.FT_Outline_Get_CBox(&slot.outline, &box);
+            const max_side = @as(c.FT_Pos, options.max_side) * 64;
+            if (box.xMax - box.xMin > max_side or box.yMax - box.yMin > max_side) return error.GlyphTooLarge;
         }
         if (slot.format != c.FT_GLYPH_FORMAT_BITMAP) try check(c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL));
 

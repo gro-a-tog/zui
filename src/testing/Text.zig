@@ -229,6 +229,8 @@ inline fn appendBox(gpa: Allocator, glyph: u32, size: u32, share: f32, out: *std
     const px = @as(f32, @floatFromInt(size)) / 64;
     const width = @max(1, @as(u16, @round(px / 2 * share)));
     const height = @max(1, @as(u16, @round(px * 0.75)));
+    // As the FreeType stack draws none larger than a page.
+    if (height > scene.atlas_page_size) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
     const texel_bytes: usize = switch (format) {
         .a8 => 1,
         .rgba8 => 4,
