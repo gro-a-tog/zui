@@ -219,6 +219,11 @@ pub const PopupPlacement = struct {
     side: style.Anchor.Side = .bottom,
     alignment: style.Anchor.Alignment = .start,
     gap: f32 = 0,
+    /// How far the surface reaches past each side of `size`, in whole logical
+    /// pixels, for a shadow, a ring or an arrow around the element. The system
+    /// places the pop-up without it, and the pointer goes past it to what is
+    /// under the pop-up.
+    outset: geometry.Edges = .{},
 };
 
 /// Whether `Platform` opens pop-up windows, which it says by declaring
@@ -231,13 +236,17 @@ pub const PopupPlacement = struct {
 ///         scale(popup: *const Popup) f32
 ///         position(popup: *const Popup) geometry.Point
 ///         surface(popup: *Popup) Surface
+///         setOutset(popup: *Popup, outset: geometry.Edges) void
 ///         requestFrame(popup: *Popup) void
 ///
 /// A pop-up is a surface of its own that the system shows beside its
 /// window, past the window's edges where it must. Its events carry its own
 /// id: `resize` once the system has placed it, while `position` says where
 /// it went in the window's logical pixels, then `frame_ready`, and
-/// `close_requested` when the system took it away. Its pointer events come
+/// `close_requested` when the system took it away. `size` is that of the
+/// surface, with the outset, and `position` where the top-left corner of the
+/// element is, which the outset lies around. `setOutset` gives it another one
+/// from its next frame on, and sends no event. Its pointer events come
 /// as the window's, in the window's coordinates. A platform that does not
 /// declare these shows an anchored element inside its window.
 pub fn hasPopups(comptime Platform: type) bool {

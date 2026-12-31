@@ -611,7 +611,7 @@ pub fn inputOf(connection: *const Connection, surface: ?*wl.Surface) ?Input {
     if (connection.windowOf(surface)) |window| return .{ .window = window, .offset = .{} };
     const wanted = surface orelse return null;
     for (connection.popups.items) |popup| {
-        if (popup.wl_surface == wanted) return .{ .window = popup.parent, .offset = popup.position() };
+        if (popup.wl_surface == wanted) return .{ .window = popup.parent, .offset = popup.corner() };
     }
     return null;
 }
