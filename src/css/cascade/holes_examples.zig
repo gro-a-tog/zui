@@ -356,6 +356,7 @@ test "elements that come and go while their layers move leave none of them behin
         const rules = &window.core.styles.?.rules;
         var pairs: examples.Sweeps = .{};
         var lists: examples.Sweeps = .{};
+        var groups: examples.Sweeps = .{};
         var held: usize = 0;
         // A sweep comes every 85 rounds or so, and each 254 rounds end as the
         // 254 before them did. The rooms of the lists are at their largest
@@ -370,10 +371,12 @@ test "elements that come and go while their layers move leave none of them behin
             try testing.expect(rules.painted.items.len <= rules.moving.limits.painted);
             try pairs.see(rules.moving.count());
             try lists.see(rules.painted.items.len);
+            try groups.see(rules.images.items.len);
             const now = counting.allocated_bytes - counting.freed_bytes;
             if (round < warm) held = @max(held, now) else try testing.expect(now <= held);
         }
-        try testing.expect(pairs.count >= 2 and lists.count >= 2);
+        // The group of a mask's images fills up before the lists do.
+        try testing.expect(pairs.count >= 2 and @max(lists.count, groups.count) >= 2);
     }
 }
 

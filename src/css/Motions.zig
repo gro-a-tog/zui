@@ -2989,7 +2989,7 @@ const Builder = struct {
                     frame.background_size = if (sizes.len == 0) &.{.auto} else try deep.dupe(arena, sizes);
                 },
                 .object_position => if (longhands.object_position) |at| {
-                    if (!at.isCalculated()) frame.object_position = at.distances();
+                    frame.object_position = try deep.dupe(arena, at);
                 },
             };
             piece.lengths = &lengths;

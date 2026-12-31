@@ -1206,7 +1206,8 @@ pub const Stored = struct {
     /// The border shape, or the clip path as one with no inner shape.
     clip: BorderShape = .{ .outer = .{} },
     /// The element's images as it declares them, with the border shape in
-    /// `clip`. A motion of one allocates it.
+    /// `clip` or the place of its picture in `place`. A motion of either
+    /// allocates it.
     images: ?*style.Images = null,
     /// What a motion of the radii shows, which allocates it.
     corners: ?*Corners = null,
@@ -1231,8 +1232,12 @@ pub const Stored = struct {
     /// places what is positioned inside the element. Null before the first.
     was_filter: ?bool = null,
     /// The place of x and y of a translation or an origin with such a length,
-    /// which the element's transform record points at.
+    /// which the element's transform record points at, or of a picture, which the
+    /// images point at.
     place: style.paint.AnyPosition = .{},
+    /// What places the picture: the images that the element declares, no more than
+    /// its numbers, or `place`.
+    placed_by: enum { declared, numbers, place } = .declared,
     /// The lists of shadows of an element that shows more than one.
     shadows: shadows.Lists = .{},
     /// Whether the colors of the shadows that the element declares mix in Oklab.
@@ -1379,11 +1384,17 @@ pub const Stored = struct {
             .filter => .{ .filters = effect.filter },
             .backdrop_filter => .{ .filters = effect.backdrop_filter },
             .clip_path => .{ .clip = effect.clip_path },
-            .border_shape, .radius => .{ .images = effect.images },
+            .border_shape, .radius, .object_position => .{ .images = effect.images },
             .offset_rotate => .{ .offset = individualOf(tape, node).offset },
             .border_color => .{ .border = .{ .color = tape.nodes.items(.paint)[node].border_color, .by_side = effect.border_colors } },
             else => unreachable,
         };
+    }
+
+    /// The copy of the element's images that a motion writes into, or null for a
+    /// property that they do not hold.
+    fn copyOfImages(stored: *const Stored) ?*style.Images {
+        return if (stored.corners) |corners| &corners.images else stored.images;
     }
 
     fn deinit(stored: *Stored, gpa: Allocator) void {
@@ -1929,6 +1940,7 @@ fn takeInElement(core: *Core, row: u32, taken: Motions, is_hidden: bool) Allocat
     if (table.stored.count() != 0) {
         if (wanted.contains(.radius)) try keepCorners(table, tape, gpa, key, node, fresh[@backingInt(Property.radius)]);
         if (wanted.contains(.border_color)) try keepSideColors(table, tape, gpa, key, node, fresh[@backingInt(Property.border_color)]);
+        if (wanted.contains(.object_position)) keepPlace(table, tape, key, node, fresh[@backingInt(Property.object_position)]);
     }
     if (wanted.intersectWith(size_properties).count() != 0) if (mixesSizes(animated, &fresh, sizes)) try ensureOffsets(tape, gpa, node);
     if (animated != null and wanted.intersectWith(share_properties).count() != 0) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
@@ -2223,7 +2235,7 @@ fn ensureStored(table: *Table, gpa: Allocator, key: Tape.Key, property: Property
     const stored = try gpa.create(Stored);
     errdefer gpa.destroy(stored);
     stored.* = .{
-        .images = if (property == .border_shape) try gpa.create(style.Images) else null,
+        .images = if (property == .border_shape or property == .object_position) try gpa.create(style.Images) else null,
         .corners = if (property == .radius) try gpa.create(Stored.Corners) else null,
     };
     if (stored.images) |images| images.* = .{};
@@ -2297,7 +2309,7 @@ const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width,
 
 /// The properties whose lengths a math function may give, and the color of a
 /// border, which a list holds where its sides are in more than one.
-const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .border_color, .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin, .flex_basis })).unionWith(layer_properties);
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .border_color, .margin, .inset, .padding, .row_gap, .column_gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin, .flex_basis })).unionWith(picture_properties);
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -2368,7 +2380,9 @@ noinline fn keepCorners(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Ke
     const stored = table.stored.get(.{ .element = key, .property = .radius }) orelse return;
     try ensureDecor(tape, gpa, node);
     try tape.markStepped(gpa);
+    const images = declaredImages(table, tape, key, node);
     stored.keepOwn(tape, node, .radius, declared);
+    stored.own = .{ .images = images };
 }
 
 /// Makes the `Stored` of the radii that `moving` takes to `after`, which the
@@ -3250,6 +3264,7 @@ const Allows = struct {
 inline fn send(table: *Table, tape: *Tape, gpa: Allocator, key: Tape.Key, property: Property, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows) Allocator.Error!void {
     if (property == .radius) try reserveCorners(table, tape, gpa, key, moving, after);
     if (property == .border_color and moving.target.class == .lengths) try keepSideColors(table, tape, gpa, key, moving.node, moving.declared);
+    if (property == .object_position and moving.target.class == .lengths) keepPlace(table, tape, key, moving.node, moving.declared);
     if (allows.keywords or holdsShape(property) or Shown.movesByLength(property, moving.target, after) or moving.stored != null) return sendHeld(table, gpa, key, property, moving, after, now, allows);
     sendOn(moving, after, now, allows);
 }
@@ -6088,7 +6103,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto),
         inline .transform_origin, .perspective_origin => |origin| originShown(tape, node, origin, list),
         inline .background_position_x, .background_position_y, .background_size => |layered| layersShown(tape, node, layered, list),
-        .object_position => pictureShown(tape, node),
+        .object_position => pictureShown(tape, node, list),
     };
 }
 
@@ -6747,22 +6762,86 @@ fn sizeOf(kinds: u32, list: *const length_lists.List, i: usize) style.paint.Laye
     return .{ .size = .{ .width = sides[0], .height = sides[1] } };
 }
 
-/// Where the picture of element `node` of `tape` lies in its box, which moves
-/// nowhere where a math function says. Out of line, as `layersShown` is.
-noinline fn pictureShown(tape: *const Tape, node: u32) Shown {
+/// Where the picture of element `node` of `tape` lies in its box. `list` is as
+/// `read` has it. Out of line, as `layersShown` is.
+noinline fn pictureShown(tape: *const Tape, node: u32, list: *length_lists.List) Shown {
     const decor = &tape.decors.items[tape.decorOf(node) orelse return .{}];
-    if (decor.effect.images) |images| if (images.object_position != null) return calculated;
+    if (decor.effect.images) |images| if (images.object_position) |at| return listShown(&.{ at.x, at.y }, list);
     const at = (decor.image orelse return .{}).position;
     return numbers(4, .{ at.x.fixed, at.x.percent, at.y.fixed, at.y.percent });
 }
 
+/// `pictureShown` for where a keyframe places it.
+fn placeShown(at: style.paint.AnyPosition, list: *length_lists.List) Shown {
+    if (at.isCalculated()) return listShown(&.{ at.x, at.y }, list);
+    return numbers(4, .{ at.x.distance.px, at.x.distance.percent, at.y.distance.px, at.y.distance.percent });
+}
+
+/// Has the `Stored` of where the picture of element `node` of `tape` lies, where
+/// there is one, keep what the element declares of it, which reads as `declared`.
+noinline fn keepPlace(table: *const Table, tape: *const Tape, key: Tape.Key, node: u32, declared: Shown) void {
+    const stored = table.stored.get(.{ .element = key, .property = .object_position }) orelse return;
+    const images = declaredImages(table, tape, key, node);
+    stored.keepOwn(tape, node, .object_position, declared);
+    stored.own = .{ .images = images };
+}
+
+/// The images that element `node` of `tape` declares, which its decor points at
+/// unless a motion written before shows a copy of them.
+fn declaredImages(table: *const Table, tape: *const Tape, key: Tape.Key, node: u32) ?*const style.Images {
+    const shown = tape.decors.items[tape.decorOf(node) orelse return null].effect.images orelse return null;
+    return for ([_]Property{ .object_position, .radius, .border_shape }) |property| {
+        const stored = table.stored.get(.{ .element = key, .property = property }) orelse continue;
+        if (stored.copyOfImages() == shown) break stored.own.images;
+    } else shown;
+}
+
 /// `write` for where a picture lies in its box.
-noinline fn writePicture(tape: *Tape, node: u32, shown: Shown) bool {
-    if (shown.class != .number) return false;
+noinline fn writePicture(table: *const Table, tape: *Tape, node: u32, shown: Shown) bool {
+    if (shown.class != .number and shown.class != .lengths) return false;
     const decor = &tape.decors.items[tape.decorOf(node) orelse return false];
-    const v = shown.vector;
-    if (decor.image) |*picture| picture.position = .{ .x = .{ .fixed = v[0], .percent = v[1] }, .y = .{ .fixed = v[2], .percent = v[3] } };
+    const key = tape.nodes.items(.key)[node];
+    if (shown.class == .number) {
+        const v = shown.vector;
+        if (decor.image) |*picture| picture.position = .{ .x = .{ .fixed = v[0], .percent = v[1] }, .y = .{ .fixed = v[2], .percent = v[3] } };
+    }
+    const stored = table.stored.get(.{ .element = key, .property = .object_position }) orelse return true;
+    stored.placed_by = if (shown.eql(stored.declared)) .declared else if (shown.class == .number) .numbers else .place;
+    if (stored.placed_by == .place) {
+        const items = &shown.held.lengths.items;
+        stored.place = .{ .x = items[0], .y = items[1] };
+    }
+    placePicture(table, &decor.effect, key);
     return true;
+}
+
+/// Has the images of `effect`, that of element `key`, say where a motion places its
+/// picture: those that a motion of its radii or its border shape shows, or else a
+/// copy of the declared ones.
+fn placePicture(table: *const Table, effect: *Tape.Effect, key: Tape.Key) void {
+    const stored = table.stored.get(.{ .element = key, .property = .object_position }) orelse return;
+    const own = stored.own.images;
+    const declared = if (own) |images| images.object_position else null;
+    const at = switch (stored.placed_by) {
+        .declared => declared,
+        .numbers => null,
+        .place => &stored.place,
+    };
+    if (effect.images) |shown| for ([_]Property{ .radius, .border_shape }) |property| {
+        const other = table.stored.get(.{ .element = key, .property = property }) orelse continue;
+        const copy = other.copyOfImages().?;
+        if (copy != shown) continue;
+        copy.object_position = at;
+        return;
+    };
+    const images = stored.images.?;
+    // What the copy points at may go while no motion shows it.
+    images.* = .{};
+    effect.images = if (at == declared) own else moved: {
+        if (own) |found| images.* = found.*;
+        images.object_position = at;
+        break :moved images;
+    };
 }
 
 const no_lengths: style.Lengths = .{};
@@ -7135,6 +7214,7 @@ noinline fn writeBorderShape(table: *const Table, tape: *Tape, node: u32, shown:
         images.contour.?.border_shape = if (shown.class == .border) &stored.clip else null;
         break :moved images;
     };
+    placePicture(table, &tape.decors.items[index].effect, tape.nodes.items(.key)[node]);
     return true;
 }
 
@@ -7181,6 +7261,7 @@ noinline fn writeRadii(table: *const Table, tape: *Tape, node: u32, shown: Shown
         }
         break :moved &corners.images;
     };
+    placePicture(table, &tape.decors.items[index].effect, key);
     return true;
 }
 
@@ -7216,6 +7297,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         if (property == .radius) return writeRadii(table, tape, node, shown) orelse false;
         if (property == .border_color) return writeSideColors(table, tape, node, shown) orelse false;
         if (layer_properties.contains(property)) return writeLayers(table, tape, node, property, shown);
+        if (property == .object_position) return writePicture(table, tape, node, shown);
         writeLengths(table, tape, node, property, shown.held.lengths);
         return false;
     }
@@ -7430,7 +7512,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         },
         inline .transform_origin, .perspective_origin => |origin| return writeOrigin(tape, node, origin, v),
         inline .background_position_x, .background_position_y, .background_size => |layered| return writeLayers(table, tape, node, layered, shown),
-        .object_position => return writePicture(tape, node, shown),
+        .object_position => return writePicture(table, tape, node, shown),
     }
     return false;
 }
@@ -7811,7 +7893,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         inline .transform_origin, .perspective_origin => |origin| pivotShown(@field(keyframe, @tagName(origin)).?, list),
         inline .background_position_x, .background_position_y => |axis| placesShown(@field(keyframe, @tagName(axis)).?, list),
         .background_size => sizesShown(keyframe.background_size.?, list),
-        .object_position => numbers(4, .{ keyframe.object_position.?.x.px, keyframe.object_position.?.x.percent, keyframe.object_position.?.y.px, keyframe.object_position.?.y.percent }),
+        .object_position => placeShown(keyframe.object_position.?, list),
     };
 }
 

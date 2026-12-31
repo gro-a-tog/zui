@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const animation = @import("../../animation.zig");
 const image = @import("../../image.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -89,6 +90,10 @@ const cases = [_]Case{
     .{ .reads = .object_position, .frames = "from { object-position: left 60% top 80% } to { object-position: right 80% bottom 40% }", .own = "object-position: top 20% left 40%; animation-composition: add", .shows = .{ .{ 90, 95, 0, 0 }, .{ 80, 90, 0, 0 }, .{ 70, 85, 0, 0 } } },
     .{ .reads = .object_position, .start = "object-position: 0 1em", .own = "font-size: 10px; object-position: 100% 50px", .shows = .{ .{ 25, 20, 0, 0 }, .{ 50, 30, 0, 0 }, .{ 75, 40, 0, 0 } } },
     .{ .reads = .object_position, .start = "object-position: 0 0", .own = "object-position: 100% 50px; transition-property: background-position", .shows = .{ .{ 100, 50, 0, 0 }, .{ 100, 50, 0, 0 }, .{ 100, 50, 0, 0 } } },
+    .{ .reads = .object_position, .frames = "from { object-position: min(50%, 20px) 0 } to { object-position: 60px max(10%, 40px) }", .shows = .{ .{ 30, 10, 0, 0 }, .{ 40, 20, 0, 0 }, .{ 50, 30, 0, 0 } } },
+    .{ .reads = .object_position, .frames = "from { object-position: 10px 10px } to { object-position: min(50%, 20px) 0 }", .own = "object-position: min(10%, 40px) 0; animation-composition: add", .shows = .{ .{ 22.5, 7.5, 0, 0 }, .{ 25, 5, 0, 0 }, .{ 27.5, 2.5, 0, 0 } } },
+    .{ .reads = .object_position, .start = "object-position: 0 0", .own = "object-position: min(100%, 40px) max(20%, 40px)", .shows = .{ .{ 10, 10, 0, 0 }, .{ 20, 20, 0, 0 }, .{ 30, 30, 0, 0 } } },
+    .{ .reads = .object_position, .start = "object-position: clamp(10px, 80%, 40px) 0", .own = "object-position: 80px 40px", .shows = .{ .{ 50, 10, 0, 0 }, .{ 60, 20, 0, 0 }, .{ 70, 30, 0, 0 } } },
 };
 
 const page_sheet =
@@ -147,6 +152,7 @@ fn shownOf(window: *const TestWindow, node: u32, property: style.Animatable) [4]
     const tape = &window.core.views.items(.tape)[0];
     const decor = &tape.decors.items[tape.decorOf(node).?];
     if (property == .object_position) {
+        if (decor.effect.images) |images| if (images.object_position) |at| return .{ at.x.resolve(100), at.y.resolve(100), 0, 0 };
         const at = decor.image.?.position;
         return .{ at.x.resolve(100, 0), at.y.resolve(100, 0), 0, 0 };
     }
@@ -207,6 +213,69 @@ const sliding_sheet =
     \\.on .inner { background-position: 40px 0 }
     \\
 ;
+
+test "a picture's place, its corners and its border shape each move while the others do" {
+    const picture = try image.encodePng(testing.allocator, 1, 1, &.{ 255, 0, 0, 255 });
+    defer testing.allocator.free(picture);
+    const parts = [_][2][]const u8{
+        .{ "object-position: min(50%, 20px) 0", "object-position: 60px max(10%, 40px)" },
+        .{ "border-radius: min(50%, 10px)", "border-radius: 30px" },
+        .{ "border-shape: circle(10px)", "border-shape: circle(min(50%, 30px))" },
+    };
+    // Each set of the parts moves, and in the end the element has its own again.
+    for (1..8) |moving| {
+        errdefer std.debug.print("{b}\n", .{moving});
+        var sheet: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer sheet.deinit();
+        const out = &sheet.writer;
+        for ([_][]const u8{ "shown", "on" }, 0..) |name, end| {
+            try out.print(".{s} {{ width: 100px; height: 100px; ", .{name});
+            for (parts, 0..) |part, i| if ((moving >> @intCast(i)) & 1 != 0) try out.print("{s}; ", .{part[end]});
+            try out.writeAll("transition: all 1s linear }\n");
+        }
+        const off = examples.classes(&.{"shown"});
+        var root: Element = .{ .picture = picture, .box = .{ .id = .named("shown"), .classes = off } };
+        var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &root }, .{ .sheet = sheet.written() });
+        defer window.deinit();
+        try window.frame();
+        const tape = &window.core.views.items(.tape)[0];
+        const node = examples.find(&window, .named("shown"));
+        for (0..2) |turn| {
+            const start: i96 = @as(i96, turn) * 4000;
+            for ([_]bool{ true, false }, [_]i96{ start, start + 2000 }) |is_on, from| {
+                try stepTo(&window, from);
+                root.box.classes = if (is_on) examples.classes(&.{ "shown", "on" }) else off;
+                window.invalidate();
+                try window.frame();
+                for ([_]i96{ 0, 250, 500, 1000 }) |ms| {
+                    try stepTo(&window, from + ms);
+                    const way = @as(f32, @floatFromInt(ms)) / 1000;
+                    const t = if (is_on) way else 1 - way;
+                    const decor = &tape.decors.items[tape.decorOf(node).?];
+                    if (moving & 1 != 0) {
+                        const at = shownOf(&window, node, .object_position);
+                        try testing.expectApproxEqAbs(20 + 40 * t, at[0], 0.01);
+                        try testing.expectApproxEqAbs(40 * t, at[1], 0.01);
+                    }
+                    if (moving & 4 != 0) {
+                        const shape = decor.effect.images.?.contour.?.border_shape.?.outer.shape.?;
+                        const radius = if (shape == .calculated) shape.calculated.circle.radius.length.resolve(100) else shape.circle.radius.length.resolve(100);
+                        try testing.expectApproxEqAbs(10 + 20 * t, radius, 0.01);
+                    } else if (moving & 2 != 0) {
+                        const contour: style.paint.Contour = if (decor.effect.images) |images| images.contour orelse .{} else .{};
+                        const radius = switch (contour.radii[0]) {
+                            .box => tape.nodes.items(.paint)[node].radius.top_left,
+                            .radius => |both| both.x.resolve(100),
+                            .calculated => |both| both.x.resolve(100),
+                        };
+                        try testing.expectApproxEqAbs(10 + 20 * t, radius, 0.01);
+                    }
+                }
+            }
+        }
+        try testing.expect(!animation.isRunning(&window.core.scene.animations));
+    }
+}
 
 test "a transition of a layer's place runs no body, goes on across a restyle, and leaves the element its own" {
     var dial: Dial = .{};
