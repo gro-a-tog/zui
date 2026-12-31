@@ -432,7 +432,9 @@ noinline fn computeMoving(resolver: *Resolver, gpa: Allocator, rules: *const Rul
     if (resolver.passing.get(key)) |outcome| return outcome;
     if (resolver.scratch == null) resolver.scratch = .init(gpa);
     if (try resolver.again(key, rules.contextual[key.contextual].property)) |outcome| {
-        try resolver.passing.put(gpa, key, outcome);
+        try resolver.passing.ensureUnusedCapacity(gpa, 1);
+        // Not `putAssumeCapacity`, so that the compiler inlines the one in `compute`.
+        resolver.passing.putAssumeCapacityNoClobber(key, outcome);
         return outcome;
     }
     resolver.is_passing = true;

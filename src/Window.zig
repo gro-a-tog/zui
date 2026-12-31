@@ -1233,45 +1233,52 @@ pub fn allowKeep(core: *Self, index: u32) void {
     if (spare.is_marked) return;
     const tape = core.tapeOf(index);
     if (tape.nodes.len == 0) return;
-    core.reserveSpare(spare, tape) catch return;
-    spare.is_marked = true;
-    core.keeping.marks += 1;
-}
-
-/// Gives `spare` a tape with room for what `tape` holds.
-fn reserveSpare(core: *const Self, spare: *Spare, tape: *const Tape) Allocator.Error!void {
-    if (spare.tape == null) {
-        const made = try core.gpa.create(Tape);
+    const kept = spare.tape orelse made: {
+        const made = core.gpa.create(Tape) catch return;
         made.* = .empty;
         spare.tape = made;
-    }
-    try tape.reserveSpare(spare.tape.?, core.gpa);
+        break :made made;
+    };
+    tape.reserveSpare(kept, core.gpa) catch return;
+    spare.is_marked = true;
+    core.keeping.marks += 1;
 }
 
 /// Readies the tape of view `index` for its body, keeping what it holds when
 /// `allowKeep` or the sheet let it. Out of line, so that a render that keeps none
 /// pays the test of `keeping` alone.
 noinline fn turnKeeping(core: *Self, index: u32, tape: *Tape) void {
+    if (core.keeping.is_for_motions) return core.turnShown(index, tape);
     const spare = &core.spares.items[index];
-    const is_marked = spare.is_marked;
+    if (!spare.is_marked) return tape.clearRetainingCapacity();
     spare.is_marked = false;
-    core.keeping.marks -= @intFromBool(is_marked);
+    core.keeping.marks -= 1;
     const marks = core.views.items(.dirty)[index];
-    const is_for_motions = core.keeping.is_for_motions;
-    const renders = core.views.items(.renders)[index];
-    var entry: Kept = .{ .view = index, .renders = renders, .marks = if (is_marked and !marks.layout) marks else null };
-    // One that a restyle marked for layout showed what it holds too, but what a
+    if (marks.layout or tape.nodes.len == 0) return tape.clearRetainingCapacity();
+    if (!tape.keepInto(spare.tape.?)) return;
+    spare.at = @intCast(core.kept.items.len);
+    core.kept.appendAssumeCapacity(.{ .view = index, .renders = core.views.items(.renders)[index], .marks = marks });
+}
+
+/// `turnKeeping` where every view keeps its tape for the motions of the sheet.
+noinline fn turnShown(core: *Self, index: u32, tape: *Tape) void {
+    const spare = &core.spares.items[index];
+    const marks = core.views.items(.dirty)[index];
+    var entry: Kept = .{ .view = index, .renders = core.views.items(.renders)[index], .marks = if (spare.is_marked and !marks.layout) marks else null };
+    // A view that a restyle marked for layout showed what it holds too. What a
     // body declared earlier in this frame showed nowhere.
-    const showed = tape.nodes.len != 0 and (!marks.layout or (is_for_motions and !core.hasBegun(index)));
-    var is_kept = showed and (is_marked or is_for_motions);
-    if (is_kept and !is_marked) core.reserveSpare(spare, tape) catch {
-        is_kept = false;
+    const showed = tape.nodes.len != 0 and (!marks.layout or !core.hasBegun(index));
+    if (showed) core.allowKeep(index);
+    const has_room = showed and spare.is_marked;
+    core.keeping.marks -= @intFromBool(spare.is_marked);
+    spare.is_marked = false;
+    const is_kept = if (has_room) tape.keepInto(spare.tape.?) else cleared: {
+        tape.clearRetainingCapacity();
+        break :cleared false;
     };
-    if (is_kept) is_kept = tape.keepInto(spare.tape.?) else tape.clearRetainingCapacity();
     if (!is_kept) {
-        if (!is_for_motions) return;
         // `hasBegun` finds it, and `keptTape` does not.
-        entry.renders = renders -% 1;
+        entry.renders -%= 1;
         entry.marks = null;
     }
     spare.at = @intCast(core.kept.items.len);
