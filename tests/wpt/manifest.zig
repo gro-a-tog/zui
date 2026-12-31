@@ -28,9 +28,11 @@ pub const Kind = enum {
         };
     }
 
-    /// The kind that `comment`, the end of a line of the record, marks. The
-    /// list of crashes says there where each reference test crashed.
-    pub fn ofMark(comment: []const u8) Kind {
+    /// The kind of the test at `path`, by its name or else by what `comment`,
+    /// the end of its line of the record, marks. The list of crashes says there
+    /// where each test crashed.
+    pub fn of(path: []const u8, comment: []const u8) Kind {
+        if (byName(path) == .crash) return .crash;
         for (std.enums.values(Kind)) |kind| {
             if (std.mem.eql(u8, comment, kind.mark() orelse continue)) return kind;
         }
@@ -175,6 +177,8 @@ test byName {
 }
 
 test "a line of the record says which kind of test it is" {
-    for (std.enums.values(Kind)) |kind| try std.testing.expectEqual(kind, Kind.ofMark(kind.mark() orelse ""));
-    try std.testing.expectEqual(Kind.pictures, Kind.ofMark("# src/scene.zig:723"));
+    const path = "css/css-flexbox/a.html";
+    for (std.enums.values(Kind)) |kind| try std.testing.expectEqual(kind, Kind.of(path, kind.mark() orelse ""));
+    try std.testing.expectEqual(Kind.pictures, Kind.of(path, "# src/scene.zig:723"));
+    try std.testing.expectEqual(Kind.crash, Kind.of("css/css-flexbox/crashtests/a.html", "# src/scene.zig:723"));
 }

@@ -623,7 +623,7 @@ fn readRecord(arena: Allocator, io: Io, dir: Io.Dir, path: []const u8) ![]const 
         const comment = std.mem.findScalar(u8, line, '#') orelse line.len;
         const test_path = std.mem.trim(u8, line[0..comment], " \t\r");
         if (test_path.len == 0) continue;
-        try list.append(arena, .{ .path = test_path, .kind = .ofMark(std.mem.trimEnd(u8, line[comment..], " \t\r")) });
+        try list.append(arena, .{ .path = test_path, .kind = .of(test_path, std.mem.trimEnd(u8, line[comment..], " \t\r")) });
     }
     std.mem.sort(Test, list.items, {}, isBefore);
     return list.items;
