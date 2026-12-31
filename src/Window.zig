@@ -254,16 +254,16 @@ shell: windowing.Status = .{},
 
 /// By view, as an index into `views`: the spare tape that keeps what the
 /// view's tape held while its body runs again, which only a view that an
-/// event pass reached has, and whether the next render may keep it.
+/// event pass reached or that `keeping` names has, and whether the next render
+/// may keep it.
 spares: std.ArrayList(Spare) = .empty,
-/// The views whose bodies an event pass asked to run and which ran since
-/// `render` began, in the order they began. `reserveView` gives it room, so
-/// that the start of a body cannot fail.
+/// The views that kept their tape as their bodies began to run since `render`
+/// began, in the order they began. `reserveView` gives it room, so that the
+/// start of a body cannot fail.
 kept: std.ArrayList(Kept) = .empty,
-/// How many views of `spares` may keep their tape at their next render,
-/// which every render reads, so that a frame no event pass asked for pays
-/// one test of it.
-keep_marks: u32 = 0,
+/// Which views may keep their tape at their next render, which every render
+/// reads, so that a frame no event pass asked for pays one test of it.
+keeping: Keeping = .{},
 /// Whether the last `render` gave a view back the tape it kept.
 has_kept: bool = false,
 /// What the stale-view check keeps, which only a build that has it has.
@@ -412,11 +412,7 @@ pub fn deinit(core: *Self) void {
     core.handed.deinit(gpa);
     core.restyles.deinit(gpa);
     core.repaint.deinit(gpa);
-    for (core.spares.items) |spare| {
-        const tape = spare.tape orelse continue;
-        tape.deinit(gpa);
-        gpa.destroy(tape);
-    }
+    for (core.spares.items) |*spare| spare.free(gpa);
     core.spares.deinit(gpa);
     core.kept.deinit(gpa);
     core.pointer.deinit(gpa);
@@ -1179,7 +1175,7 @@ pub fn render(core: *Self) Allocator.Error!void {
     const animations = &core.scene.animations;
     if (core.styles == null and animations.entries.count() != 0) try animation.noteRuns(core);
     if (animations.isNoted()) try animation.takeDeclared(core, false);
-    if (core.kept.items.len != 0 or core.keep_marks != 0) core.keepUnchanged();
+    if (core.kept.items.len != 0 or !core.keeping.isNone()) core.keepUnchanged();
     if (core.element_states.entries.count() != 0) element_state.sweep(core);
     // A debug build keeps why each body ran, and any other only while an
     // inspector looks, which scans for itself.
@@ -1197,6 +1193,37 @@ const Spare = struct {
     tape: ?*Tape = null,
     /// Whether the next render of the view keeps what its tape holds.
     is_marked: bool = false,
+    /// Whether the tape was made for the motions of the sheet alone, so that
+    /// `freePassing` may free it.
+    is_passing: bool = false,
+    /// Where `kept` has the view last, if it still does.
+    at: u32 = 0,
+
+    fn free(spare: *Spare, gpa: Allocator) void {
+        const tape = spare.tape orelse return;
+        tape.deinit(gpa);
+        gpa.destroy(tape);
+        spare.tape = null;
+        spare.is_passing = false;
+    }
+};
+
+/// Which views keep their tape as their bodies begin to run.
+const Keeping = bitpack struct(u32) {
+    /// How many views `allowKeep` marked.
+    marks: u29 = 0,
+    /// Whether a passing tape was made since `freePassing` ran.
+    has_new: bool = false,
+    /// Whether the views that ran before it held more than `most_passing`.
+    was_full: bool = false,
+    /// Whether every view does, for a sheet whose rules may bring a transition with
+    /// the value that it moves, which starts from what the element showed before
+    /// (css-transitions-1 §starting).
+    is_for_motions: bool = false,
+
+    inline fn isNone(keeping: Keeping) bool {
+        return @as(u32, @bitCast(keeping)) == 0;
+    }
 };
 
 /// A view whose tape `Tape.keepInto` kept as its body began to run.
@@ -1205,8 +1232,8 @@ const Kept = struct {
     /// The view's `renders` then. A view whose body ran again in the same
     /// frame no longer keeps what it held.
     renders: u32,
-    /// Its marks before its body ran.
-    marks: view.Dirty,
+    /// Its marks before its body ran, or null where it takes back no tape.
+    marks: ?view.Dirty,
 };
 
 /// Lets the next render of view `index` keep what its tape holds, so that a
@@ -1215,6 +1242,7 @@ const Kept = struct {
 pub fn allowKeep(core: *Self, index: u32) void {
     const spare = &core.spares.items[index];
     if (spare.is_marked) return;
+    spare.is_passing = false;
     const tape = core.tapeOf(index);
     if (tape.nodes.len == 0) return;
     const kept = spare.tape orelse made: {
@@ -1225,21 +1253,98 @@ pub fn allowKeep(core: *Self, index: u32) void {
     };
     tape.reserveSpare(kept, core.gpa) catch return;
     spare.is_marked = true;
-    core.keep_marks += 1;
+    core.keeping.marks += 1;
 }
 
 /// Readies the tape of view `index` for its body, keeping what it holds when
-/// `allowKeep` let it. Out of line, so that a render no event pass asked for
-/// pays the test of `keep_marks` alone.
+/// `allowKeep` or the sheet let it. Out of line, so that a render that keeps none
+/// pays the test of `keeping` alone.
 noinline fn turnKeeping(core: *Self, index: u32, tape: *Tape) void {
+    if (core.keeping.is_for_motions) return core.turnShown(index, tape);
     const spare = &core.spares.items[index];
     if (!spare.is_marked) return tape.clearRetainingCapacity();
     spare.is_marked = false;
-    core.keep_marks -= 1;
+    core.keeping.marks -= 1;
     const marks = core.views.items(.dirty)[index];
     if (marks.layout or tape.nodes.len == 0) return tape.clearRetainingCapacity();
     if (!tape.keepInto(spare.tape.?)) return;
+    spare.at = @intCast(core.kept.items.len);
     core.kept.appendAssumeCapacity(.{ .view = index, .renders = core.views.items(.renders)[index], .marks = marks });
+}
+
+/// `turnKeeping` where every view keeps its tape for the motions of the sheet.
+noinline fn turnShown(core: *Self, index: u32, tape: *Tape) void {
+    const spare = &core.spares.items[index];
+    const marks = core.views.items(.dirty)[index];
+    var entry: Kept = .{ .view = index, .renders = core.views.items(.renders)[index], .marks = if (spare.is_marked and !marks.layout) marks else null };
+    // A view that a restyle marked for layout showed what it holds too. What a
+    // body declared earlier in this frame showed nowhere.
+    const showed = tape.nodes.len != 0 and (!marks.layout or !core.hasBegun(index));
+    if (showed) {
+        const is_new = spare.tape == null;
+        const is_passing = is_new or spare.is_passing;
+        core.allowKeep(index);
+        spare.is_passing = is_passing and spare.tape != null;
+        if (is_new and spare.is_passing) core.keeping.has_new = true;
+    }
+    const has_room = showed and spare.is_marked;
+    core.keeping.marks -= @intFromBool(spare.is_marked);
+    spare.is_marked = false;
+    const is_kept = if (has_room) tape.keepInto(spare.tape.?) else cleared: {
+        tape.clearRetainingCapacity();
+        break :cleared false;
+    };
+    if (!is_kept) {
+        // `hasBegun` finds it, and `keptTape` does not.
+        entry.renders -%= 1;
+        entry.marks = null;
+    }
+    spare.at = @intCast(core.kept.items.len);
+    core.kept.appendAssumeCapacity(entry);
+}
+
+/// Whether the body of view `index` began in this frame, where `keeping` has every
+/// view keep its tape.
+fn hasBegun(core: *const Self, index: u32) bool {
+    // Each entry leaves its place in the spare of its view, so one from an earlier
+    // frame is past the end or names another view.
+    const at = core.spares.items[index].at;
+    return at < core.kept.items.len and core.kept.items[at].view == index;
+}
+
+/// How many bytes the passing tapes may take between two frames.
+const most_passing = 128 * 1024;
+
+/// Frees the passing tapes of the views that did not run in this frame, where all
+/// of them take more than `most_passing`. Those of the views that ran go too where
+/// they alone do, unless the frame before had as many, so that a body that runs once
+/// leaves nothing and one that runs in every frame allocates nothing.
+noinline fn freePassing(core: *Self) void {
+    var ran: usize = 0;
+    var all: usize = 0;
+    for (core.spares.items, 0..) |*spare, index| {
+        if (!spare.is_passing) continue;
+        const size = spare.tape.?.queryCapacity();
+        all += size;
+        if (core.hasBegun(@intCast(index))) ran += size;
+    }
+    const is_full = ran > most_passing;
+    const frees_ran = is_full and !core.keeping.was_full;
+    if (all > most_passing) for (core.spares.items, 0..) |*spare, index| {
+        if (spare.is_passing and (frees_ran or !core.hasBegun(@intCast(index)))) spare.free(core.gpa);
+    };
+    core.keeping.has_new = false;
+    core.keeping.was_full = is_full;
+}
+
+/// The tape that view `index` kept as its body began to run in this frame, or null
+/// when it kept none.
+pub fn keptTape(core: *const Self, index: u32) ?*const Tape {
+    if (core.kept.items.len == 0 or index >= core.spares.items.len) return null;
+    const spare = &core.spares.items[index];
+    if (spare.at >= core.kept.items.len) return null;
+    const kept = &core.kept.items[spare.at];
+    return if (kept.view == index and kept.renders == core.views.items(.renders)[index]) spare.tape else null;
 }
 
 /// Gives each view whose tape `turnKeeping` kept, and whose body declared
@@ -1254,23 +1359,25 @@ fn keepUnchanged(core: *Self) void {
     while (i > 0) {
         i -= 1;
         const entry = core.kept.items[i];
+        const before = entry.marks orelse continue;
         if (renders[entry.view] != entry.renders or !core.isUnchanged(entry.view)) continue;
         core.tapeOf(entry.view).restore(core.spares.items[entry.view].tape.?);
         const marks = &dirty[entry.view];
         marks.layout = false;
-        marks.has_content = entry.marks.has_content;
-        marks.has_measured = entry.marks.has_measured;
+        marks.has_content = before.has_content;
+        marks.has_measured = before.has_measured;
         // A layout may have set these too, and it does not run again.
-        marks.takes_width = entry.marks.takes_width;
-        marks.takes_height = entry.marks.takes_height;
+        marks.takes_width = before.takes_width;
+        marks.takes_height = before.takes_height;
         core.has_kept = true;
     }
     // A view that an event pass reached and that no render reached, such
     // as one that went, keeps nothing.
-    if (core.keep_marks != 0) {
+    if (core.keeping.marks != 0) {
         for (core.spares.items) |*spare| spare.is_marked = false;
-        core.keep_marks = 0;
+        core.keeping.marks = 0;
     }
+    if (core.keeping.has_new or core.keeping.was_full) core.freePassing();
 }
 
 /// Empties the tapes that renders kept, which point into a sheet that goes.
@@ -1278,7 +1385,7 @@ fn keepUnchanged(core: *Self) void {
 pub fn forgetKept(core: *Self) void {
     core.kept.clearRetainingCapacity();
     for (core.spares.items) |*spare| {
-        if (spare.tape) |tape| tape.clearRetainingCapacity();
+        if (spare.is_passing) spare.free(core.gpa) else if (spare.tape) |tape| tape.clearRetainingCapacity();
     }
 }
 
@@ -1378,7 +1485,7 @@ pub inline fn beginRender(core: *Self, index: u32) *Tape {
     views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
     const tape = core.tapeOf(index);
-    if (core.keep_marks != 0) core.turnKeeping(index, tape) else tape.clearRetainingCapacity();
+    if (!core.keeping.isNone()) core.turnKeeping(index, tape) else tape.clearRetainingCapacity();
     // The rectangles are those of the elements that are about to go, which
     // is so even when the body fails halfway.
     views.items(.dirty)[index].layout = true;

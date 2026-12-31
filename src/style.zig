@@ -1897,7 +1897,7 @@ pub const Keyframe = struct {
     background_position_x: ?[]const paint.AnyDistance = null,
     background_position_y: ?[]const paint.AnyDistance = null,
     background_size: ?[]const paint.LayerSize = null,
-    object_position: ?paint.Position = null,
+    object_position: ?paint.AnyPosition = null,
     flex_basis: ?Basis = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,

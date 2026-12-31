@@ -13,6 +13,7 @@ const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
 const animation = @import("../../animation.zig");
+const Turn = @import("../../image.zig").Store.Turn;
 const motion = @import("../../motion.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -64,6 +65,12 @@ shapes: std.array_hash_map.Auto(Tape.Key, float_shape_motions.Moving) = .empty,
 /// The other values of each element whose transition may move them, by the
 /// element's key, which `value_motions.zig` steps.
 values: std.array_hash_map.Auto(Tape.Key, value_motions.Moving) = .empty,
+/// How the pictures inside each element look that shows another look than its
+/// rules give it, by the element's key.
+looks: std.array_hash_map.Auto(Tape.Key, Look) = .empty,
+/// Whether one of `looks` changed in the restyle under way, after which what is
+/// inside its element is restyled too.
+has_new_look: bool = false,
 /// What `value_motions.zig` gave elements for `clip`.
 clips: Interned(style.ClipPath) = .{},
 /// What it gave them for their anchors, whose names the tapes point to. None
@@ -325,6 +332,16 @@ pub const Size = struct {
     moved: ?Io.Timestamp = null,
 };
 
+/// What a motion shows of how a picture looks, which the pictures inside its element
+/// inherit, or null for what its rules say.
+pub const Look = struct {
+    view: Tape.Key,
+    /// The pass of the cascade that reached the element last.
+    stamp: u32,
+    image_rendering: ?style.paint.Rendering = null,
+    image_orientation: ?Turn = null,
+};
+
 /// Where the transitions of one element lie in `running`.
 const Span = struct { start: usize, end: usize };
 
@@ -381,6 +398,7 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.shapes.deinit(gpa);
     for (motions.values.values()) |*moving| moving.deinit(gpa);
     motions.values.deinit(gpa);
+    motions.looks.deinit(gpa);
     motions.shown.deinit(gpa);
     motions.placed_items.deinit(gpa);
     motions.text.deinit(gpa);
@@ -403,6 +421,7 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     motions.shapes.clearRetainingCapacity();
     for (motions.values.values()) |*moving| moving.deinit(gpa);
     motions.values.clearRetainingCapacity();
+    motions.looks.clearRetainingCapacity();
     motions.axes.deinit(gpa);
     motions.axes = .{};
 }
@@ -794,6 +813,14 @@ pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, sta
         i -= 1;
         const moving = &motions.values.values()[i];
         if (moving.view == view and moving.stamp != stamp) motions.dropValues(gpa, motions.values.keys()[i]);
+    }
+    i = motions.looks.count();
+    while (i > 0) {
+        i -= 1;
+        const look = motions.looks.values()[i];
+        if (look.view != view or look.stamp == stamp) continue;
+        motions.looks.swapRemoveAt(i);
+        if (stamp != null) motions.has_new_look = true;
     }
 }
 

@@ -2,7 +2,8 @@
 //! what only the element knows (css-values-4 §calc-computed-value): what it
 //! knows is written in and read by `css.compile`, so that it means what the
 //! value written out means. A memo keyed by declaration and what it read
-//! keeps each value, so that a steady frame allocates nothing.
+//! keeps each value, so that a steady frame allocates nothing. One that a
+//! motion moves is kept for its pass alone.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -24,6 +25,7 @@ const Tape = @import("../../Tape.zig");
 const attributes = @import("attributes.zig");
 const Customs = @import("Customs.zig");
 const Holes = @import("Holes.zig");
+const MovingLists = @import("MovingLists.zig");
 const Radii = @import("Radii.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
@@ -40,6 +42,21 @@ memo: std.hash_map.Auto(Key, Outcome) = .empty,
 /// Without a value that `attr()` or a live value goes into, whose map does
 /// not say what it reads.
 substitutions: std.hash_map.Auto(Substitution, ?Substituted) = .empty,
+/// What the values that a motion moves compute to in this pass, and in the one
+/// before. Their lists lie in `lists`, in `rooms` or, where the cascade copies
+/// them, in the `scratch` of the pass.
+passing: std.hash_map.Auto(Key, Outcome) = .empty,
+passed: std.hash_map.Auto(Key, Outcome) = .empty,
+/// The lists of those that a decor or a text points at.
+lists: MovingLists = .{},
+/// The rooms of the others, which hold as `kept` does, those that `forget`
+/// took, and those that `freeForgotten` leaves for the next ones.
+rooms: std.ArrayList(std.heap.ArenaAllocator.State) = .empty,
+forgotten_rooms: std.ArrayList(std.heap.ArenaAllocator.State) = .empty,
+spare_rooms: std.ArrayList(std.heap.ArenaAllocator.State) = .empty,
+/// Whether `compute` keeps its value in `passing`, which then stands in the place
+/// of `memo`.
+is_passing: bool = false,
 /// The classes the values that hold the grid's lists were read from.
 kept: std.ArrayList(Rules.OneClass) = .empty,
 /// The classes `forget` took from `kept`, which tapes point into until the
@@ -58,9 +75,10 @@ kept_limit: usize = 256,
 /// The holes of each contextual value, by its index in `Rules.contextual`,
 /// once a value read a live one.
 templates: std.ArrayList(Template) = .empty,
-/// Room for the lists of the values built from holes, which hold until the
-/// next `trim`.
+/// Room for the lists of the values built from holes and of those in
+/// `passing`, which hold until the next `trim`, and that of the pass before.
 scratch: ?std.heap.ArenaAllocator = null,
+last_scratch: ?std.heap.ArenaAllocator = null,
 /// Room for the class that a value is read from, which holds until the next
 /// one, so that a value that changes in every frame allocates nothing.
 workspace: ?std.heap.ArenaAllocator = null,
@@ -188,16 +206,26 @@ pub const Context = struct {
 pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.deinit(gpa);
     resolver.substitutions.deinit(gpa);
+    resolver.passing.deinit(gpa);
+    resolver.passed.deinit(gpa);
+    resolver.lists.deinit(gpa);
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.deinit(gpa);
     resolver.zoomed.deinit(gpa);
     resolver.freeForgotten(gpa);
+    for ([_][]std.heap.ArenaAllocator.State{ resolver.rooms.items, resolver.spare_rooms.items }) |rooms| {
+        for (rooms) |room| room.promote(gpa).deinit();
+    }
+    resolver.rooms.deinit(gpa);
+    resolver.forgotten_rooms.deinit(gpa);
+    resolver.spare_rooms.deinit(gpa);
     resolver.forgotten.deinit(gpa);
     resolver.forgotten_zoomed.deinit(gpa);
     resolver.text.deinit(gpa);
     resolver.forgetTemplates(gpa);
     resolver.templates.deinit(gpa);
     if (resolver.scratch) |arena| arena.deinit();
+    if (resolver.last_scratch) |arena| arena.deinit();
     if (resolver.workspace) |arena| arena.deinit();
     if (resolver.named) |*named| named.deinit();
     resolver.* = undefined;
@@ -207,8 +235,11 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
 pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.clearRetainingCapacity();
     resolver.substitutions.clearRetainingCapacity();
+    resolver.forgetPassing();
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.clearRetainingCapacity();
+    for (resolver.rooms.items) |room| room.promote(gpa).deinit();
+    resolver.rooms.clearRetainingCapacity();
     resolver.zoomed.deinit(gpa);
     resolver.zoomed = .{};
     resolver.forgetTemplates(gpa);
@@ -232,7 +263,7 @@ fn forgetTemplates(resolver: *Resolver, gpa: Allocator) void {
 /// Whether more classes and zoomed lists are kept than `kept_limit`, after
 /// which the cascade forgets them.
 pub fn isFull(resolver: *const Resolver) bool {
-    return resolver.kept.items.len + resolver.zoomed.values.items.len > resolver.kept_limit;
+    return resolver.kept.items.len + resolver.rooms.items.len + resolver.zoomed.values.items.len > resolver.kept_limit;
 }
 
 /// Forgets every value while the sheet stays, and the classes kept for
@@ -243,6 +274,9 @@ pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
     resolver.zoomed = .{};
     try resolver.forgotten.appendSlice(gpa, resolver.kept.items);
     resolver.kept.clearRetainingCapacity();
+    try resolver.forgotten_rooms.appendSlice(gpa, resolver.rooms.items);
+    resolver.rooms.clearRetainingCapacity();
+    resolver.forgetPassing();
     resolver.memo.clearRetainingCapacity();
     resolver.substitutions.clearRetainingCapacity();
 }
@@ -265,8 +299,26 @@ pub fn forgetValues(resolver: *Resolver) void {
     resolver.memo.clearRetainingCapacity();
 }
 
-/// Frees the classes that `forget` took, once no tape points into them.
+/// Forgets what the values that a motion moves computed to, whose lists go.
+pub fn forgetPassing(resolver: *Resolver) void {
+    resolver.passing.clearRetainingCapacity();
+    resolver.passed.clearRetainingCapacity();
+}
+
+/// Frees the classes and the rooms that `forget` took, once no tape points into
+/// them.
 pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
+    for (resolver.forgotten_rooms.items) |room| {
+        var arena = room.promote(gpa);
+        // One pass may take many past the limit.
+        if (resolver.spare_rooms.items.len < 2 * resolver.kept_limit) if (resolver.spare_rooms.ensureUnusedCapacity(gpa, 1)) {
+            _ = arena.reset(.retain_capacity);
+            resolver.spare_rooms.appendAssumeCapacity(arena.state);
+            continue;
+        } else |_| {};
+        arena.deinit();
+    }
+    resolver.forgotten_rooms.clearRetainingCapacity();
     for (resolver.forgotten.items) |*one| one.deinit(gpa);
     resolver.forgotten.clearRetainingCapacity();
     for (resolver.forgotten_zoomed.items) |*zoomed| zoomed.deinit(gpa);
@@ -281,6 +333,18 @@ pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
 pub fn trim(resolver: *Resolver) void {
     if (resolver.memo.count() > resolver.limit) resolver.memo.clearRetainingCapacity();
     if (resolver.substitutions.count() > resolver.limit) resolver.substitutions.clearRetainingCapacity();
+    if (resolver.scratch) |*arena| {
+        if (resolver.passing.count() + resolver.passed.count() != 0) return resolver.turn();
+        _ = arena.reset(.retain_capacity);
+    }
+}
+
+/// Makes the pass that ends the one before. Out of line, as most windows have no
+/// value that a motion moves.
+noinline fn turn(resolver: *Resolver) void {
+    std.mem.swap(std.hash_map.Auto(Key, Outcome), &resolver.passing, &resolver.passed);
+    resolver.passing.clearRetainingCapacity();
+    std.mem.swap(?std.heap.ArenaAllocator, &resolver.scratch, &resolver.last_scratch);
     if (resolver.scratch) |*arena| _ = arena.reset(.retain_capacity);
 }
 
@@ -340,6 +404,9 @@ fn writtenOf(sheet: *const Sheet, contextual: Rules.Contextual) []const Token {
 /// `substitutions` knew them. Out of line, so that `resolve` stays small for a
 /// value it has kept.
 noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, key: Key, tokens: ?[]const Token, context: Context, weight: Weight) Allocator.Error!Outcome {
+    if (tokens) |made| {
+        if (!resolver.is_passing and customs.isMoving(made)) return resolver.computeMoving(gpa, rules, radii, customs, key, made, context, weight);
+    }
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
     const contextual = rules.contextual[key.contextual];
     const sheet = &rules.sheet;
@@ -358,6 +425,25 @@ noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, ra
     if (line_snap.isWidth(contextual.property) and outcome == .value) outcome.value = line_snap.snappedValue(outcome.value, rules.scale orelse 1);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
+}
+
+/// `compute` for a value that a motion moves, which is kept for its pass alone.
+noinline fn computeMoving(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, key: Key, tokens: []const Token, context: Context, weight: Weight) Allocator.Error!Outcome {
+    if (resolver.passing.get(key)) |outcome| return outcome;
+    if (resolver.scratch == null) resolver.scratch = .init(gpa);
+    if (try resolver.again(key, rules.contextual[key.contextual].property)) |outcome| {
+        try resolver.passing.ensureUnusedCapacity(gpa, 1);
+        // Not `putAssumeCapacity`, so that the compiler inlines the one in `compute`.
+        resolver.passing.putAssumeCapacityNoClobber(key, outcome);
+        return outcome;
+    }
+    resolver.is_passing = true;
+    std.mem.swap(std.hash_map.Auto(Key, Outcome), &resolver.memo, &resolver.passing);
+    defer {
+        std.mem.swap(std.hash_map.Auto(Key, Outcome), &resolver.memo, &resolver.passing);
+        resolver.is_passing = false;
+    }
+    return resolver.compute(gpa, rules, radii, customs, key, tokens, context, weight);
 }
 
 /// Whether what `map` made of `contextual`, the tokens `made`, is the same
@@ -548,6 +634,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         return if (is_unmapped_value) invalid else .skip;
     };
     if (!deep.isPointing(value)) return .{ .value = try Rules.internRadius(radii, gpa, contextual.property, &compiled.classes[0], value) };
+    if (resolver.is_passing) return .{ .value = try resolver.lend(gpa, contextual.property, value) };
     // The tape will point into the class's lists and functions, which stay
     // while the sheet does.
     try resolver.kept.ensureUnusedCapacity(gpa, 1);
@@ -561,6 +648,42 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     const kept_compiled = try classes.compileFlowing(gpa, &kept_sheet, flow);
     resolver.kept.appendAssumeCapacity(.{ .sheet = kept_sheet, .compiled = kept_compiled });
     return .{ .value = valueOf(&kept_compiled, contextual.property).? };
+}
+
+/// `value` of `property`, which a motion moves, with its list where it lasts as
+/// long as the element that takes it needs.
+fn lend(resolver: *Resolver, gpa: Allocator, property: Style.Property, value: Style.Value) Allocator.Error!Style.Value {
+    if (isCopied(property, value)) return Holes.copy(.zoom, resolver.scratch.?.allocator(), value);
+    if (try resolver.lists.intern(gpa, value)) |held| return held;
+    try resolver.rooms.ensureUnusedCapacity(gpa, 1);
+    var arena: std.heap.ArenaAllocator = if (resolver.spare_rooms.pop()) |spare| spare.promote(gpa) else .init(gpa);
+    errdefer arena.deinit();
+    const held = try Holes.copy(.zoom, arena.allocator(), value);
+    resolver.rooms.appendAssumeCapacity(arena.state);
+    return held;
+}
+
+/// Whether the cascade copies the list of `value` of `property` into what the
+/// element holds: `MovingLayers`, `Rules.internImages`, or what composes a grid
+/// template, the shape of a float, a motion path or the lines in gaps.
+fn isCopied(property: Style.Property, value: Style.Value) bool {
+    return switch (value) {
+        .image => property == .border_image_source or property == .mask_border_source,
+        .tracks, .track_sizes, .shape_outside, .offset_path, .rule_widths, .rule_styles, .rule_colors => true,
+        .images, .layer_sizes, .positions, .layer_offsets, .repeats, .box_edges, .attachments, .blends, .mask_modes, .composites, .basic_shape, .border_shape => true,
+        else => false,
+    };
+}
+
+/// What the last pass kept at `key` of a value of `property`, for this one too,
+/// so that a value that rests while others of its element move is read once. Null
+/// when it kept none.
+fn again(resolver: *Resolver, key: Key, property: Style.Property) Allocator.Error!?Outcome {
+    const outcome = resolver.passed.get(key) orelse return null;
+    return switch (outcome) {
+        .value => |value| if (isCopied(property, value)) .{ .value = try Holes.copy(.zoom, resolver.scratch.?.allocator(), value) } else outcome,
+        .unset, .skip => outcome,
+    };
 }
 
 /// `named`, to which the caller adds a name for the text stack, without those

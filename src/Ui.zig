@@ -1750,7 +1750,7 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
         // Each text takes the direction its elements hand down, which only a
         // view that declares one has to work out, so the texts of the rest
         // store nothing.
-        if (ran.has_turned_text) text_element.forgetTurnedLines(ran);
+        if (ran.lasting.has_turned_text) text_element.forgetTurnedLines(ran);
         if (ui.directions != directions_before) text_element.assignDirections(ui.tapeOfCurrent());
         core.endRender(index);
     } else if (stale_views.is_compiled) stale_views.endBody(core, index, @typeName(V), ui.depth - 1);
@@ -1901,7 +1901,8 @@ pub fn dragPreview(ui: *Ui, node: Node) void {
 
 /// Asks that `node`, an anchored element this body declares, show in a pop-up
 /// window of its own, which may pass the window's edges. An anchored element
-/// that fits on no side becomes one without asking.
+/// that fits on no side becomes one without asking. Its backdrop filter filters
+/// what the window shows under it, and past the window's edges nothing.
 pub fn popOut(ui: *Ui, node: Node) void {
     if (ui.mode != .render or ui.err != null) return;
     Layer.askPopup(ui.core, ui.core.views.items(.key)[ui.current], ui.keyOf(node));

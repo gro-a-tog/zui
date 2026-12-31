@@ -3502,7 +3502,7 @@ pub noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *con
 noinline fn recordShape(s: *const Style, gpa: Allocator, rules: *Rules, declared_lengths: ?*const style.Lengths) Allocator.Error!?*const style.FloatShape {
     const shape = s.rare(.float_shape).declared(s, rules) orelse return null;
     if (declared_lengths) |found| if (found.float_shape) |own| if (eqlDeep(own.*, shape)) return own;
-    if (rules.features.contains(.float_shape_motions)) return try rules.float_shapes.internCopy(gpa, shape);
+    if (rules.features.contains(.float_shape_motions) or rules.has_moved_lists) return try rules.float_shapes.internCopy(gpa, shape);
     return try rules.float_shapes.intern(gpa, shape);
 }
 
@@ -3935,7 +3935,9 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
             tape.rare_layouts.items[i] = record.*;
             tape.rare_layouts.items[i].lengths = held;
             try tape.putLengths(gpa, i, next.lengths);
-            if (record.display.isTableKind()) try tape.noteTable(gpa);
+            if (record.display.mayNeedCopy()) {
+                if (record.display.isTableKind()) try tape.noteTable(gpa) else if (record.display == .none) tape.lasting.may_hide = true;
+            }
         } else {
             try tape.appendRareLayout(gpa, record.*, next.lengths);
             moveIntoPlace(Tape.RareLayout, tape.rare_layouts.items);

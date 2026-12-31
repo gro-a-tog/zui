@@ -254,6 +254,8 @@ pub const Cut = struct {
     /// and how many of them it has taken.
     turns: std.ArrayList(Turn) = .empty,
     turned: usize = 0,
+    /// The steps of paint before those of a plane are repeated for each column.
+    steps: std.ArrayList(position.Step) = .empty,
     repeats: std.ArrayList(Repeat) = .empty,
     copies: std.ArrayList(Copy) = .empty,
 
@@ -261,6 +263,7 @@ pub const Cut = struct {
         cut.repeats.deinit(gpa);
         cut.copies.deinit(gpa);
         cut.turns.deinit(gpa);
+        cut.steps.deinit(gpa);
         cut.places.deinit(gpa);
         cut.pieces.deinit(gpa);
         cut.broken.deinit(gpa);

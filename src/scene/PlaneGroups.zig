@@ -213,14 +213,9 @@ fn addContext(self: *PlaneGroups, scene: *Scene, gpa: Allocator, segment: u32, c
 
 fn addSegment(self: *PlaneGroups, scene: *Scene, gpa: Allocator) Allocator.Error!void {
     const segment: u32 = @intCast(scene.segments.items.len);
-    try scene.segments.ensureUnusedCapacity(gpa, 1);
-    try scene.drawn.ensureUnusedCapacity(gpa, 1);
     if (scene.spatial.items.len <= segment) try scene.spatial.appendNTimes(gpa, .{}, segment + 1 - scene.spatial.items.len);
-    if (scene.effects.items.len <= segment) try scene.effects.appendNTimes(gpa, .{}, segment + 1 - scene.effects.items.len);
-    scene.segments.appendAssumeCapacity(.{});
-    // `drawn` keeps one for each segment, as the window keeps it.
-    if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
-    self.segment = segment;
+    if (scene.effects.items.len <= segment) try scenes.growEffects(scene, gpa, segment);
+    self.segment = try scene.addSegment(gpa);
 }
 
 /// Whether the records of segment `segment` hold effect groups.

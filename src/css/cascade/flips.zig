@@ -194,18 +194,33 @@ fn usedOverflow(s: *const Style) [2]classes.Overflow {
     return used;
 }
 
-/// The images that `layers` draw, or `own` where they are those. A layer of no
-/// image draws none, and no tape keeps it.
+/// The images that `layers` draw, or `own` where they are those. A tape keeps a
+/// layer of no image only at the bottom of a background (`classes.layersOf`).
 fn imagesOf(arena: Allocator, layers: []const style.Background, own: []const style.paint.Image) Allocator.Error![]const style.paint.Image {
     var images: std.ArrayList(style.paint.Image) = try .initCapacity(arena, layers.len);
-    for (layers) |*layer| if (layer.image != .none) images.appendAssumeCapacity(layer.unplaced());
+    var has_image = false;
+    for (layers) |*layer| {
+        images.appendAssumeCapacity(layer.unplaced());
+        has_image = has_image or layer.image != .none;
+    }
+    // That layer alone stands for no image.
+    if (!has_image) images.clearRetainingCapacity();
+    const held = images.items;
+    if (held.len != 0 and endsInNone(held) != endsInNone(own)) return held;
     var i: usize = 0;
     for (own) |image| {
         if (image == .none) continue;
-        if (i == images.items.len or !deep.eql(images.items[i], image)) return images.items;
+        while (i < held.len and held[i] == .none) i += 1;
+        if (i == held.len or !deep.eql(held[i], image)) return held;
         i += 1;
     }
-    return if (i == images.items.len) own else images.items;
+    return for (held[i..]) |image| {
+        if (image != .none) break held;
+    } else own;
+}
+
+fn endsInNone(images: []const style.paint.Image) bool {
+    return images.len != 0 and images[images.len - 1] == .none;
 }
 
 /// The image that `gradient` draws, or `own` where it draws that

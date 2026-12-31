@@ -73,6 +73,9 @@ has_unwritten: bool = false,
 /// in `text`, which `addRegion` writes each past the last, so that
 /// `placeAt` finds the region a token lies in with a binary search.
 places: std.ArrayList(Place) = .empty,
+/// Where in `text` the values start that this step of the motions declared, or
+/// past its end before the first.
+fresh_from: u32 = std.math.maxInt(u32),
 /// What `registered.compute` made of each value of a registered property
 /// that `computedOf` met, by its syntax and where its text lies in
 /// `sourceOf`, so that a declaration every restyle meets is computed once.
@@ -388,6 +391,21 @@ pub fn tokensOf(customs: *const Customs, range: Sheet.Range) []const Token {
     return customs.tokens.items[range.start..range.end];
 }
 
+/// Points the value of each of `properties` that pointed into `before`, what
+/// `tokens` held, at the same tokens where `declare` moved them to.
+pub fn rebase(customs: *const Customs, properties: anytype, before: []const Token) void {
+    const after = customs.tokens.items;
+    if (before.ptr == after.ptr) return;
+    const start = @intFromPtr(before.ptr);
+    const end = start + before.len * @sizeOf(Token);
+    for (properties) |*property| {
+        const value = property.value orelse continue;
+        const at = @intFromPtr(value.ptr);
+        if (value.len == 0 or at < start or at >= end) continue;
+        property.value = after[(at - start) / @sizeOf(Token) ..][0..value.len];
+    }
+}
+
 /// Keeps `value`, CSS text that a body declared or a computation wrote, as
 /// the tokens of a custom property's value, and returns their run in
 /// `tokens`, or null when it is no `<declaration-value>` (css-syntax-3
@@ -610,6 +628,22 @@ pub fn typedOf(customs: *const Customs, tokens: []const Token) ?registered.Typed
 pub fn hasLive(customs: *const Customs) bool {
     for (customs.live.items) |live| {
         if (live.is_open) return true;
+    }
+    return false;
+}
+
+/// Starts a step of the motions, whose computed values are those that a value
+/// declared from now on may hold.
+pub fn beginStep(customs: *Customs) void {
+    customs.fresh_from = @intCast(customs.text.items.len);
+}
+
+/// Whether `tokens` hold a live value, or one computed from it in this step,
+/// so that the next is likely to make others of them.
+pub fn isMoving(customs: *const Customs, tokens: []const Token) bool {
+    if (customs.places.items.len == 0) return false;
+    for (tokens) |token| {
+        if (token.loc.start >= customs.fresh_from or customs.placeAt(token.loc.start) != null) return true;
     }
     return false;
 }
@@ -892,7 +926,10 @@ fn computeRegistered(customs: *Customs, gpa: Allocator, sheet_source: []const u8
             .typed => |typed| kept: {
                 if (memo) |found| if (found.run) |run| break :kept run;
                 var out: [max_written]u8 = undefined;
+                const before = customs.tokens.items;
                 const run = try customs.declare(gpa, sheet_source, writeTyped(typed, &out) orelse continue);
+                // A live value further on points into the tokens too.
+                customs.rebase(customs.found.items[first..], before);
                 // `declare` leaves `computes` as it was, and `memo` in it.
                 if (memo) |found| found.run = run;
                 break :kept run;

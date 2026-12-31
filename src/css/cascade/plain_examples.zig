@@ -157,7 +157,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .moved_customs => ".a { caret-color: #ff0000; transition: all 1s }",
         .measures => ".a { font-size: 30px; counter-reset: n calc(10 + sign(2em - 40px) * 5) }",
         .gutters => ".a { overflow: auto; scrollbar-gutter: stable }",
-        .starting_styles => ".a { display: none; order: 1; transition: order 1s } @starting-style { .a { order: 0 } }",
+        .starting_styles => ".a { order: 1; transition: order 1s } @starting-style { .a { order: 0 } }",
     };
 }
 
@@ -216,8 +216,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
             if (step.node == 0) break styles.counters.ops.items[step.reset.start].value == 15;
         } else false,
         .gutters => tape.nodes.items(.layout)[0].padding.right != 0,
-        // The box starts anew once it has a display.
-        .starting_styles => styles.starting.hidden.count() != 0,
+        .starting_styles => styles.starting.count != 0,
     };
 }
 
