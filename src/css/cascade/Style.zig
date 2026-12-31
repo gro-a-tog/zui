@@ -490,7 +490,7 @@ pub const GapRules = struct {
     const initial_rule: gap_rules.Rule = .{};
 
     /// What a tape keeps of them, or null where no line shows.
-    fn declared(group: *const GapRules) ?gap_rules.Rules {
+    pub fn declared(group: *const GapRules) ?gap_rules.Rules {
         const rules: gap_rules.Rules = .{ .column = group.ruleOf("column"), .row = group.ruleOf("row"), .overlap = group.rule_overlap, .ink = group.gap_ink };
         return if (rules.isShown()) rules else null;
     }

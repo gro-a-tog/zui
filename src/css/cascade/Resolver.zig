@@ -348,6 +348,19 @@ noinline fn turn(resolver: *Resolver) void {
     if (resolver.scratch) |*arena| _ = arena.reset(.retain_capacity);
 }
 
+/// Has each value computed until `endPassing` hold for its pass alone, as one
+/// that a motion moves does.
+pub fn beginPassing(resolver: *Resolver, gpa: Allocator) void {
+    if (resolver.scratch == null) resolver.scratch = .init(gpa);
+    std.mem.swap(std.hash_map.Auto(Key, Outcome), &resolver.memo, &resolver.passing);
+    resolver.is_passing = true;
+}
+
+pub fn endPassing(resolver: *Resolver) void {
+    std.mem.swap(std.hash_map.Auto(Key, Outcome), &resolver.memo, &resolver.passing);
+    resolver.is_passing = false;
+}
+
 /// The value the contextual value at `index` of `rules` computes to for an
 /// element that knows `context` and inherits the weight `weight`, which
 /// `bolder` and `lighter` step from. The weight is not a field of `context`,
