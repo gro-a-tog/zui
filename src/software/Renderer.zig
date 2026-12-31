@@ -1440,7 +1440,9 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         .shadow => {
             if (record.isInset()) {
                 const inset: InsetShadow = .init(record, placement.offset, scale);
-                var it: Ring = .init(renderer.pixelsInside(box.grown(0.5), clip), inset.empty());
+                const area = renderer.pixelsInside(box.grown(0.5), clip);
+                if (inset.blurred) |*blurred| return renderer.drawShade(&inset, blurred, opacity, area);
+                var it: Ring = .init(area, inset.empty());
                 while (it.next()) |pixel| {
                     renderer.blend(pixel, inset.colorAt(pixel.center) * opacity);
                 }
@@ -1448,7 +1450,9 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
             }
             if (record.casterOf()) |caster| {
                 const cast: CutShadow = .init(record, caster, placement.offset, scale);
-                var it: Ring = .init(renderer.pixelsInside(box.grown(cast.reach() + 0.5), clip), cast.caster.hole());
+                const area = renderer.pixelsInside(box.grown(cast.reach() + 0.5), clip);
+                if (cast.blurred) |*blurred| return renderer.drawShade(&cast, blurred, opacity, area);
+                var it: Ring = .init(area, cast.caster.hole());
                 while (it.next()) |pixel| {
                     renderer.blend(pixel, cast.colorAt(pixel.center) * opacity);
                 }
@@ -1463,10 +1467,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
                 }
                 return;
             };
-            var it = renderer.pixelsInside(box.grown(shadow.reach + 0.5), clip);
-            while (it.next()) |pixel| {
-                renderer.blend(pixel, shadow.colorAt(pixel.center) * opacity);
-            }
+            renderer.drawShade(&shadow, &shadow, opacity, renderer.pixelsInside(box.grown(shadow.reach + 0.5), clip));
         },
         .glyph => {
             const source = Source.init(record, box) orelse return;
@@ -2448,6 +2449,40 @@ inline fn drawFilled(renderer: *Renderer, shape: anytype, opacity: Premultiplied
         }
         renderer.blendGradient(&shape.gradient, opacity, whole, y);
     }
+}
+
+/// Draws the pixels of `area` that `shade`, a `Shadow`, a `CutShadow` or an
+/// `InsetShadow`, colors by the alphas of its blur, `blurred`.
+inline fn drawShade(renderer: *Renderer, shade: anytype, blurred: *const Shadow, opacity: Premultiplied, area: PixelIterator) void {
+    var rows: ShadowRows = .{ .shadow = blurred, .columns = .of(area.columns.start, 0) };
+    var buffer: [ShadowRows.most]f32 = undefined;
+    while (rows.columns.end < area.columns.end) {
+        const start = rows.columns.end;
+        rows.setColumns(.{ .start = start, .end = @min(start + ShadowRows.most, area.columns.end) });
+        var y = area.rows.start;
+        while (y < area.rows.end) : (y += 1) {
+            const clear = shade.clearRun(y, rows.columns);
+            for ([_]PixelRange{ .{ .start = start, .end = clear.start }, .{ .start = clear.end, .end = rows.columns.end } }) |side| {
+                if (side.start == side.end) continue;
+                const alphas = buffer[0..@intCast(side.end - side.start)];
+                rows.fill(y, side, alphas);
+                shade.cutRow(y, side, alphas);
+                renderer.blendAlphas(side.start, y, shade.color, alphas, opacity);
+            }
+        }
+    }
+}
+
+/// Blends `color` scaled by each of `alphas` over the pixels of row `y` from
+/// `x` on, as many at once as a vector holds where no curve cuts.
+inline fn blendAlphas(renderer: *Renderer, x: i32, y: i32, color: Premultiplied, alphas: []const f32, opacity: Premultiplied) void {
+    var start: usize = 0;
+    if (renderer.cuts.items.len == 0) while (alphas.len - start >= lanes_len) : (start += lanes_len) {
+        const colors = std.simd.repeat(4 * lanes_len, color) * perChannel(lanes_len, alphas[start..][0..lanes_len].*);
+        renderer.blendColors(x + @as(i32, @intCast(start)), y, colors * std.simd.repeat(4 * lanes_len, opacity));
+    };
+    var it: PixelIterator = .init(.of(x + @as(i32, @intCast(start)), @intCast(alphas.len - start)), .of(y, 1));
+    for (alphas[start..]) |alpha| renderer.blend(it.next().?, color * splat4(alpha) * opacity);
 }
 
 /// Blends the colors that `gradient`, a `Gradient` or a `RampFill`, gives the
@@ -3888,18 +3923,105 @@ const Shadow = struct {
     /// takes.
     fn alphaAt(shadow: Shadow, point: Vec2) f32 {
         const from_center = point - shadow.center;
-        const is_left = from_center[0] < 0;
-        const corner: usize = if (from_center[1] < 0) (if (is_left) 0 else 1) else (if (is_left) 3 else 2);
-        const radius = shadow.radii[corner];
+        const corner = cornerIndex(from_center[0] < 0, from_center[1] < 0);
         const exponent = shadow.exponents[corner];
-        const p0 = @abs(from_center) - (shadow.half_size - @as(Vec2, @splat(radius)));
-        const p1 = @max(p0, zero2);
-        const outside = if (p1[0] > 0 and p1[1] > 0)
-            std.math.pow(f32, std.math.pow(f32, p1[0], exponent) + std.math.pow(f32, p1[1], exponent), 1 / exponent)
-        else
-            p1[0] + p1[1];
-        const distance = outside + @min(@max(p0[0], p0[1]), 0) - radius;
+        const across = shadow.pastArcCenter(0, corner, from_center[0]);
+        const down = shadow.pastArcCenter(1, corner, from_center[1]);
+        if (!(across > 0 and down > 0)) return shadow.alphaPast(corner, @max(across, down));
+        return shadow.alphaPast(corner, std.math.pow(f32, std.math.pow(f32, across, exponent) + std.math.pow(f32, down, exponent), 1 / exponent));
+    }
+
+    /// How far a pixel that is `from_center` along `axis` is past the center of
+    /// the arc of `corner`, toward the corner.
+    fn pastArcCenter(shadow: *const Shadow, comptime axis: usize, corner: usize, from_center: f32) f32 {
+        return @abs(from_center) - (shadow.half_size[axis] - shadow.radii[corner]);
+    }
+
+    /// The alpha at `past` from the center of the arc of `corner`.
+    fn alphaPast(shadow: *const Shadow, corner: usize, past: f32) f32 {
+        const distance = past - shadow.radii[corner];
         return shadow.scales[corner] * (erf7(shadow.s_inv * (shadow.min_edge + distance)) - erf7(shadow.s_inv * distance));
+    }
+
+    /// The pixels of row `y` among `columns` that need no color: none.
+    fn clearRun(_: *const Shadow, _: i32, columns: PixelRange) PixelRange {
+        return .of(columns.start, 0);
+    }
+
+    fn cutRow(_: *const Shadow, _: i32, _: PixelRange, _: []f32) void {}
+};
+
+/// The alphas of a `Shadow` for the pixels of rows, a row at a time. Outside
+/// the boxes of its corners' curves a pixel's alpha is that of the farther of
+/// its two distances from the center, so a column keeps its own from row to
+/// row, and one number does for the rest of a row.
+const ShadowRows = struct {
+    shadow: *const Shadow,
+    columns: PixelRange,
+    /// Whether the arrays hold what the corners above the center make of each
+    /// column, or null where they hold nothing.
+    is_upper: ?bool = null,
+    /// How far the column is past the center of its corner's arc.
+    past: [most]f32 = undefined,
+    /// The power of that which the corner's curve takes, where it is positive.
+    powers: [most]f32 = undefined,
+    /// The alpha of a pixel that is no farther past the center down.
+    alphas: [most]f32 = undefined,
+
+    /// The most columns at once.
+    const most = 256;
+
+    fn setColumns(rows: *ShadowRows, columns: PixelRange) void {
+        rows.columns = columns;
+        rows.is_upper = null;
+    }
+
+    /// Sets `alphas` to what `Shadow.alphaAt` gives the pixels `columns` of row
+    /// `y`.
+    fn fill(rows: *ShadowRows, y: i32, columns: PixelRange, alphas: []f32) void {
+        const shadow = rows.shadow;
+        const from_center = @as(f32, @floatFromInt(y)) + 0.5 - shadow.center[1];
+        const is_upper = from_center < 0;
+        if (rows.is_upper != is_upper) rows.setCorners(is_upper);
+        const middle = PixelRange.covered(-std.math.inf(f32), shadow.center[0], columns).end;
+        for ([_]PixelRange{ .{ .start = columns.start, .end = middle }, .{ .start = middle, .end = columns.end } }, [_]bool{ true, false }) |side, is_left| {
+            if (side.start == side.end) continue;
+            const corner = cornerIndex(is_left, is_upper);
+            const down = shadow.pastArcCenter(1, corner, from_center);
+            const even = shadow.alphaPast(corner, down);
+            const first: usize = @intCast(side.start - rows.columns.start);
+            const shown = alphas[@intCast(side.start - columns.start)..][0..@intCast(side.end - side.start)];
+            const past = rows.past[first..][0..shown.len];
+            if (!(down > 0)) {
+                for (shown, past, rows.alphas[first..][0..shown.len]) |*alpha, across, beside| alpha.* = if (across > down) beside else even;
+                continue;
+            }
+            const exponent = shadow.exponents[corner];
+            const power = std.math.pow(f32, down, exponent);
+            for (shown, past, rows.powers[first..][0..shown.len]) |*outside, across, across_power| {
+                outside.* = if (across > 0) rootOf(across_power + power, 1 / exponent) else down;
+            }
+            for (shown) |*alpha| alpha.* = shadow.alphaPast(corner, alpha.*);
+        }
+    }
+
+    /// `std.math.pow` of a positive `x` and a `y` of at most one half, bit for
+    /// bit, without its steps for the whole part of a power.
+    fn rootOf(x: f32, y: f32) f32 {
+        return if (y == 0.5) @sqrt(x) else @exp(y * @log(x));
+    }
+
+    fn setCorners(rows: *ShadowRows, is_upper: bool) void {
+        const shadow = rows.shadow;
+        rows.is_upper = is_upper;
+        const len: usize = @intCast(rows.columns.end - rows.columns.start);
+        for (rows.past[0..len], rows.powers[0..len], rows.alphas[0..len], 0..) |*past, *power, *alpha, column| {
+            const from_center = @as(f32, @floatFromInt(rows.columns.start + @as(i32, @intCast(column)))) + 0.5 - shadow.center[0];
+            const corner = cornerIndex(from_center < 0, is_upper);
+            past.* = shadow.pastArcCenter(0, corner, from_center);
+            if (past.* > 0) power.* = std.math.pow(f32, past.*, shadow.exponents[corner]);
+            alpha.* = shadow.alphaPast(corner, past.*);
+        }
     }
 };
 
@@ -3934,6 +4056,20 @@ const CutShadow = struct {
         if (outside <= 0) return @splat(0);
         const covered = if (cast.blurred) |blurred| blurred.alphaAt(point) else cast.sharp.coverageAt(point)[0];
         return cast.color * splat4(outside * covered);
+    }
+
+    /// The pixels of row `y` among `columns` that the caster covers whole.
+    fn clearRun(cast: *const CutShadow, y: i32, columns: PixelRange) PixelRange {
+        return cast.caster.evenRun(y, columns);
+    }
+
+    /// Takes from `alphas`, those of the pixels `columns` of row `y`, the share
+    /// of each pixel that the caster covers.
+    fn cutRow(cast: *const CutShadow, y: i32, columns: PixelRange, alphas: []f32) void {
+        const near = Box.around(cast.caster.outer.center, cast.caster.outer.half_size).grown(1);
+        const row: PixelRange = .covered(near.min[1], near.max[1], .of(y, 1));
+        var it: PixelIterator = .init(.covered(near.min[0], near.max[0], columns), row);
+        while (it.next()) |pixel| alphas[@intCast(pixel.x - columns.start)] *= 1 - cast.caster.coverageAt(pixel.center)[0];
     }
 };
 
@@ -3986,6 +4122,24 @@ const InsetShadow = struct {
         else
             inset.sharp.coverageAt(point)[0];
         return inset.color * splat4(inside * (1 - hole));
+    }
+
+    /// The pixels of row `y` among `columns` that are in `empty`.
+    fn clearRun(inset: *const InsetShadow, y: i32, columns: PixelRange) PixelRange {
+        const clear = inset.empty();
+        const row: PixelRange = .covered(clear.min[1], clear.max[1], .of(y, 1));
+        return if (row.start == row.end) .of(columns.start, 0) else .covered(clear.min[0], clear.max[0], columns);
+    }
+
+    /// Turns `alphas`, those that the hole's blur gives the pixels `columns` of
+    /// row `y`, into the shadow's.
+    fn cutRow(inset: *const InsetShadow, y: i32, columns: PixelRange, alphas: []f32) void {
+        const whole = inset.box.evenRun(y, columns);
+        for (alphas) |*alpha| alpha.* = 1 - alpha.*;
+        for ([_]PixelRange{ .{ .start = columns.start, .end = whole.start }, .{ .start = whole.end, .end = columns.end } }) |edge| {
+            var it: PixelIterator = .init(edge, .of(y, 1));
+            while (it.next()) |pixel| alphas[@intCast(pixel.x - columns.start)] *= inset.box.coverageAt(pixel.center)[1];
+        }
     }
 };
 
@@ -4767,40 +4921,18 @@ fn unmeasured(painter: anytype, rows: PlaneRows, back: space.Homography, area: P
 }
 
 test "a gradient of any kind drawn several pixels at once has the colors of one measured a pixel at a time, over an image, in a group and under curves" {
-    const gpa = testing.allocator;
     const size = [2]u32{ 67, 12 };
     var several = try drawRecords(size, &.{});
     defer several.deinit();
     var measured = try drawRecords(size, &.{});
     defer measured.deinit();
-    for ([_]*Renderer{ &several, &measured }) |renderer| {
-        const texture = try renderer.scratch.addManyAsSlice(gpa, 61 * 9);
-        const layer: effects.Layer = .{ .x = 3, .y = 2, .width = 61, .height = 9, .pixels = texture };
-        try renderer.kept.append(gpa, .{ .segment = 0, .record = 0, .stamp = 0, .bounds = .{ .x = 3, .y = 2, .w = 61, .h = 9 }, .layer = layer, .mask = layer });
-        try renderer.open_groups.ensureTotalCapacity(gpa, 1);
-        try renderer.cuts.ensureTotalCapacity(gpa, 2);
-    }
+    for ([_]*Renderer{ &several, &measured }) |renderer| try Target.addTexture(renderer, .{ .x = 3, .y = 2, .w = 61, .h = 9 });
     var prng: std.Random.DefaultPrng = .init(23);
     const random = prng.random();
-    var whole: std.enums.EnumArray(enum { image, group, curves }, u32) = .initFill(0);
+    var whole: std.enums.EnumArray(Target, u32) = .initFill(0);
     for (0..1200) |round| {
-        const target: @TypeOf(whole).Key = @fromBackingInt(@intCast(round % @TypeOf(whole).len));
-        random.bytes(several.image);
-        @memcpy(measured.image, several.image);
-        for (several.scratch.items, measured.scratch.items) |*a, *b| {
-            a.* = premultiplyUnit(.{ random.float(f32), random.float(f32), random.float(f32), random.float(f32) });
-            b.* = a.*;
-        }
-        const curves = [2]ClipCurve{ anyCurve(random), anyCurve(random) };
-        for ([_]*Renderer{ &several, &measured }) |renderer| {
-            renderer.open_groups.clearRetainingCapacity();
-            renderer.cuts.clearRetainingCapacity();
-            switch (target) {
-                .image => {},
-                .group => renderer.open_groups.appendAssumeCapacity(.{ .kept = 0, .placement = everywhere, .curve = Curve.none, .group = undefined, .was_kept = false }),
-                .curves => renderer.cuts.appendSliceAssumeCapacity(&curves),
-            }
-        }
+        const target: Target = @fromBackingInt(@intCast(round % @TypeOf(whole).len));
+        target.set(random, .{ &several, &measured });
         const record = anyGradient(random);
         const scale: f32 = if (random.boolean()) 1 else 1.5;
         const placement: Placement = .{ .clip = everywhere.clip, .opacity = if (random.boolean()) 1 else random.float(f32) };
@@ -4818,6 +4950,44 @@ test "a gradient of any kind drawn several pixels at once has the colors of one 
     for (whole.values) |count| try testing.expect(count > 20_000);
 }
 
+/// Where a test draws the same records with two renderers.
+const Target = enum {
+    /// The image of the window.
+    image,
+    /// The texture of an open group.
+    group,
+    /// The image, under two rounded clips.
+    curves,
+
+    /// Gives `renderer` the texture of a group that covers `bounds`.
+    fn addTexture(renderer: *Renderer, bounds: PixelRect) !void {
+        const gpa = testing.allocator;
+        const texture = try renderer.scratch.addManyAsSlice(gpa, @as(usize, bounds.w) * bounds.h);
+        const layer: effects.Layer = .{ .x = @intCast(bounds.x), .y = @intCast(bounds.y), .width = bounds.w, .height = bounds.h, .pixels = texture };
+        try renderer.kept.append(gpa, .{ .segment = 0, .record = 0, .stamp = 0, .bounds = bounds, .layer = layer, .mask = layer });
+        try renderer.open_groups.ensureTotalCapacity(gpa, 1);
+        try renderer.cuts.ensureTotalCapacity(gpa, 2);
+    }
+
+    /// Makes both renderers draw here next, over the same random colors.
+    fn set(target: Target, random: std.Random, renderers: [2]*Renderer) void {
+        random.bytes(renderers[0].image);
+        for (renderers[0].scratch.items) |*color| color.* = premultiplyUnit(.{ random.float(f32), random.float(f32), random.float(f32), random.float(f32) });
+        @memcpy(renderers[1].image, renderers[0].image);
+        @memcpy(renderers[1].scratch.items, renderers[0].scratch.items);
+        const curves = [2]ClipCurve{ anyCurve(random), anyCurve(random) };
+        for (renderers) |renderer| {
+            renderer.open_groups.clearRetainingCapacity();
+            renderer.cuts.clearRetainingCapacity();
+            switch (target) {
+                .image => {},
+                .group => renderer.open_groups.appendAssumeCapacity(.{ .kept = 0, .placement = everywhere, .curve = Curve.none, .group = undefined, .was_kept = false }),
+                .curves => renderer.cuts.appendSliceAssumeCapacity(&curves),
+            }
+        }
+    }
+};
+
 /// Blends each pixel of `area` that `shape` measures, and returns how many of
 /// them `drawFilled` takes as covered whole and cut by no curve.
 fn blendEach(renderer: *Renderer, shape: anytype, opacity: Premultiplied, area: PixelIterator) u32 {
@@ -4829,6 +4999,76 @@ fn blendEach(renderer: *Renderer, shape: anytype, opacity: Premultiplied, area: 
         whole += @intFromBool(pixel.x >= run.start and pixel.x < run.end);
     }
     return whole;
+}
+
+test "a shadow of any kind drawn a row at a time has the colors of one measured a pixel at a time, over an image, in a group and under curves" {
+    // Wider than the columns that share their numbers at once.
+    const size = [2]u32{ ShadowRows.most + 40, 14 };
+    var by_rows = try drawRecords(size, &.{});
+    defer by_rows.deinit();
+    var measured = try drawRecords(size, &.{});
+    defer measured.deinit();
+    for ([_]*Renderer{ &by_rows, &measured }) |renderer| try Target.addTexture(renderer, .{ .x = 3, .y = 2, .w = size[0] - 9, .h = 11 });
+    var prng: std.Random.DefaultPrng = .init(31);
+    const random = prng.random();
+    for (0..900) |round| {
+        const target: Target = @fromBackingInt(@intCast(round % std.enums.values(Target).len));
+        target.set(random, .{ &by_rows, &measured });
+        const record = anyShadow(random);
+        const scale: f32 = if (random.boolean()) 1 else 1.5;
+        const placement: Placement = .{ .clip = everywhere.clip, .opacity = if (random.boolean()) 1 else random.float(f32) };
+        errdefer std.debug.print("{t} {d}: {any} at scale {d}\n", .{ target, round, record, scale });
+        by_rows.drawRecord(record, placement, scale);
+        const box: Box = .init(record.rect, .{}, scale);
+        const clip: Box = .init(placement.clip, .{}, scale);
+        if (record.isInset()) {
+            const inset: InsetShadow = .init(record, .{}, scale);
+            shadeEach(&measured, &inset, inset.empty(), splat4(placement.opacity), measured.pixelsInside(box.grown(0.5), clip));
+        } else if (record.casterOf()) |caster| {
+            const cast: CutShadow = .init(record, caster, .{}, scale);
+            shadeEach(&measured, &cast, cast.caster.hole(), splat4(placement.opacity), measured.pixelsInside(box.grown(cast.reach() + 0.5), clip));
+        } else {
+            const shadow = Shadow.init(record, box, scale).?;
+            shadeEach(&measured, &shadow, .{ .min = zero2, .max = zero2 }, splat4(placement.opacity), measured.pixelsInside(box.grown(shadow.reach + 0.5), clip));
+        }
+        try testing.expectEqualSlices(u8, measured.image, by_rows.image);
+        try testing.expectEqualSlices(effects.Color, measured.scratch.items, by_rows.scratch.items);
+    }
+}
+
+test "the root that shapes a shadow's corner has the bits of std's power" {
+    var prng: std.Random.DefaultPrng = .init(37);
+    const random = prng.random();
+    for (0..100_000) |round| {
+        const x = std.math.pow(f32, random.float(f32) * 300, 2 + random.float(f32) * 2);
+        const y = if (round % 4 == 0) 0.5 else 1 / (2 + random.float(f32) * 2);
+        try testing.expectEqual(std.math.pow(f32, x, y), ShadowRows.rootOf(x, y));
+    }
+}
+
+/// Blends each pixel of `area` outside `hole` in the color that `shade`
+/// measures there.
+fn shadeEach(renderer: *Renderer, shade: anytype, hole: Box, opacity: Premultiplied, area: PixelIterator) void {
+    var it: Ring = .init(area, hole);
+    while (it.next()) |pixel| renderer.blend(pixel, shade.colorAt(pixel.center) * opacity);
+}
+
+/// A blurred shadow of any kind, place, size and roundness.
+fn anyShadow(random: std.Random) Record {
+    const width = random.float(f32) * (if (random.boolean()) @as(f32, 40) else 400);
+    const rect: Rect = .{ .x = random.float(f32) * 80 - 30, .y = random.float(f32) * 24 - 16, .w = 2 + width, .h = 2 + random.float(f32) * 24 };
+    var radii: [4]f32 = undefined;
+    for (&radii) |*radius| radius.* = if (random.boolean()) 0 else random.float(f32) * 9;
+    const corners: geometry.Corners = .{ .top_left = radii[0], .top_right = radii[1], .bottom_right = radii[2], .bottom_left = radii[3] };
+    const blur = 0.5 + random.float(f32) * (if (random.boolean()) @as(f32, 4) else 16);
+    const color: Color = .rgba(random.int(u32));
+    const offset: Point = .{ .x = random.float(f32) * 6 - 3, .y = random.float(f32) * 6 - 3 };
+    const shadow: Record = .shadow(.{ .rect = rect, .corner_radii = corners, .blur = blur, .color = color });
+    return switch (random.uintLessThan(u32, 3)) {
+        0 => shadow,
+        1 => shadow.cutByCaster(offset, random.float(f32) * 2 - 1, corners),
+        else => .insetShadow(.{ .rect = rect, .corner_radii = corners, .border_widths = .all(random.float(f32)), .blur = blur, .spread = random.float(f32) - 0.5, .offset = offset, .color = color }),
+    };
 }
 
 test "a record of any kind drawn in the pieces that round clips leave has the bytes of one that asks them for each pixel" {
