@@ -199,16 +199,30 @@ pub fn blurAcross(kernel: []const f32, edge: Edge, from: []const Color, to: []Co
     // The pixels from `even` up to `seen` have one color.
     var even: usize = 0;
     var seen: usize = 0;
-    for (to, 0..) |*out, column| {
+    var column: usize = 0;
+    while (column < to.len) {
         // The taps whose pixels are inside the row.
         const first = radius -| column;
         const end = @min(kernel.len, from.len + radius - column);
-        while (seen < column + end - radius) : (seen += 1) {
+        // Several pixels at once where every tap of each is inside.
+        const inside = first == 0 and column + run_len + kernel.len <= from.len + radius + 1;
+        const count: usize = if (inside) run_len else 1;
+        while (seen < column + count - 1 + end - radius) : (seen += 1) {
             if (seen != 0 and @reduce(.Or, from[seen] != from[seen - 1])) even = seen;
         }
+        defer column += count;
         // Taps of one color add up to what those of the pixel before did.
         if (even + radius < column and end == kernel.len) {
-            out.* = to[column - 1];
+            @memset(to[column..][0..count], to[column - 1]);
+            continue;
+        }
+        if (inside) {
+            var sums: [run_blocks]Block = @splat(@splat(0));
+            for (kernel, column - radius..) |weight, at| {
+                const factor: Block = @splat(weight);
+                inline for (&sums, 0..) |*sum, i| sum.* += block(from, at + i * block_len) * factor;
+            }
+            inline for (sums, 0..) |sum, i| to[column + i * block_len ..][0..block_len].* = @bitCast(sum);
             continue;
         }
         var sum: Color = @splat(0);
@@ -217,8 +231,22 @@ pub fn blurAcross(kernel: []const f32, edge: Edge, from: []const Color, to: []Co
             for (kernel[0..first], column..) |weight, at| sum += from[Edge.mirrored(at, radius, from.len)] * @as(Color, @splat(weight));
             for (kernel[end..], column + end..) |weight, at| sum += from[Edge.mirrored(at, radius, from.len)] * @as(Color, @splat(weight));
         }
-        out.* = sum;
+        to[column] = sum;
     }
+}
+
+/// How many colors a vector of the processor holds, and one where it holds
+/// none.
+const block_len = @max(1, (std.simd.suggestVectorLength(f32) orelse 4) / 4);
+const Block = @Vector(4 * block_len, f32);
+
+/// How many blocks `blurAcross` sums at once. A processor adds to one while
+/// the sums of the others are on their way, and all fit in its registers.
+const run_blocks = 6;
+const run_len = run_blocks * block_len;
+
+inline fn block(colors: []const Color, at: usize) Block {
+    return @bitCast(colors[at..][0..block_len].*);
 }
 
 /// The rows a blur ran across, in a ring of `rows` rows of `width` colors:
@@ -264,6 +292,31 @@ pub const Ring = struct {
         return slot;
     }
 
+    /// How many rows `blurDown` adds in one pass, which loads and stores each
+    /// sum once for all of them.
+    const rows_len = 4;
+
+    /// `len` colors from `start` of the row in `slot`, which moves on.
+    fn pass(ring: *const Ring, slot: *usize, start: usize, len: usize) []const Color {
+        const colors = ring.colors[slot.* * ring.width + start ..][0..len];
+        slot.* += 1;
+        if (slot.* == ring.rows) slot.* = 0;
+        return colors;
+    }
+
+    /// Adds each of `across` times its weight to `out`, in their order.
+    fn addRows(out: []Color, across: [rows_len][]const Color, weights: [rows_len]f32) void {
+        var column: usize = 0;
+        while (column + block_len <= out.len) : (column += block_len) {
+            var sum = block(out, column);
+            inline for (across, weights) |colors, weight| sum += block(colors, column) * @as(Block, @splat(weight));
+            out[column..][0..block_len].* = @bitCast(sum);
+        }
+        while (column < out.len) : (column += 1) {
+            for (across, weights) |colors, weight| out[column] += colors[column] * @as(Color, @splat(weight));
+        }
+    }
+
     /// Blurs row `row` of a layer `height` rows tall down by `kernel` into
     /// `out`, from the columns of the rows across that start at `start`.
     /// Each pixel adds the rows from the top, so that a pixel gets the sum a
@@ -277,11 +330,15 @@ pub const Ring = struct {
         assert(ring.next - low <= ring.rows);
         @memset(out, @splat(0));
         var slot = low % ring.rows;
-        for (kernel[low + radius - row ..][0 .. high - low]) |weight| {
-            const across = ring.colors[slot * ring.width + start ..][0..out.len];
-            for (out, across) |*sum, color| sum.* += color * @as(Color, @splat(weight));
-            slot += 1;
-            if (slot == ring.rows) slot = 0;
+        const weights = kernel[low + radius - row ..][0 .. high - low];
+        var added: usize = 0;
+        while (added + rows_len <= weights.len) : (added += rows_len) {
+            var across: [rows_len][]const Color = undefined;
+            for (&across) |*colors| colors.* = ring.pass(&slot, start, out.len);
+            addRows(out, across, weights[added..][0..rows_len].*);
+        }
+        for (weights[added..]) |weight| {
+            for (out, ring.pass(&slot, start, out.len)) |*sum, color| sum.* += color * @as(Color, @splat(weight));
         }
         if (edge == .transparent or high - low == kernel.len) return;
         // A row mirrored past an edge is no farther from this one than the
@@ -759,6 +816,35 @@ fn reflected(place: isize, len: u32) isize {
     var at = place;
     while (at < 0 or at >= len) at = if (at < 0) -1 - at else 2 * @as(isize, len) - 1 - at;
     return at;
+}
+
+test "a blur of several pixels at once gives the bits of one pixel at a time" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(0x77696465);
+    const random = prng.random();
+    var kernel: std.ArrayList(f32) = .empty;
+    defer kernel.deinit(gpa);
+    const height = 3 * Ring.rows_len;
+    const pixels = try gpa.alloc(Color, 4 * 3 * run_len * height);
+    defer gpa.free(pixels);
+    // Every width from one pixel to three runs, with what is left of each.
+    for (1..3 * run_len + 1) |width| {
+        for ([_]f32{ 0.3, 1, 3 }) |deviation| {
+            const count = width * height;
+            const by_plane, const by_ring, const plane, const ring = .{ pixels[0..count], pixels[count..][0..count], pixels[2 * count ..][0..count], pixels[3 * count ..][0..count] };
+            for (by_plane, 0..) |*pixel, i| {
+                pixel.* = .{ random.float(f32), random.float(f32), random.float(f32), 1 };
+                // A color for half of every other row, as inside a box.
+                if ((i / width) % 2 == 0 and i % width > width / 2) pixel.* = .{ 0.1, 0.2, 0.3, 0.7 };
+            }
+            @memcpy(by_ring, by_plane);
+            var expected: Layer = .{ .x = 0, .y = 0, .width = @intCast(width), .height = height, .pixels = by_plane };
+            try blurPlane(&expected, deviation, .transparent, plane, &kernel);
+            var actual: Layer = .{ .x = 0, .y = 0, .width = @intCast(width), .height = height, .pixels = by_ring };
+            try blur(&actual, deviation, .transparent, ring, &kernel, gpa);
+            try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(by_plane), std.mem.sliceAsBytes(by_ring));
+        }
+    }
 }
 
 test "a blur that keeps a ring of rows gives the bits that a blur over a plane gives" {
