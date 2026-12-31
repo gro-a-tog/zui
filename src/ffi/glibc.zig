@@ -1,7 +1,8 @@
-//! What a player asks of glibc's heap: `trim` gives back the pages glibc
-//! keeps free, which a decoder's threads leave resident in their arenas.
-//! std/c.zig has no `malloc_trim`, so it is declared here, and with
-//! another C library or none `trim` gives nothing back.
+//! What zui asks of glibc's heap: `trim` gives back the pages glibc keeps
+//! free, which the threads of a decoder and of a driver's compiler leave
+//! resident in their arenas. std/c.zig has no `malloc_trim`, so it is
+//! declared here, and with another C library or none `trim` gives nothing
+//! back.
 
 const builtin = @import("builtin");
 

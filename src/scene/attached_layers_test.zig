@@ -206,6 +206,75 @@ test "a color over a local layer that fills nothing keeps out of the border" {
     try testing.expectEqual(white, at(&window, 12, 40));
 }
 
+/// An element of the class `box`, which holds one of the class `long`.
+const Classed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Classed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white });
+        defer ui.close(root);
+        const box = ui.open(.{ .id = .named("box"), .classes = &.{.named("box")} });
+        defer ui.close(box);
+        ui.close(ui.open(.{ .classes = &.{.named("long")} }));
+    }
+};
+
+/// Expects that the box shows `color` on the rows of the window from `top` to
+/// `bottom` and white on the others inside its border.
+fn expectFilled(window: *const Window, color: Color, top: usize, bottom: usize) !void {
+    for (17..63) |y| {
+        errdefer std.debug.print("row {d}\n", .{y});
+        try testing.expectEqual(if (y >= top and y < bottom) color else white, at(window, 40, y));
+    }
+    // The padding beside what it holds shows nothing.
+    try testing.expectEqual(white, at(window, 20, 40));
+}
+
+test "a color cut to the content box scrolls with what the element holds where the bottom layer is local (css-backgrounds-3 §background-color)" {
+    const rules =
+        \\.box { display: block; box-sizing: border-box; margin: 10px; width: 60px; height: 60px; padding: 10px; border: 5px solid #0f0; overflow: auto; scrollbar-width: none; background: #f00 local content-box }
+        \\.box:hover { background-color: #00f } .long { display: block; height: 120px }
+        \\
+    ;
+    for ([_][:0]const u8{ rules, rules ++ ".box { border-radius: 10px }", rules ++ ".box { corner-shape: bevel; border-radius: 10px }" }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var window: Window = try .init(testing.allocator, testing.io, Classed, .{}, .{ .size = .{ .w = 100, .h = 100 }, .sheet = sheet });
+        defer window.deinit();
+        window.core.scene.background = white;
+        try window.frame();
+        try expectFilled(&window, red, 25, 65);
+        try window.dispatch(.{ .pointer_move = .{ .x = 40, .y = 30 } });
+        try window.frame();
+        try expectFilled(&window, blue, 25, 65);
+        try scroll(&window, 5);
+        try expectFilled(&window, blue, 20, 65);
+        try scroll(&window, 85);
+        try expectFilled(&window, blue, 15, 55);
+        window.invalidate();
+        try window.frame();
+        try expectFilled(&window, blue, 15, 55);
+    }
+}
+
+test "a color cut to the content box fills all of that inside the border where the element only clips" {
+    const box: style.Box = .{ .clip = true, .background = blue, .padding = .all(10), .backgrounds = &.{.{ .image = .none, .attachment = .local, .clip = .content_box }} };
+    var window = try open(Scroller, .{ .box = &box });
+    defer window.deinit();
+    try testing.expectEqual(white, at(&window, 40, 18));
+    try testing.expectEqual(blue, at(&window, 40, 22));
+    try testing.expectEqual(blue, at(&window, 40, 68));
+}
+
+test "a local layer that ends at the padding edge reaches no pixel under the border" {
+    const plain: style.paint.Image = .{ .linear = .{ .angle = 0, .stops = &.{ .{ .color = blue, .at = .share(0) }, .{ .color = blue, .at = .share(1) } } } };
+    const edged: style.Box = .{ .border = .{ .widths = .all(5), .color = green }, .radius = .all(30) };
+    var local = try open(Scroller, .{ .box = &edged.with(.{ .backgrounds = &.{.{ .image = plain, .attachment = .local, .clip = .padding_box }} }) });
+    defer local.deinit();
+    var still = try open(Scroller, .{ .box = &edged.with(.{ .backgrounds = &.{.{ .image = plain, .clip = .padding_box }} }) });
+    defer still.deinit();
+    try testing.expectEqualSlices(u8, still.renderer.pixels(), local.renderer.pixels());
+}
+
 test "a warm frame of fixed and local layers allocates nothing" {
     const fixed: style.Box = .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .radius = .all(10), .backgrounds = &.{.{ .image = halves, .attachment = .fixed }} };
     const local: style.Box = .{ .backgrounds = &.{.{ .image = halves, .attachment = .local }} };

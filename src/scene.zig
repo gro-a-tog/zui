@@ -23,6 +23,7 @@ const border_image = @import("scene/border_image.zig");
 const Highlight = @import("selection/Highlight.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
 const plane_views = @import("scene/plane_views.zig");
+const scrolled_perspective = @import("scene/scrolled_perspective.zig");
 const view_groups = @import("scene/view_groups.zig");
 pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
@@ -1111,7 +1112,11 @@ pub const Extras = bitpack struct(u8) {
     /// `PlaneGroups.spread` copied a group for this frame, by a stamp of what
     /// the group draws. A look that rewrites a record in it makes the copy old.
     group_copies: bool = false,
-    reserved: u2 = 0,
+    /// A paint put a plane in an element that has a perspective and scrolls.
+    /// `scrolled_perspective.follow` looks for those that a scroll moved. It
+    /// stays set too.
+    perspectives: bool = false,
+    reserved: u1 = 0,
 
     /// Whether what looks alone rewrote shows only once `compose` ran.
     pub fn composesLooks(extras: Extras) bool {
@@ -5093,11 +5098,14 @@ fn appendEffect(
     // A look rewrites the quad of an element whose border goes apart in
     // the boxes this paint drew it in, and leaves out the border that an
     // image draws in place of, as `repaint` reads this.
-    var looked: ?EffectLook = if (always and (border_apart or quad.is_imaged)) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
+    // A flag beside it, since an optional clears all of itself to be null.
+    const is_looked = always and (border_apart or quad.is_imaged);
+    var looked: EffectLook = undefined;
+    if (is_looked) looked = .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined };
     if (always or shows) {
         const record = quad.record(rect, look, decor.gradient);
         records.appendAssumeCapacity(record);
-        if (looked) |*found| found.painted = record;
+        if (is_looked) looked.painted = record;
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and !border_apart and effect.border_colors != null) {
@@ -5105,12 +5113,10 @@ fn appendEffect(
         appendSides(records, rect, look, effect.*, false);
     }
     if (has_layers) {
-        const painted = switch (layer_paint) {
-            .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
-            .clipped_to_text, .clipped_and_blended => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles, null),
-            .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
-            .attached => try attached_layers.append(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes }, effect.backgrounds),
-        };
+        const painted = if (layer_paint == .plain)
+            try layers.append(gpa, records, pictures, boxes, effect.backgrounds)
+        else
+            try appendRareLayers(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles, layer_paint);
         if (painted) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
@@ -5126,9 +5132,9 @@ fn appendEffect(
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and border_apart) {
-        if (looked) |*found| found.sides = @intCast(records.items.len);
+        if (is_looked) looked.sides = @intCast(records.items.len);
         appendSides(records, rect, look, effect.*, true);
-        if (looked) |*found| found.sides_len = @intCast(records.items.len - found.sides);
+        if (is_looked) looked.sides_len = @intCast(records.items.len - looked.sides);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (quad.is_imaged) {
@@ -5138,7 +5144,7 @@ fn appendEffect(
         }
         try records.ensureTotalCapacity(gpa, records.items.len + 2);
     }
-    if (looked) |*made| try appendLook(gpa, segment, made, &look);
+    if (is_looked) try appendLook(gpa, segment, &looked, &look);
     if (effect.outline) |outline| if (appendOutline(records, rect, look.radius, outline)) |outer| {
         drawn = if (drawn) |inside| hull(inside, outer) else outer;
     };
@@ -5208,6 +5214,34 @@ pub const LayerPaint = enum {
         return if (is_attached) .attached else .plain;
     }
 };
+
+/// `layers.append` for layers that are not plain, each kind as `LayerPaint`
+/// says. Out of line, so that an element whose layers are plain does not pay
+/// for the code.
+noinline fn appendRareLayers(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    index: u32,
+    n: usize,
+    pictures: layers.Pictures,
+    boxes: layers.Boxes,
+    backgrounds: []const style.Background,
+    rect: Rect,
+    look: Tape.Paint,
+    border_styles: style.BorderStyles,
+    layer_paint: LayerPaint,
+) @TypeOf(system.*).Error!?Rect {
+    return switch (layer_paint) {
+        .plain => layers.append(gpa, &segment.records, pictures, boxes, backgrounds),
+        .clipped_to_text, .clipped_and_blended => appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, backgrounds, rect, look, border_styles, null),
+        .blended => appendBlended(scene, gpa, segment, index, pictures, boxes, backgrounds, look.background),
+        .attached => attached_layers.append(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes }, backgrounds, look.background),
+    };
+}
 
 /// Appends the layers `backgrounds` of an element, painted in `boxes`, from
 /// the last to the first, as compositing-1 §background-blend-mode blends
@@ -5575,7 +5609,7 @@ pub const EffectQuad = struct {
             // A color clipped to the text or to the border's area paints
             // in the group of the layers that are, as
             // `appendClippedToText` draws it, and so does a color that
-            // layers blend with.
+            // layers blend with. One that scrolls paints in a run of its own.
             .background = if ((quad.clip != null and quad.clip.?.isShape()) or quad.is_blended) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
             .border_widths = if (quad.clip != null) .{} else look.border_widths,
@@ -5834,7 +5868,9 @@ pub noinline fn recolorsMore(backgrounds: []const style.Background, from: BoxCol
     // Layers keep inside an opaque border, as `bleedInset` says.
     if ((from.border.a == 255) != (to.border.a == 255)) return true;
     return switch (LayerPaint.of(backgrounds)) {
-        .plain, .attached => false,
+        .plain => false,
+        // The color may be in a run of its own.
+        .attached => attached_layers.mayScrollColor(backgrounds[backgrounds.len - 1]) and !std.meta.eql(from.background, to.background),
         // The color is in the group of the layers.
         .blended, .clipped_to_text, .clipped_and_blended => !std.meta.eql(from.background, to.background),
     };
@@ -7855,6 +7891,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
     if (has_damage) while (scene.drawn.items.len < scene.segments.items.len) {
         try scene.drawn.append(gpa, .{ .state = if (scene.segments.items[scene.drawn.items.len].planes_of != Plane.none) .held else .composed });
     };
+    if (scene.extras.perspectives) try scrolled_perspective.follow(scene);
     if (scene.extras.view_groups) view_groups.hold(scene);
     if (scene.extras.plane_groups) try plane_views.measure(scene, gpa);
     const is_damaged = if (has_damage) scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())) else {};
@@ -8786,6 +8823,8 @@ pub const Spatial = struct {
     /// For a tape with columns, what fragment each plane draws, by the index
     /// of the plane.
     fragments: std.ArrayList(PlaneFragment) = .empty,
+    /// The planes whose perspective a scroll moves, which each paint finds.
+    seen: std.ArrayList(scrolled_perspective.Seen) = .empty,
     /// The bounds of the view's segment less its contexts.
     flat_bounds: Rect = .{},
     order: space.Order = .empty,
@@ -8812,6 +8851,7 @@ pub const Spatial = struct {
     inline fn beginPaint(spatial: *Spatial) void {
         spatial.planes.clearRetainingCapacity();
         spatial.may_reach_out = false;
+        spatial.seen.clearRetainingCapacity();
         spatial.runs.clearRetainingCapacity();
         spatial.contexts.clearRetainingCapacity();
         spatial.fragments.clearRetainingCapacity();
@@ -8827,6 +8867,7 @@ pub const Spatial = struct {
         spatial.clip_runs.deinit(gpa);
         spatial.looks.deinit(gpa);
         spatial.fragments.deinit(gpa);
+        spatial.seen.deinit(gpa);
         spatial.order.deinit(gpa);
         spatial.* = undefined;
     }
@@ -9077,6 +9118,7 @@ noinline fn paintSpatial(
     try animation.takeIn(scene, gpa, tape, index);
     const held = scene.spatial.items[index].segment;
     if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasMarks(scene, held)) scene.extras.plane_groups = true;
+    if (scrolled_perspective.mayScroll(tape)) try scrolled_perspective.note(gpa, scene, tape, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
 }
@@ -9945,11 +9987,13 @@ pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4, is
 /// it was painted with. Out of line, as few motions move an origin.
 pub noinline fn setOrigins(scene: *Scene, index: u32, tape: *const Tape) void {
     if (index >= scene.spatial.items.len) return;
-    const planes = scene.spatial.items[index].planes.items;
+    const spatial = &scene.spatial.items[index];
+    const planes = spatial.planes.items;
     for (tape.declaredTransforms(), 0..) |*declared, i| {
         if (declared.plane >= planes.len) continue;
         planes[declared.plane].origin = declared.origin.in(animation.referenceBox(tape, declared));
         planes[declared.plane].perspective = perspectiveOf(false, tape, @intCast(i));
+        scrolled_perspective.renew(spatial, declared.plane);
     }
 }
 
@@ -10663,6 +10707,7 @@ test {
     _ = @import("scene/plane_groups_test.zig");
     _ = @import("scene/stops_test.zig");
     _ = @import("scene/planes_test.zig");
+    _ = @import("scene/scrolled_perspective_test.zig");
     _ = @import("scene/mounted_planes_test.zig");
     _ = @import("scene/moved_letters_test.zig");
     _ = @import("scene/attached_layers_test.zig");

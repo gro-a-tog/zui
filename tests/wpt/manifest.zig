@@ -2,8 +2,9 @@
 //! web-platform-tests' manifest (tools/manifest/sourcefile.py) and in its
 //! order: a file whose page links a `match` or `mismatch` reference, unless
 //! its path or name makes it something else first. A test of paged media
-//! is a reference test that zui does not run. Of the tests that a script
-//! decides, those that compare positions are tests too.
+//! is a reference test that zui does not run. A crash test is one by its path
+//! or name. Of the tests that a script decides, those that compare positions
+//! are tests too.
 
 const std = @import("std");
 const Document = @import("Document.zig");
@@ -14,14 +15,39 @@ pub const Kind = enum {
     pictures,
     /// Its script compares where elements stand with numbers in the page.
     positions,
+    /// It passes when the browser shows its page and lives, whatever it shows.
+    crash,
+
+    /// What marks a test of the kind on its line of the record, or null for a
+    /// reference test, whose line holds its path alone.
+    pub fn mark(kind: Kind) ?[]const u8 {
+        return switch (kind) {
+            .pictures => null,
+            .positions => "# positions",
+            .crash => "# crash",
+        };
+    }
+
+    /// The kind of the test at `path`, by its name or else by what `comment`,
+    /// the end of its line of the record, marks. The list of crashes says there
+    /// where each test crashed.
+    pub fn of(path: []const u8, comment: []const u8) Kind {
+        if (byName(path) == .crash) return .crash;
+        for (std.enums.values(Kind)) |kind| {
+            if (std.mem.eql(u8, comment, kind.mark() orelse continue)) return kind;
+        }
+        return .pictures;
+    }
 };
 
 /// What the manifest makes of a file, before its content is read.
 pub const ByName = enum {
     /// The file holds no test: it is support, a resource, or hidden.
     none,
-    /// A test that is not a reference test, by its name.
+    /// A test that is none of the kinds zui runs, by its name.
     other,
+    /// A crash test, by its path or its name.
+    crash,
     /// A file the manifest reads to tell what it is.
     page,
 };
@@ -42,16 +68,17 @@ pub fn byName(path: []const u8) ByName {
     const name = std.Io.Dir.path.basenamePosix(path);
     if (name.len == 0 or name[0] == '.') return .none;
     if (std.mem.startsWith(u8, path, "css/CSS2/archive/") or std.mem.startsWith(u8, path, "css/common/")) return .none;
+    var is_crash = false;
     var parts = std.mem.splitScalar(u8, std.Io.Dir.path.dirnamePosix(path) orelse "", '/');
     while (parts.next()) |part| {
         if (support_directories.has(part)) return .none;
-        if (std.mem.eql(u8, part, "crashtests")) return .other;
+        if (std.mem.eql(u8, part, "crashtests")) is_crash = true;
     }
     const flag = typeFlag(name);
     if (std.mem.eql(u8, flag, "support")) return .none;
-    if (std.mem.eql(u8, flag, "manual") or std.mem.eql(u8, flag, "visual") or std.mem.eql(u8, flag, "crash")) return .other;
+    if (std.mem.eql(u8, flag, "manual") or std.mem.eql(u8, flag, "visual")) return .other;
     if (!page_extensions.has(extensionOf(name))) return .other;
-    return .page;
+    return if (is_crash or std.mem.eql(u8, flag, "crash")) .crash else .page;
 }
 
 /// The part of `name` after its last `-` and before its first `.`, as
@@ -138,10 +165,20 @@ test byName {
     try std.testing.expectEqual(ByName.page, byName("css/css-flexbox/align-content-001.htm"));
     try std.testing.expectEqual(ByName.none, byName("css/css-flexbox/support/test.html"));
     try std.testing.expectEqual(ByName.none, byName("css/CSS2/archive/a.xht"));
-    try std.testing.expectEqual(ByName.other, byName("css/css-flexbox/crashtests/a.html"));
+    try std.testing.expectEqual(ByName.crash, byName("css/css-flexbox/crashtests/a.html"));
+    try std.testing.expectEqual(ByName.crash, byName("css/css-flexbox/a-crash.html"));
+    try std.testing.expectEqual(ByName.none, byName("css/css-flexbox/crashtests/support/a.html"));
+    try std.testing.expectEqual(ByName.other, byName("css/css-flexbox/crashtests/a.js"));
     try std.testing.expectEqual(ByName.other, byName("css/css-ui/caret-color-manual.html"));
     try std.testing.expectEqual(ByName.other, byName("css/css-ui/a.js"));
     try std.testing.expect(isPrint("css/css-page/margin-boxes/a-print.html"));
     try std.testing.expect(isPrint("css/css-break/print/a.html"));
     try std.testing.expectEqualStrings("ref", typeFlag("a-b-ref.tentative.html"));
+}
+
+test "a line of the record says which kind of test it is" {
+    const path = "css/css-flexbox/a.html";
+    for (std.enums.values(Kind)) |kind| try std.testing.expectEqual(kind, Kind.of(path, kind.mark() orelse ""));
+    try std.testing.expectEqual(Kind.pictures, Kind.of(path, "# src/scene.zig:723"));
+    try std.testing.expectEqual(Kind.crash, Kind.of("css/css-flexbox/crashtests/a.html", "# src/scene.zig:723"));
 }
