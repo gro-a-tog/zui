@@ -3191,6 +3191,7 @@ test {
     _ = @import("space_test.zig");
     _ = @import("effects_test.zig");
     _ = @import("backdrop_test.zig");
+    _ = @import("popup_test.zig");
     _ = @import("layered_glass_test.zig");
     _ = @import("round_clip_test.zig");
     _ = @import("gradient_test.zig");

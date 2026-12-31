@@ -11,6 +11,9 @@ pub const Backend = struct {
     pub const Text = @import("testing/Text.zig");
 };
 
+/// The testing platform for an app whose elements show in pop-up windows.
+pub const PopupPlatform = @import("testing/PopupPlatform.zig");
+
 /// The testing backend with fallback faces, named families and a shade for
 /// each glyph.
 pub const FallbackBackend = struct {
@@ -40,6 +43,7 @@ pub const random_trees = @import("testing/random_trees.zig");
 test Backend {
     comptime backend.check(Backend);
     comptime backend.check(FallbackBackend);
+    comptime std.safety.assert(backend.hasPopups(PopupPlatform));
     std.testing.refAllDecls(Backend.Platform);
     std.testing.refAllDecls(Backend.Renderer);
 }
