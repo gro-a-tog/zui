@@ -224,6 +224,9 @@ hands_down: bool = false,
 /// Whether the restyle of a whole view goes on to those mounted in it, as
 /// `hands_down` or `has_zoom` ask for.
 hands_to_views: bool = false,
+/// Whether an element that is restyled alone may ask for a restyle of what is
+/// inside it, as `hands_down` or `Feature.starting_styles` do.
+reaches_inside: bool = false,
 /// The properties that hold a color which a rule may inherit so.
 handed_colors: std.EnumSet(Style.Property) = .empty,
 /// Whether a keyframe or a starting style may take what the element or the one
@@ -326,10 +329,35 @@ container_runs: []const Sheet.Range = &.{},
 custom_applications: []const CustomApplication = &.{},
 custom_runs: []const Sheet.Range = &.{},
 /// `runs` and `custom_runs` for the style that an element's transitions start
-/// from, to which the rules inside `@starting-style` apply as well. Those give it
-/// a font size, a color and custom properties. Empty in a sheet with no such rule.
+/// from, to which the rules inside `@starting-style` apply as well. Empty in a
+/// sheet with no such rule.
 starting_runs: []const Sheet.Range = &.{},
 starting_custom_runs: []const Sheet.Range = &.{},
+
+/// The runs that `enterStarting` took out.
+pub const Outside = struct { runs: []const Sheet.Range, custom_runs: []const Sheet.Range };
+
+/// Has the rules inside `@starting-style` apply as well, but to no element around
+/// the one that starts (css-transitions-2 §defining-before-change-style), until
+/// `leaveStarting`.
+pub fn enterStarting(rules: *Rules) Outside {
+    defer {
+        rules.runs = rules.starting_runs;
+        rules.custom_runs = rules.starting_custom_runs;
+    }
+    return .{ .runs = rules.runs, .custom_runs = rules.custom_runs };
+}
+
+pub fn leaveStarting(rules: *Rules, outside: Outside) void {
+    rules.runs = outside.runs;
+    rules.custom_runs = outside.custom_runs;
+}
+
+/// Whether the rule of entry `entry` applies to the style that an element starts
+/// from alone, and that one is computed now.
+pub fn isStartingAlone(rules: *const Rules, entry: u32) bool {
+    return rules.runs.ptr == rules.starting_runs.ptr and rules.starting_rules.isSet(rules.index.entries[entry].rule);
+}
 
 /// What one declaration of a custom property says, in the sheet's tokens.
 pub const CustomApplication = struct {
@@ -1138,6 +1166,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
         handColor(rules, property);
     }
     rules.hands_to_views = rules.hands_down or rules.has_zoom;
+    rules.reaches_inside = rules.hands_down;
     if (rules.hands_down) rules.hands_own_color = for (rules.contextual) |contextual| {
         if (contextual.needs.contains(.color) or contextual.needs.contains(.customs)) break true;
     } else for (rules.applications) |application| {
@@ -1409,6 +1438,9 @@ pub const Feature = enum {
     /// A rule sets `scrollbar-gutter`, whose room a scroll container's layout
     /// keeps.
     gutters,
+    /// A rule stands inside `@starting-style`. `Styles` adds it, as it adds
+    /// `font_sizes`.
+    starting_styles,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1450,7 +1482,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .float_shape_motions, .value_motions, .moved_inherited, .waiting_motions, .moved_customs => false,
+        .font_sizes, .float_shape_motions, .value_motions, .moved_inherited, .waiting_motions, .moved_customs, .starting_styles => false,
         .measures => rules.measured.intersectWith(Measured.sizes).count() != 0,
         .timelines => for (rules.sheet.declarations) |declaration| {
             if (timelines.isNaming(declaration.property)) break true;
@@ -3004,6 +3036,7 @@ const Builder = struct {
                 const containers_start: u32 = @intCast(b.containers.items.len);
                 const customs_start: u32 = @intCast(b.customs.items.len);
                 const scaled_start = b.scaled.items.len;
+                const skipped_start = b.skipped.items.len;
                 try b.apply(plans, reasons, compiled, rule.declarations);
                 var inside = sheet.children(@intCast(r));
                 while (inside.next()) |child| {
@@ -3039,22 +3072,43 @@ const Builder = struct {
                 b.runs[r] = .{ .start = start, .end = @intCast(b.applications.items.len) };
                 b.container_runs[r] = .{ .start = containers_start, .end = @intCast(b.containers.items.len) };
                 b.custom_runs[r] = .{ .start = customs_start, .end = @intCast(b.customs.items.len) };
+                if (b.starting.isSet(r) and b.is_live[r]) try b.skipStarting(@intCast(r), skipped_start);
             } else if (rule.kind == .at and rule.at == .page) {
                 // `@page` holds declarations of the page, which zui has not.
                 for (rule.declarations.start..rule.declarations.end) |d| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .condition });
             }
         }
-        if (b.starting.count() != 0) {
-            b.starting_runs = try b.gpa.dupe(Sheet.Range, b.runs);
-            b.starting_custom_runs = try b.gpa.dupe(Sheet.Range, b.custom_runs);
-            var starts = b.starting.iterator(.{});
-            while (starts.next()) |r| {
-                b.runs[r] = .empty;
-                b.custom_runs[r] = .empty;
-            }
-        }
+        if (b.starting.count() != 0) try b.partStarting();
         b.markPositionTries();
         std.mem.sort(Skipped, b.skipped.items, {}, skippedBefore);
+    }
+
+    /// Skips every declaration of rule `r`, which is inside `@starting-style`, in
+    /// the place of those skipped from `start` on, for `Motions` to read.
+    fn skipStarting(b: *Builder, r: u32, start: usize) Allocator.Error!void {
+        b.skipped.shrinkRetainingCapacity(start);
+        const rule = b.sheet.rules[r];
+        for (rule.declarations.start..rule.declarations.end) |d| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .starting });
+        var inside = b.sheet.children(r);
+        while (inside.next()) |child| {
+            const nested = b.sheet.rules[child];
+            if (nested.kind != .nested_declarations) continue;
+            for (nested.declarations.start..nested.declarations.end) |d| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .starting });
+        }
+    }
+
+    /// Takes what the rules inside `@starting-style` apply out of the style of an
+    /// element, and keeps it in the runs of a starting style.
+    fn partStarting(b: *Builder) Allocator.Error!void {
+        b.starting_runs = try b.gpa.dupe(Sheet.Range, b.runs);
+        b.starting_custom_runs = try b.gpa.dupe(Sheet.Range, b.custom_runs);
+        var starts = b.starting.iterator(.{});
+        while (starts.next()) |r| {
+            b.runs[r] = .empty;
+            b.custom_runs[r] = .empty;
+            b.container_runs[r] = .empty;
+            b.record_rules.unset(r);
+        }
     }
 
     /// Marks each rule that names `@position-try` rules as one that needs the
@@ -3110,7 +3164,6 @@ const Builder = struct {
         if (b.starting.isSet(r)) {
             b.noteTaken(d);
             b.starting_needs.setUnion(b.widened(needsOfMoved(b.sheet, d)));
-            return .{ .skip = .starting };
         }
         if (b.sheet.rules[r].at == .position_try) if (anchors.skipOfPositionTry(d)) |reason| return .{ .skip = reason };
         if (d.property == .custom) return .{ .skip = if (areSubstitutionsWhole(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source)) .custom else .value };
@@ -3264,8 +3317,7 @@ const Builder = struct {
             switch (plans[d]) {
                 .skip => |reason| {
                     try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason });
-                    if (reason == .starting and declaration.property != .custom) try b.applyStarting(@intCast(d), order);
-                    if (reason == .custom or (reason == .starting and declaration.property == .custom)) try b.customs.append(b.gpa, .{ .name = declaration.name, .value = declaration.value, .is_important = declaration.important, .order = order });
+                    if (reason == .custom) try b.customs.append(b.gpa, .{ .name = declaration.name, .value = declaration.value, .is_important = declaration.important, .order = order });
                 },
                 .container => |container| {
                     var application = container;
@@ -3654,20 +3706,6 @@ const Builder = struct {
                 try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = property, .needs = needs, .is_shorthand = stepping.count() > 1 or std.ascii.eqlIgnoreCase(name, "font") });
             }
         }
-    }
-
-    /// Appends the application of declaration `d` of a starting style where it sets
-    /// the font size or the color, which other values there read.
-    fn applyStarting(b: *Builder, d: u32, order: u22) Allocator.Error!void {
-        const declaration = b.sheet.declarations[d];
-        const name = b.sheet.propertyName(declaration);
-        const is_font = std.ascii.eqlIgnoreCase(name, "font");
-        const property: Style.Property = if (std.ascii.eqlIgnoreCase(name, "color")) .color else if (is_font or std.ascii.eqlIgnoreCase(name, "font-size")) .font_size else return;
-        const value = b.sheet.tokens[declaration.value.start..declaration.value.end];
-        var needs = needsOf(value, b.sheet.source, property);
-        // `Resolver` reads a CSS-wide keyword where a `var()` may make one.
-        if (Customs.keywordOf(value, b.sheet.source) != null) needs.insert(.customs);
-        try b.addContextual(property, declaration.important, order, d, needs, is_font);
     }
 
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {

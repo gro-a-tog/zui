@@ -461,12 +461,16 @@ pub const Stepping = bitpack struct(u8) {
     /// that a transition moves: it declares one, its transition names one, or
     /// that moves one that CSS inherits.
     changes_value: bool = false,
-    unused: u3 = 0,
+    /// Whether it is inside `@starting-style` and declares what the values of
+    /// `Stepped` of an element that it matches start from.
+    starts: bool = false,
+    unused: u2 = 0,
 
     /// Whether it may move a property.
     pub fn moves(stepping: Stepping) bool {
         var moving = stepping;
         moving.changes_value = false;
+        moving.starts = false;
         return moving != Stepping{};
     }
 
@@ -1004,7 +1008,7 @@ fn widenFlipping(motions: *Motions, gpa: Allocator, rules: *const Rules, items: 
 fn widenStepping(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32, steps: Stepping) Allocator.Error!void {
     if (motions.stepping.len == 0) {
         const stepping = try gpa.alloc(Stepping, motions.runs.len);
-        for (stepping, 0..) |*moved, r| moved.* = .{ .changes_value = setsValue(rules, r, motions.set_steps) };
+        for (stepping, 0..) |*moved, r| moved.* = stillOf(rules, r, motions.set_steps);
         motions.stepping = stepping;
     }
     for (motions.runs, motions.stepping) |run, *moved| {
@@ -1235,7 +1239,7 @@ fn steppingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, re
     const stepping = try gpa.alloc(Stepping, runs.len);
     var has_any = false;
     for (stepping, runs, 0..) |*moved, run, r| {
-        moved.* = .{ .changes_value = setsValue(rules, r, set_steps) };
+        moved.* = stillOf(rules, r, set_steps);
         for (reads[run.start..run.end]) |*read| {
             moved.* = moved.with(.of(stepsIn(read, items, set_steps, flipping), if (read.sets.contains(.animation_name)) framed else .empty));
         }
@@ -1244,6 +1248,22 @@ fn steppingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, re
     if (has_any) return stepping;
     gpa.free(stepping);
     return &.{};
+}
+
+/// What rule `r` of a sheet that sets `set_steps` does besides moving something.
+fn stillOf(rules: *const Rules, r: usize, set_steps: Stepped.Set) Stepping {
+    return .{ .changes_value = setsValue(rules, r, set_steps), .starts = startsValue(rules, r) };
+}
+
+/// Whether rule `r` is inside `@starting-style` and declares something that a
+/// value of `Stepped` may start from: one of them, or what one may measure or name.
+fn startsValue(rules: *const Rules, r: usize) bool {
+    if (rules.starting_runs.len == 0 or !rules.starting_rules.isSet(r)) return false;
+    if (rules.starting_custom_runs[r].len() != 0) return true;
+    const run = rules.starting_runs[r];
+    return for (rules.applications[run.start..run.end]) |application| {
+        if (application.property == .color or !isMoved(application.property)) break true;
+    } else false;
 }
 
 /// Whether rule `r` declares one of `Stepped.valued` that is in `set_steps`.
@@ -2693,7 +2713,8 @@ const Builder = struct {
     /// The `@keyframes` rules among `rules` and inside the `@layer` blocks,
     /// the `@media` and `@container` rules and the `@supports` rules that hold
     /// among them, by their rule's index. A container's query does not hold
-    /// back the keyframes inside it (css-conditional-5 §container-rule).
+    /// back the keyframes inside it (css-conditional-5 §container-rule), nor does
+    /// `@starting-style` (css-transitions-2 §defining-before-change-style).
     fn findKeyframes(b: *Builder, rules: Sheet.Children, found: *std.ArrayList(u32)) Allocator.Error!void {
         var it = rules;
         while (it.next()) |r| {
@@ -2701,7 +2722,7 @@ const Builder = struct {
             if (rule.kind != .at) continue;
             switch (rule.at) {
                 .keyframes => if (nameOf(b.sheet, rule).len != 0) try found.append(b.gpa, r),
-                .media, .container => try b.findKeyframes(b.sheet.children(r), found),
+                .media, .container, .starting_style => try b.findKeyframes(b.sheet.children(r), found),
                 .layer => if (rule.block != null) try b.findKeyframes(b.sheet.children(r), found),
                 .supports => if (rule.end > r + 1 and try Rules.Supports.decide(b.gpa, b.sheet, r)) try b.findKeyframes(b.sheet.children(r), found),
                 else => {},

@@ -3344,7 +3344,8 @@ pub fn isUndisplayed(tape: *const Tape, node: u32) bool {
     return false;
 }
 
-fn hasNoDisplay(tape: *const Tape, node: u32) bool {
+/// Whether the element at `node` itself has a `display` of `none`.
+pub fn hasNoDisplay(tape: *const Tape, node: u32) bool {
     const found = std.sort.binarySearch(RareLayout, tape.rare_layouts.items, node, orderRareLayout) orelse return false;
     return tape.rare_layouts.items[found].display == .none;
 }
