@@ -8,16 +8,20 @@ const App = @import("../app.zig").App;
 const geometry = @import("../geometry.zig");
 const image = @import("../image.zig");
 const input = @import("../input.zig");
-const scene = @import("../scene.zig");
 const style = @import("../style.zig");
-const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const video = @import("../video.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
 
 const Popping = @import("popup_test.zig").Software;
-const TestApp = App(Popping);
+
+/// The platform of `Popping` with a renderer that presents what it draws.
+const Presenting = struct {
+    pub const Platform = Popping.Platform;
+    pub const Renderer = @import("../testing/PresentingRenderer.zig");
+    pub const Text = Popping.Text;
+};
 
 const size: geometry.Size = .{ .w = 200, .h = 160 };
 const menu_size: geometry.Size = .{ .w = 120, .h = 100 };
@@ -112,53 +116,60 @@ fn envelope(window: u32, event: input.Event) input.Envelope {
     return .{ .window = @fromBackingInt(window), .event = event };
 }
 
-/// An app whose `Page` has its menu in a pop-up.
-const Popped = struct {
-    app: TestApp,
-    window: *TestApp.Window,
+const Popped = PoppedOn(Popping);
 
-    fn init(popped: *Popped, state: *const Page.State) !void {
-        popped.app = try .init(testing.allocator, testing.io, .{});
-        errdefer popped.app.deinit();
-        popped.window = try popped.app.openWindow(Page, .{ .state = state }, .{ .size = size });
-        try popped.wake(&.{ envelope(0, .{ .resize = .{ .size = size, .scale = 1 } }), envelope(0, .frame_ready) });
-        const popup = popped.app.platform.popups.items[0];
-        popup.at = place;
-        try popped.wake(&.{ envelope(@backingInt(popup.id()), .{ .resize = .{ .size = menu_size, .scale = 1 } }), envelope(0, .frame_ready) });
-        try popped.ready();
-    }
+/// An app on `Backend` whose `Page` has its menu in a pop-up.
+fn PoppedOn(comptime Backend: type) type {
+    return struct {
+        app: TestApp,
+        window: *TestApp.Window,
 
-    fn deinit(popped: *Popped) void {
-        popped.app.deinit();
-    }
+        const Self = @This();
+        const TestApp = App(Backend);
 
-    fn wake(popped: *Popped, events: []const input.Envelope) !void {
-        popped.app.platform.wakes = &.{events};
-        try popped.app.poll(.none);
-    }
+        fn init(popped: *Self, state: *const Page.State) !void {
+            popped.app = try .init(testing.allocator, testing.io, .{});
+            errdefer popped.app.deinit();
+            popped.window = try popped.app.openWindow(Page, .{ .state = state }, .{ .size = size });
+            try popped.wake(&.{ envelope(0, .{ .resize = .{ .size = size, .scale = 1 } }), envelope(0, .frame_ready) });
+            const popup = popped.app.platform.popups.items[0];
+            popup.at = place;
+            try popped.wake(&.{ envelope(@backingInt(popup.id()), .{ .resize = .{ .size = menu_size, .scale = 1 } }), envelope(0, .frame_ready) });
+            try popped.ready();
+        }
 
-    /// Says that the platform takes a frame of the pop-up and of the window.
-    fn ready(popped: *Popped) !void {
-        try popped.wake(&.{ envelope(@backingInt(popped.app.platform.popups.items[0].id()), .frame_ready), envelope(0, .frame_ready) });
-    }
+        fn deinit(popped: *Self) void {
+            popped.app.deinit();
+        }
 
-    fn renderer(popped: *const Popped) *const Popping.Renderer {
-        return &popped.app.windows.items[0].popups.list.items[0].renderer.?;
-    }
+        fn wake(popped: *Self, events: []const input.Envelope) !void {
+            popped.app.platform.wakes = &.{events};
+            try popped.app.poll(.none);
+        }
 
-    /// How often the pop-up drew.
-    fn draws(popped: *const Popped) u32 {
-        return popped.app.platform.popups.items[0].frame_requests;
-    }
+        /// Says that the platform takes a frame of the pop-up and of the window.
+        fn ready(popped: *Self) !void {
+            try popped.wake(&.{ envelope(@backingInt(popped.app.platform.popups.items[0].id()), .frame_ready), envelope(0, .frame_ready) });
+        }
 
-    /// Fails unless the pop-up shows what one that opens now does.
-    fn expectFresh(popped: *const Popped, state: *const Page.State) !void {
-        var fresh: Popped = undefined;
-        try fresh.init(state);
-        defer fresh.deinit();
-        try testing.expectEqualSlices(u8, fresh.renderer().pixels(), popped.renderer().pixels());
-    }
-};
+        fn renderer(popped: *const Self) *Backend.Renderer {
+            return &popped.app.windows.items[0].popups.list.items[0].renderer.?;
+        }
+
+        /// How often the pop-up drew.
+        fn draws(popped: *const Self) u32 {
+            return popped.app.platform.popups.items[0].frame_requests;
+        }
+
+        /// Fails unless the pop-up shows what one that opens now does.
+        fn expectFresh(popped: *const Self, state: *const Page.State) !void {
+            var fresh: Self = undefined;
+            try fresh.init(state);
+            defer fresh.deinit();
+            try testing.expectEqualSlices(u8, fresh.renderer().pixels(), popped.renderer().pixels());
+        }
+    };
+}
 
 test "a pop-up draws what changed and shows what a new one does, with and without the window blurred under it" {
     for ([_]style.Box{ glass, opaque_menu }) |look| {
@@ -187,7 +198,7 @@ test "a pop-up draws what changed and shows what a new one does, with and withou
                 next.caret = red;
                 next.under = red;
                 break :blk next;
-            }, .most = if (is_glass) 112 * 80 else 0 },
+            }, .most = if (is_glass) 112 * 68 else 0 },
             .{ .name = "words", .state = blk: {
                 var next = start;
                 next.words = "other words";
@@ -269,7 +280,7 @@ test "a picture that moves on under a pop-up or in it draws there alone" {
             const draws = popped.draws();
             try popped.ready();
             try testing.expectEqual(draws + 1, popped.draws());
-            const most: u64 = if (is_inside) 22 * 12 else 112 * 92;
+            const most: u64 = if (is_inside) 22 * 12 else 56 * 46;
             try testing.expect(popped.renderer().pixels_drawn <= most);
             level.* = popped.renderer().pixels()[at];
         }
@@ -294,9 +305,37 @@ test "a video that plays under a pop-up or in it draws there alone" {
             popped.app.now = .fromNanoseconds(@as(i96, @intCast(turn)) * 40 * std.time.ns_per_ms);
             const draws = popped.draws();
             try popped.ready();
-            try testing.expectEqual(draws + 1, popped.draws());
-            const most: u64 = if (is_inside) 42 * 22 else 112 * 92;
+            errdefer std.debug.print("turn {d}, inside {}: {d} draws after {d}, drew {any}\n", .{ turn, is_inside, popped.draws(), draws, popped.renderer().areas_drawn.rects() });
+            // Twice where the decoder's wake came before the frame.
+            try testing.expect(popped.draws() > draws);
+            const most: u64 = if (is_inside) 42 * 22 else 88 * 68;
             try testing.expect(popped.renderer().pixels_drawn <= most);
         }
     }
+}
+
+test "a pop-up takes its next frame with its present, and draws all of it again where that failed" {
+    var state: Page.State = .{};
+    var popped: PoppedOn(Presenting) = undefined;
+    try popped.init(&state);
+    defer popped.deinit();
+    const popup = popped.app.platform.popups.items[0];
+    const renderer = popped.renderer();
+    // An event that changes nothing, for a turn of the loop.
+    const turn: input.Envelope = envelope(0, .{ .pointer_move = .{ .x = 1, .y = 1 } });
+    state.caret = red;
+    popped.window.invalidate();
+    const draws = renderer.draws();
+    try popped.wake(&.{turn});
+    try testing.expectEqual(draws + 1, renderer.draws());
+    try testing.expectEqual(0, popup.frame_requests);
+
+    renderer.has_missed = true;
+    try popped.wake(&.{turn});
+    try testing.expectEqual(1, popup.frame_requests);
+    try testing.expectEqual(draws + 1, renderer.draws());
+    try popped.ready();
+    try testing.expectEqual(draws + 2, renderer.draws());
+    const drawn = &popped.app.windows.items[0].popups.list.items[0].drawn;
+    try testing.expect(drawn.damage.holds(.{ .w = menu_size.w, .h = menu_size.h }));
 }

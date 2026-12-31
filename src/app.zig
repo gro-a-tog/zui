@@ -1257,58 +1257,10 @@ const Scripted = struct {
 
 const TestApp = App(Scripted);
 
-/// The testing backend's renderer, presenting each frame it draws on the
-/// window's surface as the Vulkan renderer does. A test makes the next frame
-/// show nothing new, or says that a present failed. Wraps
-/// `internal_renderer`.
-const PresentingRenderer = struct {
-    internal_renderer: TestBackend.Renderer,
-    /// Whether the next draw presents. It goes back to true after each.
-    presents_next: bool = true,
-    /// Whether a draw since the last `takePresent` handed over a frame to
-    /// present.
-    has_present: bool = false,
-    /// Whether a present failed since the last `takeMissedPresent`.
-    has_missed: bool = false,
-
-    pub fn init(gpa: Allocator, io: Io, surface: backend.Surface, size: [2]u32) !PresentingRenderer {
-        return .{ .internal_renderer = try .init(gpa, io, surface, size) };
-    }
-
-    pub fn deinit(renderer: *PresentingRenderer) void {
-        renderer.internal_renderer.deinit();
-    }
-
-    pub fn resize(renderer: *PresentingRenderer, size: [2]u32) !void {
-        try renderer.internal_renderer.resize(size);
-    }
-
-    pub fn draw(renderer: *PresentingRenderer, drawn: *const Scene) !void {
-        try renderer.internal_renderer.draw(drawn);
-        defer renderer.presents_next = true;
-        if (renderer.presents_next) renderer.has_present = true;
-    }
-
-    pub fn takePresent(renderer: *PresentingRenderer) bool {
-        defer renderer.has_present = false;
-        return renderer.has_present;
-    }
-
-    pub fn takeMissedPresent(renderer: *PresentingRenderer) bool {
-        defer renderer.has_missed = false;
-        return renderer.has_missed;
-    }
-
-    /// How many scenes it was handed.
-    fn draws(renderer: *const PresentingRenderer) u32 {
-        return renderer.internal_renderer.draws;
-    }
-};
-
 /// The scripted platform, with a renderer that presents.
 const Presenting = struct {
     pub const Platform = Script;
-    pub const Renderer = PresentingRenderer;
+    pub const Renderer = @import("testing/PresentingRenderer.zig");
     pub const Text = Scripted.Text;
 };
 
@@ -2192,7 +2144,7 @@ const Watch = struct {
     }
 
     /// The width of the bar in the scene that `renderer` was handed last.
-    fn drawnWidth(renderer: *const PresentingRenderer) !f32 {
+    fn drawnWidth(renderer: *const Presenting.Renderer) !f32 {
         const records = try renderer.internal_renderer.records(testing.allocator);
         defer testing.allocator.free(records);
         return records[0].rect.w;

@@ -52,6 +52,7 @@ pub const Extent = struct {
         return .{ .w = size[0], .h = size[1] };
     }
 
+    /// The pixels of `rect`, which lie inside the window.
     pub fn ofPixels(rect: scene.PixelRect) Extent {
         return .{ .x = @intCast(rect.x), .y = @intCast(rect.y), .w = rect.w, .h = rect.h };
     }

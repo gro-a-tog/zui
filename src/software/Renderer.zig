@@ -276,7 +276,6 @@ fn drawArea(renderer: *Renderer, scene: *const Scene, area: PixelRect) Allocator
 
 /// What is left of `whole` above, below and beside `part`, which it holds.
 fn restOf(whole: PixelRect, part: PixelRect) [4]PixelRect {
-    if (part.isEmpty()) return .{ whole, .{}, .{}, .{} };
     const below = part.y + part.h;
     const past = part.x + part.w;
     return .{
@@ -723,7 +722,8 @@ const Backdrop = struct {
     }
 
     /// The part of `reads`, in the window, that a change inside `changed`
-    /// reaches, or null where the filter has to draw all of it.
+    /// reaches, which is empty where none is in it, or null where the filter
+    /// has to draw all of it.
     fn patchOf(backdrop: *const Backdrop, changed: *const Damage, reads: PixelRect) ?PixelRect {
         const reach = backdrop.reach orelse return null;
         if ((backdrop.stamp orelse return null).look != backdrop.now.?.look) return null;
@@ -925,6 +925,12 @@ fn widenToBackdrops(renderer: *Renderer, scene: *const Scene, areas: *Damage) Al
                 try renderer.stampBackdrop(scene, kept);
                 if (backdrop.isKept()) continue;
                 backdrop.patch = backdrop.patchOf(&changed, reads);
+                if (backdrop.patch) |patch| if (patch.isEmpty()) {
+                    // The stamp counts more than what it reads.
+                    backdrop.patch = null;
+                    backdrop.stamp = backdrop.now;
+                    continue;
+                };
             }
             changed.add((backdrop.patch orelse reads).intersect(backdrop.shown));
             changed.add(bounds);
@@ -1069,9 +1075,9 @@ fn drawUnder(renderer: *Renderer, scene: *const Scene, kept: *Kept, group: *cons
         const needed = backdrop.readsFor(patch, reads.inWindow(renderer.size));
         // Another part of the draw holds all that the patch reads.
         if (!inner.contains(needed)) return renderer.copyUnder(backdrop, area, .back);
-        if (!patch.isEmpty()) try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, null, .ofPixels(needed), .ofPixels(patch));
+        try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, null, .ofPixels(needed), .ofPixels(patch));
         for (restOf(inner, patch)) |rest| if (!rest.isEmpty()) renderer.copyUnder(backdrop, .ofPixels(rest), .back);
-        if (!patch.isEmpty()) renderer.copyUnder(backdrop, .ofPixels(patch), .out);
+        renderer.copyUnder(backdrop, .ofPixels(patch), .out);
         backdrop.stamp = backdrop.now;
         backdrop.patch = null;
         return;
