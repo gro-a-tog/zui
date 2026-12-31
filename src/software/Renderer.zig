@@ -1421,20 +1421,12 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         },
         .gradient => {
             if (record.isRamp()) {
-                const shape: RampShape = .init(record, box, scale);
-                const span: RampFill = .init(record, box, scale);
-                var it = renderer.pixelsInside(box.grown(0.5), clip);
-                while (it.next()) |pixel| {
-                    renderer.blend(pixel, span.colorAt(pixel.center) * splat4(shape.coverageAt(pixel.center)) * opacity);
-                }
+                const span: FilledSpan = .{ .shape = .init(record, box, scale), .gradient = .init(record, box, scale) };
+                renderer.drawFilled(&span, opacity, renderer.pixelsInside(box.grown(0.5), clip));
                 return;
             }
-            const quad: Quad = .init(record, box, scale);
-            const gradient: Gradient = .init(record, box, scale);
-            var it = renderer.pixelsInside(box.grown(0.5), clip);
-            while (it.next()) |pixel| {
-                renderer.blend(pixel, quad.colorOver(pixel.center, gradient.colorAt(pixel.center)) * opacity);
-            }
+            const quad: FilledQuad = .{ .quad = .init(record, box, scale), .gradient = .init(record, box, scale) };
+            renderer.drawFilled(&quad, opacity, renderer.pixelsInside(box.grown(0.5), clip));
         },
         .shadow => {
             if (record.isInset()) {
@@ -2423,6 +2415,60 @@ inline fn blendRun(renderer: *Renderer, run: PixelIterator, color: Premultiplied
     while (it.next()) |pixel| renderer.blend(pixel, color);
 }
 
+/// Draws the pixels of `area` that are inside `shape`, a `FilledQuad` or a
+/// `FilledSpan`. Only near its edges and the curves of `cuts` does it measure
+/// one.
+inline fn drawFilled(renderer: *Renderer, shape: anytype, opacity: Premultiplied, area: PixelIterator) void {
+    const columns = area.columns;
+    if (columns.end - columns.start < lanes_len) {
+        // No row has room for a vector.
+        var it = area;
+        while (it.next()) |pixel| renderer.blend(pixel, shape.colorAt(pixel.center) * opacity);
+        return;
+    }
+    var y = area.rows.start;
+    while (y < area.rows.end) : (y += 1) {
+        const whole = renderer.uncutRun(y, shape.wholeRun(y, columns));
+        for ([_]PixelRange{ .{ .start = columns.start, .end = whole.start }, .{ .start = whole.end, .end = columns.end } }) |edge| {
+            var it: PixelIterator = .init(edge, .of(y, 1));
+            while (it.next()) |pixel| renderer.blend(pixel, shape.colorAt(pixel.center) * opacity);
+        }
+        renderer.blendGradient(&shape.gradient, opacity, whole, y);
+    }
+}
+
+/// Blends the colors that `gradient`, a `Gradient` or a `RampFill`, gives the
+/// pixels `columns` of row `y`, which no curve cuts, as many at once as a
+/// vector holds.
+inline fn blendGradient(renderer: *Renderer, gradient: anytype, opacity: Premultiplied, columns: PixelRange, y: i32) void {
+    const down: Lanes = @splat(@as(f32, @floatFromInt(y)) + 0.5);
+    var x = columns.start;
+    while (columns.end - x >= lanes_len) : (x += lanes_len) {
+        const across: Lanes = @floatFromInt(@as(@Vector(lanes_len, i32), @splat(x)) + std.simd.iota(i32, lanes_len));
+        const colors = gradient.colorsAt(lanes_len, across + @as(Lanes, @splat(0.5)), down) orelse continue;
+        renderer.blendColors(x, y, colors * std.simd.repeat(4 * lanes_len, opacity));
+    }
+    var it: PixelIterator = .init(.{ .start = x, .end = columns.end }, .of(y, 1));
+    while (it.next()) |pixel| renderer.blend(pixel, gradient.colorAt(pixel.center) * opacity);
+}
+
+/// `blend` for `lanes_len` pixels of row `y` from `x` on, which no curve cuts.
+inline fn blendColors(renderer: *Renderer, x: i32, y: i32, colors: Colors(lanes_len)) void {
+    const uncovered = @as(Colors(lanes_len), @splat(1)) - alphasOf(lanes_len, colors);
+    if (renderer.canvas()) |layer| {
+        const at = @as(usize, @intCast(y - layer.y)) * layer.width + @as(usize, @intCast(x - layer.x));
+        const shown = layer.pixels[at..][0..lanes_len];
+        const below: Colors(lanes_len) = @bitCast(shown.*);
+        shown.* = @bitCast(colors + below * uncovered);
+        return;
+    }
+    const at = (@as(usize, @intCast(y)) * renderer.size[0] + @as(usize, @intCast(x))) * 4;
+    const bytes = renderer.image[at..][0 .. 4 * lanes_len];
+    // Nothing shows through opaque colors, whatever is under them.
+    const over_below = if (@reduce(.And, uncovered == @as(Colors(lanes_len), @splat(0)))) colors else colors + bytesToUnits(4 * lanes_len, bytes.*) * uncovered;
+    bytes.* = unitsToBytes(4 * lanes_len, over_below);
+}
+
 /// Blends a color over one pixel of the image, source over destination.
 /// Where a rounded clip cuts, the color is first scaled by the share of the
 /// pixel its curves let through.
@@ -2482,6 +2528,14 @@ fn cutCoverage(renderer: *const Renderer, pixel: PixelIterator.Pixel) f32 {
     var share: f32 = 1;
     for (renderer.cuts.items) |*shape| share *= renderer.coverageBy(shape, pixel);
     return share;
+}
+
+/// The pixels of row `y` among `columns` that every curve of `cuts` surely lets
+/// through whole.
+fn uncutRun(renderer: *const Renderer, y: i32, columns: PixelRange) PixelRange {
+    var run = columns;
+    for (renderer.cuts.items) |*shape| run = shape.wholeRun(y, run);
+    return run;
 }
 
 /// The share of `pixel` that `shape`, one of `cuts`, lets through.
@@ -2561,6 +2615,30 @@ const ClipCurve = struct {
             distance = @max(distance, ellipseDistance(from_arc_center, radii));
         }
         return std.math.clamp(0.5 - distance, 0, 1);
+    }
+
+    /// The pixels of row `y` among `columns` that are beside the box of every
+    /// corner's curve, so that `coverage` is one. None where an edge is traced.
+    fn wholeRun(shape: *const ClipCurve, y: i32, columns: PixelRange) PixelRange {
+        if (shape.traced != null) return .of(columns.start, 0);
+        const down = @as(f32, @floatFromInt(y)) + 0.5;
+        var run = columns;
+        for (shape.corners, 0..) |radii, corner| {
+            if (!(@reduce(.Min, radii) > 0 and shape.pastArcCenter(1, corner, down) > 0)) continue;
+            const across = cornerSign(corner)[0];
+            const arc_center = shape.inner.center[0] + across * (shape.inner.half_size[0] - radii[0]);
+            run = if (across < 0) .covered(arc_center, std.math.inf(f32), run) else .covered(-std.math.inf(f32), arc_center, run);
+            // The curve's box is at one end, so that end tells of all of it.
+            while (run.start < run.end and shape.pastArcCenter(0, corner, @as(f32, @floatFromInt(run.start)) + 0.5) > 0) run.start += 1;
+            while (run.start < run.end and shape.pastArcCenter(0, corner, @as(f32, @floatFromInt(run.end)) - 0.5) > 0) run.end -= 1;
+        }
+        return run;
+    }
+
+    /// How far `at` is past the center of the arc of `corner`, toward the
+    /// corner along `axis`.
+    fn pastArcCenter(shape: *const ClipCurve, comptime axis: usize, corner: usize, at: f32) f32 {
+        return cornerSign(corner)[axis] * (at - shape.inner.center[axis]) - shape.inner.half_size[axis] + shape.corners[corner][axis];
     }
 };
 
@@ -3088,19 +3166,46 @@ const Gradient = struct {
         };
     }
 
-    fn colorAt(gradient: Gradient, point: Vec2) Premultiplied {
-        const along = std.math.clamp(@reduce(.Add, (point - gradient.center) * gradient.step) + 0.5 - gradient.shiftAt(point), 0, 1);
-        return gradient.from + (gradient.to - gradient.from) * splat4(along);
+    fn colorAt(gradient: *const Gradient, point: Vec2) Premultiplied {
+        return gradient.colorsAt(1, @splat(point[0]), @splat(point[1])).?;
     }
 
-    /// How far along the line the tile under `point` starts, from the one
-    /// at `origin`.
-    fn shiftAt(gradient: Gradient, point: Vec2) f32 {
-        var tiles: Vec2 = zero2;
+    /// The colors at `len` points. Never null, as every point has one.
+    inline fn colorsAt(gradient: *const Gradient, comptime len: usize, x: @Vector(len, f32), y: @Vector(len, f32)) ?Colors(len) {
+        const V = @Vector(len, f32);
+        const point = [2]V{ x, y };
+        var reach: [2]V = undefined;
+        // How far along the line the tile under a point starts, from the one
+        // at `origin`.
+        var shift: [2]V = undefined;
         inline for (0..2) |axis| {
-            if (gradient.tile[axis] > 0) tiles[axis] = std.math.clamp(@floor((point[axis] - gradient.origin[axis]) / gradient.tile[axis]), gradient.first[axis], gradient.last[axis]);
+            const step: V = @splat(gradient.step[axis]);
+            const tile: V = @splat(gradient.tile[axis]);
+            reach[axis] = (point[axis] - @as(V, @splat(gradient.center[axis]))) * step;
+            const tiles: V = if (gradient.tile[axis] > 0)
+                std.math.clamp(@floor((point[axis] - @as(V, @splat(gradient.origin[axis]))) / tile), @as(V, @splat(gradient.first[axis])), @as(V, @splat(gradient.last[axis])))
+            else
+                @splat(0);
+            shift[axis] = tiles * tile * step;
         }
-        return @reduce(.Add, tiles * gradient.tile * gradient.step);
+        const along = std.math.clamp(reach[0] + reach[1] + @as(V, @splat(0.5)) - (shift[0] + shift[1]), @as(V, @splat(0)), @as(V, @splat(1)));
+        return std.simd.repeat(4 * len, gradient.from) + std.simd.repeat(4 * len, gradient.to - gradient.from) * perChannel(len, along);
+    }
+};
+
+/// A quad whose background is a gradient, for `drawFilled`.
+const FilledQuad = struct {
+    quad: Quad,
+    gradient: Gradient,
+
+    inline fn colorAt(filled: *const FilledQuad, point: Vec2) Premultiplied {
+        return filled.quad.colorOver(point, filled.gradient.colorAt(point));
+    }
+
+    /// The pixels of row `y` among `columns` that `colorAt` gives the color of
+    /// the gradient.
+    fn wholeRun(filled: *const FilledQuad, y: i32, columns: PixelRange) PixelRange {
+        return filled.quad.evenRun(y, columns);
     }
 };
 
@@ -3431,6 +3536,47 @@ const RampShape = struct {
         return @min(covered, corners.coverage(@abs(from_cut) - cut.half_size, @splat(cornerOf(shape.radii, from_cut))));
     }
 
+    /// The pixels of row `y` among `columns` that the span covers whole.
+    fn wholeRun(shape: *const RampShape, y: i32, columns: PixelRange) PixelRange {
+        const down = @as(f32, @floatFromInt(y)) + 0.5;
+        const low, const high = shape.within(down);
+        var run: PixelRange = .covered(low, high, columns);
+        // They are a run, so its ends tell of all of it.
+        while (run.start < run.end and !shape.isWithin(run.start, down)) run.start += 1;
+        while (run.start < run.end and !shape.isWithin(run.end - 1, down)) run.end -= 1;
+        return run;
+    }
+
+    /// The least and the greatest `x` of a pixel's center that `isWithin`
+    /// holds for with its center at `y`, but for the rounding.
+    fn within(shape: *const RampShape, y: f32) [2]f32 {
+        const none = [2]f32{ std.math.inf(f32), -std.math.inf(f32) };
+        const own: Quad.Rectangle = .init(shape.center, shape.half_size);
+        const cut = shape.cut orelse return own.within(y, &shape.corners);
+        const from = y - shape.center[1];
+        if (!cut.isSeam(1, from) and @abs(from) - shape.half_size[1] > -1) return none;
+        if ((cut.seams.top and !(y >= cut.seam[1])) or (cut.seams.bottom and y >= cut.seam[1])) return none;
+        const low = if (cut.seams.left) cut.seam[0] else shape.center[0] - shape.half_size[0] + 1;
+        const high = if (cut.seams.right) cut.seam[0] else shape.center[0] + shape.half_size[0] - 1;
+        if (!(cut.radius > 0)) return .{ low, high };
+        const corner = Quad.Rectangle.init(cut.center, cut.half_size).within(y, &shape.corners);
+        return .{ @max(low, corner[0]), @min(high, corner[1]) };
+    }
+
+    /// Whether the pixel at `x`, whose center is at `down`, is so far from
+    /// every side but a seam, and from every curve, that the span covers it
+    /// whole.
+    fn isWithin(shape: *const RampShape, x: i32, down: f32) bool {
+        const point: Vec2 = .{ @as(f32, @floatFromInt(x)) + 0.5, down };
+        const from = point - shape.center;
+        const cut = shape.cut orelse return Quad.Rectangle.init(shape.center, shape.half_size).isWithin(from, &shape.corners);
+        if (!cut.holds(point)) return false;
+        inline for (0..2) |axis| {
+            if (!cut.isSeam(axis, from[axis]) and @abs(from[axis]) - shape.half_size[axis] > -1) return false;
+        }
+        return !(cut.radius > 0) or Quad.Rectangle.init(cut.center, cut.half_size).isWithin(point - cut.center, &shape.corners);
+    }
+
     /// The share of the pixel whose center is at `local` in a plane that
     /// the span covers, measured in the plane as a quad's is.
     fn coverageInPlane(shape: RampShape, local: Local) f32 {
@@ -3510,67 +3656,126 @@ fn cornerOf(corners: [4]f32, from_center: Vec2) f32 {
 /// center is, `t`, and the span's two colors mixed by where `t` is between
 /// its stops, or nothing where `t` is outside them.
 const RampFill = struct {
-    span: Record.Ramp,
-    /// As `Record.stretched` gives it, for a conic span.
-    stretch: f32,
-    /// The origin in device pixels.
+    /// Where `t` is measured from, in device pixels.
     origin: Vec2,
-    scale: f32,
+    line: Line,
+    repeating: bool,
+    extends_before: bool,
+    extends_after: bool,
+    range: [2]f32,
     from: Premultiplied,
     to: Premultiplied,
 
+    /// How each shape measures `t`.
+    const Line = union(Record.Ramp.Shape) {
+        /// Along `direction` from `middle`, a vector from the origin, by
+        /// `length`, past `start`.
+        linear: struct { middle: Vec2, direction: Vec2, length: f32, start: f32 },
+        /// By the ending shape's radii, less `start`.
+        radial: struct { radii: Vec2, start: f32 },
+        /// Clockwise from up in the gradient's own box, which `stretch` takes
+        /// a vector to, less `start` of a turn, by `share` of a turn.
+        conic: struct { stretch: Vec2, start: f32, share: f32 },
+    };
+
     fn init(record: Record, box: Box, scale: f32) RampFill {
         const span = record.rampOf();
+        const size = @as(Vec2, .{ span.size[0], span.size[1] }) * @as(Vec2, @splat(scale));
         return .{
-            .span = span,
-            .stretch = if (span.shape == .conic) record.stretchOf() else 1,
             .origin = box.min + @as(Vec2, .{ span.origin.x, span.origin.y }) * @as(Vec2, @splat(scale)),
-            .scale = scale,
+            .line = switch (span.shape) {
+                .linear => linear: {
+                    const angle = span.angle * (std.math.tau / 360.0);
+                    const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
+                    if (span.repeating) break :linear .{ .linear = .{ .middle = zero2, .direction = direction, .length = @max(size[0], 1e-6), .start = 0 } };
+                    // css-images-3: the line goes through the box's center,
+                    // and its ends are where lines across it through the
+                    // corners farthest along it cross it.
+                    const length_along = @abs(size[0] * direction[0]) + @abs(size[1] * direction[1]);
+                    break :linear .{ .linear = .{ .middle = size * @as(Vec2, @splat(0.5)), .direction = direction, .length = @max(length_along, 1e-6), .start = 0.5 } };
+                },
+                .radial => .{ .radial = .{ .radii = @max(size, @as(Vec2, @splat(1e-6))), .start = span.angle } },
+                .conic => conic: {
+                    const stretch = record.stretchOf();
+                    break :conic .{ .conic = .{
+                        .stretch = if (stretch <= 1) .{ stretch, 1 } else .{ 1, 1 / stretch },
+                        .start = span.angle / 360.0,
+                        .share = @max(span.size[0], 1e-6),
+                    } };
+                },
+            },
+            .repeating = span.repeating,
+            .extends_before = span.extends_before,
+            .extends_after = span.extends_after,
+            .range = span.range,
             .from = premultiply(span.from),
             .to = premultiply(span.to),
         };
     }
 
-    fn colorAt(ramp: RampFill, point: Vec2) Premultiplied {
-        const t = ramp.along(point);
-        const span = ramp.span;
-        const t0, const t1 = span.range;
-        if (!(span.extends_before or t >= t0) or !(span.extends_after or t < t1)) return splat4(0);
-        const mix = if (t1 > t0) std.math.clamp((t - t0) / (t1 - t0), 0, 1) else @as(f32, if (t >= t1) 1 else 0);
-        return ramp.from + (ramp.to - ramp.from) * splat4(mix);
+    fn colorAt(ramp: *const RampFill, point: Vec2) Premultiplied {
+        return ramp.colorsAt(1, @splat(point[0]), @splat(point[1])) orelse splat4(0);
     }
 
-    /// How far along the gradient `point` is: 0 at its start and 1 at its
+    /// The colors at `len` points, or null where all of them are clear.
+    inline fn colorsAt(ramp: *const RampFill, comptime len: usize, x: @Vector(len, f32), y: @Vector(len, f32)) ?Colors(len) {
+        const V = @Vector(len, f32);
+        const t = ramp.along(len, x, y);
+        const t0, const t1 = ramp.range;
+        const start: V = @splat(t0);
+        const end: V = @splat(t1);
+        const zeros: V = @splat(0);
+        const ones: V = @splat(1);
+        const mix = if (t1 > t0) std.math.clamp((t - start) / @as(V, @splat(t1 - t0)), zeros, ones) else @select(f32, t >= end, ones, zeros);
+        const colors = std.simd.repeat(4 * len, ramp.from) + std.simd.repeat(4 * len, ramp.to - ramp.from) * perChannel(len, mix);
+        var shown = ones;
+        if (!ramp.extends_before) shown = @select(f32, t >= start, shown, zeros);
+        if (!ramp.extends_after) shown = @select(f32, t < end, shown, zeros);
+        const seen = colors * perChannel(len, shown);
+        return if (@reduce(.Or, seen != @as(Colors(len), @splat(0)))) seen else null;
+    }
+
+    /// How far along the gradient each point is: 0 at its start and 1 at its
     /// end, taken from 0 to 1 again for a repeating one.
-    fn along(ramp: RampFill, point: Vec2) f32 {
-        const span = ramp.span;
-        const from_origin = point - ramp.origin;
-        const t = switch (span.shape) {
-            .linear => linear: {
-                const angle = span.angle * (std.math.tau / 360.0);
-                const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
-                if (span.repeating) break :linear @reduce(.Add, from_origin * direction) / @max(span.size[0] * ramp.scale, 1e-6);
-                // css-images-3: the line goes through the box's center, and
-                // its ends are where lines across it through the corners
-                // farthest along it cross it.
-                const size = @as(Vec2, .{ span.size[0], span.size[1] }) * @as(Vec2, @splat(ramp.scale));
-                const line = @max(@abs(size[0] * direction[0]) + @abs(size[1] * direction[1]), 1e-6);
-                const from_center = from_origin - size * @as(Vec2, @splat(0.5));
-                break :linear @reduce(.Add, from_center * direction) / line + 0.5;
+    inline fn along(ramp: *const RampFill, comptime len: usize, x: @Vector(len, f32), y: @Vector(len, f32)) @Vector(len, f32) {
+        const V = @Vector(len, f32);
+        const from_x = x - @as(V, @splat(ramp.origin[0]));
+        const from_y = y - @as(V, @splat(ramp.origin[1]));
+        const t: V = switch (ramp.line) {
+            .linear => |line| linear: {
+                const across = (from_x - @as(V, @splat(line.middle[0]))) * @as(V, @splat(line.direction[0]));
+                const down = (from_y - @as(V, @splat(line.middle[1]))) * @as(V, @splat(line.direction[1]));
+                break :linear (across + down) / @as(V, @splat(line.length)) + @as(V, @splat(line.start));
             },
-            .radial => radial: {
-                const radii = @max(@as(Vec2, .{ span.size[0], span.size[1] }) * @as(Vec2, @splat(ramp.scale)), @as(Vec2, @splat(1e-6)));
-                break :radial length(from_origin / radii) - span.angle;
+            .radial => |line| radial: {
+                const across = from_x / @as(V, @splat(line.radii[0]));
+                const down = from_y / @as(V, @splat(line.radii[1]));
+                break :radial @sqrt(across * across + down * down) - @as(V, @splat(line.start));
             },
-            .conic => conic: {
-                // Clockwise from up, as a share of a turn, in the
-                // gradient's own box.
-                const own = if (ramp.stretch <= 1) from_origin * Vec2{ ramp.stretch, 1 } else from_origin * Vec2{ 1, 1 / ramp.stretch };
-                const turn = std.math.atan2(own[0], -own[1]) / std.math.tau;
-                break :conic @mod(turn - span.angle / 360.0, 1) / @max(span.size[0], 1e-6);
+            .conic => |line| conic: {
+                const own_x = from_x * @as(V, @splat(line.stretch[0]));
+                const own_y = from_y * @as(V, @splat(line.stretch[1]));
+                var angle: [len]f32 = undefined;
+                for (&angle, @as([len]f32, own_x), @as([len]f32, own_y)) |*out, own_across, own_down| out.* = std.math.atan2(own_across, -own_down);
+                const turn = @as(V, angle) / @as(V, @splat(std.math.tau));
+                break :conic @mod(turn - @as(V, @splat(line.start)), @as(V, @splat(1))) / @as(V, @splat(line.share));
             },
         };
-        return if (span.repeating) t - @floor(t) else t;
+        return if (ramp.repeating) t - @floor(t) else t;
+    }
+};
+
+/// A span of a gradient of many stops, for `drawFilled`.
+const FilledSpan = struct {
+    shape: RampShape,
+    gradient: RampFill,
+
+    inline fn colorAt(filled: *const FilledSpan, point: Vec2) Premultiplied {
+        return filled.gradient.colorAt(point) * splat4(filled.shape.coverageAt(point));
+    }
+
+    fn wholeRun(filled: *const FilledSpan, y: i32, columns: PixelRange) PixelRange {
+        return filled.shape.wholeRun(y, columns);
     }
 };
 
@@ -3820,10 +4025,35 @@ fn splat4(value: f32) Premultiplied {
     return @splat(value);
 }
 
+/// How many numbers a vector of the processor holds, and one where it holds
+/// none.
+const lanes_len = std.simd.suggestVectorLength(f32) orelse 1;
+const Lanes = @Vector(lanes_len, f32);
+
+/// `len` colors, one after another.
+fn Colors(comptime len: usize) type {
+    return @Vector(4 * len, f32);
+}
+
+/// Each of `numbers` once for each channel of a color.
+inline fn perChannel(comptime len: usize, numbers: @Vector(len, f32)) Colors(len) {
+    return @shuffle(f32, numbers, undefined, std.simd.iota(i32, 4 * len) / @as(@Vector(4 * len, i32), @splat(4)));
+}
+
+/// The alpha of each of `colors` in the place of its four channels.
+inline fn alphasOf(comptime len: usize, colors: Colors(len)) Colors(len) {
+    return @shuffle(f32, colors, undefined, std.simd.iota(i32, 4 * len) | @as(@Vector(4 * len, i32), @splat(3)));
+}
+
 /// Four bytes as four numbers from 0 to 1.
 fn unit(bytes: [4]u8) @Vector(4, f32) {
-    const channels: @Vector(4, f32) = .{ bytes[0], bytes[1], bytes[2], bytes[3] };
-    return channels / splat4(255);
+    return bytesToUnits(4, bytes);
+}
+
+/// Bytes as numbers from 0 to 1.
+inline fn bytesToUnits(comptime len: usize, bytes: [len]u8) @Vector(len, f32) {
+    const channels: @Vector(len, f32) = @floatFromInt(@as(@Vector(len, u8), bytes));
+    return channels / @as(@Vector(len, f32), @splat(255));
 }
 
 fn premultiply(color: Color) Premultiplied {
@@ -3844,8 +4074,14 @@ fn over(above: Premultiplied, below: Premultiplied) Premultiplied {
 
 /// Rounds each channel to the nearest of its 256 steps.
 fn toBytes(color: Premultiplied) [4]u8 {
-    const steps = std.math.clamp(color, splat4(0), splat4(1)) * splat4(255);
-    const rounded: @Vector(4, u8) = @round(steps);
+    return unitsToBytes(4, color);
+}
+
+/// Rounds each number from 0 to 1 to the nearest of its 256 steps.
+inline fn unitsToBytes(comptime len: usize, units: @Vector(len, f32)) [len]u8 {
+    const Units = @Vector(len, f32);
+    const steps = std.math.clamp(units, @as(Units, @splat(0)), @as(Units, @splat(1))) * @as(Units, @splat(255));
+    const rounded: @Vector(len, u8) = @round(steps);
     return rounded;
 }
 
@@ -4498,6 +4734,121 @@ fn unmeasured(painter: anytype, rows: PlaneRows, back: space.Homography, area: P
         try testing.expect(@reduce(.And, @abs(measured - taken) <= splat4(tolerance)));
     }
     return counts;
+}
+
+test "a gradient of any kind drawn several pixels at once has the colors of one measured a pixel at a time, over an image, in a group and under curves" {
+    const gpa = testing.allocator;
+    const size = [2]u32{ 67, 12 };
+    var several = try drawRecords(size, &.{});
+    defer several.deinit();
+    var measured = try drawRecords(size, &.{});
+    defer measured.deinit();
+    for ([_]*Renderer{ &several, &measured }) |renderer| {
+        const texture = try renderer.scratch.addManyAsSlice(gpa, 61 * 9);
+        const layer: effects.Layer = .{ .x = 3, .y = 2, .width = 61, .height = 9, .pixels = texture };
+        try renderer.kept.append(gpa, .{ .segment = 0, .record = 0, .stamp = 0, .bounds = .{ .x = 3, .y = 2, .w = 61, .h = 9 }, .layer = layer, .mask = layer });
+        try renderer.open_groups.ensureTotalCapacity(gpa, 1);
+        try renderer.cuts.ensureTotalCapacity(gpa, 2);
+    }
+    var prng: std.Random.DefaultPrng = .init(23);
+    const random = prng.random();
+    var whole: std.enums.EnumArray(enum { image, group, curves }, u32) = .initFill(0);
+    for (0..1200) |round| {
+        const target: @TypeOf(whole).Key = @fromBackingInt(@intCast(round % @TypeOf(whole).len));
+        random.bytes(several.image);
+        @memcpy(measured.image, several.image);
+        for (several.scratch.items, measured.scratch.items) |*a, *b| {
+            a.* = premultiplyUnit(.{ random.float(f32), random.float(f32), random.float(f32), random.float(f32) });
+            b.* = a.*;
+        }
+        const curves = [2]ClipCurve{ anyCurve(random), anyCurve(random) };
+        for ([_]*Renderer{ &several, &measured }) |renderer| {
+            renderer.open_groups.clearRetainingCapacity();
+            renderer.cuts.clearRetainingCapacity();
+            switch (target) {
+                .image => {},
+                .group => renderer.open_groups.appendAssumeCapacity(.{ .kept = 0, .placement = everywhere, .curve = Curve.none, .group = undefined, .was_kept = false }),
+                .curves => renderer.cuts.appendSliceAssumeCapacity(&curves),
+            }
+        }
+        const record = anyGradient(random);
+        const scale: f32 = if (random.boolean()) 1 else 1.5;
+        const placement: Placement = .{ .clip = everywhere.clip, .opacity = if (random.boolean()) 1 else random.float(f32) };
+        errdefer std.debug.print("{t} {d}: {any} at scale {d}\n", .{ target, round, record, scale });
+        several.drawRecord(record, placement, scale);
+        const box: Box = .init(record.rect, .{}, scale);
+        const area = measured.pixelsInside(box.grown(0.5), .init(placement.clip, .{}, scale));
+        whole.getPtr(target).* += if (record.isRamp())
+            blendEach(&measured, &FilledSpan{ .shape = .init(record, box, scale), .gradient = .init(record, box, scale) }, splat4(placement.opacity), area)
+        else
+            blendEach(&measured, &FilledQuad{ .quad = .init(record, box, scale), .gradient = .init(record, box, scale) }, splat4(placement.opacity), area);
+        try testing.expectEqualSlices(u8, measured.image, several.image);
+        try testing.expectEqualSlices(effects.Color, measured.scratch.items, several.scratch.items);
+    }
+    for (whole.values) |count| try testing.expect(count > 20_000);
+}
+
+/// Blends each pixel of `area` that `shape` measures, and returns how many of
+/// them `drawFilled` takes as covered whole and cut by no curve.
+fn blendEach(renderer: *Renderer, shape: anytype, opacity: Premultiplied, area: PixelIterator) u32 {
+    var whole: u32 = 0;
+    var it = area;
+    while (it.next()) |pixel| {
+        renderer.blend(pixel, shape.colorAt(pixel.center) * opacity);
+        const run = renderer.uncutRun(pixel.y, shape.wholeRun(pixel.y, area.columns));
+        whole += @intFromBool(pixel.x >= run.start and pixel.x < run.end);
+    }
+    return whole;
+}
+
+/// A rounded clip of any place, size and roundness.
+fn anyCurve(random: std.Random) ClipCurve {
+    var corners: [4]Vec2 = undefined;
+    for (&corners) |*radii| radii.* = if (random.boolean()) zero2 else .{ random.float(f32) * 12, random.float(f32) * 8 };
+    const center: Vec2 = .{ random.float(f32) * 60, random.float(f32) * 12 };
+    return .{ .inner = .init(center, .{ 12 + random.float(f32) * 30, 8 + random.float(f32) * 8 }), .corners = corners };
+}
+
+/// A gradient of any shape, place, size and roundness.
+fn anyGradient(random: std.Random) Record {
+    const rect: Rect = .{ .x = random.float(f32) * 20 - 6, .y = random.float(f32) * 6 - 3, .w = random.float(f32) * 80, .h = random.float(f32) * 20 };
+    var lengths: [8]f32 = undefined;
+    for (&lengths) |*length_of| length_of.* = if (random.boolean()) 0 else random.float(f32) * 6;
+    const radii: geometry.Corners = .{ .top_left = lengths[0], .top_right = lengths[1], .bottom_right = lengths[2], .bottom_left = lengths[3] };
+    var colors: [2]Color = undefined;
+    for (&colors) |*color| {
+        color.* = .rgba(random.int(u32));
+        if (random.boolean()) color.a = if (random.boolean()) 0 else 255;
+    }
+    // One in four goes up or down, where a row has nearly one color.
+    const angle: f32 = if (random.uintLessThan(u32, 4) == 0) 180 else random.float(f32) * 360;
+    if (random.uintLessThan(u32, 4) == 0) return .gradient(.{
+        .rect = rect,
+        .corner_radii = radii,
+        .border_widths = .{ .top = lengths[4], .right = lengths[5], .bottom = lengths[6], .left = lengths[7] },
+        .border_color = .rgba(random.int(u32)),
+    }, .{ .angle = angle, .from = colors[0], .to = colors[1] });
+    const shape = random.enumValue(Record.Ramp.Shape);
+    const start = random.float(f32);
+    return .ramp(rect, radii, .{
+        .shape = shape,
+        .repeating = random.boolean(),
+        .extends_before = random.boolean(),
+        .extends_after = random.boolean(),
+        .origin = .{ .x = random.float(f32) * rect.w, .y = random.float(f32) * rect.h },
+        .size = if (shape == .conic) .{ random.float(f32), 0 } else .{ random.float(f32) * 60, random.float(f32) * 30 },
+        .angle = if (shape == .radial) random.float(f32) else angle,
+        // One in four stops hard.
+        .range = .{ start, if (random.uintLessThan(u32, 4) == 0) start else start + random.float(f32) * (1 - start) },
+        .from = colors[0],
+        .to = colors[1],
+        .cut = if (random.boolean()) null else .{
+            .corner = random.enumValue(Record.Ramp.Cut.Corner),
+            .radius = lengths[4],
+            .reach = .{ lengths[5], lengths[6] },
+            .seams = .{ .left = random.boolean(), .top = random.boolean() },
+        },
+    });
 }
 
 test "a shadow fades across a straight edge as a Gaussian does" {
