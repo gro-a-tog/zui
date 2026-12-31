@@ -509,7 +509,8 @@ pub const Sticky = struct {
     calculations: style.CalculatedSides = .{},
     /// Its border box as it lies in flow, in the view's coordinates.
     rect: Rect,
-    /// The content box of its containing block, which it does not leave.
+    /// The content box of its containing block less the element's margins, which
+    /// it does not leave.
     bounds: Rect,
     /// What moves an element that stands against an anchor which scrolls, for
     /// which the fields but `node` say nothing.
@@ -3425,7 +3426,7 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
     return height;
 }
 
-/// Notes each sticky element, where it lies in flow, the content box of its
+/// Notes each sticky element, where it lies in flow, how far it may move in its
 /// containing block, and the scroll container around it.
 pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const nodes = tape.nodes.slice();
@@ -3462,6 +3463,7 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             }
         }
         var bounds = inside(rects[parent], nodes.items(.layout)[parent].padding);
+        const width = bounds.w;
         if (clip != none and tape.clips.items[clip].node == parent) {
             // Its parent scrolls, and the content it holds runs on past its
             // box: a header stays stuck through all of it, up to the padding
@@ -3476,7 +3478,11 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
                 bounds.h = @max(bounds.h, rects[c].y + rects[c].h - after.bottom - bounds.y);
             }
         }
-        const lengths = lengthsOf(tape, &rareLayoutOf(tape, n));
+        const flexbox = rareLayoutOf(tape, n);
+        const lengths = lengthsOf(tape, &flexbox);
+        // Its margins stay in its containing block too, as css-position-3 has
+        // it, and every browser without the exception for one that has no room.
+        if (!std.meta.eql(flexbox.margin, style.Margin{})) bounds = inside(bounds, marginOf(tape, &flexbox, width));
         try scratch.stickies.append(scratch.gpa, .{
             .node = n,
             .clip = clip,
@@ -6905,9 +6911,10 @@ test "a sticky box stays inside a box that clips what overflows it and does not 
             defer ui.close(root);
             const port = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .clip = true, .display = .block });
             defer ui.close(port);
-            const wide = ui.open(.{ .width = .{ .fixed = 500 }, .display = .block });
+            const wide = ui.open(.{ .width = .{ .fixed = 500 }, .direction = .row });
             defer ui.close(wide);
-            declare(ui, .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .position = .sticky, .inset = &.{ .right = fixed(10) }, .margin = .{ .left = .{ .fixed = 400 } }, .background = red });
+            declare(ui, .{ .width = .{ .fixed = 400 } });
+            declare(ui, .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .position = .sticky, .inset = &.{ .right = fixed(10) }, .background = red });
         }
     };
     var window: TestWindow = try .init(testing.allocator, testing.io, Clipped, .{}, .{ .size = .{ .w = 800, .h = 200 } });

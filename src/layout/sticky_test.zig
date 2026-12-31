@@ -132,3 +132,19 @@ test "a sticky element in an absolute element of a root that scrolls sticks to i
     const page = box("port", &.{ box("space", &.{}), box("out", &.{red_box}), long });
     try expectDrawn(&page, ".out { display: block; position: absolute; height: 400px }", 90, 0, null);
 }
+
+test "the margins of a sticky element stay in its containing block (css-position-3 §3.4)" {
+    const page = box("port", &.{ box("space", &.{}), box("frame", &.{ box("first", &.{}), red_box }), long });
+    const rest = ".frame { display: flow-root; height: 200px } .first { display: block } ";
+    // The block goes from 80 to 280.
+    try expectDrawn(&page, rest, 250, 0, null);
+    try expectDrawn(&page, rest ++ ".red { margin-bottom: 40px }", 250, -30, null);
+    try expectDrawn(&page, rest ++ ".red { margin-bottom: 40% }", 250, -30, null);
+    try expectDrawn(&page, rest ++ ".red { margin-bottom: -10px }", 280, -10, null);
+    // One with no room for its margins stays where it lies.
+    try expectDrawn(&page, rest ++ ".red { margin-bottom: 300px }", 100, -20, null);
+    const above = rest ++ ".first { height: 150px } .red { top: auto; bottom: 0; ";
+    try expectDrawn(&page, above ++ "}", 20, 80, null);
+    try expectDrawn(&page, above ++ "margin-top: 30px }", 60, 80, null);
+    try expectDrawn(&page, above ++ "margin-top: 30px }", 0, 110, null);
+}
