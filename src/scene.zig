@@ -5085,8 +5085,12 @@ fn appendEffect(
     const has_layers = effect.backgrounds.len != 0;
     var quad: EffectQuad = .of(effect.*, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
-    quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
-    if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
+    quad.is_color_apart = layer_paint == .blended or layer_paint == .clipped_and_blended;
+    if (layer_paint == .attached) {
+        const bottom = effect.backgrounds[effect.backgrounds.len - 1];
+        quad.clip = attached_layers.boxOf(tape, @intCast(n), bottom);
+        quad.is_color_apart = attached_layers.scrollsColor(tape, @intCast(n), bottom);
+    }
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .decor = decor, .tape = tape };
     if (effect.images) |images| if (images.border) |*border| {
         quad.is_imaged = border_image.isReady(pictures, border.*);
@@ -5114,7 +5118,7 @@ fn appendEffect(
             .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
             .clipped_to_text, .clipped_and_blended => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles, null),
             .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
-            .attached => try attached_layers.append(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes }, effect.backgrounds),
+            .attached => try attached_layers.append(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes }, effect.backgrounds, look.background),
         };
         if (painted) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
@@ -5521,9 +5525,10 @@ pub const EffectQuad = struct {
     has_inset: bool,
     /// Whether a border image draws in place of the border's styles.
     is_imaged: bool = false,
-    /// Whether a layer blends with those under it, so that the color
-    /// paints in the group of the layers, as `appendBlended` draws it.
-    is_blended: bool = false,
+    /// Whether the color paints with the layers: in their group where one
+    /// blends with those under it, as `appendBlended` draws it, or in a run of
+    /// its own where it scrolls, as `attached_layers.appendColor` does.
+    is_color_apart: bool = false,
     /// The element's layout padding, which holds its border.
     insets: geometry.Edges,
     scale: f32,
@@ -5579,9 +5584,8 @@ pub const EffectQuad = struct {
             .rect = rect,
             // A color clipped to the text or to the border's area paints
             // in the group of the layers that are, as
-            // `appendClippedToText` draws it, and so does a color that
-            // layers blend with.
-            .background = if ((quad.clip != null and quad.clip.?.isShape()) or quad.is_blended) .transparent else look.background,
+            // `appendClippedToText` draws it.
+            .background = if ((quad.clip != null and quad.clip.?.isShape()) or quad.is_color_apart) .transparent else look.background,
             .border_color = if (border_apart or quad.is_imaged) .transparent else look.border_color,
             .border_widths = if (quad.clip != null) .{} else look.border_widths,
             .corner_radii = look.radius,
@@ -5839,7 +5843,9 @@ pub noinline fn recolorsMore(backgrounds: []const style.Background, from: BoxCol
     // Layers keep inside an opaque border, as `bleedInset` says.
     if ((from.border.a == 255) != (to.border.a == 255)) return true;
     return switch (LayerPaint.of(backgrounds)) {
-        .plain, .attached => false,
+        .plain => false,
+        // The color may be in a run of its own.
+        .attached => attached_layers.mayScrollColor(backgrounds[backgrounds.len - 1]) and !std.meta.eql(from.background, to.background),
         // The color is in the group of the layers.
         .blended, .clipped_to_text, .clipped_and_blended => !std.meta.eql(from.background, to.background),
     };

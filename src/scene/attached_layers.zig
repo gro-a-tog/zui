@@ -69,16 +69,31 @@ pub const Element = struct {
     }
 };
 
-/// The box that the background color of an element is cut to, whose bottom
-/// layer is `bottom`: what the layer paints in.
-pub fn colorBox(tape: *const Tape, node: u32, bottom: Background) style.paint.BoxEdge {
-    if (bottom.attachment != .local or bottom.clip != .border_box or tape.clipOf(node) == null) return bottom.clip;
+/// The box of the element that cuts what `layer` paints, and for the bottom
+/// layer the background color too.
+pub fn boxOf(tape: *const Tape, node: u32, layer: Background) style.paint.BoxEdge {
+    if (layer.attachment != .local or layer.clip.isShape() or tape.clipOf(node) == null) return layer.clip;
     return .padding_box;
 }
 
-/// `layers.append` for layers that `isAttached` finds.
-pub fn append(gpa: Allocator, element: Element, backgrounds: []const Background) Allocator.Error!?Rect {
+/// Whether the background color of an element, whose bottom layer is `bottom`,
+/// scrolls with what the element holds, so that `appendColor` paints it.
+/// css-backgrounds-3 §background-color cuts it as that layer is cut.
+pub fn scrollsColor(tape: *const Tape, node: u32, bottom: Background) bool {
+    return mayScrollColor(bottom) and tape.clipOf(node) != null;
+}
+
+/// `scrollsColor` for an element that may clip nothing.
+pub fn mayScrollColor(bottom: Background) bool {
+    return bottom.attachment == .local and bottom.clip == .content_box;
+}
+
+/// `layers.append` for layers that `isAttached` finds, over `color` where that
+/// `scrollsColor`.
+pub fn append(gpa: Allocator, element: Element, backgrounds: []const Background, color: geometry.Color) Allocator.Error!?Rect {
     var drawn: ?Rect = null;
+    const bottom = backgrounds[backgrounds.len - 1];
+    if (scrollsColor(element.tape, element.node, bottom)) drawn = try appendColor(gpa, element, bottom, color);
     var i = backgrounds.len;
     while (i > 0) {
         i -= 1;
@@ -92,14 +107,20 @@ pub fn append(gpa: Allocator, element: Element, backgrounds: []const Background)
 pub fn appendLayer(gpa: Allocator, element: Element, layer: Background) Allocator.Error!?Rect {
     return switch (layer.attachment) {
         .scroll => layers.appendLayer(gpa, &element.segment.records, element.pictures, element.boxes, layer),
-        .local => appendLocal(gpa, element, layer),
+        .local => appendLocal(gpa, element, layer, null),
         .fixed => appendFixed(gpa, element, layer),
     };
 }
 
+/// Appends the background color `color` of an element, where the bottom layer
+/// `bottom` paints.
+pub fn appendColor(gpa: Allocator, element: Element, bottom: Background, color: geometry.Color) Allocator.Error!?Rect {
+    return if (color.a == 0) null else appendLocal(gpa, element, bottom, color);
+}
+
 /// Appends a layer placed and painted in the area that its element scrolls,
-/// which the element's padding edge cuts.
-fn appendLocal(gpa: Allocator, element: Element, layer: Background) Allocator.Error!?Rect {
+/// which the element's padding edge cuts, or `color` in the layer's place.
+fn appendLocal(gpa: Allocator, element: Element, layer: Background, color: ?geometry.Color) Allocator.Error!?Rect {
     const boxes = element.boxes;
     const records = &element.segment.records;
     // An element that clips nothing is no scroll container, and its layer
@@ -118,9 +139,10 @@ fn appendLocal(gpa: Allocator, element: Element, layer: Background) Allocator.Er
         area.h = clip.content.h;
     }
     const origin = inBox(boxes, layer.origin, area);
-    // Where the border hides the layer's edge, the layer reaches a pixel
-    // under it, so that nothing shows through between the two.
-    const under = boxes.border_clip.x - boxes.border.x;
+    const is_inner = layer.clip == .content_box;
+    // Where the border hides the edge of a layer that reaches under it, the
+    // layer does so by a pixel, so that nothing shows through between the two.
+    const under = if (layer.clip == .border_box) boxes.border_clip.x - boxes.border.x else 0;
     const cut = grown(port, under);
     const inner = boxes.radiiOf(.padding_box);
     const radii: geometry.Corners = .{
@@ -129,14 +151,30 @@ fn appendLocal(gpa: Allocator, element: Element, layer: Background) Allocator.Er
         .bottom_right = inner.bottom_right + under,
         .bottom_left = inner.bottom_left + under,
     };
-    if (clip.scroll == .none or !element.takesRuns()) {
-        const at: Rect = .{ .x = origin.x - placed.x, .y = origin.y - placed.y, .w = origin.w, .h = origin.h };
-        return layers.appendPlaced(gpa, records, element.pictures, layer, at, cut, radii);
+    const painted = grown(inBox(boxes, layer.clip, area), under);
+    if (!element.takesRuns() or (clip.scroll == .none and !is_inner)) {
+        // With no run to cut it, a content box is cut as a rectangle.
+        const shown = if (is_inner) scene.intersect(cut, movedBack(painted, placed)) else cut;
+        const corners: geometry.Corners = if (std.meta.eql(shown, cut)) radii else .{};
+        return appendPainted(gpa, element, layer, color, movedBack(origin, placed), shown, corners);
     }
     const run = try element.open(gpa, cut, .curve(cut, radii, .{}), .{ .x = -placed.x, .y = -placed.y }, index);
     defer element.close(run);
-    _ = try layers.appendPlaced(gpa, records, element.pictures, layer, origin, grown(inBox(boxes, layer.clip, area), under), .{}) orelse return null;
+    _ = try appendPainted(gpa, element, layer, color, origin, painted, .{}) orelse return null;
     return cut;
+}
+
+/// `layers.appendPlaced`, or `color` over all of `painted`.
+fn appendPainted(gpa: Allocator, element: Element, layer: Background, color: ?geometry.Color, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+    const records = &element.segment.records;
+    const filled = color orelse return layers.appendPlaced(gpa, records, element.pictures, layer, area, painted, radii);
+    if (!(painted.w > 0 and painted.h > 0)) return null;
+    try records.append(gpa, .quad(.{ .rect = painted, .background = filled, .corner_radii = radii }));
+    return painted;
+}
+
+fn movedBack(rect: Rect, by: geometry.Point) Rect {
+    return .{ .x = rect.x - by.x, .y = rect.y - by.y, .w = rect.w, .h = rect.h };
 }
 
 fn grown(rect: Rect, by: f32) Rect {
