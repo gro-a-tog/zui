@@ -130,7 +130,7 @@ pub fn show(highlight: *Highlight, scene: *Scene, gpa: Allocator) Allocator.Erro
     const next = &highlight.next;
     if (highlight.segment == none) {
         if (next.records.items.len == 0) return;
-        try highlight.addSegment(scene, gpa);
+        highlight.segment = try scene.addSegment(gpa);
     }
     for (next.places.items) |place| {
         const records = next.records.items[place.first..][0..place.len];
@@ -245,15 +245,6 @@ fn advance(highlight: *const Highlight, scene: *Scene) void {
     const segment = &scene.segments.items[highlight.segment];
     segment.generation +%= 1;
     if (highlight.segment < scene.drawn.items.len) scene.drawn.items[highlight.segment].generation = segment.generation;
-}
-
-fn addSegment(highlight: *Highlight, scene: *Scene, gpa: Allocator) Allocator.Error!void {
-    try scene.segments.ensureUnusedCapacity(gpa, 1);
-    try scene.drawn.ensureUnusedCapacity(gpa, 1);
-    highlight.segment = @intCast(scene.segments.items.len);
-    scene.segments.appendAssumeCapacity(.{});
-    // `drawn` keeps one for each segment, as the window keeps it.
-    if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
 }
 
 /// Puts the highlight among the items of `scene` from `first` on, each run

@@ -1901,7 +1901,8 @@ pub fn dragPreview(ui: *Ui, node: Node) void {
 
 /// Asks that `node`, an anchored element this body declares, show in a pop-up
 /// window of its own, which may pass the window's edges. An anchored element
-/// that fits on no side becomes one without asking.
+/// that fits on no side becomes one without asking. Its backdrop filter filters
+/// what the window shows under it, and past the window's edges nothing.
 pub fn popOut(ui: *Ui, node: Node) void {
     if (ui.mode != .render or ui.err != null) return;
     Layer.askPopup(ui.core, ui.core.views.items(.key)[ui.current], ui.keyOf(node));
