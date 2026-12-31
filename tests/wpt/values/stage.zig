@@ -426,19 +426,18 @@ pub fn Stage(comptime Backend: type) type {
                 copy.shown = try zui.inspect.origins.computedOf(arena, core, element);
                 if (tape.decorOf(node)) |decor| {
                     try showPlaces(arena, &copy.shown, &tape.decors.items[decor]);
+                    try showImages(arena, &copy.shown, &tape.decors.items[decor]);
+                    try showLayers(arena, &copy.shown, &tape.decors.items[decor]);
                     if (tape.decors.items[decor].effect.images) |images| try copy.shown.setBorderImages(arena, images);
                 }
+                if (tape.anchors()) |declared| if (declared.find(node)) |entry| try copy.shown.setRare(arena, .anchoring, entry.properties);
                 if (tape.text_shadows) |shadows| try copy.shown.set(arena, .text_shadow, .{ .text_shadows = shadows.around(tape, node).list() });
                 copy.handed = core.groups.get(styles.groupAt(0, node).?);
                 const spacing = core.groups.spacingOf(copy.handed.spacing);
+                try Styles.attachSpacing(&copy.shown, arena, &spacing);
+                try copy.shown.set(arena, .font_family, .{ .font_family = copy.handed.font.family });
                 try copy.shown.set(arena, .font_weight, .{ .weight = copy.handed.font.weight });
                 try copy.shown.set(arena, .font_style, .{ .font_style = .{ .italic = copy.handed.font.italic, .oblique = spacing.variant.oblique } });
-                try copy.shown.set(arena, .font_stretch, .{ .font_stretch = spacing.variant.stretch });
-                try copy.shown.set(arena, .font_size_adjust, .{ .font_size_adjust = spacing.variant.size_adjust });
-                try copy.shown.set(arena, .letter_spacing, .{ .word_spacing = spacing.letterSpacing() });
-                try copy.shown.set(arena, .word_spacing, .{ .word_spacing = spacing.word_spacing });
-                try copy.shown.set(arena, .text_indent, .{ .text_indent = spacing.text_indent });
-                try copy.shown.set(arena, .tab_size, .{ .tab_size = spacing.tab_size });
                 try showLines(arena, &copy.shown, tape, node);
                 try showColumns(arena, &copy.shown, tape, node);
                 // What `currentcolor` is.
@@ -470,37 +469,51 @@ pub fn Stage(comptime Backend: type) type {
             }
         }
 
-        /// Has `shown` say how thick the lines of the element at `node` are and
-        /// how far its underline moves, by what it declares or by what the
-        /// nearest element around it does.
+        /// Has `shown` say which lines the element at `node` has, and how far its
+        /// underline moves, by what it declares or by what the nearest element
+        /// around it does.
         fn showLines(arena: Allocator, shown: *Style, tape: *const zui.Tape, node: u32) Allocator.Error!void {
             const parents = tape.nodes.items(.parent);
             const declared = tape.decorations orelse return;
             var at = node;
-            var offset: ?zui.style.text_decoration.Offset = null;
+            var under: zui.style.TextDecoration = .{ .line = .{} };
             while (true) : (at = parents[at]) {
                 if (tape.decorOf(at)) |decor| {
                     const index = tape.decors.items[decor].effect.text_decoration;
                     if (index != 0) {
                         const own = declared.entries.items[index - 1].declared;
-                        if (at == node) try shown.set(arena, .text_decoration_thickness, .{ .decoration_thickness = own.thickness });
-                        offset = own.underline_offset;
+                        if (at == node) {
+                            try shown.set(arena, .text_decoration_line, .{ .decoration_lines = own.line });
+                            try shown.set(arena, .text_decoration_style, .{ .decoration_style = own.style });
+                            try shown.set(arena, .text_decoration_thickness, .{ .decoration_thickness = own.thickness });
+                        }
+                        under.underline_offset = under.underline_offset orelse own.underline_offset;
+                        under.underline_position = under.underline_position orelse own.underline_position;
+                        under.skip_ink = under.skip_ink orelse own.skip_ink;
                     }
                 }
-                if (offset != null or parents[at] == at) break;
+                if (parents[at] == at) break;
             }
-            try shown.set(arena, .text_underline_offset, .{ .underline_offset = offset orelse .auto });
+            try shown.set(arena, .text_underline_offset, .{ .underline_offset = under.underline_offset orelse .auto });
+            try shown.set(arena, .text_underline_position, .{ .underline_position = under.underline_position orelse .auto });
+            try shown.set(arena, .text_decoration_skip_ink, .{ .skip_ink = under.skip_ink orelse .auto });
         }
 
-        /// Has `shown` say how the content of the element at `node` breaks, by
-        /// what its lengths hold, and by those of the nearest element around it
-        /// where it inherits.
+        /// Has `shown` say how the element at `node` breaks its content and how a
+        /// table of it looks, by what its record for the layout holds, and by those
+        /// of the nearest elements around it where it inherits.
         fn showColumns(arena: Allocator, shown: *Style, tape: *const zui.Tape, node: u32) Allocator.Error!void {
             const parents = tape.nodes.items(.parent);
             var columns: zui.style.columns.Columns = .{};
+            var own = shown.rare(.table).*;
             var at = node;
             while (true) : (at = parents[at]) {
-                const lengths = tape.lengthsOf(&(Style.Records.of(tape, at).flexbox orelse zui.Tape.RareLayout{ .node = at }));
+                const record = Style.Records.of(tape, at).flexbox orelse zui.Tape.RareLayout{ .node = at };
+                const table = &record.table;
+                if (table.has_border_collapse) own.border_collapse = own.border_collapse orelse table.border_collapse;
+                if (table.has_caption_side) own.caption_side = own.caption_side orelse table.caption_side;
+                if (table.has_empty_cells) own.empty_cells = own.empty_cells orelse table.empty_cells;
+                const lengths = tape.lengthsOf(&record);
                 if (lengths) |found| {
                     if (at == node) columns = found.columns;
                     columns.orphans = columns.orphans orelse found.columns.orphans;
@@ -508,11 +521,51 @@ pub fn Stage(comptime Backend: type) type {
                 }
                 if (parents[at] == at) break;
             }
-            try shown.set(arena, .column_width, .{ .distance = columns.column_width });
-            try shown.set(arena, .column_count, .{ .integer = columns.column_count });
-            try shown.set(arena, .column_height, .{ .distance = columns.column_height });
-            try shown.set(arena, .orphans, .{ .level = columns.orphans orelse 2 });
-            try shown.set(arena, .widows, .{ .level = columns.widows orelse 2 });
+            columns.orphans = columns.orphans orelse 2;
+            columns.widows = columns.widows orelse 2;
+            own.border_collapse = own.border_collapse orelse .separate;
+            own.caption_side = own.caption_side orelse .top;
+            own.empty_cells = own.empty_cells orelse .show;
+            try shown.setRare(arena, .table, own);
+            try shown.setRare(arena, .columns, .of(&columns));
+        }
+
+        /// Has `shown` name the images that `decor` draws.
+        fn showImages(arena: Allocator, shown: *Style, decor: *const zui.Tape.Decor) Allocator.Error!void {
+            shown.gradient = decor.gradient;
+            const layers = [_]struct { Style.Property, []const paint.Background }{
+                .{ .background_image, decor.effect.backgrounds },
+                .{ .mask_image, if (decor.effect.images) |images| images.mask else &.{} },
+            };
+            for (layers) |of| {
+                const images = try arena.alloc(paint.Image, of[1].len);
+                for (images, of[1]) |*image, *layer| image.* = layer.unplaced();
+                try shown.set(arena, of[0], .{ .images = images });
+            }
+        }
+
+        /// Has `shown` say of each layer that `decor` draws how it repeats, which
+        /// box it fills and is placed in, and how it blends.
+        fn showLayers(arena: Allocator, shown: *Style, decor: *const zui.Tape.Decor) Allocator.Error!void {
+            const masks: []const paint.Background = if (decor.effect.images) |images| images.mask else &.{};
+            try showParts(arena, shown, decor.effect.backgrounds, .{ .background_clip = .clip, .background_origin = .origin, .background_attachment = .attachment, .background_blend_mode = .blend });
+            try showParts(arena, shown, masks, .{ .mask_clip = .clip, .mask_origin = .origin, .mask_mode = .mode, .mask_composite = .composite });
+            for ([_]Style.Property{ .background_repeat, .mask_repeat }, [_][]const paint.Background{ decor.effect.backgrounds, masks }) |property, layers| {
+                const repeats = try arena.alloc(std.meta.Child(@FieldType(Style.Value, "repeats")), layers.len);
+                for (repeats, layers) |*repeat, *layer| repeat.* = .{ .x = layer.repeat_x, .y = layer.repeat_y };
+                try shown.set(arena, property, .{ .repeats = repeats });
+            }
+        }
+
+        /// Has each property that `parts` names list the field it gives of each of
+        /// `layers`.
+        fn showParts(arena: Allocator, shown: *Style, layers: []const paint.Background, comptime parts: anytype) Allocator.Error!void {
+            inline for (@typeInfo(@TypeOf(parts)).@"struct".field_names) |name| {
+                const field = @tagName(@field(parts, name));
+                const list = try arena.alloc(@FieldType(paint.Background, field), layers.len);
+                for (list, layers) |*part, *layer| part.* = @field(layer, field);
+                try shown.set(arena, @field(Style.Property, name), .of([]const @FieldType(paint.Background, field), list));
+            }
         }
 
         /// Has `shown` say where the layers of the background and of the mask and
@@ -546,6 +599,10 @@ pub fn Stage(comptime Backend: type) type {
                 .y = .{ .px = picture.position.y.fixed, .percent = picture.position.y.percent },
             };
             const given = if (decor.effect.images) |images| images.object_position else null;
+            const seen = if (decor.effect.images) |images| images.view_box else null;
+            try shown.set(arena, .object_view_box, .{ .basic_shape = seen });
+            try shown.set(arena, .image_rendering, .{ .rendering = picture.rendering });
+            try shown.set(arena, .image_orientation, .{ .turn = if (decor.effect.images) |images| images.turn else .from_image });
             try shown.set(arena, .object_position, .{ .place = if (given) |place| place.* else .of(at) });
         }
 

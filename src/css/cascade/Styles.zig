@@ -1525,6 +1525,7 @@ noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
         if (styles.live_readers.find(key)) |at| {
             if (try styles.followLive(core, &core.views.slice(), element, at, motions.firstOf(key), i) != null) continue;
         }
+        if (animated.isStill(core.scene.animations.now)) continue;
         const chain = motions.chains.getPtr(key).?;
         if (chain.noted == styles.pass) continue;
         chain.noted = styles.pass;
@@ -4406,7 +4407,7 @@ fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocat
 /// group, written into `arena`. Out of line, as few elements declare a
 /// spacing, so that `attach` stays small enough to be inlined where every
 /// element runs it.
-noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
+pub noinline fn attachSpacing(declared: *Style, arena: Allocator, spacing: *const style.TextSpacing) Allocator.Error!void {
     try declared.setRare(arena, .text_spacing, .of(spacing.*));
     try declared.setRare(arena, .text_wrap, .of(spacing.wrapping));
     if (spacing.emphasis) |emphasis| try declared.setRare(arena, .emphasis, .of(emphasis));
@@ -4779,7 +4780,7 @@ pub const Parent = struct {
         }
     }
 
-    fn isRoot(parent: *const Parent) bool {
+    pub fn isRoot(parent: *const Parent) bool {
         return parent.element.view == Core.root and parent.element.node == 0;
     }
 
@@ -6402,7 +6403,7 @@ pub noinline fn resolveFrom(
 /// `start` and `end` as the sides the parent's direction puts them on
 /// (css-text-3 §6.1). An `auto` of `text-align-last` is where the parent's
 /// last lines go.
-noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.Value {
+pub noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.Value {
     const own: *const Own = parent.own orelse &.{};
     const is_rtl = own.flow.is_rtl;
     const all = own.text_align.physical(is_rtl);

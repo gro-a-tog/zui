@@ -136,8 +136,9 @@ fn shownIn(window: *const TestWindow) [24 + (3 * 9)]f32 {
     return [_]f32{ rect.w, rect.h, rect.x, rect.y, words.w, words.h, words.x, words.y, m.r0.x, m.r0.y, m.r0.z, m.r0.w, m.r1.x, m.r1.y, m.r1.z, m.r1.w } ++ @as([8]f32, @bitCast(corners.radii)) ++ @as([3 * 9]f32, @bitCast(outlines));
 }
 
-/// The box follows a path that no animation moves, for its place on it.
-const page = ".card {{ position: relative; width: 400px; height: 200px }} .inner {{ width: 100px; height: 50px; offset-path: path('M 0 0 L 200 0'); {[name]s}: {[rest]s} }} .inner::before {{ content: ''; display: block; width: 20px; height: 9px }} ";
+/// The box follows a path that no animation moves, for its place on it, and has
+/// a color, since an endless animation rests while its element shows nothing.
+const page = ".card {{ position: relative; width: 400px; height: 200px }} .inner {{ width: 100px; height: 50px; offset-path: path('M 0 0 L 200 0'); background-color: #00c; {[name]s}: {[rest]s} }} .inner::before {{ content: ''; display: block; width: 20px; height: 9px }} ";
 
 test "a transition moves between functions and lengths as between the lengths they come to, and turns back and aside on its way" {
     for (&(cases ++ shape_cases)) |*case| {
