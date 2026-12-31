@@ -52,6 +52,10 @@ pub const Extent = struct {
         return .{ .w = size[0], .h = size[1] };
     }
 
+    pub fn ofPixels(rect: scene.PixelRect) Extent {
+        return .{ .x = @intCast(rect.x), .y = @intCast(rect.y), .w = rect.w, .h = rect.h };
+    }
+
     /// The device pixels that `rect` reaches into, in logical pixels at
     /// `scale`, as `scene.PixelRect.of` finds them.
     pub fn of(rect: Rect, scale: f32) Extent {
