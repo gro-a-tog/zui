@@ -490,7 +490,7 @@ fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect, start: Cursor)
             renderer.drawVideo(scene, record, index, placement);
             continue;
         };
-        if (renderer.cut_rows_len != 0) {
+        if (renderer.cuts.items.len != 0) {
             try renderer.drawPieces(record, placement, scene.scale);
             continue;
         }
@@ -1114,7 +1114,7 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filte
         .max = .{ @floatFromInt(shown.x + @as(i32, @intCast(shown.w))), @floatFromInt(shown.y + @as(i32, @intCast(shown.h))) },
     };
     const area = renderer.pixelsInside(box, cut);
-    if (renderer.cut_rows_len == 0) return renderer.compositeArea(layer, mode, alpha, area);
+    if (renderer.cuts.items.len == 0) return renderer.compositeArea(layer, mode, alpha, area);
     const len = renderer.cuts.items.len;
     var pieces: Pieces = .init(renderer, area);
     while (pieces.next()) |piece| {
@@ -1222,10 +1222,19 @@ fn drawBackdropRows(renderer: *Renderer, row_filter: effects.RowFilter, area: fi
             effects.applyColors(row_filter.before, drawn);
         }
         effects.applyColors(row_filter.after, drawn);
-        for (drawn, 0..) |filtered, column| {
-            const x = columns.start + @as(i32, @intCast(column));
+        // Where the box and every curve let a pixel through whole.
+        const whole: PixelRange = if (target == null) renderer.uncutRun(y, quad.evenRun(y, columns)) else .of(columns.start, 0);
+        var x = columns.start;
+        while (x < columns.end) {
+            const filtered = drawn[@intCast(x - columns.start)..];
+            if (x >= whole.start and whole.end - x >= lanes_len) {
+                renderer.blendColors(x, y, @as(Colors(lanes_len), @bitCast(filtered[0..lanes_len].*)) * @as(Colors(lanes_len), @splat(alpha)));
+                x += lanes_len;
+                continue;
+            }
             const pixel: PixelIterator.Pixel = .{ .x = x, .y = y, .center = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 } };
-            renderer.storeBackdrop(target, pixel, filtered, quad.coverageAt(pixel.center)[0] * alpha);
+            renderer.storeBackdrop(target, pixel, filtered[0], quad.coverageAt(pixel.center)[0] * alpha);
+            x += 1;
         }
     }
 }
@@ -1496,8 +1505,8 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
     }
 }
 
-/// `drawRecord` where outlines cut: it draws each piece of the record that
-/// they let through, and asks no pixel of one that has one share.
+/// `drawRecord` where curves cut: it draws each piece of the record that they
+/// let through, and asks no pixel of one that has one share.
 fn drawPieces(renderer: *Renderer, record: Record, placement: Placement, scale: f32) Allocator.Error!void {
     const reached: Box = .init(drawnRect(record), placement.offset, scale);
     const area = renderer.pixelsInside(reached.grown(1), .init(placement.clip, .{}, scale));
@@ -1545,6 +1554,9 @@ const Pieces = struct {
         if (area.y >= area.rows.end) return;
         pieces.until = area.rows.end;
         for (pieces.renderer.cut_rows.items[0..pieces.renderer.cut_rows_len]) |*rows| pieces.until = @min(pieces.until, rows.untilOf(area.y));
+        for (pieces.renderer.cuts.items) |*shape| {
+            if (shape.traced == null) pieces.until = shape.untilOf(area.y, pieces.until);
+        }
     }
 
     fn next(pieces: *Pieces) ?Piece {
@@ -1570,7 +1582,9 @@ const Pieces = struct {
         var share: ?f32 = 1;
         for (renderer.cuts.items) |*shape| {
             const rows = renderer.rowsOf(shape) orelse {
-                share = null;
+                const whole = shape.wholeRun(pieces.area.y, pieces.area.columns);
+                if (column < whole.start or column >= whole.end) share = null;
+                if (column < whole.end) end = @min(end, if (column < whole.start) whole.start else whole.end);
                 continue;
             };
             const stretch = rows.at(column, pieces.area.y);
@@ -2416,19 +2430,18 @@ inline fn blendRun(renderer: *Renderer, run: PixelIterator, color: Premultiplied
 }
 
 /// Draws the pixels of `area` that are inside `shape`, a `FilledQuad` or a
-/// `FilledSpan`. Only near its edges and the curves of `cuts` does it measure
-/// one.
+/// `FilledSpan`. Where no curve cuts, it measures only those near its edges.
 inline fn drawFilled(renderer: *Renderer, shape: anytype, opacity: Premultiplied, area: PixelIterator) void {
     const columns = area.columns;
-    if (columns.end - columns.start < lanes_len) {
-        // No row has room for a vector.
+    if (columns.end - columns.start < lanes_len or renderer.cuts.items.len != 0) {
+        // No row has room for a vector, or each pixel has a share of its own.
         var it = area;
         while (it.next()) |pixel| renderer.blend(pixel, shape.colorAt(pixel.center) * opacity);
         return;
     }
     var y = area.rows.start;
     while (y < area.rows.end) : (y += 1) {
-        const whole = renderer.uncutRun(y, shape.wholeRun(y, columns));
+        const whole = shape.wholeRun(y, columns);
         for ([_]PixelRange{ .{ .start = columns.start, .end = whole.start }, .{ .start = whole.end, .end = columns.end } }) |edge| {
             var it: PixelIterator = .init(edge, .of(y, 1));
             while (it.next()) |pixel| renderer.blend(pixel, shape.colorAt(pixel.center) * opacity);
@@ -2633,6 +2646,23 @@ const ClipCurve = struct {
             while (run.start < run.end and shape.pastArcCenter(0, corner, @as(f32, @floatFromInt(run.end)) - 0.5) > 0) run.end -= 1;
         }
         return run;
+    }
+
+    /// The first row past `y`, or `end`, that may be beside the curves of other
+    /// corners than `y` is. Not for a traced edge.
+    fn untilOf(shape: *const ClipCurve, y: i32, end: i32) i32 {
+        var until = end;
+        for (shape.corners, 0..) |radii, corner| {
+            if (!(@reduce(.Min, radii) > 0)) continue;
+            const is_past = shape.pastArcCenter(1, corner, @as(f32, @floatFromInt(y)) + 0.5) > 0;
+            const down = cornerSign(corner)[1];
+            // Every row further down is on the same side of the arc's center.
+            if (is_past == (down > 0)) continue;
+            const arc_center = shape.inner.center[1] + down * (shape.inner.half_size[1] - radii[1]);
+            until = @max(y + 1, PixelRange.covered(-std.math.inf(f32), arc_center, .{ .start = y, .end = until }).end);
+            while (until > y + 1 and (shape.pastArcCenter(1, corner, @as(f32, @floatFromInt(until)) - 0.5) > 0) != is_past) until -= 1;
+        }
+        return until;
     }
 
     /// How far `at` is past the center of the arc of `corner`, toward the
@@ -4775,7 +4805,7 @@ test "a gradient of any kind drawn several pixels at once has the colors of one 
         const scale: f32 = if (random.boolean()) 1 else 1.5;
         const placement: Placement = .{ .clip = everywhere.clip, .opacity = if (random.boolean()) 1 else random.float(f32) };
         errdefer std.debug.print("{t} {d}: {any} at scale {d}\n", .{ target, round, record, scale });
-        several.drawRecord(record, placement, scale);
+        if (target == .curves) try several.drawPieces(record, placement, scale) else several.drawRecord(record, placement, scale);
         const box: Box = .init(record.rect, .{}, scale);
         const area = measured.pixelsInside(box.grown(0.5), .init(placement.clip, .{}, scale));
         whole.getPtr(target).* += if (record.isRamp())
@@ -4801,12 +4831,97 @@ fn blendEach(renderer: *Renderer, shape: anytype, opacity: Premultiplied, area: 
     return whole;
 }
 
+test "a record of any kind drawn in the pieces that round clips leave has the bytes of one that asks them for each pixel" {
+    const gpa = testing.allocator;
+    const size = [2]u32{ 67, 24 };
+    var prng: std.Random.DefaultPrng = .init(29);
+    const random = prng.random();
+    var texels: [16 * 16 * 4]u8 = undefined;
+    random.bytes(&texels);
+    var scene: Scene = .empty;
+    defer scene.deinit(gpa);
+    try addTexels(&scene, .rgba8, 0, .{ .x = 0, .y = 0, .w = 16, .h = 16 }, &texels);
+    try addTexels(&scene, .a8, 0, .{ .x = 0, .y = 0, .w = 16, .h = 16 }, texels[0 .. 16 * 16]);
+    var in_pieces = try drawScene(size, &scene);
+    defer in_pieces.deinit();
+    var asked = try drawScene(size, &scene);
+    defer asked.deinit();
+    var uncut: std.enums.EnumArray(Drawn, [2]u64) = .initFill(@splat(0));
+    for (0..1600) |round| {
+        const kind: Drawn = @fromBackingInt(@intCast(round % std.enums.values(Drawn).len));
+        random.bytes(in_pieces.image);
+        @memcpy(asked.image, in_pieces.image);
+        const curves = [2]ClipCurve{ anyCurve(random), anyCurve(random) };
+        for ([_]*Renderer{ &in_pieces, &asked }) |renderer| {
+            renderer.cuts.clearRetainingCapacity();
+            try renderer.cuts.appendSlice(gpa, curves[0 .. 1 + round % 2]);
+        }
+        const record = kind.any(random);
+        const scale: f32 = if (random.boolean()) 1 else 1.5;
+        const placement: Placement = .{ .clip = .{ .x = random.float(f32) * 4, .w = 60, .h = 40 }, .offset = .{ .x = random.float(f32), .y = random.float(f32) }, .opacity = if (random.boolean()) 1 else random.float(f32) };
+        errdefer std.debug.print("{t} {d}: {any} at {any} and scale {d}, under {any}\n", .{ kind, round, record, placement, scale, curves });
+        try in_pieces.drawPieces(record, placement, scale);
+        asked.drawRecord(record, placement, scale);
+        try testing.expectEqualSlices(u8, asked.image, in_pieces.image);
+        const reached: Box = .init(drawnRect(record), placement.offset, scale);
+        var pieces: Pieces = .init(&in_pieces, in_pieces.pixelsInside(reached.grown(1), .init(placement.clip, .{}, scale)));
+        while (pieces.next()) |piece| {
+            const columns: u64 = @intCast(piece.area.columns.end - piece.area.columns.start);
+            uncut.getPtr(kind)[@intFromBool(piece.share == 1)] += columns * @as(u64, @intCast(piece.area.rows.end - piece.area.rows.start));
+        }
+    }
+    // Of each kind some pixels ask, and more do not.
+    for (uncut.values) |counts| try testing.expect(counts[0] > 2_000 and counts[1] > counts[0]);
+}
+
+/// A kind of record that a round clip can cut.
+const Drawn = enum {
+    quad,
+    gradient,
+    shadow,
+    cast_shadow,
+    inset_shadow,
+    glyph,
+    image,
+    cut_image,
+
+    /// A record of the kind of any place, size and look.
+    fn any(kind: Drawn, random: std.Random) Record {
+        const rect: Rect = .{ .x = random.float(f32) * 40 - 6, .y = random.float(f32) * 12 - 3, .w = random.float(f32) * 60, .h = random.float(f32) * 24 };
+        var lengths: [4]f32 = undefined;
+        for (&lengths) |*length_of| length_of.* = if (random.boolean()) 0 else random.float(f32) * 6;
+        const radii: geometry.Corners = .{ .top_left = lengths[0], .top_right = lengths[1], .bottom_right = lengths[2], .bottom_left = lengths[3] };
+        const color: Color = .rgba(random.int(u32) | (if (random.boolean()) @as(u32, 0xff) else 0));
+        const offset: Point = .{ .x = random.float(f32) * 6 - 3, .y = random.float(f32) * 6 - 3 };
+        const blur = if (random.boolean()) 0 else random.float(f32) * 8;
+        const shadow: Record = .shadow(.{ .rect = rect, .corner_radii = radii, .blur = blur, .color = color });
+        return switch (kind) {
+            .quad => .quad(.{ .rect = rect, .corner_radii = radii, .border_widths = .all(lengths[0]), .border_color = .rgba(random.int(u32)), .background = color }),
+            .gradient => anyGradient(random),
+            .shadow => shadow,
+            .cast_shadow => shadow.cutByCaster(offset, 0, radii),
+            .inset_shadow => .insetShadow(.{ .rect = rect, .corner_radii = radii, .border_widths = .all(lengths[1]), .blur = blur, .spread = lengths[2], .offset = offset, .color = color }),
+            .glyph => .glyph(rect, .{ .x = 0, .y = 0, .w = 16, .h = 16 }, 0, color),
+            .image => .image(rect, .{ .x = 0, .y = 0, .w = 16, .h = 16 }, 0, color),
+            .cut_image => Record.image(rect, .{ .x = 0, .y = 0, .w = 16, .h = 16 }, 0, color).cutBy(rect, radii),
+        };
+    }
+};
+
 /// A rounded clip of any place, size and roundness.
 fn anyCurve(random: std.Random) ClipCurve {
     var corners: [4]Vec2 = undefined;
     for (&corners) |*radii| radii.* = if (random.boolean()) zero2 else .{ random.float(f32) * 12, random.float(f32) * 8 };
     const center: Vec2 = .{ random.float(f32) * 60, random.float(f32) * 12 };
-    return .{ .inner = .init(center, .{ 12 + random.float(f32) * 30, 8 + random.float(f32) * 8 }), .corners = corners };
+    const half_size: Vec2 = .{ 12 + random.float(f32) * 30, 8 + random.float(f32) * 8 };
+    if (random.boolean()) for (&corners, 0..) |*radii, corner| {
+        // An arc whose center is just past that of a pixel, and rounds to it.
+        const arc_center = @floor(center + cornerSign(corner) * (half_size - radii.*)) + @as(Vec2, @splat(0.5));
+        radii.* = @max(zero2, half_size - cornerSign(corner) * (arc_center - center));
+        const inf = std.math.inf(f32);
+        radii.* = .{ std.math.nextAfter(f32, radii[0], inf), std.math.nextAfter(f32, radii[1], inf) };
+    };
+    return .{ .inner = .init(center, half_size), .corners = corners };
 }
 
 /// A gradient of any shape, place, size and roundness.
@@ -5967,6 +6082,11 @@ const Glass = struct {
         backdrop: []const style.Filter,
         has_mask: bool = false,
         has_filter: bool = false,
+        /// Whether the corners of the page cut the glass.
+        is_cut: bool = false,
+        /// What the glass fades and filters itself by.
+        opacity: f32 = 1,
+        filter: []const style.Filter = &.{},
     };
 
     const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 30, .repeating = true, .stops = &.{
@@ -5981,9 +6101,9 @@ const Glass = struct {
     const soft = [_]style.Filter{.{ .blur = 2 }};
 
     pub fn render(_: *Glass, ui: *Ui, props: Props) !void {
-        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(6), .backgrounds = &stripes });
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(if (props.is_cut) 2 else 6), .backgrounds = &stripes, .radius = .all(if (props.is_cut) 32 else 0), .clip = props.is_cut });
         defer ui.close(page);
-        const glass = ui.open(.{ .width = .fill, .height = .fill, .gap = 4, .padding = .all(8), .radius = .all(9), .background = .rgba(0xfafaf985), .backdrop_filter = props.backdrop });
+        const glass = ui.open(.{ .width = .fill, .height = .fill, .gap = 4, .padding = .all(8), .radius = .all(9), .background = .rgba(0xfafaf985), .backdrop_filter = props.backdrop, .opacity = props.opacity, .filter = props.filter });
         defer ui.close(glass);
         ui.write("Glass", .{ .size = 12, .color = .rgb(0x2e3436) });
         if (props.has_mask) ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 8 }, .background = .rgb(0x30a46c), .images = &.{ .mask = &.{fade} } }));
@@ -6017,7 +6137,7 @@ const GlassFrame = struct {
     }
 };
 
-test "a backdrop that runs a row at a time draws the bytes that a plane of what is behind it draws, at scale 1 and 2" {
+test "a backdrop that runs a row at a time draws the bytes that a plane of what is behind it draws, cut, faded and in a texture too, at scale 1 and 2" {
     // A shadow of no color changes no pixel, and keeps a list from running
     // a row at a time.
     const clear_shadow: style.Filter = .{ .drop_shadow = .{ .color = .rgba(0x00000000) } };
@@ -6030,19 +6150,28 @@ test "a backdrop that runs a row at a time draws the bytes that a plane of what 
     for (lists) |pair| {
         try testing.expect(effects.RowFilter.of(pair[0]) != null);
         try testing.expect(effects.RowFilter.of(pair[1]) == null);
-        for ([_]f32{ 1, 2 }) |scale| {
+        for ([_]Glass.Props{
+            .{ .backdrop = &.{} },
+            .{ .backdrop = &.{}, .is_cut = true },
+            .{ .backdrop = &.{}, .opacity = 0.6 },
+            .{ .backdrop = &.{}, .is_cut = true, .filter = &.{.{ .brightness = 0.8 }} },
+        }) |look| for ([_]f32{ 1, 2 }) |scale| {
+            var props = look;
+            props.has_mask = true;
+            props.backdrop = pair[0];
             var by_rows: GlassFrame = undefined;
-            try by_rows.init(testing.allocator, .{ .backdrop = pair[0], .has_mask = true }, scale);
+            try by_rows.init(testing.allocator, props, scale);
             defer by_rows.deinit();
             try by_rows.draw();
+            props.backdrop = pair[1];
             var by_plane: GlassFrame = undefined;
-            try by_plane.init(testing.allocator, .{ .backdrop = pair[1], .has_mask = true }, scale);
+            try by_plane.init(testing.allocator, props, scale);
             defer by_plane.deinit();
             try by_plane.draw();
             try testing.expectEqualSlices(u8, by_plane.renderer.pixels(), by_rows.renderer.pixels());
             const middle = by_rows.renderer.pixels()[((by_rows.renderer.size[1] / 2) * by_rows.renderer.size[0] + by_rows.renderer.size[0] / 2) * 4 ..][0..4];
             for ([_][3]u8{ .{ 0xe5, 0x48, 0x4d }, .{ 0x3e, 0x63, 0xdd }, .{ 0xf5, 0xd9, 0x0a } }) |stripe| try testing.expect(!std.mem.eql(u8, &stripe, middle[0..3]));
-        }
+        };
     }
 }
 
