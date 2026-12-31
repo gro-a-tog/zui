@@ -530,6 +530,11 @@ pub const Device = struct {
         try check(c.vkWaitForFences(device.handle, 1, &fence.handle, c.VK_TRUE, std.math.maxInt(u64)));
     }
 
+    /// Whether the GPU has signaled `fence`. It does not wait.
+    pub fn isFenceSignaled(device: Device, fence: Fence) bool {
+        return c.vkGetFenceStatus(device.handle, fence.handle) == c.VK_SUCCESS;
+    }
+
     pub fn resetFence(device: Device, fence: Fence) Error!void {
         try check(c.vkResetFences(device.handle, 1, &fence.handle));
     }

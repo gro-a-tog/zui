@@ -353,6 +353,18 @@ pub fn needsRedraw(renderer: anytype) bool {
     return if (std.meta.hasFn(Renderer, "needsRedraw")) renderer.needsRedraw() else false;
 }
 
+/// Has `renderer` give back the pictures of videos that no frame of it draws any
+/// more, as its next draw would, where it declares
+///
+///     releaseVideos(renderer: *Renderer) void
+///
+/// and holds some between draws. Call it where a video plays on and the renderer
+/// has nothing to draw.
+pub fn releaseVideos(renderer: anytype) void {
+    const Renderer = @typeInfo(@TypeOf(renderer)).pointer.child;
+    if (std.meta.hasFn(Renderer, "releaseVideos")) renderer.releaseVideos();
+}
+
 /// What the renderers of one app share: `Renderer.Context` when the renderer
 /// declares one, and nothing otherwise.
 pub fn RendererContext(comptime Renderer: type) type {

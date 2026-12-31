@@ -1985,6 +1985,21 @@ pub fn waitIdle(renderer: *Renderer) !void {
     for (renderer.frames) |frame| try renderer.device.waitForFence(frame.finished);
 }
 
+/// Gives the decoders back the pictures that only frames which the GPU has
+/// finished still hold, as the next draw does, for a renderer that has nothing
+/// to draw while a video plays on. It does not wait.
+pub fn releaseVideos(renderer: *Renderer) void {
+    if (!Video.is_enabled) return;
+    {
+        renderer.lock.lockUncancelable(renderer.io);
+        defer renderer.lock.unlock(renderer.io);
+        if (renderer.handed != renderer.finished) return;
+    }
+    for (&renderer.frames) |*frame| {
+        if (!frame.video.isIdle() and renderer.device.isFenceSignaled(frame.finished)) frame.video.releaseLive();
+    }
+}
+
 /// Records the commands of `frame` from its snapshot, submits them, and on a
 /// window presents the picture. Returns whether the picture reached the
 /// window's surface. The frame draws the snapshot's damage, or all of the

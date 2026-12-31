@@ -249,7 +249,10 @@ pub fn Popups(comptime Backend: type) type {
             entry.needs_draw = false;
             entry.generations = sumGenerations(&core.scene, entry.drawn.items.items);
             // Texels that nothing here draws go to the renderer all the same.
-            if (entry.drawn.damage.isEmpty() and entry.uploads.items.len == 0 and !must_draw) return;
+            if (entry.drawn.damage.isEmpty() and entry.uploads.items.len == 0 and !must_draw) {
+                if (core.scene.videos.has_moved) backend.releaseVideos(&entry.renderer.?);
+                return;
+            }
             const is_on_present = backend.requestFrameOnPresent(entry.popup);
             try entry.renderer.?.draw(&entry.drawn);
             entry.uploads = entry.drawn.uploads;
