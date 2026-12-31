@@ -25,7 +25,14 @@ const Cause = enum {
     timer_around,
 };
 
-const State = struct { cause: Cause, is_on: bool = false, inherits: bool = false };
+const State = struct {
+    cause: Cause,
+    is_on: bool = false,
+    /// Whether the body of `Inner` reads the text style around it, and declares the
+    /// box otherwise while that is small.
+    inherits: bool = false,
+    has_between: bool = false,
+};
 
 /// A page with a box, in a view of its own but for `Cause.invalidate`.
 const Page = struct {
@@ -36,25 +43,32 @@ const Page = struct {
         const page = ui.open(.{ .classes = examples.classes(&.{"page"}) });
         defer ui.close(page);
         switch (state.cause) {
-            .invalidate => box(ui, state.is_on),
-            .props => _ = ui.mount(Inner, .{ .is_on = state.is_on, .inherits = state.inherits }, .{ .id = .named("inner") }),
+            .invalidate => box(ui, if (state.is_on) .on else .off),
+            .props => _ = ui.mount(Inner, .{ .is_on = state.is_on, .inherits = state.inherits, .has_between = state.has_between }, .{ .id = .named("inner") }),
             .timer, .timer_around => _ = ui.mount(Timed, .{ .has_inner = state.cause == .timer_around }, .{ .id = .named("inner") }),
         }
     }
 };
 
-fn box(ui: *Ui, is_on: bool) void {
-    const outer = ui.open(.{ .id = .named("box"), .classes = if (is_on) examples.classes(&.{ "box", "on" }) else examples.classes(&.{"box"}) });
+/// How a body declares the box.
+const Look = enum { off, between, on };
+
+fn box(ui: *Ui, look: Look) void {
+    const outer = ui.open(.{ .id = .named("box"), .classes = switch (look) {
+        .off => examples.classes(&.{"box"}),
+        .between => examples.classes(&.{ "box", "between" }),
+        .on => examples.classes(&.{ "box", "on" }),
+    } });
     defer ui.close(outer);
     ui.write("text", .{});
 }
 
 const Inner = struct {
-    pub const Props = struct { is_on: bool, inherits: bool = false };
+    pub const Props = struct { is_on: bool, inherits: bool = false, has_between: bool = false };
 
     pub fn render(_: *Inner, ui: *Ui, props: Props) !void {
-        if (props.inherits) _ = ui.inherited();
-        box(ui, props.is_on);
+        const is_small = props.inherits and ui.inherited().size < 30;
+        box(ui, if (!props.is_on) .off else if (is_small and props.has_between) .between else .on);
     }
 };
 
@@ -65,7 +79,7 @@ const Timed = struct {
     pub fn render(timed: *Timed, ui: *Ui, props: Props) !void {
         ui.runAfter(.named("later"), .fromMilliseconds(100));
         if (ui.isDue(.named("later"))) timed.is_on = true;
-        if (props.has_inner) _ = ui.mount(Inner, .{ .is_on = timed.is_on }, .{ .id = .named("inmost") }) else box(ui, timed.is_on);
+        if (props.has_inner) _ = ui.mount(Inner, .{ .is_on = timed.is_on }, .{ .id = .named("inmost") }) else box(ui, if (timed.is_on) .on else .off);
     }
 };
 
@@ -167,6 +181,21 @@ test "an element of a body that runs twice in the frame that brings it starts fr
     const shown = try shownBy(&window);
     try testing.expectEqual(50, shown.order);
     try testing.expectApproxEqAbs(0.5, shown.opacity, 0.001);
+}
+
+test "an element of a body that runs twice in a frame starts from nothing that the first run declared" {
+    var state: State = .{ .cause = .props, .inherits = true, .has_between = true };
+    var window = try open(&state, testing.allocator,
+        \\.box { width: 20px; height: 20px; opacity: 0.2 }
+        \\.between { opacity: 0.5 }
+        \\.on { opacity: 0.8; transition: opacity 1s linear }
+        \\:has(.between, .on) { font-size: 30px }
+    );
+    defer window.deinit();
+    const runs = window.core.views.items(.renders)[1];
+    try turn(&window, &state, true);
+    try testing.expectEqual(runs + 2, window.core.views.items(.renders)[1]);
+    try testing.expectApproxEqAbs(0.8, (try shownBy(&window)).opacity, 0.001);
 }
 
 test "a view keeps what it declared last only for a sheet with a transition, and a warm frame of it allocates nothing" {

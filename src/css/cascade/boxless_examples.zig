@@ -269,6 +269,26 @@ test "an element that has a box again starts from its starting style, there and 
     }
 }
 
+test "an element that has a box again starts from its starting style once its container is measured" {
+    for (std.enums.values(Moved)) |moved| for (std.enums.values(Change)) |change| {
+        errdefer std.debug.print("{t}, by a {t}\n", .{ moved, change });
+        var stage: Stage = .{};
+        const sheet = try testing.allocator.print(".card {{ container-type: size }} .box {{ {s}; {s} transition: {s} 1s linear }} @container (min-width: 10px) {{ .box {{ {s} }} }} " ++
+            "@starting-style {{ .box {{ {s} }} }} .page:hover .card, .on {{ display: none }}", .{ moved.at(20), moved.reads(), moved.name(), moved.at(100), moved.at(0) });
+        defer testing.allocator.free(sheet);
+        try stage.open(sheet);
+        defer stage.window.deinit();
+        try stepTo(&stage.window, 500);
+        try stage.expect(moved, 0.5);
+        try stage.hide(change, true);
+        try stepTo(&stage.window, 1200);
+        try stage.hide(change, false);
+        try stage.expect(moved, 0);
+        try stepTo(&stage.window, 1700);
+        try stage.expect(moved, 0.5);
+    };
+}
+
 test "what a transition of display still shows moves until it has no box" {
     for (std.enums.values(Moved)) |moved| {
         for (hiding) |hides| {
