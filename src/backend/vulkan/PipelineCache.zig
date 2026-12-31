@@ -124,6 +124,16 @@ pub fn deinit(cache: *PipelineCache, gpa: Allocator, device: vk.Device) void {
     cache.* = undefined;
 }
 
+/// Whether no file gave the cache anything and none was saved, so that the
+/// driver compiles the first pipelines made with it.
+///
+/// Threadsafe.
+pub fn isCold(cache: *PipelineCache, io: Io) bool {
+    cache.lock.lockUncancelable(io);
+    defer cache.lock.unlock(io);
+    return cache.saved_len == 0;
+}
+
 /// Writes the cache to its file when it holds more than the file did, which
 /// happens when the driver compiled a pipeline that the file lacked, and then
 /// deletes the files beside it that no program has read for `max_age`. Deletes

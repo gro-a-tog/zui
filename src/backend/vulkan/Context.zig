@@ -231,6 +231,27 @@ test "a context makes its pipelines from the file that another context saved, an
     try testing.expect(!try makeRenderer(dir, false));
 }
 
+test "a renderer has its records' pipelines compiled by tasks only where no file gave the cache any" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.Io.Dir.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(dir);
+    for ([_]bool{ true, false }) |is_first| {
+        var context: Context = try .initOptions(testing.allocator, io, .{ .pipeline_cache_dir = dir });
+        defer context.deinit();
+        try testing.expectEqual(is_first, context.pipeline_cache.isCold(io));
+        var renderer: Renderer = try .init(testing.allocator, io, &context, .headless, .{ 8, 8 });
+        defer renderer.deinit();
+        // The tasks left them in the cache, and the renderer compiled those of
+        // the effect groups itself.
+        try testing.expect(renderer.pipeline.is_cached);
+        try testing.expectEqual(!is_first, renderer.effects.reading[0].is_cached);
+        try context.savePipelineCache(io);
+        try testing.expect(!context.pipeline_cache.isCold(io));
+    }
+}
+
 test "programs with other shaders that start at once each keep a pipeline cache of their own" {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
