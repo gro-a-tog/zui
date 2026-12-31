@@ -3,11 +3,8 @@
 //! hands out the events the test scripts.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
-const Io = std.Io;
 const testing = std.testing;
 const App = @import("../app.zig").App;
-const backend = @import("../backend.zig");
 const geometry = @import("../geometry.zig");
 const input = @import("../input.zig");
 const scene = @import("../scene.zig");
@@ -17,162 +14,17 @@ const Color = geometry.Color;
 const Point = geometry.Point;
 
 const Fake = struct {
-    pub const Platform = FakePlatform;
+    pub const Platform = @import("../testing.zig").PopupPlatform;
     pub const Renderer = TestBackend.Renderer;
     pub const Text = TestBackend.Text;
 };
 
 /// The platform of `Fake` with the renderer that draws on the CPU.
 pub const Software = struct {
-    pub const Platform = FakePlatform;
+    pub const Platform = @import("../testing.zig").PopupPlatform;
     pub const Renderer = @import("../software/root.zig").Renderer;
     pub const Text = TestBackend.Text;
 };
-
-const FakePlatform = struct {
-    gpa: Allocator,
-    /// The wakes still to come. Each is the events one `wait` returns.
-    wakes: []const []const input.Envelope = &.{},
-    next_id: u32 = 0,
-    /// The pop-ups open now.
-    popups: std.ArrayList(*Popup) = .empty,
-    closed_popups: u32 = 0,
-
-    pub const Options = struct {};
-
-    pub const Window = struct {
-        number: input.WindowId,
-        logical_size: geometry.Size,
-
-        pub fn id(window: *const Window) input.WindowId {
-            return window.number;
-        }
-
-        pub fn size(window: *const Window) geometry.Size {
-            return window.logical_size;
-        }
-
-        pub fn scale(window: *const Window) f32 {
-            _ = window;
-            return 1;
-        }
-
-        pub fn surface(window: *Window) backend.Surface {
-            _ = window;
-            return .headless;
-        }
-
-        pub fn requestFrame(window: *Window) void {
-            _ = window;
-        }
-
-        pub fn wake(window: *Window) void {
-            _ = window;
-        }
-
-        pub fn setCursor(window: *Window, shape: backend.Cursor) void {
-            _ = window;
-            _ = shape;
-        }
-
-        pub fn copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void {
-            _ = .{ window, selection, text };
-        }
-
-        pub fn requestPaste(window: *Window, selection: input.Selection) void {
-            _ = .{ window, selection };
-        }
-
-        pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
-            _ = .{ window, text_input };
-        }
-    };
-
-    pub const Popup = struct {
-        number: input.WindowId,
-        placement: backend.PopupPlacement,
-        /// Where the platform put it, which a test sets.
-        at: Point,
-        frame_requests: u32 = 0,
-
-        pub fn id(popup: *const Popup) input.WindowId {
-            return popup.number;
-        }
-
-        pub fn size(popup: *const Popup) geometry.Size {
-            return popup.placement.size;
-        }
-
-        pub fn scale(popup: *const Popup) f32 {
-            _ = popup;
-            return 1;
-        }
-
-        pub fn position(popup: *const Popup) Point {
-            return popup.at;
-        }
-
-        pub fn surface(popup: *Popup) backend.Surface {
-            _ = popup;
-            return .headless;
-        }
-
-        pub fn requestFrame(popup: *Popup) void {
-            popup.frame_requests += 1;
-        }
-    };
-
-    pub fn init(gpa: Allocator, io: Io, options: Options) error{}!FakePlatform {
-        _ = .{ io, options };
-        return .{ .gpa = gpa };
-    }
-
-    pub fn deinit(platform: *FakePlatform) void {
-        std.safety.assert(platform.popups.items.len == 0);
-        platform.popups.deinit(platform.gpa);
-    }
-
-    pub fn openWindow(platform: *FakePlatform, options: backend.WindowOptions) Allocator.Error!*Window {
-        const window = try platform.gpa.create(Window);
-        window.* = .{ .number = @fromBackingInt(platform.next_id), .logical_size = options.size };
-        platform.next_id += 1;
-        return window;
-    }
-
-    pub fn closeWindow(platform: *FakePlatform, window: *Window) void {
-        platform.gpa.destroy(window);
-    }
-
-    pub fn wait(platform: *FakePlatform, timeout: Io.Timeout, out: []input.Envelope) error{}!usize {
-        _ = timeout;
-        if (platform.wakes.len == 0) return 0;
-        const events = platform.wakes[0];
-        platform.wakes = platform.wakes[1..];
-        @memcpy(out[0..events.len], events);
-        return events.len;
-    }
-
-    pub fn openPopup(platform: *FakePlatform, parent: *Window, placement: backend.PopupPlacement) Allocator.Error!*Popup {
-        _ = parent;
-        try platform.popups.ensureUnusedCapacity(platform.gpa, 1);
-        const popup = try platform.gpa.create(Popup);
-        popup.* = .{ .number = @fromBackingInt(100 + platform.next_id), .placement = placement, .at = .{ .x = placement.anchor.x, .y = placement.anchor.y + placement.anchor.h + placement.gap } };
-        platform.next_id += 1;
-        platform.popups.appendAssumeCapacity(popup);
-        return popup;
-    }
-
-    pub fn closePopup(platform: *FakePlatform, popup: *Popup) void {
-        const index = std.mem.findScalar(*Popup, platform.popups.items, popup).?;
-        _ = platform.popups.orderedRemove(index);
-        platform.closed_popups += 1;
-        platform.gpa.destroy(popup);
-    }
-};
-
-comptime {
-    std.safety.assert(backend.hasPopups(FakePlatform));
-}
 
 const trigger_color: Color = .rgb(0x808080);
 const menu_color: Color = .rgb(0x204060);
