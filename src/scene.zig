@@ -3207,9 +3207,7 @@ fn paintStacked(
         tops += @intFromBool(step.kind == .top);
     }
     var stickies = scratch.stickies.items.len;
-    if (scratch.has_cuts) if (tape.anchors()) |anchors| {
-        stickies = measureFollowed(scene, tape, anchors, steps);
-    };
+    if (scratch.has_cuts and (scratch.met.leaves_sticky or tape.anchors() != null)) stickies = measureFollowed(scene, tape, steps);
     const nodes = tape.nodes.slice();
     // A context's record in the view's segment stands for each plane.
     const contexts = if (planes) scene.spatial.items[index].contexts.capacity else 0;
@@ -3512,8 +3510,8 @@ const Reserve = struct {
 /// Measures the clips that move an anchor of `tape`, which paint may come to
 /// after what follows that anchor, and returns how many of `steps` open a run
 /// that a sticky element or such a follower moves.
-noinline fn measureFollowed(scene: *Scene, tape: *Tape, anchors: *const css_anchor.Declared, steps: []const position.Step) usize {
-    for (anchors.moves.items) |move| switch (move.of) {
+noinline fn measureFollowed(scene: *Scene, tape: *Tape, steps: []const position.Step) usize {
+    if (tape.anchors()) |anchors| for (anchors.moves.items) |move| switch (move.of) {
         .clip => |clip| _ = measureClip(scene, tape, clip),
         .sticky, .outside => {},
     };

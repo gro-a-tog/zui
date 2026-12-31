@@ -205,7 +205,10 @@ pub const Scratch = struct {
         /// Written by layout: whether insets may move a `relative` element by a
         /// part of a device pixel.
         has_part_shift: bool = false,
-        _: u2 = 0,
+        /// Written by `plan`: whether a `fixed` element stands in one that sticks or
+        /// follows its anchor, and that does not contain it.
+        leaves_sticky: bool = false,
+        _: u1 = 0,
 
         pub const none: Met = .{};
     };
@@ -3738,6 +3741,12 @@ fn clipPathOf(tape: *const Tape, n: u32) ?*const style.ClipPath {
     return tape.decors.items[tape.decorOf(n) orelse return null].effect.clip_path;
 }
 
+/// Whether a clip path or a mask of element `n` cuts what its group draws.
+fn isShaped(tape: *const Tape, n: u32) bool {
+    const effect = &tape.decors.items[tape.decorOf(n) orelse return false].effect;
+    return effect.isGroup() and (effect.clip_path != null or (effect.images != null and effect.images.?.hasMask()));
+}
+
 /// Whether `decor`, which has a clip path, makes its element a stacking
 /// context. Notes in `scratch` that the tape has one, and one whose path is a
 /// `clip`, which cuts the element in place.
@@ -4001,6 +4010,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     scratch.cuts_pointer = false;
     scratch.met.has_open_context = false;
     scratch.met.has_group = false;
+    scratch.met.leaves_sticky = false;
     const records = scratch.records.items;
     const decors = tape.decors.items;
     const proxies = scratch.proxies.items;
@@ -4117,6 +4127,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 
     const has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0;
     if (has_clips and (scratch.met.has_open_context or scratch.met.has_fixed)) markMaybeApart(scratch);
+    if (scratch.stickies.items.len != 0 and (scratch.met.has_fixed or proxies.len != 0)) markLeftStickies(scratch, tape);
 
     var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = has_clips, .has_order = has_order, .has_clamp = has_clamp, .layers = if (is_layered) .of(tape) else undefined, .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
     switch (scratch.has_cuts) {
@@ -4190,6 +4201,27 @@ noinline fn markMaybeApart(scratch: *Scratch) void {
     if (scratch.outs.items.len == 0) return;
     for (scratch.stacked.items) |*stacked| {
         if (stacked.is_context and stacked.sticky == none and stacked.proxy == none and !stacked.is_lifted) stacked.proxy = Stacked.maybe_apart;
+    }
+}
+
+/// Marks every stacking context of the tape's own where a `fixed` element stands
+/// in one that sticks or follows its anchor, which moves nothing that it does
+/// not contain, and has the walk look for the runs of those that do.
+noinline fn markLeftStickies(scratch: *Scratch, tape: *const Tape) void {
+    const parents = tape.nodes.items(.parent);
+    scratch.met.leaves_sticky = for (scratch.stacked.items) |*held| {
+        if (held.position != .fixed) continue;
+        const is_own = held.proxy == none or held.proxy == Stacked.maybe_apart;
+        const container = if (is_own) containerAround(scratch, tape, held.node, .fixed) orelse 0 else 0;
+        var at = if (is_own) parents[held.node] else held.node;
+        while (at > container) : (at = parents[at]) {
+            if (scratch.stickyOf(at) != null) break;
+        } else continue;
+        break true;
+    } else return;
+    scratch.has_cuts = true;
+    for (scratch.stacked.items) |*stacked| {
+        if (stacked.is_context and stacked.proxy == none and !stacked.is_lifted) stacked.proxy = Stacked.maybe_apart;
     }
 }
 
@@ -4551,7 +4583,9 @@ const Planner = struct {
 
     /// `member` for a stacking context that is `maybe_apart`.
     noinline fn memberApart(planner: *Planner, comptime has_cuts: bool, n: u32, around: u32, alpha: f32) Allocator.Error!void {
-        if (!has_cuts) if (planner.baseOf(n, around)) |base| return planner.apart(n, around, base, alpha);
+        if (!has_cuts or planner.scratch.met.leaves_sticky) {
+            if (planner.baseOf(has_cuts, n, around)) |base| return planner.apart(has_cuts, n, around, base, alpha);
+        }
         const index = planner.scratch.member.items[n];
         planner.scratch.stacked.items[index].proxy = none;
         return planner.member(has_cuts, index, around, alpha);
@@ -4559,8 +4593,9 @@ const Planner = struct {
 
     /// The nearest element around stacking context `n`, or `around`, whose clip
     /// applies to all that `n` paints, where an element out of flow inside `n`
-    /// leaves a clip nearer than that, or null where none does.
-    noinline fn baseOf(planner: *const Planner, n: u32, around: u32) ?u32 {
+    /// leaves a clip nearer than that, or null where none does. With `has_cuts`,
+    /// one may leave a sticky element too.
+    noinline fn baseOf(planner: *const Planner, comptime has_cuts: bool, n: u32, around: u32) ?u32 {
         const scratch = planner.scratch;
         const nodes = planner.tape.nodes.slice();
         const end = nodes.items(.end)[n];
@@ -4575,20 +4610,29 @@ const Planner = struct {
             };
             base = @min(base, @max(container orelse around, around));
         }
+        var may_leave = false;
         var at = n;
         while (at > base) : (at = nodes.items(.parent)[at]) {
-            if (scratch.clip_of.items[at] != none) return base;
+            if (scratch.clip_of.items[at] != none) {
+                if (!has_cuts) return base;
+                may_leave = true;
+            }
+            if (!has_cuts or scratch.stickyOf(at) == null) continue;
+            // A path or a mask of `n` stands where the group of `n` does, which
+            // no sticky element would then move.
+            if (isShaped(planner.tape, n)) return null;
+            may_leave = true;
         }
-        return null;
+        return if (may_leave) base else null;
     }
 
     /// `context` for stacking context `n`, a member of `around`, where `baseOf`
     /// found `base`: each part of it opens the clips inside `base` that apply to
     /// it, all in one group (css-overflow-3 §3, css-color-4 §3.2).
-    noinline fn apart(planner: *Planner, n: u32, around: u32, base: u32, outer: f32) Allocator.Error!void {
+    noinline fn apart(planner: *Planner, comptime has_cuts: bool, n: u32, around: u32, base: u32, outer: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const alpha = outer * opacityOf(planner.tape, n);
-        var held: u32 = if (base != around) try planner.copyClips(false, base, around, true) else 0;
+        var held: u32 = if (base != around) try planner.copyClips(has_cuts, base, around, true) else 0;
         try scratch.steps.append(scratch.gpa, .{ .kind = .group_open, .index = n, .alpha = alpha });
         scratch.met.has_group = true;
         const stacked = scratch.stacked.items;
@@ -4596,26 +4640,38 @@ const Planner = struct {
         const first = stacked[scratch.member.items[n]].members;
         var at: usize = if (first == none) order.len else first;
         const clip = scratch.clip_of.items[n];
-        var opened = try planner.copyClips(false, n, base, false);
+        var opened = try planner.openPart(has_cuts, n, base);
         try planner.own(n, alpha);
         if (clip != none) try planner.step(.open, n);
         if (at < order.len and stacked[order[at]].context == n and stacked[order[at]].z < 0) {
             opened += @intFromBool(clip != none);
             while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
             while (at < order.len and stacked[order[at]].context == n and stacked[order[at]].z < 0) : (at += 1) {
-                if (!stacked[order[at]].is_lifted) try planner.member(false, order[at], base, alpha);
+                if (!stacked[order[at]].is_lifted) try planner.member(has_cuts, order[at], base, alpha);
             }
-            opened = try planner.copyClips(false, n, base, false);
+            opened = try planner.openPart(has_cuts, n, base);
             if (clip != none) try planner.step(.copy, clip);
         }
         try planner.flow(n, alpha);
         if (clip != none) try planner.closeOwn(n, alpha);
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
         while (at < order.len and stacked[order[at]].context == n) : (at += 1) {
-            if (!stacked[order[at]].is_lifted) try planner.member(false, order[at], base, alpha);
+            if (!stacked[order[at]].is_lifted) try planner.member(has_cuts, order[at], base, alpha);
         }
         try planner.step(.group_close, n);
         while (held != 0) : (held -= 1) try planner.step(.close, 0);
+    }
+
+    /// Opens the runs inside `base` that hold what stacking context `n`, which
+    /// paints in parts, draws of its own, and returns how many.
+    fn openPart(planner: *Planner, comptime has_cuts: bool, n: u32, base: u32) Allocator.Error!u32 {
+        var opened = try planner.copyClips(has_cuts, n, base, false);
+        if (!has_cuts) return opened;
+        const stacked = planner.scratch.stacked.items[planner.scratch.member.items[n]];
+        if (stacked.sticky != none) opened += try planner.openRuns(stacked, base);
+        if (cutOf(planner.tape, n) == null) return opened;
+        try planner.step(.cut, n);
+        return opened + 1;
     }
 
     /// Closes the run of the clip of element `n`, which its outline is
@@ -4675,12 +4731,17 @@ const Planner = struct {
     /// Opens copies of the clips that apply to element `n` between it and
     /// `around`, with `with_own` its own too, and with `has_cuts` those of
     /// each element that `clip` cuts and the runs of those that follow their
-    /// anchors, the outermost first, and returns how many.
+    /// anchors, or that stick where a `fixed` element leaves one, the outermost
+    /// first, and returns how many.
     noinline fn copyClips(planner: *Planner, comptime has_cuts: bool, n: u32, around: u32, with_own: bool) Allocator.Error!u32 {
         const scratch = planner.scratch;
         const mark = scratch.pending.items.len;
         defer scratch.pending.shrinkRetainingCapacity(mark);
-        if (with_own and scratch.clip_of.items[n] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[n]);
+        const moves = has_cuts and scratch.met.leaves_sticky;
+        if (with_own) {
+            if (scratch.clip_of.items[n] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[n]);
+            if (moves) if (scratch.stickyOf(n)) |held| try scratch.pending.append(scratch.gpa, follower_mark | held);
+        }
         var walk: Applying = .init(scratch, planner.tape, n);
         while (walk.next()) |outer| {
             if (outer.node == around) break;
@@ -4689,7 +4750,7 @@ const Planner = struct {
             if (!has_cuts) continue;
             if (cutOf(planner.tape, outer.node) != null) try scratch.pending.append(scratch.gpa, cut_mark | outer.node);
             if (outer.applies) if (scratch.stickyOf(outer.node)) |held| {
-                if (scratch.stickies.items[held].follow != null) try scratch.pending.append(scratch.gpa, follower_mark | held);
+                if (moves or scratch.stickies.items[held].follow != null) try scratch.pending.append(scratch.gpa, follower_mark | held);
             };
         }
         const copied = scratch.pending.items[mark..];
@@ -5540,15 +5601,13 @@ const Movers = struct {
                 }
             }
             const outer = movers.walk.next() orelse return null;
-            movers.sticky_at = outer.node;
+            // One that sticks or follows its anchor moves nothing whose
+            // containing block it does not hold.
             if (!outer.applies) {
-                // An element that follows its anchor moves nothing whose
-                // containing block it does not hold.
-                if (movers.scratch.stickyOf(outer.node)) |index| if (movers.scratch.stickies.items[index].follow != null) {
-                    movers.sticky_at = none;
-                };
+                if (outer.node == movers.stop) return null;
                 continue;
             }
+            movers.sticky_at = outer.node;
             const clip = movers.tape.clipOf(outer.node) orelse {
                 const tables = movers.tables orelse continue;
                 if (!tables.isCut(outer.node)) continue;
