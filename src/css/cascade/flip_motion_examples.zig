@@ -276,6 +276,90 @@ test "a picture is fitted another way half way through the transition" {
     }
 }
 
+/// A picture in an element that is on or off, one in a view of its own there, and
+/// one with the class `own`.
+const Album = struct {
+    pub const Props = struct { is_on: *const bool, bytes: []const u8 };
+
+    const Page = struct {
+        pub const Props = struct { bytes: []const u8 };
+
+        pub fn render(_: *Page, ui: *Ui, props: Page.Props) !void {
+            photo(ui, props.bytes, "photo");
+        }
+    };
+
+    pub fn render(_: *Album, ui: *Ui, props: Props) !void {
+        const album = ui.open(.{ .id = .named("album"), .width = .fill, .height = .fill, .classes = if (props.is_on.*) examples.classes(&.{ "album", "on" }) else examples.classes(&.{"album"}) });
+        defer ui.close(album);
+        photo(ui, props.bytes, "photo");
+        photo(ui, props.bytes, "own");
+        _ = ui.mount(Page, .{ .bytes = props.bytes }, .{ .id = .named("page") });
+    }
+
+    fn photo(ui: *Ui, bytes: []const u8, comptime class: []const u8) void {
+        _ = ui.image(.{ .bytes = bytes }, .{ .id = .named(class), .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .classes = examples.classes(&.{class}) }, .{});
+    }
+
+    /// How the picture `n` of view `row` looks.
+    fn lookOf(window: *const TestWindow, row: u32, n: usize) style.Images {
+        var left = n;
+        for (window.core.views.items(.tape)[row].decors.items) |*decor| if (decor.image) |*picture| {
+            if (left == 0) return .{ .rendering = picture.rendering, .turn = if (decor.effect.images) |images| images.turn else .from_image };
+            left -= 1;
+        };
+        unreachable;
+    }
+
+    /// Checks whether the pictures that inherit look as the class `on` says, and that
+    /// the one with a look of its own keeps it.
+    fn expectLook(window: *const TestWindow, is_on: bool) !void {
+        for ([_]u32{ Core.root, 1 }) |row| {
+            const look = lookOf(window, row, 0);
+            try testing.expectEqual(is_on, look.rendering == .pixelated);
+            try testing.expectEqual(is_on, look.turn == .none);
+        }
+        const own = lookOf(window, Core.root, 1);
+        try testing.expectEqual(.crisp_edges, own.rendering);
+        try testing.expectEqual(.from_image, own.turn);
+    }
+};
+
+test "a picture takes how it looks from a motion of an element around it (css-images-3 §the-image-rendering)" {
+    const bytes = try image.encodePng(testing.allocator, 2, 1, &@as([8]u8, @splat(255)));
+    defer testing.allocator.free(bytes);
+    for ([_][]const u8{
+        ".album { transition: all 1s linear allow-discrete } .on { image-rendering: pixelated; image-orientation: none }",
+        ".album { image-rendering: smooth; image-orientation: from-image; transition: all 1s linear allow-discrete } .on { image-rendering: pixelated; image-orientation: none }",
+        "@keyframes go { to { image-rendering: pixelated; image-orientation: none } } .on { animation: go 1s linear forwards }",
+        "@keyframes go { to { image-rendering: pixelated; image-orientation: none } } .album { image-rendering: auto } .on { animation: go 1s linear forwards }",
+    }) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var buffer: [512]u8 = undefined;
+        var is_on = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Album, .{ .is_on = &is_on, .bytes = bytes }, .{ .sheet = try std.mem.print(&buffer, "{s} .photo {{ opacity: 1 }} .own {{ image-rendering: crisp-edges; image-orientation: from-image }}", .{sheet}) });
+        defer window.deinit();
+        try window.frame();
+        try Album.expectLook(&window, false);
+        is_on = true;
+        window.core.allowKeep(Core.root);
+        window.invalidate();
+        try window.frame();
+        for ([_]i96{ 1, 499, 501, 1001 }) |time| {
+            errdefer std.debug.print("at {d}\n", .{time});
+            try stepTo(&window, time);
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+            try Album.expectLook(&window, time > 500);
+        }
+        is_on = false;
+        window.invalidate();
+        try window.frame();
+        try stepTo(&window, 2002);
+        try Album.expectLook(&window, false);
+        try testing.expectEqual(0, window.core.styles.?.custom_motions.looks.count());
+    }
+}
+
 test "a picture shows less of itself all along a motion, and stands as high as that part makes it (css-images-5 §object-view-box)" {
     const bytes = try image.encodePng(testing.allocator, 4, 2, &@as([32]u8, @splat(255)));
     defer testing.allocator.free(bytes);

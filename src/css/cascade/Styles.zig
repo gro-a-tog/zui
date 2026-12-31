@@ -1263,6 +1263,12 @@ fn noteMotions(styles: *Styles) void {
 /// restyle. Out of line, as few sheets have one.
 noinline fn noteStepping(styles: *Styles) void {
     const rules = &styles.rules;
+    if (styles.movesLook()) {
+        rules.hands_look = true;
+        rules.hands_inside = true;
+        rules.hands_to_views = true;
+        rules.has_rare_cascade = true;
+    }
     for (styles.motions.stepping, 0..) |stepping, r| {
         const moves_value = stepping.values or stepping.value_frames;
         if (stepping.font_size) rules.features.insert(.font_sizes);
@@ -1284,6 +1290,12 @@ noinline fn noteStarting(styles: *Styles) void {
     if (!starting_styles.declaresDisplay(&styles.rules)) return;
     styles.motions.waits = true;
     styles.rules.features.insert(.waiting_motions);
+}
+
+/// Whether something may move how a picture looks, which the pictures inside its
+/// element inherit.
+fn movesLook(styles: *const Styles) bool {
+    return styles.motions.value_steps.intersectWith(Motions.Stepped.looks).count() != 0;
 }
 
 /// Whether a sheet of `features` may move a property of `Motions.Stepped`, one
@@ -1316,6 +1328,51 @@ noinline fn endCascade(styles: *Styles, core: *Core, entries: []const u32, decla
     if (measures) styles.measureAt(up, computed, extent);
     settleFloat(computed);
     if (!stepsProperties(styles.rules.features)) return;
+    if (!styles.movesLook()) return styles.stepElement(core, entries, declared, up, styled, extent);
+    const resting = computed.rare(.more_layers).*;
+    try styles.stepElement(core, entries, declared, up, styled, extent);
+    try styles.keepLook(core, up.element, &resting, computed.rare(.more_layers), extent);
+}
+
+/// Keeps how a picture looks that `shown`, what the motions of `element` made of
+/// `resting`, says otherwise than its rules, for `inheritedFrom`.
+fn keepLook(styles: *Styles, core: *const Core, element: tree.Element, resting: *const Style.MoreLayers, shown: *const Style.MoreLayers, extent: Measured.Extent) Allocator.Error!void {
+    const motions = &styles.custom_motions;
+    const place = styles.placeOf(core, element);
+    const look: CustomMotions.Look = .{
+        .view = place.view,
+        .stamp = place.stamp,
+        .image_rendering = if (shown.image_rendering != resting.image_rendering) shown.image_rendering else null,
+        .image_orientation = if (shown.image_orientation != resting.image_orientation) shown.image_orientation else null,
+    };
+    const is_new = if (look.image_rendering == null and look.image_orientation == null) motions.looks.swapRemove(place.element) else is_new: {
+        const found = try motions.looks.getOrPut(core.gpa, place.element);
+        defer found.value_ptr.* = look;
+        break :is_new !found.found_existing or found.value_ptr.image_rendering != look.image_rendering or found.value_ptr.image_orientation != look.image_orientation;
+    };
+    if (!is_new) return;
+    motions.has_new_look = true;
+    if (extent == .element) styles.rules.reaches_inside = true;
+}
+
+/// What a motion of `element` shows of `property`, one of how a picture looks, or
+/// null where its rules say.
+noinline fn lookShown(styles: *const Styles, core: *const Core, element: tree.Element, property: Style.Property) ?Style.Value {
+    const look = styles.custom_motions.looks.getPtr(core.views.items(.tape)[element.view].nodes.items(.key)[element.node]) orelse return null;
+    // A restyle of the view that found no motion of the element forgets it last.
+    if (look.stamp < styles.views.items[element.view].pass) return null;
+    return switch (property) {
+        .image_rendering => .{ .rendering = look.image_rendering orelse return null },
+        .image_orientation => .{ .turn = look.image_orientation orelse return null },
+        else => null,
+    };
+}
+
+/// Steps what moves the properties of `Motions.Stepped` of the element of `up`, as
+/// `endCascade` says.
+fn stepElement(styles: *Styles, core: *Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled, extent: Measured.Extent) Allocator.Error!void {
+    const computed = &styled.computed;
+    const measures = styles.rules.features.contains(.measures);
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     // `CustomMotions.follow` steps the animations in a sheet whose custom
@@ -3907,6 +3964,10 @@ noinline fn reachInside(styles: *Styles, core: *Core, element: tree.Element) All
     const turned = styles.boxless.turned;
     styles.boxless.turned = null;
     styles.rules.reaches_inside = styles.rules.hands_down;
+    if (styles.custom_motions.has_new_look) {
+        styles.custom_motions.has_new_look = false;
+        try styles.restyleStale(core, element.view);
+    }
     if (styles.rules.hands_down) try styles.handDown(core, element);
     if (turned) |one| try boxless_cascade.follow(styles, core, one);
 }
@@ -3935,11 +3996,15 @@ noinline fn handDown(styles: *Styles, core: *Core, element: tree.Element) Alloca
 }
 
 /// `handDown` for the slots of view `row`, which was restyled whole, and what
-/// they hand of `zoom` and of a `display` of `none`.
+/// they hand of `zoom`, of how a picture looks and of a `display` of `none`.
 noinline fn handToViews(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (styles.rules.has_zoom) try zooming.noteView(styles, core, row);
     if (styles.rules.hands_down) for (core.views.items(.children)[row].items) |child| try styles.follow(core, .{ .view = child, .node = 0 });
     if (styles.boxless.is_active) try boxless_cascade.endView(styles, core, row);
+    if (styles.custom_motions.has_new_look) {
+        styles.custom_motions.has_new_look = false;
+        for (core.views.items(.children)[row].items) |child| try styles.restyleStale(core, child);
+    }
 }
 
 fn follow(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
@@ -6369,6 +6434,7 @@ pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, par
     above.font = null;
     while (tree.parent(parent.core, above.element)) |up| {
         above.element = up;
+        if (styles.custom_motions.looks.count() != 0) if (styles.lookShown(parent.core, up, property)) |shown| return shown;
         const found = winnerNow(styles, property, &above) orelse if (passes) continue else return null;
         if (rules.isInherit(found.value)) continue;
         const value = valueAt(rules, found.value, &above) orelse return null;

@@ -416,6 +416,8 @@ pub const Stepped = struct {
     /// Those of `flips` that say how a table and a picture look, what the pointer
     /// over an element is, and what a line aligns.
     const others: Set = .initMany(&.{ .border_collapse, .caption_side, .empty_cells, .image_rendering, .image_orientation, .cursor, .alignment_baseline, .baseline_source });
+    /// Those of `others` that say how a picture looks.
+    pub const looks: Set = .initMany(&.{ .image_rendering, .image_orientation });
     /// Those of `flips` that say what an element takes from its anchors.
     pub const anchoring: Set = of_anchors: {
         var set: Set = .empty;
