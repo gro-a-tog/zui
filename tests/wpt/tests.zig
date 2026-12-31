@@ -80,6 +80,10 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "hidden.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { width: 50px; height: 50px; overflow: hidden } p { height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollTop = 40; box.scrollBy(0, 10)</script>" },
     .{ .name = "hidden-and-more.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { width: 50px; height: 50px; overflow: hidden } p { height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollTop = 40; box.scrollBy(0, 10)</script><b></b>" },
     .{ .name = "hidden-from-right.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { display: flex; direction: rtl; width: 50px; height: 50px; overflow: hidden } p { flex: none; width: 50px; height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollLeft = -50</script><b></b>" },
+    .{ .name = "window-scrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html>" ++ far_square ++ "<script>scrollTo(0, 290); scrollBy(0, 10)</script>" },
+    .{ .name = "into-view.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html>" ++ far_square ++ "<script>far.scrollIntoView()</script>" },
+    .{ .name = "focused.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html>" ++ far_square ++ "<style>#far { bottom: 0; top: auto; background: red } #far:focus { background: green; outline: none } body { position: relative } i { position: fixed; inset: 50px 0 0; background: white } i + i { inset: 0 0 0 50px } b { position: fixed; top: 0; width: 50px; height: 50px; background: green }</style><script>far.focus()</script><i></i><i></i><b></b>" },
+    .{ .name = "popover.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>p { inset: 0 auto auto 0; margin: 0; border: 0; padding: 0; width: 50px; height: 50px; background: green } section { width: 9px; height: 9px; overflow: hidden; opacity: 0.1 } b { position: absolute; z-index: 9; top: 0; left: 0; width: 50px; height: 50px; background: red }</style><body><section><p id=p popover></p></section><b></b><script>p.showPopover()</script>" },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "unbroken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span style='position: relative; z-index: 2'>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
@@ -139,6 +143,9 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
 
 /// The end of a sheet and a body that is as large as its root and green.
 const filled = " body { margin: 0; height: 100% } div { height: 100%; background: green }</style><body><div></div>";
+
+/// A page as tall as three windows, red but for a green square 300 pixels down.
+const far_square = "<style>body { margin: 0; height: 1800px; background: linear-gradient(red 300px, white 300px) } #far { position: absolute; left: 0; top: 300px; width: 50px; height: 50px; background: green }</style><body><div id=far tabindex=0></div>";
 
 /// The style of a green inline box.
 const edged = "<style>span { font: 50px/50px serif; background: green }</style>";
@@ -223,6 +230,15 @@ test "a page whose script scrolls a box of overflow: hidden shows it there" {
     // What stands after the script comes in a layout of its own, which a new window
     // shows scrolled too.
     for ([_][]const u8{ "hidden.html", "hidden-and-more.html", "hidden-from-right.html" }) |name| {
+        const outcome = try runPage(name);
+        defer outcome.deinit(testing.allocator);
+        try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+    }
+}
+
+test "a script scrolls the window, moves the focus and fills the top layer" {
+    for ([_][]const u8{ "window-scrolled.html", "into-view.html", "focused.html", "popover.html" }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
         const outcome = try runPage(name);
         defer outcome.deinit(testing.allocator);
         try testing.expectEqual(.pass, std.meta.activeTag(outcome));

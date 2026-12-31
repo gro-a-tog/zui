@@ -24,6 +24,7 @@ const cuts = @import("cuts.zig");
 const live = @import("live.zig");
 const fuzzy = @import("fuzzy.zig");
 const Script = @import("Script.zig");
+const states = @import("Dom.zig").states;
 
 /// The size of wptrunner's window for a reference test.
 pub const size: zui.geometry.Size = .{ .w = 800, .h = 600 };
@@ -481,6 +482,8 @@ pub fn Renderer(comptime Backend: type) type {
             /// Where the page's own sheet starts in the window's.
             sheet_start: usize,
             sheet: []const u8,
+            /// The element that the page last gave the focus, by its `origin`.
+            focused: ?Document.Index = null,
 
             /// Shows `page` in a window of `area`, at a place that stays, since
             /// the window points into it.
@@ -513,6 +516,32 @@ pub fn Renderer(comptime Backend: type) type {
                     window.invalidate();
                     try window.frame();
                 }
+                shown.focused = null;
+                try shown.takeFocus();
+            }
+
+            /// Moves the focus where the page moved it, as a body does with
+            /// `Ui.focus`.
+            fn takeFocus(shown: *Shown) !void {
+                const core = &shown.window.core;
+                const document = &shown.plan.page.document;
+                const holder: ?Document.Index = for (0..document.len()) |i| {
+                    const node: Document.Index = @intCast(i);
+                    if (document.kind(node) == .element and document.attribute(node, states.focus) != null) break node;
+                } else null;
+                const origin = if (holder) |node| document.origin(node) else null;
+                if (origin == shown.focused) return;
+                shown.focused = origin;
+                core.focus_request = .blur;
+                if (holder) |node| {
+                    const at = shown.plan.tape_nodes[node];
+                    if (at == declare.Plan.no_node) return;
+                    core.focus_request = .{ .focus = .{ .view = core.views.items(.key)[0], .element = core.views.items(.tape)[0].nodes.items(.key)[at] } };
+                }
+                try zui.focus.settle(core);
+                try shown.window.frame();
+                core.scrollbars.bars.clearRetainingCapacity();
+                shown.is_redrawn = true;
             }
 
             /// Opens the window of `page`, with its fonts and no sheet.
@@ -580,6 +609,18 @@ pub fn Renderer(comptime Backend: type) type {
                     }
                     for (0..document.len()) |i| {
                         if (document.origin(@intCast(i)) != item.node) continue;
+                        if (item.into_view) |into| {
+                            if (shown.scrollIntoView(@intCast(i), into)) shown.is_redrawn = true;
+                            continue;
+                        }
+                        // The first box that scrolls is the window's.
+                        if (i == 0) {
+                            var offset = core.views.items(.tape)[0].clips.items[0].offset;
+                            if (item.x) |x| offset.x = if (item.is_relative) offset.x + x else x;
+                            if (item.y) |y| offset.y = if (item.is_relative) offset.y + y else y;
+                            if (shown.scrollClip(0, offset)) shown.is_redrawn = true;
+                            continue;
+                        }
                         for (core.views.items(.tape)[0].clips.items, 0..) |clip, index| {
                             if (clip.node != shown.plan.tape_nodes[i]) continue;
                             // CSSOM View counts from where the content starts, and
@@ -595,6 +636,42 @@ pub fn Renderer(comptime Backend: type) type {
                 }
                 zui.scroll.noteEnd(core);
                 core.scrollbars.bars.clearRetainingCapacity();
+            }
+
+            /// Scrolls each box around `node` that scrolls until it shows there.
+            fn scrollIntoView(shown: *Shown, node: Document.Index, into: Script.IntoView) bool {
+                const core = &shown.window.core;
+                const tape = &core.views.items(.tape)[0];
+                const at = shown.plan.tape_nodes[node];
+                if (at == declare.Plan.no_node) return false;
+                var rect = tape.nodes.items(.rect)[at];
+                var has_moved = false;
+                var clip = tape.clipAround(at);
+                while (clip != zui.Tape.Clip.none) : (clip = tape.clips.items[clip].parent) {
+                    const entry = tape.clips.items[clip];
+                    if (entry.scroll != .none) {
+                        const nearest = entry.reveal(rect);
+                        const offset: zui.geometry.Point = .{
+                            .x = placed(into.@"inline", nearest.x, rect.x - entry.rect.x, rect.w, entry.rect.w),
+                            .y = placed(into.block, nearest.y, rect.y - entry.rect.y, rect.h, entry.rect.h),
+                        };
+                        if (shown.scrollClip(clip, offset)) has_moved = true;
+                    }
+                    rect.x -= tape.clips.items[clip].offset.x;
+                    rect.y -= tape.clips.items[clip].offset.y;
+                }
+                return has_moved;
+            }
+
+            /// The offset that puts a length `extent` that starts at `start`
+            /// where `place` says in a box of `room`.
+            fn placed(place: Script.IntoView.Place, nearest: f32, start: f32, extent: f32, room: f32) f32 {
+                return switch (place) {
+                    .start => start,
+                    .center => start + ((extent - room) / 2),
+                    .end => start + (extent - room),
+                    .nearest => nearest,
+                };
             }
 
             /// Scrolls clip `index` of the page to `offset`, and returns whether
@@ -667,6 +744,7 @@ pub fn Renderer(comptime Backend: type) type {
                 shown.takeCanvas(next);
                 window.invalidate();
                 try window.frame();
+                try shown.takeFocus();
                 try shown.scroll(page.scrolls);
                 try window.frame();
             }

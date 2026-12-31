@@ -1,5 +1,6 @@
 # The CSS tests of web-platform-tests that zui passes, which `zig build wpt` checks. `zig build wpt -Dwpt-gains` adds new passes.
 # A line with nothing after its path is a reference test, whose picture zui draws as it draws the test's reference. One marked `# positions` compares no picture: zui puts each element where the page's `data-*` attributes say, and every number in the page was compared. One marked `# crash` compares nothing: zui draws the page and does not stop.
+css/CSS2/abspos/abspos-containing-block-initial-001.xht
 css/CSS2/abspos/abspos-containing-block-initial-004a.xht
 css/CSS2/abspos/abspos-containing-block-initial-004b.xht
 css/CSS2/abspos/abspos-containing-block-initial-004c.xht
@@ -1523,6 +1524,7 @@ css/CSS2/floats/crashtests/firefox-bug-1904421.html # crash
 css/CSS2/floats/crashtests/float-dynamic-change-3.html # crash
 css/CSS2/floats/crashtests/float-dynamic-change-6.html # crash
 css/CSS2/floats/crashtests/float-dynamic-change-7.html # crash
+css/CSS2/floats/crashtests/float-dynamic-change-8.html # crash
 css/CSS2/floats/crashtests/float-rewind-parallel-flow-1-crash.html # crash
 css/CSS2/floats/crashtests/float-rewind-parallel-flow-2-crash.html # crash
 css/CSS2/floats/crashtests/float-rewind-parallel-flow-3-crash.html # crash
@@ -6623,6 +6625,10 @@ css/css-anchor-position/anchor-scroll-chained-004.html
 css/css-anchor-position/anchor-scroll-chained-fallback.html
 css/css-anchor-position/anchor-scroll-composited-scrolling-001-crash.html # crash
 css/css-anchor-position/anchor-scroll-composited-scrolling-paint-001.html
+css/css-anchor-position/anchor-scroll-fixedpos-002.html
+css/css-anchor-position/anchor-scroll-fixedpos-nested-001.html
+css/css-anchor-position/anchor-scroll-fixedpos-nested-002.html
+css/css-anchor-position/anchor-scroll-nested.html
 css/css-anchor-position/anchor-scroll-overflow-hidden.html
 css/css-anchor-position/anchor-scroll-position-try-012.html
 css/css-anchor-position/anchor-scroll-position-try-015.tentative.html
@@ -6654,11 +6660,14 @@ css/css-anchor-position/anchor-size-replaced-001.html # positions
 css/css-anchor-position/anchor-size-simplified-crash.html # crash
 css/css-anchor-position/anchor-size-writing-modes-001.html # positions
 css/css-anchor-position/anchored-c-v-hidden.html
+css/css-anchor-position/anchored-popover-display-overlay-transition-reshow-crash.html # crash
+css/css-anchor-position/anchored-transition-display-none-002.html
 css/css-anchor-position/auto-margins-position-area.html
 css/css-anchor-position/chained-anchor-through-ancestor-scrolled.html
 css/css-anchor-position/chrome-336164421-crash.html # crash
 css/css-anchor-position/chrome-336322507-crash.html # crash
 css/css-anchor-position/chrome-365594098-crash.html # crash
+css/css-anchor-position/chrome-379758203-crash.html # crash
 css/css-anchor-position/chrome-380321441-crash.html # crash
 css/css-anchor-position/chrome-40286059-crash.html # crash
 css/css-anchor-position/chrome-419501749-crash.html # crash
@@ -6733,6 +6742,8 @@ css/css-anchor-position/position-try-invalid-anchor-crash.html # crash
 css/css-anchor-position/position-try-order-include-base-001.html
 css/css-anchor-position/position-try-order-logical.html
 css/css-anchor-position/position-try-position-anchor.html # positions
+css/css-anchor-position/position-try-switch-from-fixed-anchor.html
+css/css-anchor-position/position-try-switch-to-fixed-anchor.html
 css/css-anchor-position/position-try-tree-scoped-pseudo.html
 css/css-anchor-position/position-visibility-add-no-overflow.html
 css/css-anchor-position/position-visibility-anchor-valid-001.html
@@ -6840,6 +6851,7 @@ css/css-backgrounds/background-334.html
 css/css-backgrounds/background-attachment-350.html
 css/css-backgrounds/background-attachment-353.html
 css/css-backgrounds/background-attachment-fixed-border-radius-offset.html
+css/css-backgrounds/background-attachment-fixed-inline-scrolled.html
 css/css-backgrounds/background-attachment-fixed-inside-transform-1.html
 css/css-backgrounds/background-attachment-local-hidden.html
 css/css-backgrounds/background-attachment-local/attachment-local-clipping-color-1.html
@@ -6912,6 +6924,7 @@ css/css-backgrounds/background-clip/clip-text-inline.html
 css/css-backgrounds/background-clip/clip-text-multi-line.html
 css/css-backgrounds/background-clip/clip-text-on-body-not-propagated-to-root.html
 css/css-backgrounds/background-clip/clip-text-on-body-propagated-to-root.html
+css/css-backgrounds/background-clip/clip-text-on-body-scroll.html
 css/css-backgrounds/background-clip/clip-text-on-root.html
 css/css-backgrounds/background-clip/clip-text-out-of-flow-child.html
 css/css-backgrounds/background-clip/clip-text-relative-child.html
@@ -7134,6 +7147,7 @@ css/css-backgrounds/inline-background-rtl-001.html
 css/css-backgrounds/inset-box-shadow-scroll.html
 css/css-backgrounds/inset-box-shadow-stacking-context-scroll.html
 css/css-backgrounds/linear-gradient-calc-crash.html # crash
+css/css-backgrounds/local-attachment-content-box-scroll.html
 css/css-backgrounds/local-attachment-flex-column-reverse-scroll.html
 css/css-backgrounds/local-attachment-flex-row-reverse-scroll.html
 css/css-backgrounds/local-attachment-rtl-and-flex-row-reverse-scroll.html
@@ -7260,6 +7274,8 @@ css/css-borders/border-shape/border-shape-half-border-box-default.html
 css/css-borders/border-shape/border-shape-ignore-radius.html
 css/css-borders/border-shape/border-shape-inset-shadow-blur.html
 css/css-borders/border-shape/border-shape-inset-shadow-negative-spread.html
+css/css-borders/border-shape/border-shape-outline-auto-with-border.html
+css/css-borders/border-shape/border-shape-outline-auto.html
 css/css-borders/border-shape/border-shape-outline-dashed.html
 css/css-borders/border-shape/border-shape-outline-dotted.html
 css/css-borders/border-shape/border-shape-outline-double-shape.html
@@ -7428,6 +7444,7 @@ css/css-break/area-crash.html # crash
 css/css-break/area-in-inline-crash.html # crash
 css/css-break/auto-overflow-inside-second-abspos-fragment-crash.html # crash
 css/css-break/avoid-border-break.html
+css/css-break/background-attachment-fixed.html
 css/css-break/background-image-000.html
 css/css-break/background-image-001.html
 css/css-break/background-image-002.html
@@ -9105,6 +9122,8 @@ css/css-conditional/container-queries/crashtests/chrome-remove-insert-evaluator-
 css/css-conditional/container-queries/crashtests/columns-in-table-001-crash.html # crash
 css/css-conditional/container-queries/crashtests/columns-in-table-002-crash.html # crash
 css/css-conditional/container-queries/crashtests/container-in-canvas-crash.html # crash
+css/css-conditional/container-queries/crashtests/dialog-backdrop-crash.html # crash
+css/css-conditional/container-queries/crashtests/dialog-backdrop-display-none-crash.html # crash
 css/css-conditional/container-queries/crashtests/flex-in-columns-000-crash.html # crash
 css/css-conditional/container-queries/crashtests/flex-in-columns-001-crash.html # crash
 css/css-conditional/container-queries/crashtests/flex-in-columns-002-crash.html # crash
@@ -9148,10 +9167,12 @@ css/css-conditional/container-queries/pseudo-elements-002b.html
 css/css-conditional/container-queries/resize-while-content-visibility-hidden.html
 css/css-conditional/container-queries/scrollbar-container-units-block.html
 css/css-conditional/container-queries/scrollbar-container-units-inline.html
+css/css-conditional/container-queries/size-container-popover-change.html
 css/css-conditional/container-queries/size-container-with-quotes.html
 css/css-conditional/container-queries/style-negation-with-container-name.html
 css/css-conditional/container-queries/style-query-attr-tainted.html
 css/css-conditional/container-queries/table-inside-container-changing-display.html
+css/css-conditional/container-queries/top-layer-dialog-backdrop.html
 css/css-conditional/crashtests/abspos-remove-after-container-query-crash.html # crash
 css/css-conditional/crashtests/supports-malformed.html # crash
 css/css-conditional/css-supports-001.xht
@@ -9208,6 +9229,7 @@ css/css-contain/contain-body-dir-002.html
 css/css-contain/contain-body-dir-003.html
 css/css-contain/contain-body-dir-004.html
 css/css-contain/contain-body-overflow-001.html
+css/css-contain/contain-body-overflow-002.html
 css/css-contain/contain-body-overflow-003.html
 css/css-contain/contain-body-overflow-004.html
 css/css-contain/contain-body-t-o-001.html
@@ -9286,6 +9308,7 @@ css/css-contain/contain-layout-breaks-002.html
 css/css-contain/contain-layout-cell-001.html
 css/css-contain/contain-layout-cell-002.html
 css/css-contain/contain-layout-containing-block-absolute-001.html
+css/css-contain/contain-layout-containing-block-absolute-002.html
 css/css-contain/contain-layout-containing-block-fixed-001.html
 css/css-contain/contain-layout-dynamic-004.html
 css/css-contain/contain-layout-dynamic-005.html
@@ -9481,31 +9504,66 @@ css/css-contain/content-visibility/content-visibility-011.html
 css/css-contain/content-visibility/content-visibility-012.html
 css/css-contain/content-visibility/content-visibility-013.html
 css/css-contain/content-visibility/content-visibility-014.html
+css/css-contain/content-visibility/content-visibility-027.html
+css/css-contain/content-visibility/content-visibility-034.html
 css/css-contain/content-visibility/content-visibility-037.html
+css/css-contain/content-visibility/content-visibility-040.html
 css/css-contain/content-visibility/content-visibility-041.html
 css/css-contain/content-visibility/content-visibility-042.html
+css/css-contain/content-visibility/content-visibility-045.html
+css/css-contain/content-visibility/content-visibility-046.html
 css/css-contain/content-visibility/content-visibility-051.html
 css/css-contain/content-visibility/content-visibility-052.html
+css/css-contain/content-visibility/content-visibility-057.html
+css/css-contain/content-visibility/content-visibility-058.html
+css/css-contain/content-visibility/content-visibility-060.html
+css/css-contain/content-visibility/content-visibility-062.html
+css/css-contain/content-visibility/content-visibility-064.html
+css/css-contain/content-visibility/content-visibility-065.html
 css/css-contain/content-visibility/content-visibility-073.html
+css/css-contain/content-visibility/content-visibility-075.html
 css/css-contain/content-visibility/content-visibility-078.html
 css/css-contain/content-visibility/content-visibility-079.html
+css/css-contain/content-visibility/content-visibility-082.html
 css/css-contain/content-visibility/content-visibility-085.html
 css/css-contain/content-visibility/content-visibility-094.html
 css/css-contain/content-visibility/content-visibility-095.html
+css/css-contain/content-visibility/content-visibility-096.html
+css/css-contain/content-visibility/content-visibility-097.html
+css/css-contain/content-visibility/content-visibility-098.html
+css/css-contain/content-visibility/content-visibility-099.html
 css/css-contain/content-visibility/content-visibility-auto-applied-to-th-crash.html # crash
 css/css-contain/content-visibility/content-visibility-auto-intrinsic-width.html
+css/css-contain/content-visibility/content-visibility-auto-nested-scroll.html
 css/css-contain/content-visibility/content-visibility-auto-nested.html
 css/css-contain/content-visibility/content-visibility-hidden-and-float-inside-skipped-subtree.html
+css/css-contain/content-visibility/content-visibility-hidden-backdrop.html
 css/css-contain/content-visibility/content-visibility-hidden-float-removed-while-skipped-crash.html # crash
 css/css-contain/content-visibility/content-visibility-hidden-with-column-spanner.html
+css/css-contain/content-visibility/content-visibility-intrinsic-size-001.html
 css/css-contain/content-visibility/content-visibility-on-display-contents.html
 css/css-contain/content-visibility/content-visibility-on-ruby.html
 css/css-contain/content-visibility/content-visibility-paint-containment-001.html
 css/css-contain/content-visibility/content-visibility-paint-containment-002.html
 css/css-contain/content-visibility/content-visibility-paint-containment-003.html
 css/css-contain/content-visibility/content-visibility-paint-containment-004.html
+css/css-contain/content-visibility/content-visibility-vs-scrollIntoView-001.html
 css/css-contain/content-visibility/content-visibility-with-float-crash.html # crash
+css/css-contain/content-visibility/content-visibility-with-popover-top-layer-000.html
+css/css-contain/content-visibility/content-visibility-with-popover-top-layer-001.html
+css/css-contain/content-visibility/content-visibility-with-popover-top-layer-002.html
+css/css-contain/content-visibility/content-visibility-with-popover-top-layer-003.html
+css/css-contain/content-visibility/content-visibility-with-popover-top-layer-004.html
+css/css-contain/content-visibility/content-visibility-with-popover-top-layer-and-auto-descendant.html
+css/css-contain/content-visibility/content-visibility-with-popover-top-layer-hide-after-addition.html
+css/css-contain/content-visibility/content-visibility-with-top-layer-000.html
+css/css-contain/content-visibility/content-visibility-with-top-layer-001.html
+css/css-contain/content-visibility/content-visibility-with-top-layer-002.html
+css/css-contain/content-visibility/content-visibility-with-top-layer-and-auto-descendant.html
+css/css-contain/content-visibility/content-visibility-with-top-layer-hide-after-addition.html
+css/css-contain/content-visibility/content-visibility-with-top-layer-in-auto-subtree-removal.html
 css/css-contain/content-visibility/contentvisibility-nestedslot-crash.html # crash
+css/css-contain/content-visibility/crashtests/area-focus-in-hidden.html # crash
 css/css-contain/content-visibility/crashtests/chrome-bug-583473835-2.html # crash
 css/css-contain/content-visibility/crashtests/chrome-bug-583473835-3.html # crash
 css/css-contain/content-visibility/crashtests/chrome-bug-583473835.html # crash
@@ -9514,9 +9572,12 @@ css/css-contain/content-visibility/crashtests/div-in-hidden.html # crash
 css/css-contain/content-visibility/crashtests/first-line-and-inline-block.html # crash
 css/css-contain/content-visibility/crashtests/grid-dynamic.html # crash
 css/css-contain/content-visibility/dynamic-change-paint-fully-obscuring-child-001.html
+css/css-contain/content-visibility/scrollIntoView-target-with-contents-hidden.html
+css/css-contain/content-visibility/scrollIntoView-with-focus-target-with-contents-hidden.html
 css/css-contain/content-visibility/slot-content-visibility-16-crash.html # crash
 css/css-contain/content-visibility/slot-content-visibility-2-crash.html # crash
 css/css-contain/content-visibility/slot-content-visibility-3-crash.html # crash
+css/css-contain/content-visibility/slot-content-visibility-7-crash.html # crash
 css/css-contain/counter-scoping-001.html
 css/css-contain/counter-scoping-002.html
 css/css-contain/counter-scoping-003.html
@@ -12811,6 +12872,7 @@ css/css-grid/grid-items/grid-item-block-axis-content-contribution-001.html
 css/css-grid/grid-items/grid-item-block-axis-content-contribution-002.html
 css/css-grid/grid-items/grid-item-block-axis-content-contribution-003.html
 css/css-grid/grid-items/grid-item-border-box-sizing-001.html # positions
+css/css-grid/grid-items/grid-item-border-overflow-paint-001.html
 css/css-grid/grid-items/grid-item-border-padding-001.html
 css/css-grid/grid-items/grid-item-border-padding-002.html
 css/css-grid/grid-items/grid-item-border-padding-003.html
@@ -12845,6 +12907,7 @@ css/css-grid/grid-items/grid-item-min-width-overrides-fixed-width-001.html
 css/css-grid/grid-items/grid-item-minmax-img-001.html
 css/css-grid/grid-items/grid-item-minmax-img-002.html
 css/css-grid/grid-items/grid-item-overflow-auto-max-height-percentage.html
+css/css-grid/grid-items/grid-item-overflow-paint-001.html
 css/css-grid/grid-items/grid-item-paddings-and-writing-modes-001.html
 css/css-grid/grid-items/grid-item-percentage-height-auto-height-grid-001.html # positions
 css/css-grid/grid-items/grid-item-percentage-margins-computed-style-001.html # positions
@@ -13678,6 +13741,7 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row/grid-lanes-sub
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/row/independent-formatting-context.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/subgrid-in-wrong-axis-with-atuo-repeat-crash.html # crash
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/subgrid-item-with-margin-left-auto.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/subgrid-sticky-item.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/auto-track-sizing-001.tentative.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/auto-track-sizing-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-auto-placed-subgrid-inherited-tracks-001.html
@@ -14299,6 +14363,7 @@ css/css-grid/subgrid/standalone-axis-size-010.html
 css/css-grid/subgrid/standalone-axis-size-011.html
 css/css-grid/subgrid/standalone-axis-size-012.html
 css/css-grid/subgrid/standalone-axis-size-013.html
+css/css-grid/subgrid/sticky-subgrid-item.html
 css/css-grid/subgrid/subgrid-baseline-001.html
 css/css-grid/subgrid/subgrid-baseline-002.html
 css/css-grid/subgrid/subgrid-baseline-003.html
@@ -14491,6 +14556,7 @@ css/css-images/image-orientation/image-orientation-none-border-image-repeat.html
 css/css-images/image-orientation/image-orientation-none-content-images.html
 css/css-images/image-orientation/image-orientation-none.html
 css/css-images/image-rendering-border-image.html
+css/css-images/image-rendering-mixed-scaled.html
 css/css-images/image-set/image-set-all-options-invalid.html
 css/css-images/image-set/image-set-calc-x-rendering-2.html
 css/css-images/image-set/image-set-calc-x-rendering.html
@@ -14649,6 +14715,7 @@ css/css-inline/br-line-height-zero.html
 css/css-inline/br-line-height.html
 css/css-inline/change-inline-change-abspos-crash.html # crash
 css/css-inline/empty-span-height.html
+css/css-inline/empty-span-scroll.html
 css/css-inline/empty-span-size-002.html
 css/css-inline/empty-text-node-001.html
 css/css-inline/firefox-bug-1901624-crash.html # crash
@@ -15752,6 +15819,7 @@ css/css-overflow/clip-008.html
 css/css-overflow/clipped-scroller-add-content.html
 css/css-overflow/content-change-then-scroll-into-view.html
 css/css-overflow/crashtests/text-overflow-ellipsis-multiline-crash.html # crash
+css/css-overflow/document-element-overflow-hidden-scroll.html
 css/css-overflow/dynamic-visible-to-clip-001.html
 css/css-overflow/dynamic-visible-to-clip-002.html
 css/css-overflow/ellipsis-with-image-crash.html # crash
@@ -16037,6 +16105,7 @@ css/css-overflow/line-clamp/line-clamp-with-floats-014.html
 css/css-overflow/line-clamp/line-clamp-with-floats-015.html
 css/css-overflow/line-clamp/line-clamp-with-floats-016.html
 css/css-overflow/line-clamp/line-clamp-with-floats-017.html
+css/css-overflow/line-clamp/line-clamp-with-popover-001.html
 css/css-overflow/line-clamp/line-clamp-with-text-overflow-bidi-001.html
 css/css-overflow/line-clamp/line-clamp-with-text-overflow-first-character-001.html
 css/css-overflow/line-clamp/line-clamp-with-text-overflow-first-line-001.html
@@ -16140,9 +16209,11 @@ css/css-overflow/overflow-clip-margin-003.html
 css/css-overflow/overflow-clip-margin-004.html
 css/css-overflow/overflow-clip-margin-005.html
 css/css-overflow/overflow-clip-margin-006.html
+css/css-overflow/overflow-clip-margin-007.html
 css/css-overflow/overflow-clip-margin-008.html
 css/css-overflow/overflow-clip-margin-009.html
 css/css-overflow/overflow-clip-margin-011.html
+css/css-overflow/overflow-clip-margin-012.html
 css/css-overflow/overflow-clip-margin-013.html
 css/css-overflow/overflow-clip-margin-014.html
 css/css-overflow/overflow-clip-margin-015.html
@@ -16204,9 +16275,12 @@ css/css-overflow/scroll-markers/scroll-marker-group-body-overflow-propagation-00
 css/css-overflow/scroll-markers/scroll-marker-group-body-overflow-propagation-004-crash.html # crash
 css/css-overflow/scroll-markers/scroll-marker-group-body-overflow-propagation-005-crash.html # crash
 css/css-overflow/scroll-markers/scroll-marker-group-in-flex-intrinsic-sizing-crash.html # crash
+css/css-overflow/scroll-markers/scroll-marker-group-position-change-crash.html # crash
 css/css-overflow/scroll-markers/scroll-marker-group-scroll-container-change-002.html
 css/css-overflow/scroll-markers/scroll-marker-group-scroll-container-change-crash.html # crash
 css/css-overflow/scroll-markers/scroll-marker-group-style-remove.html
+css/css-overflow/scroll-markers/scroll-marker-with-content-visibility-hidden-ancestor-crash.html # crash
+css/css-overflow/scroll-markers/scroll-marker-with-content-visibility-hidden-crash.html # crash
 css/css-overflow/scroll-markers/scroll-markers-added-after-content-visibility-auto.html
 css/css-overflow/scroll-markers/scroll-markers-added-before-content-visibility-auto.html
 css/css-overflow/scroll-markers/scroll-markers-container-query-crash.html # crash
@@ -16245,6 +16319,7 @@ css/css-overflow/scrollbar-gutter-fixedpos-002.html
 css/css-overflow/scrollbar-gutter-fixedpos-003.html
 css/css-overflow/scrollbar-gutter-fixedpos-004.html
 css/css-overflow/scrollbar-gutter-fixedpos-005.html
+css/css-overflow/scrollbar-gutter-scroll-into-view.html
 css/css-overflow/scrollbar-gutter-with-background-gradient.html
 css/css-overflow/scrollbar-gutter-zero-width-crash.html # crash
 css/css-overflow/scrollbars-chrome-bug-001.html
@@ -16330,7 +16405,9 @@ css/css-position/crashtests/nested-scroll-in-activating-scroll-container.html # 
 css/css-position/crashtests/position-absolute-crash-014.html # crash
 css/css-position/crashtests/sticky-in-activating-scroll-container.html # crash
 css/css-position/crashtests/sticky-in-transform-in-activating-scroll-container.html # crash
+css/css-position/fixed-z-index-blend.html
 css/css-position/hypothetical-box-scroll-parent.html
+css/css-position/hypothetical-box-scroll-viewport.html
 css/css-position/hypothetical-dynamic-change-001.html
 css/css-position/hypothetical-dynamic-change-002.html
 css/css-position/hypothetical-dynamic-change-003.html
@@ -16347,6 +16424,7 @@ css/css-position/nested-inline-abspos-child-with-siblings.html
 css/css-position/nested-inline-abspos-child.html
 css/css-position/nested-positions-crash.html # crash
 css/css-position/overlay/backdrop-outside-top-layer.html
+css/css-position/overlay/overlay-popover-backdrop-crash.html # crash
 css/css-position/position-absolute-center-003.html
 css/css-position/position-absolute-center-004.html
 css/css-position/position-absolute-center-006.html
@@ -16436,6 +16514,7 @@ css/css-position/position-relative-table-tr-left.html
 css/css-position/position-relative-table-tr-top-absolute-child.html
 css/css-position/position-relative-table-tr-top.html
 css/css-position/position-static-001.html
+css/css-position/replaced-object-backdrop.html
 css/css-position/static-position/block-level-absolute-after-static-position-change.html
 css/css-position/static-position/htb-ltr-ltr.html
 css/css-position/static-position/htb-ltr-rtl.tentative.html
@@ -16469,7 +16548,9 @@ css/css-position/sticky/position-sticky-column-reverse-flex.html
 css/css-position/sticky/position-sticky-contained-by-display-table.html
 css/css-position/sticky/position-sticky-continuation-crash.html # crash
 css/css-position/sticky/position-sticky-escape-scroller-001.html
+css/css-position/sticky/position-sticky-escape-scroller-002.html
 css/css-position/sticky/position-sticky-escape-scroller-003.html
+css/css-position/sticky/position-sticky-escape-scroller-004.html
 css/css-position/sticky/position-sticky-fixed-ancestor-002.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-fixed-ancestor-004.html
@@ -16493,6 +16574,7 @@ css/css-position/sticky/position-sticky-margins-002.html
 css/css-position/sticky/position-sticky-margins-003.html
 css/css-position/sticky/position-sticky-nested-table.html
 css/css-position/sticky/position-sticky-nested-thead-th.html
+css/css-position/sticky/position-sticky-on-minimum-scale.html
 css/css-position/sticky/position-sticky-overflow-clip-container.html
 css/css-position/sticky/position-sticky-padding-001.html
 css/css-position/sticky/position-sticky-padding-002.html
@@ -16500,6 +16582,7 @@ css/css-position/sticky/position-sticky-right-002.html
 css/css-position/sticky/position-sticky-right-003.html
 css/css-position/sticky/position-sticky-rtl.html
 css/css-position/sticky/position-sticky-scroll-reposition.html
+css/css-position/sticky/position-sticky-scroll-with-clip-and-abspos.html
 css/css-position/sticky/position-sticky-scrolled-remove-sibling-002.html
 css/css-position/sticky/position-sticky-single-axis-dynamic-axis-change-crash.html # crash
 css/css-position/sticky/position-sticky-stacking-context-002.html
@@ -16514,6 +16597,7 @@ css/css-position/sticky/position-sticky-top-004.html
 css/css-position/sticky/position-sticky-top-005.html
 css/css-position/sticky/position-sticky-top-006.html
 css/css-position/sticky/position-sticky-top-and-bottom-003.html
+css/css-position/z-index-blend-will-change-overlapping-layers.html
 css/css-properties-values-api/at-property-non-matching-media-crash.html # crash
 css/css-properties-values-api/crashtests/computed-property-universal-syntax.html # crash
 css/css-properties-values-api/crashtests/transition-to-none-crash-001.html # crash
@@ -16653,6 +16737,7 @@ css/css-pseudo/marker-unicode-bidi-normal.html
 css/css-pseudo/marker-variable.html
 css/css-pseudo/marker-word-spacing.html
 css/css-pseudo/outside-marker-paint-order.html
+css/css-pseudo/spelling-error-004-crash.html # crash
 css/css-rhythm/block-step-size-none-does-not-establish-block-formatting-context.html
 css/css-rhythm/block-step-size-none-does-not-establish-indepdendent-formatting-context.html
 css/css-rhythm/definite-height-same-as-step-unit.html
@@ -16783,10 +16868,15 @@ css/css-ruby/ruby-with-floats-001.html
 css/css-ruby/ruby-with-floats-002.html
 css/css-ruby/ruby-with-floats-003.html
 css/css-ruby/whitespace-ruby-beside-float.html
+css/css-scroll-anchoring/anonymous-block-children-crash.html # crash
 css/css-scroll-anchoring/nested-overflow-subtree-layout-vertical.html
+css/css-scroll-anchoring/table-col-and-dead-row-group-crash.html # crash
+css/css-scroll-anchoring/table-collapsed-borders-crash.html # crash
 css/css-scroll-snap/crashtests/fractional-covering-area-crash.html # crash
 css/css-scroll-snap/scroll-snap-root-003.html
 css/css-scroll-snap/scroll-snap-stop-dynamic-crash.html # crash
+css/css-scroll-snap/scroll-target-align-005.html
+css/css-scroll-snap/scroll-target-align-006.html
 css/css-scroll-snap/snap-after-initial-layout/direction-rtl.html
 css/css-scroll-snap/snap-after-initial-layout/scroll-snap-initial-layout-000.html
 css/css-scroll-snap/snap-after-initial-layout/scroll-snap-writing-mode-000.html
@@ -19806,7 +19896,9 @@ css/css-transforms/transform-display-002.html
 css/css-transforms/transform-display-003.html
 css/css-transforms/transform-display-004.html
 css/css-transforms/transform-fixed-bg-001.html
+css/css-transforms/transform-fixed-bg-002.html
 css/css-transforms/transform-fixed-bg-003.html
+css/css-transforms/transform-fixed-bg-004.html
 css/css-transforms/transform-fixed-bg-005.html
 css/css-transforms/transform-fixed-bg-006.html
 css/css-transforms/transform-fixed-bg-007.html
@@ -20020,6 +20112,7 @@ css/css-transitions/crashtests/transition-transform-translate-calculated-length-
 css/css-transitions/crashtests/transition-var-gradient-crash.html # crash
 css/css-transitions/render-blocking/no-transition-from-ua-to-blocking-stylesheet.html
 css/css-transitions/starting-style-first-letter-crash.html # crash
+css/css-transitions/top-layer-image-transition-crash.html # crash
 css/css-transitions/transition-test.html
 css/css-ui/appearance-auto-details-list-item.html
 css/css-ui/box-sizing-001.html
@@ -20070,6 +20163,7 @@ css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top
 css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-right-radius-001.html
 css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-style-001.html
 css/css-ui/compute-kind-widget-generated/kind-of-widget-fallback-link-border-top-width-001.html
+css/css-ui/crashtests/outline-scrollIntoView-crash.html # crash
 css/css-ui/neg-outline-offset-border-radius-crash.html # crash
 css/css-ui/negative-outline-offset.html
 css/css-ui/outline-001.html
@@ -20557,6 +20651,7 @@ css/css-viewport/zoom/perspective.html
 css/css-viewport/zoom/relative-units-from-parent.html
 css/css-viewport/zoom/row-gap.html
 css/css-viewport/zoom/scroll-corner-crash.html # crash
+css/css-viewport/zoom/scroll-margin.html
 css/css-viewport/zoom/shape-outside-circle.html
 css/css-viewport/zoom/shape-outside-ellipse.html
 css/css-viewport/zoom/shape-outside-inset.html
@@ -21681,10 +21776,12 @@ css/css-writing-modes/writing-mode-vertical-rl-001.xht
 css/css-writing-modes/writing-mode-vertical-rl-002.xht
 css/css-writing-modes/writing-mode-vertical-rl-003.htm
 css/css-zoom/crashtests/zoom-deeply-nested.html # crash
+css/cssom-view/client-props-root-display-none-crash.html # crash
 css/cssom-view/long_scroll_composited.html
 css/cssom-view/scrollTop-display-change.html
 css/cssom-view/scrollingElement-quirks-dynamic-001.html
 css/cssom-view/scrollingElement-quirks-dynamic-002.html
+css/cssom-view/window-scrollBy-display-change.html
 css/cssom/getComputedStyle-insets-absolute-crash.html # crash
 css/cssom/style-attr-clone.html
 css/cssom/stylesheet-replacedata-dynamic.html
@@ -21725,6 +21822,7 @@ css/filter-effects/backdrop-filter-border-radius-change.html
 css/filter-effects/backdrop-filter-box-shadow.html
 css/filter-effects/backdrop-filter-clip-radius-zoom.html
 css/filter-effects/backdrop-filter-clip-rect-2.html
+css/filter-effects/backdrop-filter-clip-rect-zoom.html
 css/filter-effects/backdrop-filter-clip-rect.html
 css/filter-effects/backdrop-filter-clip-rounded-clip.html
 css/filter-effects/backdrop-filter-clipped.html
@@ -22049,6 +22147,15 @@ css/selectors/first-line-bidi-001.html
 css/selectors/first-line-bidi-002.html
 css/selectors/floating-first-letter-05d0.html
 css/selectors/floating-first-letter-feff.html
+css/selectors/focus-within-001.html
+css/selectors/focus-within-002.html
+css/selectors/focus-within-003.html
+css/selectors/focus-within-005.html
+css/selectors/focus-within-007.html
+css/selectors/focus-within-008.html
+css/selectors/focus-within-010.html
+css/selectors/focus-within-011.html
+css/selectors/focus-within-012.html
 css/selectors/has-sibling-chrome-crash.html # crash
 css/selectors/has-style-sharing-001.html
 css/selectors/has-style-sharing-002.html

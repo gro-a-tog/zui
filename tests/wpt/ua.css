@@ -81,6 +81,31 @@ dialog {
   background-color: white;
   color: black;
 }
+dialog:modal {
+  position: fixed;
+  overflow: auto;
+  inset-block: 0;
+  max-width: calc(100% - 6px - 2em);
+  max-height: calc(100% - 6px - 2em);
+}
+dialog:modal::backdrop { background: rgb(0 0 0 / 0.1); }
+[popover]:not(:popover-open):not(dialog[open]) { display: none; }
+dialog:popover-open { display: block; }
+[popover] {
+  position: fixed;
+  inset: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  border: solid;
+  padding: 0.25em;
+  overflow: auto;
+  color: black;
+  background-color: white;
+}
+
+/* The outline of what has the focus (css-ui-4 section 5) */
+:focus-visible { outline: auto; }
 
 /* 15.3.4 Phrasing content */
 cite, dfn, em, i, var { font-style: italic; }

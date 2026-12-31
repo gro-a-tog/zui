@@ -325,6 +325,58 @@ test "a frame between two scrolls of one layout shows the first" {
     try testing.expect(scrolls[2].time > scrolls[1].time);
 }
 
+test "the window scrolls as its root does, and an element comes into view" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const result = try runPage(arena_state.allocator(), "<body><p id=p></p><script>scrollTo(0, 5); scrollBy({ top: 6 }); document.scrollingElement.scrollLeft = 7; p.scrollIntoView({ block: 'center' }); p.scrollIntoView(false); p.scrollIntoView()</script>");
+    try testing.expectEqual(1, result.finished.stages.len);
+    const scrolls = result.finished.stages[0].scrolls.items;
+    try testing.expectEqual(6, scrolls.len);
+    for (scrolls[0..3]) |scroll| {
+        try testing.expectEqual(scrolls[0].node, scroll.node);
+        try testing.expectEqual(null, scroll.into_view);
+    }
+    try testing.expectEqual(5, scrolls[0].y);
+    try testing.expectEqual(6, scrolls[1].y);
+    try testing.expect(scrolls[1].is_relative);
+    try testing.expectEqual(7, scrolls[2].x);
+    try testing.expectEqual(Script.IntoView{ .block = .center }, scrolls[3].into_view);
+    try testing.expectEqual(Script.IntoView{ .block = .end }, scrolls[4].into_view);
+    try testing.expectEqual(Script.IntoView{}, scrolls[5].into_view);
+}
+
+test "the focus goes to an element that takes it, once the page is laid out without it" {
+    const before = "<p id=\"p\" tabindex=\"0\"></p><a id=\"a\" href=\"\"></a><b id=\"b\"></b>";
+    const page = "<body><p id=p tabindex=0></p><a id=a href></a><b id=b></b><script>";
+    const on_first = "<p id=\"p\" tabindex=\"0\" zui-wpt-focus=\"\"></p><a id=\"a\" href=\"\"></a><b id=\"b\"></b>";
+    const on_second = "<p id=\"p\" tabindex=\"0\"></p><a id=\"a\" href=\"\" zui-wpt-focus=\"\"></a><b id=\"b\"></b>";
+    try expectStages(page ++ "p.focus(); b.focus()</script>", &.{ before, on_first });
+    try expectStages(page ++ "p.focus(); a.focus()</script>", &.{ before, on_first, on_second });
+    try expectStages(page ++ "a.focus(); p.blur(); a.blur()</script>", &.{ before, on_second, before });
+    // An element that leaves the page loses it.
+    try expectStages(page ++ "p.focus(); document.body.prepend(p)</script>", &.{ before, on_first, before });
+}
+
+test "a popover that opens closes each automatic one that it is not inside of (HTML §6.12.1)" {
+    try expectStages(
+        "<body><p id=a popover></p><p id=b popover=manual></p><p id=c popover=auto></p><script>a.showPopover(); b.togglePopover(); c.showPopover()</script>",
+        &.{"<p id=\"a\" popover=\"\"></p><p id=\"b\" popover=\"manual\" zui-wpt-popover=\"2\"></p><p id=\"c\" popover=\"auto\" zui-wpt-popover=\"3\"></p>"},
+    );
+    try expectStages(
+        "<body><div id=a popover><div id=b popover></div></div><script>a.showPopover(); b.showPopover(); b.hidePopover()</script>",
+        &.{"<div id=\"a\" popover=\"\" zui-wpt-popover=\"1\"><div id=\"b\" popover=\"\"></div></div>"},
+    );
+}
+
+test "a modal dialog takes the focus from the page and gives it back (HTML §4.11.4)" {
+    const page = "<body><p id=p tabindex=0></p><dialog id=d><a id=a href></a></dialog><script>p.focus(); d.showModal(); p.focus(); ";
+    const before = "<p id=\"p\" tabindex=\"0\"></p><dialog id=\"d\"><a id=\"a\" href=\"\"></a></dialog>";
+    const focused = "<p id=\"p\" tabindex=\"0\" zui-wpt-focus=\"\"></p><dialog id=\"d\"><a id=\"a\" href=\"\"></a></dialog>";
+    const open = "<p id=\"p\" tabindex=\"0\"></p><dialog id=\"d\" open=\"\" zui-wpt-modal=\"1\"><a id=\"a\" href=\"\"></a></dialog>";
+    try expectStages(page ++ "</script>", &.{ before, focused, open });
+    try expectStages(page ++ "document.body.offsetTop; d.close()</script>", &.{ before, focused, open, focused });
+}
+
 test "a script with one thing that is not known is unread whole" {
     try expectUnread("<body><script>document.body.append('a'); if (false) { unknown() }</script>", "unknown");
     try expectUnread("<body><script>document.body.append('a'); if (false) { document.body.animate() }</script>", ".animate");
@@ -332,7 +384,14 @@ test "a script with one thing that is not known is unread whole" {
     try expectUnread("<body><script>if (document.body.offsetTop > 1) document.body.remove()</script>", "a condition on a layout");
     try expectUnread("<body><script>document.querySelector('p').remove()</script>", "null.remove");
     try expectUnread("<body><script>document.body.value = 2</script>", "body.value");
-    try expectUnread("<body><script>window.scrollTo(0, 5)</script>", "scrolls the window");
+    try expectUnread("<body><script>document.body.scrollTop = 5</script>", "scrolls the body");
+    try expectUnread("<body><style>html { Scroll-Behavior: smooth }</style><script>scrollTo(0, 5)</script>", "a scroll that may take time");
+    try expectUnread("<body><p id=p></p><script>p.scrollIntoView({ behavior: 'smooth' })</script>", "scrollIntoView with smooth");
+    try expectUnread("<body><p id=p tabindex=0 onblur='a()'></p><script>p.focus()</script>", "moves the focus past a handler");
+    try expectUnread("<body><p id=p tabindex=0></p><script>p.focus({ preventScroll: true })</script>", "focus with options");
+    try expectUnread("<body><p id=p></p><script>p.showPopover()</script>", "showPopover of no popover");
+    try expectUnread("<body><p id=p popover><b autofocus></b></p><script>p.showPopover()</script>", "a popover that takes the focus");
+    try expectUnread("<body><dialog id=d open></dialog><script>d.showModal()</script>", "showModal where none can open");
     try expectUnread("<body><script>if (1 == '1') document.body.remove()</script>", "number == string");
     try expectUnread("<body><script>while (true) {}</script>", "a script that does not end");
     try expectUnread("<body><script src=other.js></script>", "css/a/other.js");
