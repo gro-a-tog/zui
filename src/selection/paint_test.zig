@@ -283,6 +283,92 @@ test "a selected picture shows through a wash of its color, an opaque one too (c
     }
 }
 
+/// The line "ab", a gray picture 30 wide and 20 tall, and the line "cd", each
+/// under the one before in a box with a padding of 10.
+const Standing = struct {
+    pub const Props = struct { is_mounted: bool = false };
+
+    pub fn render(_: *Standing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const around = ui.open(.{ .classes = &.{.named("around")} });
+        defer ui.close(around);
+        if (props.is_mounted) _ = ui.mount(Column, .{}, .{ .width = .fill }) else Column.write(ui);
+    }
+
+    const Column = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Column, ui: *Ui, _: @This().Props) !void {
+            write(ui);
+        }
+
+        fn write(ui: *Ui) void {
+            const column = ui.open(.{ .classes = &.{.named("column")} });
+            defer ui.close(column);
+            ui.write("ab", .{});
+            _ = ui.image(Line.picture, .{ .classes = &.{.named("picture")}, .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 } }, .{ .fit = .fill });
+            ui.write("cd", .{});
+        }
+    };
+
+    const sheet = ".column { font-size: 20px; line-height: 20px; color: #101010 } .column::selection { background-color: #ff0000 } ";
+};
+
+test "a selected picture that stands in no line shows through a wash, wherever it stands" {
+    const Case = struct {
+        const gray: Color = .rgb(0x808080);
+        const washed: Color = .rgb(0xe61a1a);
+
+        css: []const u8 = "",
+        from: Point = .{ .x = 11, .y = 20 },
+        to: Point = .{ .x = 21, .y = 60 },
+        /// A place in the picture, and what it shows there before and after.
+        at: Point = .{ .x = 25, .y = 40 },
+        before: Color = gray,
+        after: Color = washed,
+        is_mounted: bool = false,
+    };
+    for ([_]Case{
+        .{},
+        .{ .is_mounted = true },
+        // The wash covers the whole box, round corners too, as in Chrome.
+        .{ .css = ".picture { border-radius: 10px }", .at = .{ .x = 11, .y = 31 }, .before = .rgb(0xffffff), .after = .rgb(0xff3333) },
+        .{ .css = ".around { overflow: clip; height: 25px }", .to = .{ .x = 35, .y = 33 }, .at = .{ .x = 25, .y = 33 } },
+        .{ .css = ".around { overflow: clip; height: 25px }", .to = .{ .x = 35, .y = 33 }, .at = .{ .x = 25, .y = 38 }, .before = .rgb(0xffffff), .after = .rgb(0xffffff) },
+        .{ .css = ".around { position: relative; z-index: 1 }" },
+        .{ .css = ".around { filter: opacity(1) }" },
+        .{ .css = ".picture { position: relative; z-index: 1 }", .is_mounted = true },
+        .{ .css = ".around { transform: translate(8px, 6px) }", .from = .{ .x = 19, .y = 26 }, .to = .{ .x = 29, .y = 66 }, .at = .{ .x = 33, .y = 46 } },
+        .{ .css = rotated, .from = .{ .x = 40, .y = 11 }, .to = .{ .x = 1, .y = 21 }, .at = .{ .x = 20, .y = 25 } },
+        .{ .css = rotated, .from = .{ .x = 40, .y = 11 }, .to = .{ .x = 1, .y = 21 }, .at = .{ .x = 20, .y = 25 }, .is_mounted = true },
+        .{ .css = ".picture { transform: translate(8px, 0) }", .at = .{ .x = 45, .y = 40 } },
+        .{ .css = ".picture { visibility: hidden }", .before = .rgb(0xffffff), .after = .rgb(0xffffff) },
+        .{ .css = ".picture { user-select: none }", .after = Case.gray },
+    }) |case| {
+        const sheet = try concat(&.{ Standing.sheet, case.css });
+        defer testing.allocator.free(sheet);
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var window: Window = try .init(failing.allocator(), testing.io, Standing, .{ .is_mounted = case.is_mounted }, .{ .size = .{ .w = 60, .h = 80 }, .background = .rgb(0xffffff), .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const x: usize = @trunc(case.at.x);
+        const y: usize = @trunc(case.at.y);
+        errdefer std.debug.print("{s} mounted: {}, shows {any}\n", .{ case.css, case.is_mounted, pixelAt(&window, x, y) });
+        try testing.expect(isNear(pixelAt(&window, x, y), case.before));
+        const place: Place = .{ .from = case.from, .to = case.to };
+        try select(&window, place);
+        try testing.expect(isNear(pixelAt(&window, x, y), case.after));
+        for (0..2) |_| try select(&window, place);
+        const allocated = failing.allocated_bytes;
+        try select(&window, place);
+        try testing.expectEqual(allocated, failing.allocated_bytes);
+        // A drag that ends in the first line leaves the picture as it was.
+        try select(&window, .{ .from = case.from, .to = .{ .x = case.from.x + 1, .y = case.from.y } });
+        try testing.expect(isNear(pixelAt(&window, x, y), case.before));
+    }
+}
+
 test "the background of a selection covers the shadows of its text" {
     var window = try open(base ++ ".p { text-shadow: 0 4px #00ff00 } .p::selection { background-color: #ffe000 }", line_size, .{ .line = .{ .is_declared = false }, .is_mounted = false });
     defer window.deinit();

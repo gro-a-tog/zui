@@ -58,10 +58,22 @@ pub fn isOnLineOf(core: *Core, system: anytype, found: hit.Element, point: Point
         for (state.rows.clustersOf(row)) |cluster| {
             if (at.x - by.x < cluster.left or at.x - by.x >= cluster.right) continue;
             // A box in the line, such as a picture, is no text.
-            return !std.mem.startsWith(u8, bytes[cluster.start..], inline_layout.object_replacement);
+            return !std.mem.startsWith(u8, bytes[cluster.start..], inline_layout.object_replacement) and showsByte(core, found, cluster.start);
         }
     }
     return false;
+}
+
+/// Whether the element that byte `offset` of the text of `found` is from shows.
+fn showsByte(core: *const Core, found: hit.Element, offset: u32) bool {
+    const tape = &core.columns.items(.tape)[found.view];
+    if (!visibility.hasHidden(tape)) return true;
+    const scratch = tape.paragraphScratch() orelse return true;
+    const p = scratch.paragraphOfNode(found.node) orelse return true;
+    for (scratch.kept.items[p].shaped.units.items) |unit| {
+        if (offset < unit.text_end) return !visibility.isHiddenIn(core, found.view, found.node + unit.element);
+    }
+    return true;
 }
 
 /// A search for the text that a press takes, among the elements under the
@@ -186,7 +198,9 @@ fn isText(core: *const Core, element: hit.Element) bool {
     if (paragraphs) |scratch| if (scratch.has_rubies) {
         if (ruby.placeOf(tape, if (kind == .text) parents[element.node] else element.node)) |place| if (!place.is_shown) return false;
     };
-    return !visibility.isHiddenIn(core, element.view, element.node) and isSelectable(core, element);
+    const is_shown = !visibility.isHiddenIn(core, element.view, element.node) or
+        (kind == .box and selection.showsPart(tape, element.node, visibility.inheritedBy(core, element.view)));
+    return is_shown and isSelectable(core, element);
 }
 
 /// Whether the innermost element at or around `element` that has a

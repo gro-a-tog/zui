@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 
 // Places one `scene.Record` as a rectangle of four strip vertices, and works
 // out once for the instance everything the fragment stage would otherwise
@@ -103,7 +104,8 @@ layout(location = 3) flat out vec4 inner;
 // radius of the superellipse at each corner, in that order.
 layout(location = 4) flat out vec4 radii;
 // Quads: top, right, bottom, left. Shadows: the exponent of the
-// superellipse at each corner, in the order of `radii`.
+// superellipse at each corner, in the order of `radii`. Pictures in a plane:
+// the center and the half size of where the picture ends.
 layout(location = 5) flat out vec4 widths;
 // Quads: the most a pixel can be covered by the shape, and by what the
 // border surrounds. Under one when either is thinner than a pixel.
@@ -138,6 +140,8 @@ layout(location = 13) flat out vec4 band_end;
 layout(location = 14) flat out uvec2 cuts;
 // A piece of a plane: the point of the plane, in its device pixels.
 layout(location = 15) out vec2 plane;
+
+#include "grown.glsl"
 
 const uint kind_quad = 0;
 const uint kind_glyph = 1;
@@ -320,6 +324,8 @@ void main() {
     band_end = vec4(0.0);
     cuts = uvec2(frame.plane, frame.half_planes);
     plane = vec2(0.0);
+    // 1 along each axis whose side at this corner grows in a plane.
+    vec2 grows = vec2(0.0);
 
     if (draws_passes) {
         // `rect` is where the pass draws, in logical pixels with no
@@ -493,8 +499,10 @@ void main() {
         inner.xy = vec2(kind == kind_image ? textureSize(rgba8, 0).xy : textureSize(a8, 0).xy);
         // An image cut by rounded corners holds their radii in `b`, which
         // its pixels then take a quad's coverage from, of the box that
-        // `scene.Record.cutBy` puts around it.
-        if (kind == kind_image && b != uvec4(0u)) {
+        // `scene.Record.cutBy` puts around it. In a plane every picture
+        // does, of where it ends.
+        bool is_picture = is_projective && kind == kind_image && (flags & 2u) != 0u;
+        if (kind == kind_image && (b != uvec4(0u) || is_picture)) {
             uvec4 near = uvec4(round(border_color * 255.0));
             uvec4 far = uvec4(round(end_color * 255.0));
             vec4 reach = vec4(float(near.x | (near.y << 8)), float(near.z | (near.w << 8)), float(far.x | (far.y << 8)), float(far.z | (far.w << 8))) / cut_steps;
@@ -504,6 +512,14 @@ void main() {
             outer = vec4((cut_origin + cut_size * 0.5) * frame.scale, half_size);
             radii = fitRadii(vec4(b) * (frame.scale / fixed_steps), 2.0 * half_size);
             limits = vec2(coverageLimit(half_size), 0.0);
+            if (is_picture) {
+                // A piece of a picture ends hard where the next one starts,
+                // which is at each side that the box reaches past.
+                bool is_piece = (flags & 4u) != 0u;
+                vec2 own_half = size * (frame.scale * 0.5);
+                widths = is_piece ? outer : vec4(origin * frame.scale + own_half, own_half);
+                grows = is_piece ? vec2(equal(mix(reach.xy, reach.zw, unit), vec2(0.0))) : vec2(1.0);
+            }
         }
     }
 
@@ -528,30 +544,23 @@ void main() {
 
     // Above, a corner grew in logical pixels, which a plane does not keep.
     // Here it grows in the plane by what half a device pixel is on screen
-    // there, square to each edge, as far as the flat path grew it. A step
-    // of one along the plane's x moves the point on screen by `along_x`,
-    // and one along its y by `along_y`. A step along x moves the point away
-    // from an edge along y by the area the two span over the length of
-    // `along_y`. On a plane seen nearly edge on the two are far from
-    // square, and growing along each axis alone cuts the smoothing short.
-    vec3 map_x = planes[frame.plane].xyz;
-    vec3 map_y = planes[frame.plane + 1u].xyz;
-    vec3 map_w = planes[frame.plane + 2u].xyz;
+    // there, square to each edge, as far as the flat path grew it.
+    mat3 map = transpose(mat3(planes[frame.plane].xyz, planes[frame.plane + 1u].xyz, planes[frame.plane + 2u].xyz));
     vec2 exact = origin + unit * size;
     vec2 grown = exact;
-    vec3 at = vec3(dot(map_x, vec3(exact, 1.0)), dot(map_y, vec3(exact, 1.0)), dot(map_w, vec3(exact, 1.0)));
+    vec3 at = map * vec3(exact, 1.0);
     bool is_grown = record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled || is_blurred || is_inset || is_cut;
+    if (is_grown) grows = vec2(1.0);
     // A corner behind the viewer has no screen to measure on, and the
     // rasterizer cuts the quad where w is zero.
-    if (is_grown && at.z > 0.0) {
-        vec2 along_x = (vec2(map_x.x, map_y.x) * at.z - at.xy * map_w.x) / (at.z * at.z);
-        vec2 along_y = (vec2(map_x.y, map_y.y) * at.z - at.xy * map_w.y) / (at.z * at.z);
-        float area = max(abs(along_x.x * along_y.y - along_x.y * along_y.x), 1e-6);
-        vec2 reach = vec2(length(along_y), length(along_x)) / area;
+    if (grows != vec2(0.0) && at.z > 0.0) {
         // A blur is measured in the plane, and reaches three standard
         // deviations there.
         float blur = is_blurred ? 3.0 * float(b.x) / fixed_steps * 0.5 : 0.0;
-        grown = exact + (unit * 2.0 - 1.0) * (blur + 0.5 * reach);
+        grown = exact + (unit * 2.0 - 1.0) * (blur + 0.5 * grows * pixelInPlane(map, at));
+        // A picture's texels go on past where it ends, for `record.frag` to
+        // hold at the last one. No other record that grows has any.
+        texel += (grown - exact) / max(size, vec2(1e-6)) * vec2(a.zw);
     }
     if (record_kind == kind_gradient) {
         // How far along its line the grown corner is, as for a flat quad.
@@ -561,7 +570,7 @@ void main() {
     }
     cuts = uvec2(frame.plane + 3u, frame.half_planes);
     plane = grown * frame.scale;
-    vec3 placed = vec3(dot(map_x, vec3(grown, 1.0)), dot(map_y, vec3(grown, 1.0)), dot(map_w, vec3(grown, 1.0)));
+    vec3 placed = map * vec3(grown, 1.0);
     vec2 target = frame.viewport * frame.scale;
-    gl_Position = vec4(placed.x / target.x * 2.0 - placed.z, placed.y / target.y * 2.0 - placed.z, 0.0, placed.z);
+    gl_Position = vec4(placed.xy / target * 2.0 - placed.z, 0.0, placed.z);
 }

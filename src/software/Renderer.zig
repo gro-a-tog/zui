@@ -1618,25 +1618,221 @@ const ContextDrawer = struct {
 /// scene's videos, over `area`, where `back` takes a pixel to the plane. Out
 /// of line, so that it takes no register of the loops around it.
 noinline fn drawPlaneVideo(renderer: *Renderer, scene: *const Scene, record: Record, index: u32, item: PlaneItem, back: space.Homography, area: PixelIterator, placed_opacity: f32) void {
+    const Painter = struct {
+        sampler: video.Sampler,
+        opacity: Premultiplied,
+        box: Box,
+
+        inline fn colorAt(painter: *const @This(), point: Vec2, covered: f32) Premultiplied {
+            const box = painter.box;
+            return painter.sampler.colorAt((point - box.min) / (box.max - box.min)) * splat4(covered) * painter.opacity;
+        }
+    };
     const sampler = video.Sampler.init(scene, record, index) orelse return;
-    const opacity = splat4(placed_opacity * item.opacity * sampler.alpha);
-    const box: Box = .{ .min = .{ record.rect.x, record.rect.y }, .max = .{ record.rect.x + record.rect.w, record.rect.y + record.rect.h } };
-    const is_cut = !std.mem.allEqual(u16, &record.a, 0);
-    var cut = record;
-    cut.rect = record.videoCut().box;
-    cut.b = @splat(0);
-    const corners: Projected = .init(cut);
-    var it = area;
-    while (it.next()) |pixel| {
-        const local = planeAt(back, pixel.center) orelse continue;
-        const p = local.point;
-        if (p[0] < box.min[0] or p[1] < box.min[1] or p[0] >= box.max[0] or p[1] >= box.max[1]) continue;
-        if (!holds(item.half_planes, p)) continue;
-        const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
-        const color = sampler.colorAt((p - box.min) / (box.max - box.min));
-        renderer.blend(pixel, color * splat4(covered) * opacity);
+    const box: Box = .init(record.rect, .{}, 1);
+    const painter: Painter = .{ .sampler = sampler, .opacity = splat4(placed_opacity * item.opacity * sampler.alpha), .box = box };
+    const shape: PictureShape = .init(record.rect, record.videoCut().box, record.a);
+    renderer.drawInPlane(&shape, .init(&shape, back, area, box), item.half_planes, back, area, &painter);
+}
+
+/// Blends the picture of `shape` over the part of `area` inside
+/// `half_planes`, in the colors that `painter` has at each point of the plane.
+/// `rows` tells which pixels it need not measure.
+inline fn drawInPlane(renderer: *Renderer, shape: *const PictureShape, rows: PictureRows, half_planes: []const space.HalfPlane, back: space.Homography, area: PixelIterator, painter: anytype) void {
+    var y = area.rows.start;
+    while (y < area.rows.end) : (y += 1) {
+        const row: PixelRange = .of(y, 1);
+        const shown, const whole = rows.at(y, area.columns);
+        for ([_]PixelRange{ .{ .start = shown.start, .end = whole.start }, .{ .start = whole.end, .end = shown.end } }) |edge| {
+            var it: PixelIterator = .init(edge, row);
+            while (it.next()) |pixel| {
+                const local = planeAt(back, pixel.center) orelse continue;
+                const covered = shape.coverageAt(local);
+                if (covered <= 0 or !holds(half_planes, local.point)) continue;
+                renderer.blend(pixel, painter.colorAt(local.point, covered));
+            }
+        }
+        var it: PixelIterator = .init(whole, row);
+        while (it.next()) |pixel| {
+            const local = planeAt(back, pixel.center) orelse continue;
+            if (!holds(half_planes, local.point)) continue;
+            renderer.blend(pixel, painter.colorAt(local.point, 1));
+        }
     }
 }
+
+/// Whether the record `above` of a plane is a video that hides all of
+/// `record` under it, as `Record.hides` says, and has an opaque picture.
+fn isUnderVideo(scene: *const Scene, record: Record, above: Record) bool {
+    const index = above.videoIndex() orelse return false;
+    if (!above.hides(record)) return false;
+    const sampler = video.Sampler.init(scene, above, index) orelse return false;
+    return !sampler.picture.has_alpha;
+}
+
+/// Draws `record` of `item`, an image that is a picture, as `drawPlaneVideo`
+/// draws a video.
+noinline fn drawPlanePicture(renderer: *Renderer, record: Record, item: PlaneItem, back: space.Homography, area: PixelIterator, placed_opacity: f32) void {
+    const Painter = struct {
+        renderer: *const Renderer,
+        source: Source,
+        color: Premultiplied,
+        page: u16,
+
+        inline fn colorAt(painter: *const @This(), point: Vec2, covered: f32) Premultiplied {
+            return painter.color * splat4(covered) * painter.renderer.sample(.rgba8, painter.page, painter.source.positionUnder(point));
+        }
+    };
+    const box: Box = .init(record.rect, .{}, 1);
+    const source = Source.init(record, box) orelse return;
+    const painter: Painter = .{ .renderer = renderer, .source = source, .color = premultiply(record.color) * splat4(placed_opacity * item.opacity), .page = record.page };
+    const ends = record.endsOf();
+    var shape: PictureShape = .init(ends, record.cutOf(), record.b);
+    if (ends.x < record.rect.x) shape.piece.min[0] = box.min[0];
+    if (ends.y < record.rect.y) shape.piece.min[1] = box.min[1];
+    if (ends.x + ends.w > box.max[0]) shape.piece.max[0] = box.max[0];
+    if (ends.y + ends.h > box.max[1]) shape.piece.max[1] = box.max[1];
+    renderer.drawInPlane(&shape, .init(&shape, back, area, box), item.half_planes, back, area, &painter);
+}
+
+/// What a picture in a plane covers, in the plane's lengths: it fades over a
+/// pixel where it ends, as a quad does, and where the box that cuts it is
+/// round.
+const PictureShape = struct {
+    center: Vec2,
+    half: Vec2,
+    cut_center: Vec2,
+    cut_half: Vec2,
+    radii: [4]f32,
+    is_round: bool,
+    /// Where the pieces beside this one start, or infinity where the picture
+    /// ends. Such a side is hard: each pixel is of the piece that its center
+    /// is in.
+    piece: Box,
+
+    /// The shape of a picture that ends where `ends` does and that `cut` cuts,
+    /// rounded by `radii` in fixed point.
+    fn init(ends: Rect, cut: Rect, radii: [4]u16) PictureShape {
+        var corners: [4]f32 = undefined;
+        for (&corners, radii) |*corner, radius| corner.* = @as(f32, @floatFromInt(radius)) / Record.fixed_steps;
+        return .{
+            .center = .{ ends.x + ends.w / 2, ends.y + ends.h / 2 },
+            .half = .{ ends.w / 2, ends.h / 2 },
+            .cut_center = .{ cut.x + cut.w / 2, cut.y + cut.h / 2 },
+            .cut_half = .{ cut.w / 2, cut.h / 2 },
+            .radii = fitRadii(corners, cut.w, cut.h),
+            .is_round = !std.mem.allEqual(u16, &radii, 0),
+            .piece = .{ .min = @splat(-std.math.inf(f32)), .max = @splat(std.math.inf(f32)) },
+        };
+    }
+
+    /// The share of a pixel over `local` that the picture covers.
+    fn coverageAt(shape: *const PictureShape, local: Local) f32 {
+        if (@reduce(.Or, local.point < shape.piece.min) or @reduce(.Or, local.point >= shape.piece.max)) return 0;
+        const covered = Projected.coverage(local, shape.center, shape.half, @splat(0));
+        if (!shape.is_round) return covered;
+        return @min(covered, Projected.coverage(local, shape.cut_center, shape.cut_half, shape.radii));
+    }
+};
+
+/// Which pixels of a row a picture in a plane may show in, and which of them
+/// it covers whole, so that only those between the two are measured.
+const PictureRows = struct {
+    /// The box outside which it covers nothing, or null where that is not
+    /// known.
+    shown: ?BoxLines,
+    /// The box inside which it covers every pixel whole, or null where that
+    /// is not known.
+    whole: ?BoxLines,
+
+    const all: PictureRows = .{ .shown = null, .whole = null };
+
+    /// The rows of `shape` in `area`, whose texels fill `box`, where `back`
+    /// takes a pixel to the plane.
+    fn init(shape: *const PictureShape, back: space.Homography, area: PixelIterator, box: Box) PictureRows {
+        const h = back.h;
+        // The depth is linear over the screen, so a corner has the least.
+        var depth = std.math.inf(f32);
+        for ([_]i32{ area.columns.start, area.columns.end }) |x| {
+            for ([_]i32{ area.rows.start, area.rows.end }) |y| depth = @min(depth, back.apply(@floatFromInt(x), @floatFromInt(y))[2]);
+        }
+        if (!(depth > 0)) return .all;
+        // The most that a step of one pixel moves a point of the box along
+        // each axis. Each row of the Jacobian is linear in the point, so it is
+        // longest at an end of the box.
+        var step: Vec2 = @splat(0);
+        for ([_]Vec2{ box.min, box.max }) |end| {
+            const across = @as(Vec2, .{ h[0][0], h[1][0] }) - end * @as(Vec2, @splat(h[2][0]));
+            const down = @as(Vec2, .{ h[0][1], h[1][1] }) - end * @as(Vec2, @splat(h[2][1]));
+            step = @max(step, @sqrt(across * across + down * down));
+        }
+        step /= @splat(depth);
+
+        // A pixel half a step inside every edge is covered whole, and the
+        // other half of the step is more than the roundings.
+        var whole: Box = .{ .min = shape.center - shape.half + step, .max = shape.center + shape.half - step };
+        whole.min = @max(whole.min, shape.piece.min + step);
+        whole.max = @min(whole.max, shape.piece.max - step);
+        if (shape.is_round) {
+            // The middle of a corner's arc is this share of the radius from
+            // each of the two sides that meet there.
+            const share = 1 - std.math.sqrt1_2;
+            const reach = step + @as(Vec2, @splat(@max(shape.radii[0], shape.radii[1], shape.radii[2], shape.radii[3]) * share));
+            whole.min = @max(whole.min, shape.cut_center - shape.cut_half + reach);
+            whole.max = @min(whole.max, shape.cut_center + shape.cut_half - reach);
+        }
+        // Outside the box a step grows with the distance, by the share of the
+        // depth that it changes. Where that is little, a step beside the box
+        // is as good as one in it.
+        const is_even = @sqrt(h[2][0] * h[2][0] + h[2][1] * h[2][1]) <= depth / 10;
+        const around: Vec2 = @splat(@reduce(.Max, step));
+        const shown: Box = .{ .min = shape.center - shape.half - around, .max = shape.center + shape.half + around };
+        return .{ .shown = if (is_even) .init(shown, back) else null, .whole = .init(whole, back) };
+    }
+
+    /// The pixels of row `y` among `columns` that the picture may show in, and
+    /// the run of them that it covers whole.
+    fn at(rows: *const PictureRows, y: i32, columns: PixelRange) [2]PixelRange {
+        const shown = if (rows.shown) |lines| lines.pixelsOf(y, columns) else columns;
+        const whole = if (rows.whole) |lines| lines.pixelsOf(y, shown) else PixelRange{ .start = shown.end, .end = shown.end };
+        return .{ shown, whole };
+    }
+};
+
+/// The sides of a box in a plane, as lines on the screen: left, top, right and
+/// bottom. A pixel is on the box's side of one where the sum of its place
+/// times `across` and `down` and of `start` is not negative.
+const BoxLines = struct {
+    across: @Vector(4, f32),
+    down: @Vector(4, f32),
+    start: @Vector(4, f32),
+
+    /// `back` takes a pixel to the plane.
+    fn init(box: Box, back: space.Homography) BoxLines {
+        const edges: @Vector(4, f32) = .{ box.min[0], box.min[1], box.max[0], box.max[1] };
+        const sides: @Vector(4, f32) = .{ 1, 1, -1, -1 };
+        // Times its depth, which is positive, a point's distance from an edge
+        // is linear over the screen.
+        const h = back.h;
+        var lines: [3]@Vector(4, f32) = undefined;
+        for (&lines, 0..) |*line, axis| {
+            line.* = sides * (@Vector(4, f32){ h[0][axis], h[1][axis], h[0][axis], h[1][axis] } - edges * splat4(h[2][axis]));
+        }
+        return .{ .across = lines[0], .down = lines[1], .start = lines[2] };
+    }
+
+    /// The pixels of row `y` among `within` whose centers are in the box.
+    fn pixelsOf(lines: *const BoxLines, y: i32, within: PixelRange) PixelRange {
+        const none: @Vector(4, f32) = @splat(0);
+        const far: @Vector(4, f32) = @splat(std.math.inf(f32));
+        const from = lines.start + lines.down * splat4(@as(f32, @floatFromInt(y)) + 0.5);
+        // A side that runs along the row has all of it on one side.
+        const crossings = @select(f32, lines.across == none, @select(f32, from < none, far, -far), -from / lines.across);
+        const low = @reduce(.Max, @select(f32, lines.across >= none, crossings, -far));
+        const high = @reduce(.Min, @select(f32, lines.across < none, crossings, far));
+        return .covered(low, high, within);
+    }
+};
 
 /// Draws the records of `item` through its matrix, inside its half-planes
 /// and the placement's clip.
@@ -1647,7 +1843,9 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
     const opacity = splat4(placement.opacity * item.opacity);
     const has_videos = scene.videos.entries.items.len != 0;
     const is_shifted = item.letter_shift.x != 0 or item.letter_shift.y != 0;
-    for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |given| {
+    const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
+    for (records, 1..) |given, next| {
+        if (has_videos and next < records.len and isUnderVideo(scene, given, records[next])) continue;
         var record = given;
         if (is_shifted and given.isLetter()) {
             record.rect.x += item.letter_shift.x;
@@ -1772,18 +1970,13 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                 }
             },
             .glyph, .image => {
+                if (!record.isLetter()) {
+                    renderer.drawPlanePicture(record, item, back, it, placement.opacity);
+                    continue;
+                }
                 const source = Source.init(record, box) orelse continue;
                 const color = premultiply(record.color);
                 const correction: ?Correction = if (record.kind == .glyph) .of(record) else null;
-                // An image cut by rounded corners takes a quad's coverage
-                // of the box that `Record.cutBy` puts around it, in the
-                // plane.
-                const is_cut = record.kind == .image and !std.mem.allEqual(u16, &record.b, 0);
-                var cut = record;
-                cut.rect = record.cutOf();
-                cut.a = record.b;
-                cut.b = @splat(0);
-                const corners: Projected = .init(cut);
                 while (it.next()) |pixel| {
                     const local = planeAt(back, pixel.center) orelse continue;
                     const p = local.point;
@@ -1794,8 +1987,7 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                         color * splat4(Correction.apply(correction, renderer.sample(.a8, record.page, under)[0]))
                     else
                         color * renderer.sample(.rgba8, record.page, under);
-                    const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
-                    renderer.blend(pixel, shade * splat4(covered) * opacity);
+                    renderer.blend(pixel, shade * opacity);
                 }
             },
         }
@@ -3895,6 +4087,61 @@ test "a quad of any size, place, radii and border draws each pixel as working it
         };
     }
     try testing.expect(inside > 10_000);
+}
+
+test "a picture of any size, tilt and roundness in a plane covers each pixel as measuring it does, and most of them unmeasured" {
+    const side = 60;
+    const area: PixelIterator = .init(.of(0, side), .of(0, side));
+    var prng: std.Random.DefaultPrng = .init(7);
+    const random = prng.random();
+    var covered: u32 = 0;
+    var measured: u32 = 0;
+    var clear: u32 = 0;
+    var known: u32 = 0;
+    for (0..400) |round| {
+        const ends: Rect = .{ .x = random.float(f32) * 9, .y = random.float(f32) * 9, .w = random.float(f32) * 120, .h = random.float(f32) * 120 };
+        // A box of its own cuts every other picture and rounds it, by a
+        // radius of 0 in some corners.
+        const inset = random.float(f32) * 8 - 4;
+        const cut: Rect = .{ .x = ends.x + inset, .y = ends.y, .w = @max(ends.w - inset, 0), .h = ends.h };
+        var radii: [4]u16 = @splat(0);
+        if (round % 2 == 0) for (&radii) |*radius| {
+            radius.* = if (random.boolean()) 0 else @trunc(random.float(f32) * 50 * Record.fixed_steps);
+        };
+        var shape: PictureShape = .init(ends, cut, radii);
+        // Every third is a piece, with another to its left and one below it.
+        if (round % 3 == 0) {
+            shape.piece.min[0] = ends.x + random.float(f32) * ends.w / 2;
+            shape.piece.max[1] = ends.y + ends.h - random.float(f32) * ends.h / 2;
+        }
+        // Any turn, close enough to the viewer that some planes run behind it.
+        const turn: space.Mat4 = .rotation(.{ .x = random.float(f32) - 0.5, .y = random.float(f32) - 0.5, .z = random.float(f32) - 0.5 }, random.float(f32) * std.math.tau);
+        const middle: space.Mat4 = .translation(.{ .x = -ends.x - ends.w / 2, .y = -ends.y - ends.h / 2, .z = 0 });
+        const placed = space.Mat4.translation(.{ .x = side / 2, .y = side / 2, .z = 0 }).times(.perspective(60 + random.float(f32) * 300)).times(turn).times(middle);
+        const back = space.Homography.of(placed).inverse();
+        const rows: PictureRows = .init(&shape, back, area, .init(ends, .{}, 1));
+        errdefer std.debug.print("picture {d}: {any} at {any}\n", .{ round, shape, placed });
+        const is_known = rows.shown != null and rows.whole != null;
+        known += @intFromBool(is_known);
+        for (0..side) |line| {
+            const y: i32 = @intCast(line);
+            const shown, const whole = rows.at(y, area.columns);
+            try testing.expect(shown.start <= whole.start and whole.start <= whole.end and whole.end <= shown.end);
+            var it: PixelIterator = .init(area.columns, .of(y, 1));
+            while (it.next()) |pixel| {
+                const coverage = if (planeAt(back, pixel.center)) |local| shape.coverageAt(local) else 0;
+                covered += @intFromBool(is_known and coverage > 0);
+                if (pixel.x >= whole.start and pixel.x < whole.end) {
+                    try testing.expectEqual(1, coverage);
+                } else if (pixel.x < shown.start or pixel.x >= shown.end) {
+                    try testing.expectEqual(0, coverage);
+                    clear += 1;
+                } else measured += @intFromBool(is_known);
+            }
+        }
+    }
+    try testing.expect(known > 200 and clear > 300_000);
+    try testing.expect(measured < covered);
 }
 
 test "a shadow fades across a straight edge as a Gaussian does" {

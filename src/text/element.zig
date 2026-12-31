@@ -464,6 +464,16 @@ pub const SelectionRows = struct {
         rows.* = undefined;
     }
 
+    /// Holds one row of one cluster, a box of `size` in the flow of its lines,
+    /// and returns the U+FFFC that stands for the box.
+    pub fn setBox(rows: *SelectionRows, gpa: Allocator, size: geometry.Size) Allocator.Error![]const u8 {
+        rows.list.clearRetainingCapacity();
+        rows.clusters.clearRetainingCapacity();
+        try rows.clusters.append(gpa, .{ .start = 0, .left = 0, .right = size.w, .level = 0 });
+        try rows.list.append(gpa, .{ .top = 0, .bottom = size.h, .start = 0, .end = inline_layout.object_replacement.len, .first = 0, .len = 1 });
+        return inline_layout.object_replacement;
+    }
+
     /// The clusters of `row`, in text order.
     pub fn clustersOf(rows: *const SelectionRows, row: Row) []const caret.Cluster {
         return rows.clusters.items[row.first..][0..row.len];
