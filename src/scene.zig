@@ -37,7 +37,6 @@ const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
 const css_clamp = @import("layout/clamp.zig");
-const css_anchor = @import("layout/anchor.zig");
 const css_table = @import("layout/table.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
