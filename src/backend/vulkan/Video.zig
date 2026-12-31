@@ -210,6 +210,9 @@ pub const InPlane = struct {
     record: scene.Record,
     /// The run of the frame's planes that draws it, by its index.
     run: u32,
+    /// Whether an opaque picture of it hides the last record of the run
+    /// before, as `scene.Record.hides` says.
+    hides_last: bool,
 };
 
 pub const Found = struct {
@@ -265,6 +268,8 @@ pub const Draw = struct {
     /// The part of the planes across and down that the picture is. An
     /// image of a GPU decoder is larger than its picture.
     extent: [2]f32 = .{ 1, 1 },
+    /// Whether the picture hides the last record of the run before it.
+    hides_last: bool = false,
     set: ffi.Set,
 
     pub const Place = union(enum) {
@@ -375,7 +380,9 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
         const first_draw = frame.draws.items.len;
         for (entry.places.items) |at| try listDraws(gpa, frame, drawn, at, @intCast(index));
         for (frame.in_planes.items) |shown| {
-            if (shown.entry == index) try frame.draws.append(gpa, .init(.{ .run = shown.run }, shown.record));
+            if (shown.entry != index) continue;
+            try frame.draws.append(gpa, .init(.{ .run = shown.run }, shown.record));
+            frame.draws.items[frame.draws.items.len - 1].hides_last = shown.hides_last;
         }
         if (frame.draws.items.len == first_draw) continue;
         player.begin(.{ .format = .planes, .is_deep = true, .gpu = video.gpu });
@@ -458,6 +465,7 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
             draw.is_rgba = own.chroma == null;
             draw.lies = texture.lies;
             draw.turns = player.info.turns;
+            if (picture.has_alpha) draw.hides_last = false;
         }
     }
     if (frame.uploads.items.len == 0) return;

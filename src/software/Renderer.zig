@@ -1621,22 +1621,82 @@ noinline fn drawPlaneVideo(renderer: *Renderer, scene: *const Scene, record: Rec
     const sampler = video.Sampler.init(scene, record, index) orelse return;
     const opacity = splat4(placed_opacity * item.opacity * sampler.alpha);
     const box: Box = .{ .min = .{ record.rect.x, record.rect.y }, .max = .{ record.rect.x + record.rect.w, record.rect.y + record.rect.h } };
-    const is_cut = !std.mem.allEqual(u16, &record.a, 0);
-    var cut = record;
-    cut.rect = record.videoCut().box;
-    cut.b = @splat(0);
-    const corners: Projected = .init(cut);
+    const shape: PictureShape = .init(record.rect, record.videoCut().box, record.a);
+    var it = area;
+    while (it.next()) |pixel| {
+        const local = planeAt(back, pixel.center) orelse continue;
+        const covered = shape.coverageAt(local);
+        if (covered <= 0 or !holds(item.half_planes, local.point)) continue;
+        const color = sampler.colorAt((local.point - box.min) / (box.max - box.min));
+        renderer.blend(pixel, color * splat4(covered) * opacity);
+    }
+}
+
+/// Whether the record `above` of a plane is a video that hides all of
+/// `record` under it, as `Record.hides` says, and has an opaque picture.
+fn isUnderVideo(scene: *const Scene, record: Record, above: Record) bool {
+    const index = above.videoIndex() orelse return false;
+    if (!above.hides(record)) return false;
+    const sampler = video.Sampler.init(scene, above, index) orelse return false;
+    return !sampler.picture.has_alpha;
+}
+
+/// Draws `record` of `item`, an image that is a picture, as `drawPlaneVideo`
+/// draws a video.
+noinline fn drawPlanePicture(renderer: *Renderer, record: Record, item: PlaneItem, back: space.Homography, area: PixelIterator, placed_opacity: f32) void {
+    const box: Box = .{ .min = .{ record.rect.x, record.rect.y }, .max = .{ record.rect.x + record.rect.w, record.rect.y + record.rect.h } };
+    const source = Source.init(record, box) orelse return;
+    const color = premultiply(record.color) * splat4(placed_opacity * item.opacity);
+    const ends = record.endsOf();
+    const shape: PictureShape = .init(ends, record.cutOf(), record.b);
+    // A side where the next piece starts is hard: each pixel is of the piece
+    // that its center is in.
+    const far: f32 = std.math.inf(f32);
+    const low: Vec2 = .{ if (ends.x < record.rect.x) box.min[0] else -far, if (ends.y < record.rect.y) box.min[1] else -far };
+    const high: Vec2 = .{ if (ends.x + ends.w > box.max[0]) box.max[0] else far, if (ends.y + ends.h > box.max[1]) box.max[1] else far };
     var it = area;
     while (it.next()) |pixel| {
         const local = planeAt(back, pixel.center) orelse continue;
         const p = local.point;
-        if (p[0] < box.min[0] or p[1] < box.min[1] or p[0] >= box.max[0] or p[1] >= box.max[1]) continue;
-        if (!holds(item.half_planes, p)) continue;
-        const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
-        const color = sampler.colorAt((p - box.min) / (box.max - box.min));
-        renderer.blend(pixel, color * splat4(covered) * opacity);
+        if (p[0] < low[0] or p[1] < low[1] or p[0] >= high[0] or p[1] >= high[1]) continue;
+        const covered = shape.coverageAt(local);
+        if (covered <= 0 or !holds(item.half_planes, p)) continue;
+        renderer.blend(pixel, color * splat4(covered) * renderer.sample(.rgba8, record.page, source.positionUnder(p)));
     }
 }
+
+/// What a picture in a plane covers, in the plane's lengths: it fades over a
+/// pixel where it ends, as a quad does, and where the box that cuts it is
+/// round.
+const PictureShape = struct {
+    center: Vec2,
+    half: Vec2,
+    cut_center: Vec2,
+    cut_half: Vec2,
+    radii: [4]f32,
+    is_round: bool,
+
+    /// The shape of a picture that ends where `ends` does and that `cut` cuts,
+    /// rounded by `radii` in fixed point.
+    fn init(ends: Rect, cut: Rect, radii: [4]u16) PictureShape {
+        var corners: [4]f32 = undefined;
+        for (&corners, radii) |*corner, radius| corner.* = @as(f32, @floatFromInt(radius)) / Record.fixed_steps;
+        return .{
+            .center = .{ ends.x + ends.w / 2, ends.y + ends.h / 2 },
+            .half = .{ ends.w / 2, ends.h / 2 },
+            .cut_center = .{ cut.x + cut.w / 2, cut.y + cut.h / 2 },
+            .cut_half = .{ cut.w / 2, cut.h / 2 },
+            .radii = fitRadii(corners, cut.w, cut.h),
+            .is_round = !std.mem.allEqual(u16, &radii, 0),
+        };
+    }
+
+    fn coverageAt(shape: *const PictureShape, local: Local) f32 {
+        const covered = Projected.coverage(local, shape.center, shape.half, @splat(0));
+        if (!shape.is_round) return covered;
+        return @min(covered, Projected.coverage(local, shape.cut_center, shape.cut_half, shape.radii));
+    }
+};
 
 /// Draws the records of `item` through its matrix, inside its half-planes
 /// and the placement's clip.
@@ -1647,7 +1707,9 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
     const opacity = splat4(placement.opacity * item.opacity);
     const has_videos = scene.videos.entries.items.len != 0;
     const is_shifted = item.letter_shift.x != 0 or item.letter_shift.y != 0;
-    for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |given| {
+    const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
+    for (records, 1..) |given, next| {
+        if (has_videos and next < records.len and isUnderVideo(scene, given, records[next])) continue;
         var record = given;
         if (is_shifted and given.isLetter()) {
             record.rect.x += item.letter_shift.x;
@@ -1772,18 +1834,13 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                 }
             },
             .glyph, .image => {
+                if (!record.isLetter()) {
+                    renderer.drawPlanePicture(record, item, back, it, placement.opacity);
+                    continue;
+                }
                 const source = Source.init(record, box) orelse continue;
                 const color = premultiply(record.color);
                 const correction: ?Correction = if (record.kind == .glyph) .of(record) else null;
-                // An image cut by rounded corners takes a quad's coverage
-                // of the box that `Record.cutBy` puts around it, in the
-                // plane.
-                const is_cut = record.kind == .image and !std.mem.allEqual(u16, &record.b, 0);
-                var cut = record;
-                cut.rect = record.cutOf();
-                cut.a = record.b;
-                cut.b = @splat(0);
-                const corners: Projected = .init(cut);
                 while (it.next()) |pixel| {
                     const local = planeAt(back, pixel.center) orelse continue;
                     const p = local.point;
@@ -1794,8 +1851,7 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                         color * splat4(Correction.apply(correction, renderer.sample(.a8, record.page, under)[0]))
                     else
                         color * renderer.sample(.rgba8, record.page, under);
-                    const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
-                    renderer.blend(pixel, shade * splat4(covered) * opacity);
+                    renderer.blend(pixel, shade * opacity);
                 }
             },
         }

@@ -912,12 +912,22 @@ void main() {
                 // lookup mixes no color of a clear texel.
                 pixel = fill * textureLod(rgba8, uv, 0.0);
                 // `record.vert` gives an image cut by rounded corners their
-                // radii and the box they round, and the rest none.
-                if (radii != vec4(0.0)) {
+                // radii and the box they round, and the rest none. A picture
+                // in a plane has the rectangle where it ends too, in
+                // `widths`, and a letter in colors of its own has none.
+                if (is_projective) {
+                    float covered = 1.0;
+                    for (int i = 0; i < 2; i++) {
+                        bool is_round = i == 1;
+                        if (is_round ? radii == vec4(0.0) : !(widths.z > 0.0)) continue;
+                        vec4 shape = is_round ? outer : widths;
+                        vec2 from = at_pixel - shape.xy;
+                        covered = min(covered, coverageInPlane(from, shape.zw, is_round ? cornerRadius(from) : 0.0, dx, dy));
+                    }
+                    pixel *= covered;
+                } else if (radii != vec4(0.0)) {
                     vec2 from_outer = at_pixel - outer.xy;
-                    pixel *= is_projective
-                        ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
-                        : coverageNear(from_outer, outer.zw, radii, radii, limits.x);
+                    pixel *= coverageNear(from_outer, outer.zw, radii, radii, limits.x);
                 }
             }
         }

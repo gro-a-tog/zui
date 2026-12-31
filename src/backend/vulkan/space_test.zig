@@ -496,6 +496,65 @@ fn uploadLetters(drawn: *zui.scene.Scene) !usize {
     return count;
 }
 
+/// Four cards turned by `turn`, each with a picture: one that fills its box,
+/// one with round corners that ends inside its box, one that the atlas keeps
+/// in several tiles, and one that a layer repeats.
+const Pictured = struct {
+    pub const Props = struct { small: *const ?zui.image.Handle, large: *const ?zui.image.Handle, turn: Mat4 };
+
+    layers: [1]zui.style.paint.Background = undefined,
+
+    pub fn render(self: *Pictured, ui: *zui.Ui, props: Props) !void {
+        const small = props.small.* orelse return;
+        const large = props.large.* orelse return;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row, .gap = 20, .padding = .all(20), .perspective = 400 });
+        defer ui.close(page);
+        const box: zui.style.Box = .{ .width = .{ .fixed = 70 }, .height = .{ .fixed = 50 }, .transform = props.turn };
+        var look = box;
+        _ = ui.image(.{ .handle = small }, look, .{});
+        look.radius = .all(20);
+        _ = ui.image(.{ .handle = small }, look, .{ .fit = .contain });
+        look.radius = .all(9);
+        _ = ui.image(.{ .handle = large }, look, .{});
+        self.layers = .{.{ .image = .{ .picture = small }, .size = .{ .size = .{ .width = .{ .length = .pixels(24) }, .height = .{ .length = .pixels(18) } } } }};
+        look = box;
+        look.backgrounds = &self.layers;
+        ui.close(ui.open(look));
+    }
+};
+
+/// A picture whose colors change little from texel to texel, since a GPU
+/// samples between texels in coarser steps than the software renderer.
+fn gradual(width: u32, height: u32) !zui.image.Image {
+    const pixels = try gpa.alloc(u8, @as(usize, width) * height * 4);
+    for (std.mem.bytesAsSlice([4]u8, pixels), 0..) |*texel, at| {
+        const across: f32 = @as(f32, @floatFromInt(at % width)) / @as(f32, @floatFromInt(width));
+        const down: f32 = @as(f32, @floatFromInt(at / width)) / @as(f32, @floatFromInt(height));
+        texel.* = .{ @trunc(20 + 60 * across), @trunc(30 + 60 * down), 120, 255 };
+    }
+    return .{ .width = width, .height = height, .pixels = pixels };
+}
+
+test "a picture in a plane, whole, rounded, in tiles and repeated, matches the software renderer's" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    for ([_]Mat4{ Mat4.rotationY(0.6).times(.rotationX(0.3)), .rotationZ(0.2), .rotationY(2.6) }, 0..) |turn, index| for ([_]f32{ 1, 2 }) |scale| {
+        var small: ?zui.image.Handle = null;
+        var large: ?zui.image.Handle = null;
+        var window: zui.testing.Window = try .init(gpa, testing.io, Pictured, .{ .small = &small, .large = &large, .turn = turn }, .{ .size = .{ .w = 380, .h = 100 }, .scale = scale, .background = paper });
+        defer window.deinit();
+        small = try window.addImage(try gradual(60, 60));
+        large = try window.addImage(try gradual(900, 700));
+        window.invalidate();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window, try std.mem.print(&name_buffer, "pictured-{d}-{d}", .{ index, scale }), null, &report.writer);
+        errdefer std.debug.print("{s}", .{report.written()});
+        try testing.expect(difference.isWithin());
+    };
+    try saveReport("pictures-vs-software", report.written());
+}
+
 test "the letters of a box that a transform moves by half a pixel match the software renderer's, on whole pixels" {
     var report: std.Io.Writer.Allocating = .init(gpa);
     defer report.deinit();

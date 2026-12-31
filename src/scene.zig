@@ -109,7 +109,8 @@ pub const Record = extern struct {
     /// For a shadow, `inset_flag`, `later_flag` and `outside_flag`. For a
     /// styled quad, the corners whose two sides blend, as `corner_blend`
     /// says. For a ramp, its shape and flags. For a glyph, `corrected_flag`.
-    /// For an image, `nearest_flag`, `picture_flag` and its serial.
+    /// For an image, `nearest_flag`, `picture_flag`, `piece_flag` and its
+    /// serial.
     padding: u8 = 0,
     /// For a glyph or an image, the atlas page. For a gradient, where its
     /// line points, in steps of `angle_steps` to a turn clockwise from up.
@@ -430,14 +431,28 @@ pub const Record = extern struct {
     /// in colors of its own is an image without it.
     pub const picture_flag: u8 = 0x02;
 
+    /// The bit of an image's `padding` that says that it is a piece of a
+    /// picture and that the next piece starts at each side that the box of
+    /// `cutBy` reaches past. In a plane the piece ends hard there, and at any
+    /// other side the picture ends and fades over a pixel, as a quad does.
+    pub const piece_flag: u8 = 0x04;
+
+    /// `record` cut by `box` as `cutBy` cuts it, a piece of a picture that
+    /// others beside it finish.
+    pub fn pieceOf(record: Record, box: Rect, radii: geometry.Corners) Record {
+        var result = record.cutBy(box, radii);
+        result.padding |= piece_flag;
+        return result;
+    }
+
     /// The image record `record` of a picture whose cell in the atlas has
     /// `serial`, as `text.Atlas.ImageCell` says. No renderer reads it. It tells the
     /// record from that of the picture that had the room before, so that `compose`
     /// damages the picture.
-    pub fn withSerial(record: Record, serial: u6) Record {
+    pub fn withSerial(record: Record, serial: u5) Record {
         var result = record;
-        // Above the two flags.
-        result.padding |= @as(u8, serial) << 2;
+        // Above the three flags.
+        result.padding |= @as(u8, serial) << 3;
         return result;
     }
 
@@ -494,6 +509,12 @@ pub const Record = extern struct {
         const bottom: f32 = @floatFromInt(@as(u16, record.end_color.b) | (@as(u16, record.end_color.a) << 8));
         const rect = record.rect;
         return .{ .x = rect.x - left / steps, .y = rect.y - top / steps, .w = rect.w + (left + right) / steps, .h = rect.h + (top + bottom) / steps };
+    }
+
+    /// The rectangle where the picture of an image record ends: the record's
+    /// own, or for a piece of a picture the box that cuts it.
+    pub fn endsOf(record: Record) Rect {
+        return if (record.padding & piece_flag == 0) record.rect else record.cutOf();
     }
 
     /// The record that stands where 3D context `index` of its segment
@@ -679,6 +700,16 @@ pub const Record = extern struct {
             .part = part,
             .is_larger = record.padding != 0,
         };
+    }
+
+    /// Whether an opaque picture of the video record `record` hides all of
+    /// `under`, the record before it: a plain background that ends where the
+    /// picture does. In a plane both fade over a pixel there, and the
+    /// background would show around the picture.
+    pub fn hides(record: Record, under: Record) bool {
+        return under.kind == .quad and under.page == 0 and std.meta.eql(under.end_color, Color.transparent) and
+            std.mem.allEqual(u16, &under.b, 0) and std.meta.eql(under.a, record.a) and
+            std.meta.eql(under.rect, record.rect) and record.padding == 0 and record.end_color.a == 255;
     }
 
     /// The `end_color` of a video record, whose red, green and blue no
@@ -10733,6 +10764,7 @@ test {
     _ = @import("scene/text_decoration_motion_test.zig");
     _ = @import("scene/filter_reach_test.zig");
     _ = @import("scene/plane_clip_test.zig");
+    _ = @import("scene/plane_pictures_test.zig");
     _ = @import("scene/round_clip_test.zig");
     _ = @import("scene/round_clip_repaint_test.zig");
 }

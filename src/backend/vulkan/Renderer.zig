@@ -1618,7 +1618,12 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
         const shown = switch (listed.place) {
             .item => |item| item,
             .run => |run| {
-                frame.snapshot.runs.items[run].first = @intCast(index);
+                const runs = frame.snapshot.runs.items;
+                runs[run].first = @intCast(index);
+                if (listed.hides_last) {
+                    runs[run - 1].len -= 1;
+                    if (runs[run - 1].len == 0) runs[run - 1].first = Video.none;
+                }
                 continue;
             },
         };
@@ -2343,10 +2348,13 @@ fn splitRuns(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, firs
         try runs.replaceRange(renderer.gpa, at, 1, pieces[start .. pieces.len - @intFromBool(after.len == 0)]);
         // What comes after the video is the next run to look at.
         at += 1 - start;
+        const records = drawn.segments.items[whole.segment].records.items;
+        const video = records[found.record];
         try frame.video.in_planes.append(renderer.gpa, .{
             .entry = found.entry,
-            .record = drawn.segments.items[whole.segment].records.items[found.record],
+            .record = video,
             .run = @intCast(at),
+            .hides_last = before.len != 0 and video.hides(records[found.record - 1]),
         });
     }
 }

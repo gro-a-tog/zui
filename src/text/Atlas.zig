@@ -35,7 +35,7 @@ wide: Glyph = undefined,
 /// How many cells of pictures `addImage` uploaded.
 images_uploaded: u64 = 0,
 /// The `ImageCell.serial` of the next picture, and whether one has it already.
-serial: u6 = 0,
+serial: u5 = 0,
 is_serial_taken: bool = false,
 
 pub const empty: Atlas = .{};
@@ -581,7 +581,7 @@ pub const ImageCell = struct {
     rect: scene.AtlasRect,
     /// Tells a picture from those that had its room before it. It may wrap,
     /// since a frame's records are compared with those of the last frame alone.
-    serial: u6 = 0,
+    serial: u5 = 0,
 };
 
 /// A rectangle of a picture's texels: `height` rows of `width` texels, four
