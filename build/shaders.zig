@@ -3,6 +3,7 @@
 //! of the `glslang_zig` package, so the build needs no shader tool of the
 //! system. `test-shaders` draws records with the GLSL pair and the Zig shader
 //! on a GPU and checks pixels, so it stays out of the shared `test` step.
+//! That step counts what a driver compiles of each shader.
 
 const std = @import("std");
 const Translator = @import("translate_c").Translator;
@@ -10,7 +11,6 @@ const Translator = @import("translate_c").Translator;
 const directory = "src/backend/vulkan/shaders/";
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
-    _ = test_step;
     const target = zui.resolved_target.?;
     const optimize = zui.optimize.?;
 
@@ -51,6 +51,17 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     // The tests save images under a path that starts at the build root.
     run.setCwd(b.path("."));
     b.step("test-shaders", "Draw records with the shaders on a GPU and check pixels").dependOn(&run.step);
+
+    const size_module = b.createModule(.{
+        .root_source_file = b.path(directory ++ "size_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for ([_][]const u8{ "record.vert", "record.frag", "video.vert", "video.frag" }) |source| {
+        size_module.addAnonymousImport(b.fmt("{s}.spv", .{source}), .{ .root_source_file = compileGlsl(b, source) });
+    }
+    const size_tests = b.addTest(.{ .name = "shader-size", .root_module = size_module });
+    test_step.dependOn(&@import("tests.zig").run(b, size_tests).step);
 }
 
 /// Returns the SPIR-V of one GLSL shader in the shader directory, compiled

@@ -500,6 +500,7 @@ fn makePipeline(device: vk.Device, format: vk.Format, options: Options, views: [
         .textures = &textures,
         .sets = options.sets,
         .target_format = format,
+        .draws_passes = true,
         .cache = options.cache,
     });
 }
