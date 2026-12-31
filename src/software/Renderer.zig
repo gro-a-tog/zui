@@ -1671,7 +1671,6 @@ noinline fn drawPlaneVideo(renderer: *Renderer, scene: *const Scene, record: Rec
 /// there that is covered whole. `even` gives its color where every point has the
 /// same, or null.
 inline fn drawInPlane(renderer: *Renderer, rows: PlaneRows, half_planes: []const space.HalfPlane, back: space.Homography, area: PixelIterator, painter: anytype) void {
-    const is_plain = renderer.isPlain();
     var y = area.rows.start;
     while (y < area.rows.end) : (y += 1) {
         const row: PixelRange = .of(y, 1);
@@ -1688,7 +1687,7 @@ inline fn drawInPlane(renderer: *Renderer, rows: PlaneRows, half_planes: []const
         if (painter.even()) |color| {
             if (!(color[3] > 0)) continue;
             if (half_planes.len == 0) {
-                renderer.blendRun(it, color, is_plain);
+                renderer.blendRun(y, whole, color);
                 continue;
             }
         }
@@ -2395,7 +2394,6 @@ const Projected = struct {
 /// the run between them that has one color.
 fn drawQuad(renderer: *Renderer, quad: *const Quad, opacity: Premultiplied, area: PixelIterator) void {
     const columns = area.columns;
-    const is_plain = renderer.isPlain();
     var y = area.rows.start;
     while (y < area.rows.end) : (y += 1) {
         const row: PixelRange = .of(y, 1);
@@ -2404,30 +2402,41 @@ fn drawQuad(renderer: *Renderer, quad: *const Quad, opacity: Premultiplied, area
             var it: PixelIterator = .init(uneven, row);
             while (it.next()) |pixel| renderer.blend(pixel, quad.colorAt(pixel.center) * opacity);
         }
-        const run: PixelIterator = .init(even, row);
-        var it = run;
+        var it: PixelIterator = .init(even, row);
         const first = it.next() orelse continue;
-        renderer.blendRun(run, quad.colorAt(first.center) * opacity, is_plain);
+        renderer.blendRun(y, even, quad.colorAt(first.center) * opacity);
     }
 }
 
-/// Whether what a pixel shows is the color that is blended over it and nothing
-/// else, where that color is opaque.
-fn isPlain(renderer: *const Renderer) bool {
-    return renderer.cuts.items.len == 0 and renderer.open_groups.items.len == 0;
+/// Blends `color` over the pixels `columns` of row `y`.
+inline fn blendRun(renderer: *Renderer, y: i32, columns: PixelRange, color: Premultiplied) void {
+    if (color[3] == 1 and renderer.cuts.items.len == 0 and renderer.open_groups.items.len == 0) return renderer.setRun(y, columns, color);
+    renderer.blendSeveral(y, columns, color);
 }
 
-/// Blends `color` over `run`, pixels of one row. `is_plain` is what `isPlain`
-/// gives.
-inline fn blendRun(renderer: *Renderer, run: PixelIterator, color: Premultiplied, is_plain: bool) void {
-    var it = run;
-    if (is_plain and color[3] == 1) {
-        const first = it.next() orelse return;
-        const len: usize = @intCast(run.columns.end - run.columns.start);
-        @memset(std.mem.bytesAsSlice([4]u8, renderer.image[renderer.byteOf(first)..][0 .. len * 4]), toBytes(color));
-        return;
+/// Gives the pixels `columns` of row `y` of the image the opaque `color`.
+inline fn setRun(renderer: *Renderer, y: i32, columns: PixelRange, color: Premultiplied) void {
+    const row = std.mem.bytesAsSlice([4]u8, renderer.image)[@as(usize, @intCast(y)) * renderer.size[0] ..];
+    @memset(row[@intCast(columns.start)..@intCast(columns.end)], toBytes(color));
+}
+
+/// `blendRun` for a color that something shows through or a curve cuts, as many
+/// pixels at once as a vector holds where no curve does.
+noinline fn blendSeveral(renderer: *Renderer, y: i32, columns: PixelRange, color: Premultiplied) void {
+    // The middle of a box that is all border has no color.
+    if (@reduce(.And, color == splat4(0))) return;
+    const uncut = renderer.uncutRun(y, columns);
+    var x = uncut.start;
+    if (color[3] == 1 and renderer.open_groups.items.len == 0) {
+        renderer.setRun(y, uncut, color);
+        x = uncut.end;
     }
-    while (it.next()) |pixel| renderer.blend(pixel, color);
+    const colors = std.simd.repeat(4 * lanes_len, color);
+    while (uncut.end - x >= lanes_len) : (x += lanes_len) renderer.blendColors(x, y, colors);
+    for ([_]PixelRange{ .{ .start = columns.start, .end = uncut.start }, .{ .start = x, .end = columns.end } }) |rest| {
+        var it: PixelIterator = .init(rest, .of(y, 1));
+        while (it.next()) |pixel| renderer.blend(pixel, color);
+    }
 }
 
 /// Draws the pixels of `area` that are inside `shape`, a `FilledQuad` or a
@@ -4948,6 +4957,57 @@ test "a gradient of any kind drawn several pixels at once has the colors of one 
         try testing.expectEqualSlices(effects.Color, measured.scratch.items, several.scratch.items);
     }
     for (whole.values) |count| try testing.expect(count > 20_000);
+}
+
+test "a quad of any kind drawn a run at a time has the colors of one measured a pixel at a time, over an image, in a group and under curves" {
+    const size = [2]u32{ 67, 12 };
+    var by_runs = try drawRecords(size, &.{});
+    defer by_runs.deinit();
+    var measured = try drawRecords(size, &.{});
+    defer measured.deinit();
+    for ([_]*Renderer{ &by_runs, &measured }) |renderer| try Target.addTexture(renderer, .{ .x = 3, .y = 2, .w = 61, .h = 9 });
+    var prng: std.Random.DefaultPrng = .init(41);
+    const random = prng.random();
+    var even: std.enums.EnumArray(Target, u32) = .initFill(0);
+    for (0..1200) |round| {
+        const target: Target = @fromBackingInt(@intCast(round % @TypeOf(even).len));
+        target.set(random, .{ &by_runs, &measured });
+        const record = anyQuad(random);
+        const scale: f32 = if (random.boolean()) 1 else 1.5;
+        const placement: Placement = .{ .clip = everywhere.clip, .opacity = if (random.boolean()) 1 else random.float(f32) };
+        errdefer std.debug.print("{t} {d}: {any} at scale {d}\n", .{ target, round, record, scale });
+        by_runs.drawRecord(record, placement, scale);
+        const box: Box = .init(record.rect, .{}, scale);
+        const quad: Quad = .init(record, box, scale);
+        var it = measured.pixelsInside(box.grown(0.5), .init(placement.clip, .{}, scale));
+        while (it.next()) |pixel| {
+            measured.blend(pixel, quad.colorAt(pixel.center) * splat4(placement.opacity));
+            const run = measured.uncutRun(pixel.y, quad.evenRun(pixel.y, it.columns));
+            even.getPtr(target).* += @intFromBool(pixel.x >= run.start and pixel.x < run.end);
+        }
+        try testing.expectEqualSlices(u8, measured.image, by_runs.image);
+        try testing.expectEqualSlices(effects.Color, measured.scratch.items, by_runs.scratch.items);
+    }
+    for (even.values) |count| try testing.expect(count > 20_000);
+}
+
+/// A quad of any place, size, roundness and border, whose background is clear,
+/// opaque or between.
+fn anyQuad(random: std.Random) Record {
+    var radii: [4]f32 = undefined;
+    for (&radii) |*radius| radius.* = if (random.boolean()) 0 else random.float(f32) * 6;
+    const background = random.int(u32);
+    return .quad(.{
+        .rect = .{ .x = random.float(f32) * 24 - 8, .y = random.float(f32) * 8 - 6, .w = 2 + random.float(f32) * 70, .h = 2 + random.float(f32) * 16 },
+        .corner_radii = .{ .top_left = radii[0], .top_right = radii[1], .bottom_right = radii[2], .bottom_left = radii[3] },
+        .border_widths = .all(if (random.boolean()) 0 else random.float(f32) * 3),
+        .border_color = .rgba(random.int(u32)),
+        .background = switch (random.uintLessThan(u32, 4)) {
+            0 => .rgba(0),
+            1 => .rgba(background | 0xff),
+            else => .rgba(background),
+        },
+    });
 }
 
 /// Where a test draws the same records with two renderers.
