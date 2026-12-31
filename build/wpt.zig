@@ -10,7 +10,10 @@
 //! `tests/wpt/crashes.txt`, and `-Dwpt-gains` first adds each new pass to the
 //! record and takes it out of `tests/wpt/waiting.txt`. `zig build wpt-live`
 //! changes the pages of the recorded tests while a window shows them, and lists
-//! each change after which the window differs from a new one.
+//! each change after which the window differs from a new one. `zig build
+//! wpt-values` runs the checks of values, which `zig build wpt` runs too, and then
+//! the transitions among them again, each from a starting style in the place of
+//! what its element showed before.
 
 const std = @import("std");
 
@@ -154,6 +157,18 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         lost.step.dependOn(&write.step);
         values_step.dependOn(&lost.step);
     } else values_step.dependOn(&values.step);
+    const starting = b.addRunArtifact(values_exe);
+    starting.addArg("run");
+    starting.addDirectoryArg(b.path("tests/wpt/upstream"));
+    starting.addDirectoryArg(b.graph.path(.install_prefix, "wpt"));
+    starting.addFileArg(b.path("tests/wpt/value-passes.txt"));
+    starting.addArg("--starting");
+    if (jobs) |n| starting.addArgs(&.{ "--jobs", b.fmt("{d}", .{n}) });
+    starting.stdio = .inherit;
+    starting.has_side_effects = true;
+    // Each of the two runs takes every processor.
+    starting.step.dependOn(&values.step);
+    values_step.dependOn(&starting.step);
     step.dependOn(values_step);
 
     const run = b.addRunArtifact(exe);

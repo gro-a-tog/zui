@@ -30,6 +30,7 @@ const flips = @import("flips.zig");
 const font_mixes = @import("font_mixes.zig");
 const font_sizes = @import("font_sizes.zig");
 const line_snap = @import("line_snap.zig");
+const starting = @import("starting.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const zooming = @import("zoom.zig");
@@ -443,6 +444,26 @@ fn isDeclared(properties: Stepped.Set, declared: *const Style) bool {
     } else false;
 }
 
+/// What a transition may do to the values of an element that takes the style of a
+/// sibling: move one that no restyle changes, move one that the next may change, or
+/// nothing. The last two are the first two for an element that a rule inside
+/// `@starting-style` matches.
+pub const Changes = enum(u8) {
+    resting,
+    changing,
+    none,
+    starts_resting,
+    starts_changing,
+
+    fn of(changes: bool) Changes {
+        return @fromBackingInt(@intFromBool(changes));
+    }
+
+    pub fn starting(changes: Changes) Changes {
+        return if (changes == .changing) .starts_changing else .starts_resting;
+    }
+};
+
 /// What the rules of an element do to its values.
 pub const Need = struct {
     stepping: Motions.Stepping,
@@ -452,14 +473,15 @@ pub const Need = struct {
 
 /// Whether something moves a property of `Motions.Stepped` of the element of `up`,
 /// whose style `computed` the cascade just made of the entries `entries` over
-/// `declared`. Sets `need`. Out of line, as few sheets move a value.
-pub noinline fn isMoved(styles: *Styles, entries: []const u32, declared: *const Style, up: *const Styles.Parent, computed: *const Style, need: *Need) Allocator.Error!bool {
+/// `declared`. `comes` says that it had no style before. Sets `need`. Out of line,
+/// as few sheets move a value.
+pub noinline fn isMoved(styles: *Styles, entries: []const u32, declared: *const Style, up: *const Styles.Parent, computed: *const Style, comes: bool, need: *Need) Allocator.Error!bool {
     const motions = &styles.motions;
     const stepping = motions.steppingBy(&styles.rules, entries);
     need.* = .{ .stepping = stepping, .changes = stepping.changes_value or (stepping.values and isDeclared(motions.value_steps, declared)) };
     if (motions.asks_element) return true;
     if (!stepping.movesValuesAlone()) return stepping.moves();
-    return !try isStill(styles, up, computed, need.changes);
+    return comes or !try isStill(styles, up, computed, need.changes);
 }
 
 /// Whether nothing moves a value of the element of `up`, and its declarations
@@ -468,24 +490,33 @@ pub noinline fn isMoved(styles: *Styles, entries: []const u32, declared: *const 
 /// come.
 fn isStill(styles: *Styles, up: *const Styles.Parent, computed: *const Style, changes: bool) Allocator.Error!bool {
     var around: Around = .ofParent(up);
-    return isStillIn(styles, up.core, up.element, &around, computed, changes);
+    return isStillIn(styles, up.core, up.element, &around, computed, .of(changes));
 }
 
 /// `isStill` for the element of a tape that takes the style `computed` of a
 /// sibling, inside `group`.
-pub noinline fn isStillBeside(styles: *Styles, core: *const Core, element: tree.Element, group: *const style.Inherited.Resolved, computed: *const Style, changes: bool) Allocator.Error!bool {
+pub noinline fn isStillBeside(styles: *Styles, core: *const Core, element: tree.Element, group: *const style.Inherited.Resolved, computed: *const Style, changes: Changes) Allocator.Error!bool {
+    if (@backingInt(changes) > @backingInt(Changes.changing)) return isStartedBeside(styles, core, element, group, computed, changes);
     var around: Around = .of(core, element, group);
     return isStillIn(styles, core, element, &around, computed, changes);
 }
 
-fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: *Around, computed: *const Style, changes: bool) Allocator.Error!bool {
+/// `isStillBeside` for an element that a rule inside `@starting-style` matches. Out
+/// of line, as few sheets have one.
+noinline fn isStartedBeside(styles: *Styles, core: *const Core, element: tree.Element, group: *const style.Inherited.Resolved, computed: *const Style, changes: Changes) Allocator.Error!bool {
+    if (try starting.comesBeside(styles, core, element, computed)) return false;
+    var around: Around = .of(core, element, group);
+    return isStillIn(styles, core, element, &around, computed, .of(changes == .starts_changing));
+}
+
+fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: *Around, computed: *const Style, changes: Changes) Allocator.Error!bool {
     const motions = &styles.custom_motions;
     var scratch = motions.takeScratch(core.gpa);
     defer motions.scratch = scratch.state;
     const arena = scratch.allocator();
     const place = styles.placeOf(core, element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
-        if (!changes) return true;
+        if (changes == .resting) return true;
         break :begun try begin(styles, arena, core, element, &place, around, computed);
     };
     const properties = styles.motions.value_steps;
@@ -493,7 +524,7 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
     var last: Moving.Last = .of(moving);
     var each = properties.iterator();
     while (each.next()) |property| if (!eql(last.next(property), try valueOf(arena, computed, around, property))) return false;
-    if (!changes) {
+    if (changes == .resting) {
         motions.dropValues(core.gpa, place.element);
         return true;
     }
@@ -516,6 +547,15 @@ fn begin(styles: *Styles, arena: Allocator, core: *const Core, element: tree.Ele
     try started.keep(gpa, properties, last);
     try motions.values.put(gpa, place.element, started);
     return motions.values.getPtr(place.element).?;
+}
+
+/// Has `moving`, which `begin` just made of the element of `step`, start where one
+/// that comes does: from the values of its starting style where it has one, and else
+/// from its own.
+noinline fn keepStart(moving: *Moving, arena: Allocator, gpa: Allocator, properties: Stepped.Set, step: *const CustomMotions.Step, around: *Around, computed: *const Style) Allocator.Error!void {
+    const start = step.start orelse return moving.keep(gpa, properties, try valuesOf(arena, properties, computed, around));
+    var inside: Around = .ofParent(&start.up);
+    try moving.keep(gpa, properties, try valuesOf(arena, properties, &start.computed, &inside));
 }
 
 /// The values that `element`, whose key is `key`, had before this restyle, in
@@ -579,7 +619,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     // Most elements move another property here, and no value.
     if (!styles.motions.asks_element and !need.stepping.value_frames) {
         if (!need.stepping.values) return styles.custom_motions.dropValues(core.gpa, step.place.element);
-        if (try isStill(styles, up, computed, need.changes)) return;
+        if (!step.comes and try isStill(styles, up, computed, need.changes)) return;
     }
     const properties = styles.motions.value_steps;
     var scratch = styles.custom_motions.takeScratch(core.gpa);
@@ -638,8 +678,10 @@ fn transit(styles: *Styles, arena: Allocator, core: *const Core, up: *Styles.Par
     // A `var()` in a transition may name a property that none did before.
     if (motions.values.getPtr(place.element)) |known| if (known.known != own.len) motions.dropValues(gpa, place.element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
-        if (!changes) return;
-        break :begun try begin(styles, arena, core, up.element, place, around, computed);
+        if (!changes and step.start == null) return;
+        const begun = try begin(styles, arena, core, up.element, place, around, computed);
+        if (step.comes) try keepStart(begun, arena, gpa, properties, step, around, computed);
+        break :begun begun;
     };
     moving.view = place.view;
     moving.node = place.node;
@@ -696,7 +738,7 @@ const Steps = struct {
         const change: Change = if (is_held)
             .jumps
         else if (steps.step.transitions.get(property)) |timed|
-            if (!is_same and font_sizes.isCarried(steps.core, &steps.core.styles.?.custom_motions, steps.up.element, true, now)) .follows else .{ .moves = timed }
+            if (!is_same and !steps.step.comes and font_sizes.isCarried(steps.core, &steps.core.styles.?.custom_motions, steps.up.element, true, now)) .follows else .{ .moves = timed }
         else
             .jumps;
         return steps.moving.step(&steps.mixer, property, before, end, change, now);

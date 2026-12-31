@@ -54,7 +54,7 @@ const Bars = struct {
 };
 
 /// What the element named `id` shows of `property`.
-fn shownOf(window: *const TestWindow, id: Tape.Id, property: Style.Property) Value {
+pub fn shownOf(window: *const TestWindow, id: Tape.Id, property: Style.Property) Value {
     const group = examples.inherited(window, id);
     switch (property) {
         .line_height => return .{ .length = group.line_height },
@@ -98,7 +98,9 @@ fn shownOf(window: *const TestWindow, id: Tape.Id, property: Style.Property) Val
     return examples.computed(window, id).get(property);
 }
 
-fn expectShown(window: *const TestWindow, id: Tape.Id, property: Style.Property, expected: Value) !void {
+/// Fails unless the element named `id` shows `expected` of `property`, in numbers
+/// within what rounding leaves.
+pub fn expectShown(window: *const TestWindow, id: Tape.Id, property: Style.Property, expected: Value) !void {
     const shown = shownOf(window, id, property);
     errdefer std.debug.print("{t}: {any}\n", .{ property, shown });
     switch (expected) {

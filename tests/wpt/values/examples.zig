@@ -15,6 +15,11 @@ const Verdict = judge.Verdict;
 /// Checks what the page whose body is `body` and whose script is `script` comes
 /// to, check by check.
 fn expectOf(body: []const u8, script: []const u8, expected: []const Verdict) !void {
+    return expectFrom(.before_change, body, script, expected);
+}
+
+/// `expectOf` for transitions that start as `start` says.
+fn expectFrom(start: judge.Start, body: []const u8, script: []const u8, expected: []const Verdict) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -24,7 +29,7 @@ fn expectOf(body: []const u8, script: []const u8, expected: []const Verdict) !vo
         std.debug.print("unread: {s}\n", .{why});
         return error.TestUnexpectedResult;
     }
-    const results = try judge.judge(zui.testing.Backend, arena, .{ .gpa = testing.allocator, .io = testing.io, .root = .cwd(), .path = "css/a/b.html" }, .{}, &checks);
+    const results = try judge.judge(zui.testing.Backend, arena, .{ .gpa = testing.allocator, .io = testing.io, .root = .cwd(), .path = "css/a/b.html" }, .{}, &checks, start);
     const verdicts = try arena.alloc(Verdict, results.len);
     for (verdicts, results) |*verdict, result| verdict.* = result.verdict;
     testing.expectEqualSlices(Verdict, expected, verdicts) catch |err| {
@@ -219,6 +224,25 @@ test "what lies between two values" {
         .{ "test_interpolation({ property: 'border-top-left-radius', from: '20px', to: '10px 30px' }, [{ at: 0.6, expect: '14px 25px' }])", &.{ .wrong, .wrong, .wrong, .unread } },
         .{ "test_interpolation({ property: 'border-top-left-radius', from: '10px', to: '100%' }, [{ at: 0.6, expect: 'calc(4px + 60%)' }])", &.{ .pass, .pass, .pass, .unread } },
     });
+}
+
+test "what lies between a starting style and a value" {
+    const body = "<template id=target-template><div class=target></div></template>";
+    const cases = [_]struct { []const u8, []const Verdict }{
+        // By a transition of the property, by one of every property, by an
+        // animation, and by one that a script starts.
+        .{ "test_interpolation({ property: 'width', from: '10px', to: '20px' }, [{ at: 0.3, expect: '13px' }])", &.{ .pass, .pass, .unread, .unread } },
+        .{ "test_interpolation({ property: 'width', from: '10px', to: '20px' }, [{ at: 0.3, expect: '14px' }])", &.{ .wrong, .wrong, .unread, .unread } },
+        .{ "test_interpolation({ property: 'order', from: '10', to: '20' }, [{ at: 0.3, expect: '13' }])", &.{ .pass, .pass, .unread, .unread } },
+        .{ "test_interpolation({ property: 'order', from: '10', to: '20' }, [{ at: 0.3, expect: '14' }])", &.{ .wrong, .wrong, .unread, .unread } },
+        // One that starts from what stands below it has no start of its own.
+        .{ "test_interpolation({ property: 'width', from: '', to: '20px' }, [{ at: 0.3, expect: '13px' }])", &.{ .unread, .unread, .unread } },
+        .{ "test_valid_value('color', 'red')", &.{.unread} },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("in {s}\n", .{case[0]});
+        try expectFrom(.starting_style, body, case[0], case[1]);
+    }
 }
 
 test "what lies between two values of a property that shows only with others" {

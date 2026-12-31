@@ -166,6 +166,12 @@ pub const Transform = struct {
     /// css-transforms-2 §ctm applies before its transform, as the last paint
     /// or step found them.
     pre: Mat4 = .identity,
+    /// Whether the element or one around it had `display: none` at the last
+    /// take-in, so that it has no before-change style.
+    is_hidden: bool = false,
+    /// Whether it rests where a starting style has it, and the box is not known of
+    /// which that may take a share.
+    waits_for_box: bool = false,
 };
 
 /// A transform on its way, as css-transitions-1 §3 runs a transition of
@@ -1577,6 +1583,22 @@ pub fn noteElement(core: *Core, row: u32, node: u32, has_new_motion: bool) Alloc
     try touched.append(core.gpa, .{ .view = row, .node = node, .has_new_motion = has_new_motion });
 }
 
+/// Has the next take-in find element `node` of the view at row `row` as one that was
+/// not rendered before, whatever its transitions show now.
+pub fn startAgain(core: *Core, row: u32, node: u32) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const key = core.views.items(.tape)[row].nodes.items(.key)[node];
+    if (table.unmovedOf(key)) |entry| entry.value.unmoved.is_hidden = true;
+    for (std.enums.values(Property)) |property| {
+        const entry = table.entries.getPtr(.{ .element = key, .property = property }) orelse continue;
+        switch (entry.value) {
+            inline .transform, .property => |moving| moving.is_hidden = true,
+            .keyframes, .unmoved => unreachable,
+        }
+    }
+    try noteElement(core, row, node, true);
+}
+
 /// Whether the view at row `row` has an entry that a take-in finds.
 pub fn holds(core: *const Core, row: u32) bool {
     return core.scene.animations.heldOf(core.views.items(.segment)[row]).others != 0;
@@ -1864,24 +1886,28 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const own = ownTransform(tape, node);
         var from = own;
         var from_functions = functions;
-        if (rest.was.contains(.transform) and !rest.was_hidden) {
+        var starts = false;
+        if (is_hidden) {
             // An element whose `display` is `none` moves nothing.
-            if (!is_hidden) {
-                from = .identity;
-                from_functions = null;
-            }
-        } else if (!table.entries.contains(.{ .element = key, .property = .transform })) {
+        } else if (rest.was.contains(.transform) and !rest.was_hidden) {
+            from = .identity;
+            from_functions = null;
+        } else rests: {
+            const known = table.entries.getPtr(.{ .element = key, .property = .transform });
+            if (known) |entry| if (!entry.value.transform.is_hidden) break :rests;
             var none: length_lists.List = undefined;
-            const before = beforeOf(core, row, key, .transform, &none);
+            const before = if (known == null) beforeOf(core, row, key, .transform, &none) else null;
             if (before != null and before.? == .transform) {
                 from = before.?.transform.matrix;
                 from_functions = before.?.transform.functions;
-            } else if (starting) |found| if (found.transform) |list_shown| if (!is_hidden) {
+            } else if (starting) |found| if (found.transform) |list_shown| {
                 from = style.transform_function.matrixOf(list_shown.functions, .{});
                 from_functions = list_shown;
+                starts = true;
             };
         }
-        try declareFunctions(core, row, key, own, functions, from, from_functions);
+        try declareFunctions(core, row, key, own, functions, from, from_functions, is_hidden);
+        if (starts) table.entries.getPtr(.{ .element = key, .property = .transform }).?.value.transform.waits_for_box = true;
     }
     table.properties.setUnion(wanted);
     var wanted_each = wanted.iterator();
@@ -2944,15 +2970,28 @@ fn takeMotion(tape: *Tape, declared: *const Declared) void {
 
 /// Notes the functions `functions` that the element with `key` declares its
 /// transform `own` with, for the paint after the take-in, which starts its
-/// transition. An element with no transition of its transform yet rests at
-/// `rest`, of the functions `rest_functions`.
-fn declareFunctions(core: *Core, row: u32, key: Tape.Key, own: Mat4, functions: ?*const style.TransformList, rest: Mat4, rest_functions: ?*const style.TransformList) Allocator.Error!void {
+/// transition. An element with no transition of its transform yet, one that
+/// `is_hidden`, and one that was until now rest at `rest`, of the functions
+/// `rest_functions`.
+fn declareFunctions(core: *Core, row: u32, key: Tape.Key, own: Mat4, functions: ?*const style.TransformList, rest: Mat4, rest_functions: ?*const style.TransformList, is_hidden: bool) Allocator.Error!void {
     const table = &core.scene.animations;
     const segment = core.views.items(.segment)[row];
     const found = try table.put(core.gpa, .{ .element = key, .property = .transform }, segment);
     if (found.found_existing) {
         const transform = found.value_ptr.value.transform;
         transform.declared = functions;
+        if (is_hidden or transform.is_hidden) {
+            transform.running = null;
+            transform.target = rest;
+            transform.functions = rest_functions;
+            // Its own share is no change of the size alone.
+            transform.sized = null;
+            transform.is_hidden = is_hidden;
+            transform.waits_for_box = false;
+            table.follow(found.index);
+            if (isChanged(transform, own, functions)) try inherit.mark(core, row, .paint);
+            return;
+        }
         // Lists of one matrix, as `rotate(0deg)` and `rotate(360deg)`, are no
         // change to the restyle, which asks for no paint then.
         if (transform.functions) |was| if (functions) |next| {
@@ -2969,6 +3008,7 @@ fn declareFunctions(core: *Core, row: u32, key: Tape.Key, own: Mat4, functions: 
         .target = rest,
         .functions = rest_functions,
         .declared = functions,
+        .is_hidden = is_hidden,
     };
     if (isChanged(found.value_ptr.value.transform, own, functions)) try inherit.mark(core, row, .paint);
 }
@@ -4217,14 +4257,29 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
             }
             continue;
         }
-        change(table, transform, target, functions, declared_transition.*, listSizeOf(tape, declared, has_share));
+        const is_placed = transform.waits_for_box and placeStart(tape, declared, transform);
+        change(table, transform, target, functions, declared_transition.*, listSizeOf(tape, declared, has_share or is_placed));
         table.follow(found.index);
         // A change that starts no transition jumps, and the paint drew the
         // plane where it was. An animation's value wins over both.
-        if (transform.running == null) showPlane(drawn, index, tape, declared);
+        if (is_placed or transform.running == null) showPlane(drawn, index, tape, declared);
     }
     if (table.heldOf(index).transforms != found_count) sweep(table, index, stamp);
     count(table);
+}
+
+/// Moves `transform`, at rest, to where its functions put the element whose 3D
+/// record of `tape` is `declared`, when they take shares of its box, which the
+/// take-in of a starting style did not know. Returns whether they do.
+noinline fn placeStart(tape: *const Tape, declared: *const Tape.Transform, transform: *Transform) bool {
+    transform.waits_for_box = false;
+    if (transform.running != null) return false;
+    const list = transform.functions orelse return false;
+    for (list.functions) |*function| {
+        if (function.* == .translate and function.translate.hasShare()) break;
+    } else return false;
+    transform.target = style.transform_function.matrixOf(list.functions, shareSize(tape, declared));
+    return true;
 }
 
 /// Draws the plane of the element whose 3D record of `tape` is `declared` where
@@ -9576,6 +9631,61 @@ test "a nested @starting-style gives an element that leaves display: none the va
     try testing.expectEqual(@as(f32, 100), (try sheetedSwatch(driver)).rect.w);
     try harness.advance(.fromMilliseconds(500));
     try testing.expectEqual(@as(f32, 150), (try sheetedSwatch(driver)).rect.w);
+}
+
+test "an element that leaves display: none starts its transform from its @starting-style, whatever it declared while hidden, and a turn ends with its display (css-transitions-2 §defining-before-change-style)" {
+    for ([_][]const u8{ "transform", "all" }) |name| {
+        var on = false;
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const sheet = try testing.allocator.print(
+            \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; transform: translateX(40px); display: none; transition: {s} 1s linear; }}
+            \\.swatch:open {{ display: flex; }}
+            \\@starting-style {{ .swatch {{ transform: translateX(80px); }} }}
+        , .{name});
+        defer testing.allocator.free(sheet);
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        // The second time it goes and comes in the middle of its way.
+        for (0..2) |_| {
+            on = true;
+            driver.window.invalidate();
+            try harness.advance(.zero);
+            try expectNear(.translation(.{ .x = 80, .y = 0, .z = 0 }), swatchPlane(driver));
+            try harness.advance(.fromMilliseconds(500));
+            try expectNear(.translation(.{ .x = 60, .y = 0, .z = 0 }), swatchPlane(driver));
+            on = false;
+            driver.window.invalidate();
+            try harness.advance(.zero);
+            try testing.expect(!isRunning(&driver.window.core.scene.animations));
+        }
+    }
+}
+
+test "a starting transform that takes a share of the box shows there from the first frame, of an element that is new or leaves display: none" {
+    // With an end whose functions are known and one that needs the element.
+    for ([_][]const u8{ "translate(20px, 100%)", "translate(2em, 100%)" }) |end| for ([_]bool{ false, true }) |is_hidden| {
+        errdefer std.debug.print("{s} {}\n", .{ end, is_hidden });
+        var on = false;
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const sheet = try testing.allocator.print(
+            \\.swatch {{ width: 100px; height: 50px; font-size: 10px; background-color: #ff0000; transform: {s}; transition: transform 1s linear; {s} }}
+            \\.swatch:open {{ display: flex; }}
+            \\@starting-style {{ .swatch {{ transform: translate(1em, 20%); }} }}
+        , .{ end, if (is_hidden) "display: none" else "" });
+        defer testing.allocator.free(sheet);
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        if (is_hidden) {
+            on = true;
+            driver.window.invalidate();
+            try harness.advance(.zero);
+        }
+        try expectNear(.translation(.{ .x = 10, .y = 10, .z = 0 }), swatchPlane(driver));
+        try harness.advance(.fromMilliseconds(500));
+        try expectNear(.translation(.{ .x = 15, .y = 30, .z = 0 }), swatchPlane(driver));
+    };
 }
 
 test "a warm frame in the middle of a sheet's turn, or of a transition from a starting style, allocates nothing" {

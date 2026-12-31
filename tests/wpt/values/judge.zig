@@ -51,15 +51,21 @@ pub const Result = struct {
 
 const shows_nothing: Result = .{ .verdict = .unread, .why = "an element that shows nothing" };
 
+/// Where the transition of a check starts: at what its element showed before, as the
+/// page has it, or at a starting style of one that had no style before
+/// (css-transitions-2 §defining-before-change-style). Any other check is then
+/// left unread.
+pub const Start = enum { before_change, starting_style };
+
 /// Decides `checks`, in their order. The results live in `arena`.
-pub fn judge(comptime Backend: type, arena: Allocator, source: Source, text_options: zui.text.System(Backend.Text).Options, checks: *const Checks) ![]Result {
+pub fn judge(comptime Backend: type, arena: Allocator, source: Source, text_options: zui.text.System(Backend.Text).Options, checks: *const Checks, start: Start) ![]Result {
     const results = try arena.alloc(Result, checks.list.items.len);
     @memset(results, .{ .verdict = .unread, .why = "not decided" });
     for (checks.states.items, 0..) |*state, i| {
         var quiet: Quiet = .{};
         var next: usize = 0;
         while (next < checks.list.items.len) {
-            var judged: Judged(Backend) = .{ .arena = arena, .stage = try .init(arena, source, text_options, state), .checks = checks, .results = results, .quiet = &quiet };
+            var judged: Judged(Backend) = .{ .arena = arena, .stage = try .init(arena, source, text_options, state), .checks = checks, .results = results, .quiet = &quiet, .start = start };
             next = try judged.take(state, @intCast(i), next);
             if (judged.stage.copies.items.len == 0) continue;
             try judged.stage.show();
@@ -100,6 +106,7 @@ fn Judged(comptime Backend: type) type {
         checks: *const Checks,
         results: []Result,
         quiet: *Quiet,
+        start: Start,
         asks: std.ArrayList(Ask) = .empty,
         /// The names of the rules that `addKeyframes` added.
         keyframes: std.array_hash_map.String(void) = .empty,
@@ -145,6 +152,7 @@ fn Judged(comptime Backend: type) type {
         fn ask(judged: *Self, state: *const Document, check: *const Check, index: u32) stages.CopyError!Result {
             const arena = judged.arena;
             const stage = &judged.stage;
+            if (judged.start == .starting_style) if (whyNoStart(check)) |why| return .{ .verdict = .unread, .why = why };
             switch (check.kind) {
                 .alias => return .{ .verdict = if (!try stage.isKnown(check.property)) .unknown else if (isAlias(check.property, check.longhand)) .pass else .wrong },
                 .valid_selector, .invalid_selector => return decideSelector(arena, check),
@@ -194,6 +202,16 @@ fn Judged(comptime Backend: type) type {
                 else => unreachable,
             }
             return .{ .verdict = .unread, .why = "not shown" };
+        }
+
+        /// Why `check` tells nothing of a starting style, or null where it does.
+        fn whyNoStart(check: *const Check) ?[]const u8 {
+            const motion = check.motion orelse return "no transition";
+            if (motion.method == .animations) return "no transition";
+            if (motion.from == null or motion.from.?.len == 0) return "no start of its own";
+            // It is not rendered, so its next style has no style before either.
+            if (std.mem.eql(u8, check.property, "display") and std.mem.eql(u8, motion.to orelse "", "none")) return "an end that is not displayed";
+            return null;
         }
 
         /// The node of the page's tree that the script knew as `node`.
@@ -251,9 +269,16 @@ fn Judged(comptime Backend: type) type {
             } else moved: {
                 const is_of_all = motion.method == .transitions_of_all or motion.method == .discrete_transitions_of_all;
                 const behavior = if (motion.method == .discrete_transitions or motion.method == .discrete_transitions_of_all) "allow-discrete" else motion.behavior orelse "normal";
-                const from = try declarationOf(arena, first, name, motion.from orelse "");
                 const to = try arena.print("{s}; transition: {s} 100s -50s {s} {s}", .{ first, if (is_of_all) "all" else name, timing, behavior });
-                break :moved try stage.movingOf(element, needs_text, from, try declarationOf(arena, to, name, motion.to orelse ""));
+                const end = try declarationOf(arena, to, name, motion.to orelse "");
+                if (judged.start == .starting_style) {
+                    const start = try arena.print("{s}: {s} !important", .{ name, motion.from.? });
+                    // One is new and another leaves `display: none`, so that the
+                    // two ways of a page ask for both.
+                    if (!is_of_all) break :moved try stage.comingOf(element, needs_text, end, null, start);
+                    break :moved try stage.comingOf(element, needs_text, try arena.print("{s}; display: none !important", .{end}), end, start);
+                }
+                break :moved try stage.movingOf(element, needs_text, try declarationOf(arena, first, name, motion.from orelse ""), end);
             };
             try judged.asks.append(arena, .{ .check = index, .own = own, .right = try arena.dupe(u32, &.{right}), .none = none });
             return .{ .verdict = .unread, .why = "not shown" };

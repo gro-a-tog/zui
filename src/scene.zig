@@ -7922,9 +7922,16 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
     if (has_damage) while (scene.drawn.items.len < scene.segments.items.len) {
         try scene.drawn.append(gpa, .{ .state = if (scene.segments.items[scene.drawn.items.len].planes_of != Plane.none) .held else .composed });
     };
-    if (scene.extras.perspectives) try scrolled_perspective.follow(scene);
-    if (scene.extras.view_groups) view_groups.hold(scene);
-    if (scene.extras.plane_groups) try plane_views.measure(scene, gpa);
+    // One test for the three, since most scenes have none of them, and one more
+    // for the two that are rarer than the third.
+    const extras = scene.extras;
+    if (extras.perspectives or extras.view_groups or extras.plane_groups) {
+        if (extras.perspectives or extras.view_groups) {
+            if (extras.perspectives) try scrolled_perspective.follow(scene);
+            if (extras.view_groups) view_groups.hold(scene);
+        }
+        if (scene.extras.plane_groups) try plane_views.measure(scene, gpa);
+    }
     const is_damaged = if (has_damage) scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())) else {};
     switch (scene.extras.bars) {
         inline else => |bars| switch (scene.extras.curves) {
