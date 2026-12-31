@@ -22,6 +22,7 @@ const caret = @import("text/caret.zig");
 const text_element = @import("text/element.zig");
 const typographic = @import("css/cascade/typographic.zig");
 const Highlight = @import("selection/Highlight.zig");
+const Inside = @import("selection/Inside.zig");
 const nearest = @import("selection/nearest.zig");
 const paint = @import("selection/paint.zig");
 const pointed = @import("selection/pointed.zig");
@@ -143,14 +144,20 @@ pub const Source = struct {
     is_picture: bool = false,
     /// Whether some element on its lines may be hidden, as `shows` tells.
     may_hide: bool = false,
-    /// Where it stands in the paragraph around it, for an annotation of ruby.
-    annotated: ?Annotated = null,
-    /// How many sources after it hold what is inside it up to its last
-    /// annotation, or 0 for none.
-    annotations: u32 = 0,
+    /// Where it stands in the paragraph around it, for what is in a box there and
+    /// for an annotation of ruby.
+    inside: ?Inside = null,
+    /// How many sources after it hold what is inside it, up to the last whose
+    /// `inside` names it, or 0 for none.
+    held: u32 = 0,
 
     pub fn box(source: Source) Rect {
         return .{ .x = source.corner.x, .y = source.corner.y, .w = source.size.w, .h = source.size.h };
+    }
+
+    /// Whether it is an annotation of ruby.
+    pub fn isAnnotation(source: Source) bool {
+        return if (source.inside) |inside| inside.kind == .annotation else false;
     }
 
     /// The part of `rect` that the clips around the text show, or for a text
@@ -199,16 +206,6 @@ pub const Source = struct {
     }
 };
 
-/// The place of an annotation in the text of its paragraph.
-const Annotated = struct {
-    /// The paragraph, among the sources.
-    source: usize,
-    /// The byte of the paragraph's text it comes before in document order, and
-    /// whether that is its end.
-    offset: u32,
-    is_last: bool,
-};
-
 /// A measured list of the window, and the rows its body declared.
 const Listed = struct {
     key: Tape.Key,
@@ -250,7 +247,7 @@ const Kept = struct {
 };
 
 /// Where an end stands among the sources of a frame.
-const Place = struct {
+pub const Place = struct {
     index: usize,
     offset: u32,
     /// Whether its row is not declared, and it stands at the edge of the
@@ -650,6 +647,8 @@ const Context = struct {
     cells: u32 = 0,
     /// Whether a plane draws the view.
     is_turned: bool = false,
+    /// Where the view stands in a paragraph around it.
+    inside: ?Inside = null,
 
     /// Whether it is that of an element that holds cells, and `outer` that of
     /// the element around it.
@@ -737,17 +736,17 @@ pub const Placed = struct {
     }
 };
 
-/// The place of an annotation that comes `place` in its paragraph, which is
-/// among the sources before it, or null where it is not. One inside another
-/// annotation comes where that does.
-fn annotatedAt(state: *const State, place: ruby.Place) ?Annotated {
-    var at = state.sources.items.len;
-    while (at != 0) {
-        at -= 1;
-        const source = state.sources.items[at];
-        if (source.node == place.paragraph) return source.annotated orelse .{ .source = at, .offset = place.offset, .is_last = place.is_last };
-    }
-    return null;
+/// Where the source at element `n` of view `index` stands in the paragraph
+/// around it, or null where it stands in none, or is in another layer or another
+/// list than the paragraph. `outermost` is the element around what it shows.
+fn insideAt(core: *const Core, index: u32, n: u32, outermost: u32, context: *const Context) ?Inside {
+    const part = Inside.Part.around(&core.columns.items(.tape)[index], n);
+    const own = if (part) |found| Inside.of(core, index, n, outermost, found) else null;
+    var inside = own orelse context.inside orelse return null;
+    const paragraph = core.selection.sources.items[inside.source];
+    if (paragraph.layer != context.layer or paragraph.list != context.list) return null;
+    if (own == null and outermost != 0) inside.is_block = true;
+    return inside;
 }
 
 /// The layer that element `node` of view `index` starts, as `Context.layer`
@@ -902,13 +901,14 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
         while (paragraph < paragraphs.len and ends[paragraphs[paragraph].node] <= n) paragraph += 1;
         const kind: Tape.Kind = kinds[n];
         while (decor < decors.len and decors[decor].node < n) decor += 1;
-        // One inside a paragraph is selected with the paragraph.
-        const is_picture = decor < decors.len and decors[decor].node == n and decors[decor].image != null and (paragraph == paragraphs.len or paragraphs[paragraph].node >= n);
+        const is_in_paragraph = paragraph < paragraphs.len and paragraphs[paragraph].node < n;
+        // One on the lines of a paragraph is selected with the paragraph.
+        const is_picture = decor < decors.len and decors[decor].node == n and decors[decor].image != null and (!is_in_paragraph or isApart(tape, n));
         const is_source = is_picture or switch (kind) {
             .slot => true,
             .text => text: {
                 // A text on the lines of a paragraph is the paragraph's.
-                if (paragraph == paragraphs.len or paragraphs[paragraph].node >= n) break :text true;
+                if (!is_in_paragraph) break :text true;
                 break :text tape.paragraphScratch().?.holderOf(tape, @intCast(paragraph), n) == null;
             },
             .box => isParagraph(paragraphs, paragraph, n),
@@ -922,21 +922,26 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
         const around = if (context.layer == inherited.layer) visible else layerPart(core, context.layer);
         const shown = if (placed.cut) |cut| scene.intersect(around, .{ .x = origin.x + cut.x, .y = origin.y + cut.y, .w = cut.w, .h = cut.h }) else around;
         const is_turned = context.is_turned or (declared_transforms.len != 0 and css_position.planeAround(declared_transforms, ends, n) != Tape.Transform.none);
+        const outermost = if (kind == .box and !is_picture) n else parents[n];
+        var inside = if (is_in_paragraph or inherited.inside != null) insideAt(core, index, n, outermost, &context) else null;
         if (kind == .slot) {
             const padding = nodes.items(.layout)[n].padding;
             const child = nodes.items(.payload)[n];
             context.is_turned = is_turned;
+            context.inside = inside;
             if (child >= core.views.len) continue;
-            const inside: Point = .{ .x = corner.x + padding.left, .y = corner.y + padding.top };
-            try walkView(core, child, inside, shown, context);
+            const start: Point = .{ .x = corner.x + padding.left, .y = corner.y + padding.top };
+            try walkView(core, child, start, shown, context);
             continue;
         }
-        var annotated: ?Annotated = null;
         if (has_rubies) if (ruby.placeOf(tape, if (kind == .text) parents[n] else n)) |place| {
             if (!place.is_shown) continue;
-            annotated = annotatedAt(state, place);
-            if (annotated) |found| state.sources.items[found.source].annotations = @intCast(state.sources.items.len - found.source);
+            inside = .ofAnnotation(core, index, n, place);
         };
+        var holder = inside;
+        while (holder) |found| : (holder = state.sources.items[found.source].inside) {
+            state.sources.items[found.source].held = @intCast(state.sources.items.len - found.source);
+        }
         const is_hidden = hides and visibility.isHiddenUnder(tape, n, seen) and !(kind == .box and !is_picture and showsPart(tape, n, seen));
         try state.sources.append(core.gpa, .{
             .view = index,
@@ -957,9 +962,16 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .row = context.row,
             .is_picture = is_picture,
             .may_hide = hides and kind == .box,
-            .annotated = annotated,
+            .inside = inside,
         });
     }
+}
+
+/// Whether picture `n` of `tape`, which is inside a paragraph, is in a box among
+/// the words, and not such a box itself.
+fn isApart(tape: *const Tape, n: u32) bool {
+    const part = Inside.Part.around(tape, n) orelse return false;
+    return part.node != n;
 }
 
 /// The part of the window that shows what is in layer `layer`, an open element
@@ -1097,17 +1109,8 @@ fn placeOf(state: *const State, position: Position) ?Place {
     return .{ .index = last, .offset = std.math.maxInt(u32) };
 }
 
-/// Where `place` stands in the document: the source and the byte, and for a
-/// place in an annotation those of its paragraph before its own.
-fn orderOf(state: *const State, place: Place) [4]usize {
-    const sources = state.sources.items;
-    const annotated = if (place.index < sources.len) sources[place.index].annotated else null;
-    if (annotated) |found| return .{ found.source, found.offset, place.index, place.offset };
-    return .{ place.index, place.offset, 0, 0 };
-}
-
 fn isBefore(state: *const State, a: Place, b: Place) bool {
-    return std.mem.order(usize, &orderOf(state, a), &orderOf(state, b)) == .lt;
+    return Inside.order(state.sources.items, a, b) == .lt;
 }
 
 /// The two ends in the order of the text, or null when nothing is selected
@@ -1175,7 +1178,7 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
         return;
     };
     const pressed_source = sources[index];
-    const place = try placeIn(core, system, .{
+    var place = try placeIn(core, system, .{
         .index = index,
         .column = target.column,
         .at = .{ .x = pressed_source.corner.x + target.at.x, .y = pressed_source.corner.y + target.at.y },
@@ -1212,8 +1215,10 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
             state.focus = at;
         },
         .word, .block => {
+            place = unitAround(state, place);
             const bytes = try rowsOf(core, system, place.index);
             state.chosen = if (state.unit == .word) wordAround(bytes, place.offset) else .{ 0, @intCast(bytes.len) };
+            at = positionOf(state, place);
             at.offset = state.chosen[0];
             state.anchor = at;
             at.offset = state.chosen[1];
@@ -1221,6 +1226,12 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
         },
     }
     try keepRow(core, system, 0, place.index, state.anchor.?.offset);
+}
+
+/// `place`, or for a selection by whole paragraphs the start of the one whose
+/// lines hold it, as a triple click in a browser takes that.
+fn unitAround(state: *const State, place: Place) Place {
+    return if (state.unit == .block) .{ .index = Inside.lineOf(state.sources.items, place.index), .offset = 0 } else place;
 }
 
 /// Takes the focus to the place under `point`, as `extendToPlace` does.
@@ -1236,6 +1247,7 @@ fn extendToPlace(core: *Core, system: anytype, to: Place) @TypeOf(system.*).Erro
     var anchor = state.anchor orelse return;
     var place = to;
     const from = placeOf(state, anchor) orelse return;
+    place = unitAround(state, place);
     if (state.contain != no_key and state.sources.items[place.index].contain != state.contain) {
         place = containedPlace(state, place, isBefore(state, place, from)) orelse return;
     }
@@ -1295,73 +1307,80 @@ fn keepRow(core: *Core, system: anytype, which: u1, index: usize, offset: u32) @
     defer after.finish();
     var i = first;
     while (i < sources.len and sources[i].list == source.list and sources[i].row == source.row) : (i += 1) {
-        if (sources[i].used == .none or sources[i].annotated != null) continue;
+        // Its paragraph writes it.
+        if (sources[i].inside != null) continue;
+        if (sources[i].used == .none and sources[i].held == 0) continue;
         const bytes = try rowsOf(core, system, i);
         try before.next(i);
         try after.next(i);
-        if (sources[i].annotations != 0) {
+        if (sources[i].held != 0) {
             @branchHint(.unlikely);
             const at: Place = .{ .index = index, .offset = offset };
-            try writeAnnotated(core, system, &before, .{ .start = .{ .index = first, .offset = 0 }, .end = at, .is_forward = true }, i, bytes);
-            try writeAnnotated(core, system, &after, .{ .start = at, .end = .{ .index = sources.len, .offset = 0 }, .is_forward = true }, i, bytes);
+            try writeHeld(core, system, &before, .{ .start = .{ .index = first, .offset = 0 }, .end = at, .is_forward = true }, i, bytes);
+            try writeHeld(core, system, &after, .{ .start = at, .end = .{ .index = sources.len, .offset = 0 }, .is_forward = true }, i, bytes);
             continue;
         }
         const size: u32 = @intCast(bytes.len);
         const cut = if (i < index) size else if (i > index) 0 else @min(offset, size);
-        try before.writePart(sources[i], bytes, .{ 0, cut });
-        try after.writePart(sources[i], bytes, .{ cut, size });
+        try before.writePart(i, bytes, .{ 0, cut });
+        try after.writePart(i, bytes, .{ cut, size });
     }
 }
 
 /// Writes the part that `range` holds of source `index`, a paragraph that shows
-/// `bytes`, with that of each of its annotations where it stands in the
-/// document, as a browser copies ruby.
-noinline fn writeAnnotated(core: *Core, system: anytype, writer: *Writer, range: Range, index: usize, bytes: []const u8) @TypeOf(system.*).Error!void {
+/// `bytes`, with that of each source inside it where it stands in the document,
+/// as a browser copies it.
+noinline fn writeHeld(core: *Core, system: anytype, writer: *Writer, range: Range, index: usize, bytes: []const u8) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     const sources = state.sources.items;
     const part = partOf(state, range, index, bytes.len) orelse .{ 0, 0 };
+    const end = index + 1 + sources[index].held;
     var at = part[0];
-    for (sources[index + 1 ..][0..sources[index].annotations], index + 1..) |source, i| {
-        const found = source.annotated orelse continue;
-        if (found.source != index) continue;
-        const to = std.math.clamp(found.offset, at, part[1]);
-        try writer.writePart(sources[index], bytes, .{ at, to });
+    var last: ?u32 = null;
+    var i = index + 1;
+    while (i < end) : (i += 1 + sources[i].held) {
+        const inside = sources[i].inside orelse continue;
+        if (inside.source != index) continue;
+        const to = std.math.clamp(inside.offset, at, part[1]);
+        try writer.writePart(index, bytes, .{ at, to });
         at = to;
         const inner = try rowsOf(core, system, i);
-        try writer.writePart(source, inner, partOf(state, range, i, inner.len) orelse continue);
+        try writer.enter(i);
+        // Two texts of one box stand apart, as two of the window do.
+        if (inside.is_block or (inside.part == last and inside.kind != .annotation)) writer.startLine();
+        last = inside.part;
+        if (sources[i].held != 0) {
+            try writeHeld(core, system, writer, range, i, inner);
+        } else if (partOf(state, range, i, inner.len)) |held| {
+            try writer.writePart(i, inner, held);
+        }
+        if (inside.is_block) writer.startLine();
     }
-    try writer.writePart(sources[index], bytes, .{ at, part[1] });
+    try writer.writePart(index, bytes, .{ at, part[1] });
 }
 
 /// The part of source `index` that a selection over `range` holds, as
 /// bytes of its text `len` long, or null when it holds none of it.
 fn partOf(state: *const State, range: Range, index: usize, len: usize) ?[2]u32 {
-    const source = state.sources.items[index];
+    const sources = state.sources.items;
+    const source = sources[index];
     if (source.used == .none) return null;
     const size: u32 = @intCast(len);
     if (source.used == .all) return .{ 0, size };
-    const start = orderOf(state, range.start);
-    const end = orderOf(state, range.end);
-    if (source.annotated) |found| return annotatedPart(state, start, end, index, found, size);
-    if (index > end[0]) return null;
-    const from: u32 = if (index == start[0]) @intCast(@min(start[1], size)) else 0;
-    const to: u32 = if (index == end[0]) @intCast(@min(end[1], size)) else size;
-    return if (from < to) .{ from, to } else null;
-}
-
-/// `partOf` for source `index`, an annotation that stands where `found` says,
-/// between two places in the document: all of it where the text on both sides
-/// is, or up to the end of the paragraph, but for a word selected there.
-fn annotatedPart(state: *const State, start: [4]usize, end: [4]usize, index: usize, found: Annotated, size: u32) ?[2]u32 {
-    const own: [4]usize = .{ found.source, found.offset, index, 0 };
-    const is_from_inside = std.mem.eql(usize, start[0..3], own[0..3]);
-    const is_to_inside = std.mem.eql(usize, end[0..3], own[0..3]);
-    if (!is_from_inside and std.mem.order(usize, start[0..2], own[0..2]) != .lt) return null;
-    const is_at_end = found.is_last and state.unit != .word and end[0] == own[0] and end[1] == own[1] and end[2] == 0;
-    if (!is_to_inside and !is_at_end and std.mem.order(usize, &end, &own) == .lt) return null;
-    const from: u32 = if (is_from_inside) @intCast(@min(start[3], size)) else 0;
-    const to: u32 = if (is_to_inside) @intCast(@min(end[3], size)) else size;
-    return if (from < to) .{ from, to } else null;
+    const first: Place = .{ .index = index, .offset = 0 };
+    var from = Inside.offsetIn(sources, range.start, index);
+    if (from == null and isBefore(state, range.start, first)) from = 0;
+    var to = Inside.offsetIn(sources, range.end, index);
+    if (to == null and !isBefore(state, range.end, first)) to = size;
+    var inside = source.inside;
+    while (inside) |found| : (inside = sources[found.source].inside) {
+        // An annotation goes with the text before it, and what stands at the end
+        // of a paragraph with that end, but for a word selected there.
+        if (found.kind == .annotation and range.start.index == found.source and range.start.offset == found.offset) return null;
+        if (found.is_last and state.unit != .word and range.end.index == found.source and range.end.offset == found.offset) to = size;
+    }
+    const part: [2]u32 = .{ @min(from orelse return null, size), @min(to orelse return null, size) };
+    return if (part[0] < part[1]) part else null;
 }
 
 /// The sources a selection over `range` reaches: from its first to its
@@ -1369,11 +1388,11 @@ fn annotatedPart(state: *const State, start: [4]usize, end: [4]usize, index: usi
 fn reachOf(state: *const State, range: Range) [2]usize {
     const sources = state.sources.items;
     if (sources.len == 0 or range.start.index >= sources.len) return .{ 0, 0 };
-    var first = orderOf(state, range.start)[0];
-    const last = orderOf(state, range.end)[0];
+    var first = Inside.outermostOf(sources, range.start.index);
+    const last = Inside.outermostOf(sources, range.end.index);
     var end = @min(last + 1, sources.len);
     if (end <= first) return .{ first, first };
-    end += sources[end - 1].annotations;
+    end += sources[end - 1].held;
     const head = sources[first];
     if (head.used == .all) {
         while (first > 0 and sources[first - 1].all == head.all) first -= 1;
@@ -1449,8 +1468,8 @@ fn collect(core: *Core, system: anytype, target: ?input.Selection) @TypeOf(syste
     var is_provided = wanted == null;
     for (reach[0]..reach[1]) |i| {
         const source = sources[i];
-        // Its paragraph appends it.
-        if (source.annotated != null) continue;
+        // Its paragraph writes it.
+        if (source.inside != null) continue;
         if (wanted) |rows| {
             const is_listed = source.list == rows.list;
             if (is_listed and source.row >= rows.rows.first and source.row < rows.rows.end) {
@@ -1465,15 +1484,15 @@ fn collect(core: *Core, system: anytype, target: ?input.Selection) @TypeOf(syste
         }
         const bytes = try rowsOf(core, system, i);
         try writer.next(i);
-        if (source.annotations != 0) {
+        if (source.held != 0) {
             @branchHint(.unlikely);
-            try writeAnnotated(core, system, &writer, range, i, bytes);
+            try writeHeld(core, system, &writer, range, i, bytes);
             continue;
         }
         var part = partOf(state, range, i, bytes.len) orelse continue;
         if (range.start.is_missing and i == range.start.index) part[0] = 0;
         if (range.end.is_missing and i == range.end.index) part[1] = @intCast(bytes.len);
-        try writer.writePart(source, bytes, part);
+        try writer.writePart(i, bytes, part);
     }
     if (!is_provided) try writer.block(state.provided.items);
     if (range.end.is_missing) try writer.block(end_kept.before.items);
