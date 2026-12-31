@@ -1358,6 +1358,7 @@ noinline fn endCascade(styles: *Styles, core: *Core, entries: []const u32, decla
     const built = try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = up.element });
     if (boxless_cascade.isInside(core, up.element) or (computed.display == .none and !boxless_cascade.isLeaving(styles, core, up.element, &built))) {
         if (motions.looks.count() != 0) styles.dropLook(place.element, extent);
+        if (computed.display == .none) try boxless_cascade.noteGone(styles, core, up.element);
         return motions.dropElement(gpa, &styles.customs, place.element);
     }
     const animations = if (built.custom_animations.len == 0) built.custom_animations else try motions.placed(gpa, place, built.custom_animations);

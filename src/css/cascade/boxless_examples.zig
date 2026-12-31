@@ -313,6 +313,25 @@ test "what a transition of display still shows moves until it has no box" {
     }
 }
 
+test "a transition of display that comes with none shows the element until its end" {
+    for (std.enums.values(Change)) |change| for ([_]bool{ false, true }) |runs_again| {
+        errdefer std.debug.print("by a {t}, {}\n", .{ change, runs_again });
+        var stage: Stage = .{};
+        try stage.open(".page:hover .box, .off { display: none; transition: display 1s linear allow-discrete }");
+        defer stage.window.deinit();
+        try stage.hide(change, true);
+        if (runs_again) try stage.run();
+        for ([_]i96{ 0, 900, 1001 }) |ms| {
+            try stepTo(&stage.window, ms);
+            for (stage.window.core.views.items(.tape)) |*tape| {
+                const text: u32 = @intCast(std.mem.findScalar(Tape.Kind, tape.nodes.items(.kind), .text).?);
+                try testing.expectEqual(ms > 1000, animation.isHidden(tape, text));
+            }
+        }
+        try testing.expect(!stage.isMoving());
+    };
+}
+
 test "a sheet that hides what another moved ends it, and none keeps a view hidden" {
     const moves = "@keyframes k { from { opacity: 0; order: 0 } to { opacity: 1; order: 100 } } .box { animation: k 1s linear both } ";
     var stage: Stage = .{};

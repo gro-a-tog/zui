@@ -520,7 +520,7 @@ fn isStillIn(styles: *Styles, core: *const Core, element: tree.Element, around: 
     const arena = scratch.allocator();
     const place = styles.placeOf(core, element);
     const moving = motions.values.getPtr(place.element) orelse begun: {
-        if (changes == .resting or boxless.makesNone(core, element, computed)) return true;
+        if (changes == .resting or boxless.staysNone(styles, core, element, computed)) return true;
         break :begun try begin(styles, arena, core, element, &place, around, computed);
     };
     const properties = styles.motions.value_steps;

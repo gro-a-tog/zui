@@ -155,6 +155,12 @@ pub fn makesNone(core: *const Core, element: tree.Element, computed: *const Styl
     return computed.display == .none or isInside(core, element);
 }
 
+/// `makesNone` for an element that no transition of its `display` may show on.
+pub fn staysNone(styles: *const Styles, core: *const Core, element: tree.Element, computed: *const Style) bool {
+    if (!makesNone(core, element, computed)) return false;
+    return !styles.motions.value_steps.contains(.display) or isInside(core, element) or wasIn(styles, core, element);
+}
+
 /// Whether `element`, or one around it, made no box before the restyle under way, in
 /// a sheet that `Kept.moves_in_cascade`.
 pub fn wasIn(styles: *const Styles, core: *const Core, element: tree.Element) bool {
@@ -178,7 +184,16 @@ pub noinline fn isHiding(styles: *Styles, core: *const Core, element: tree.Eleme
     var up: Styles.Parent = .init(styles, core, element, .{}, customs);
     const has_none = try starting.takesDisplay(&styles.rules, entries, &up) orelse
         (core.views.items(.tape)[element.view].lasting.may_hide and styles.declaresNoDisplay(core, element));
-    return has_none and !isLeaving(styles, core, element, built);
+    if (!has_none or isLeaving(styles, core, element, built)) return false;
+    try noteGone(styles, core, element);
+    return true;
+}
+
+/// Notes that `element` has no box from this restyle on, so that no other in the
+/// same pass, whose tape still has one, finds one to leave.
+pub fn noteGone(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!void {
+    const views = core.views.slice();
+    try styles.boxless.elements.put(core.gpa, views.items(.tape)[element.view].nodes.items(.key)[element.node], views.items(.key)[element.view]);
 }
 
 /// Whether `element`, which computes to a `display` of `none`, keeps its box while a
