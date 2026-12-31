@@ -74,6 +74,10 @@ const worker_memory = 4 << 30;
 /// How much of what a worker writes to stderr during one test is kept.
 const trace_limit = 64 << 10;
 
+/// ASCII's record separator, which a worker writes to stderr before each test.
+/// Its two streams arrive in no order, so a result cannot end a trace.
+const trace_start = 0x1e;
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -218,6 +222,7 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8, chang
         }
         var report: run_test.Report = .{ .gpa = gpa };
         defer report.deinit();
+        try Io.File.stderr().writeStreamingAll(io, &.{trace_start});
         const outcome = try renderer.runTest(path, &report);
         defer outcome.deinit(gpa);
         try out.print("{s}\t", .{path});
@@ -802,24 +807,25 @@ fn runBatch(shared: *Shared, first: usize, stop: usize) !usize {
             const line = stdout.buffered()[0..end];
             try takeLine(shared, &next, stop, line);
             stdout.toss(end + 1);
-            // What a worker wrote to stderr before a test finished belongs
-            // to that test, so the trace is the next test's alone.
-            stderr.tossBuffered();
-            trace.clearRetainingCapacity();
         }
-        try keepFirst(gpa, &trace, stderr);
+        try keepTrace(gpa, &trace, stderr);
     }
     if (next == stop) return stop;
-    try keepFirst(gpa, &trace, stderr);
+    try keepTrace(gpa, &trace, stderr);
     const reason = if (is_timeout) "" else try crashReason(shared.arena, trace.items);
     try shared.record(next, if (is_timeout) "timeout" else "crash", reason, "");
     return next + 1;
 }
 
-/// Moves what `stderr` holds to `trace`, which keeps its first `trace_limit`
-/// bytes: a panic or an error comes before the traces and leaks after it.
-fn keepFirst(gpa: Allocator, trace: *std.ArrayList(u8), stderr: *Io.Reader) Allocator.Error!void {
-    const said = stderr.buffered();
+/// Moves what `stderr` holds of the last test in it to `trace`, which keeps the
+/// first `trace_limit` bytes of a test: a panic or an error comes before the
+/// traces and leaks after it.
+fn keepTrace(gpa: Allocator, trace: *std.ArrayList(u8), stderr: *Io.Reader) Allocator.Error!void {
+    var said = stderr.buffered();
+    if (std.mem.findScalarLast(u8, said, trace_start)) |at| {
+        trace.clearRetainingCapacity();
+        said = said[at + 1 ..];
+    }
     try trace.appendSlice(gpa, said[0..@min(said.len, trace_limit - trace.items.len)]);
     stderr.tossBuffered();
 }
