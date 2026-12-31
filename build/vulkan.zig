@@ -4,7 +4,8 @@
 const std = @import("std");
 const Translator = @import("translate_c").Translator;
 
-pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
+/// `filters` are those of `-Dtest-filter`, which `test-vulkan` takes as well.
+pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step, filters: []const []const u8) void {
     // These tests need a GPU, so they have a step of their own.
     _ = test_step;
     const target = zui.resolved_target.?;
@@ -36,12 +37,12 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     tests_module.addImport("wayland", @import("wayland.zig").module(b, zui));
     addShaders(b, tests_module);
 
-    const tests = b.addTest(.{ .name = "vulkan", .root_module = tests_module });
-    const run_tests = @import("tests.zig").run(b, tests);
-    // The tests save a report under a path that starts at the build root.
-    run_tests.setCwd(b.path("."));
-    const gpu_step = b.step("test-vulkan", "Run the Vulkan renderer's tests, which need a GPU");
-    gpu_step.dependOn(&run_tests.step);
+    const gpu_step = b.step("test-vulkan", "Run the Vulkan renderer's tests, or those that match -Dtest-filter, which need a GPU");
+    for (@import("tests.zig").runSplit(b, .{ .name = "vulkan", .root_module = tests_module, .filters = filters, .count = 4 })) |run_tests| {
+        // The tests save a report under a path that starts at the build root.
+        run_tests.setCwd(b.path("."));
+        gpu_step.dependOn(&run_tests.step);
+    }
 
     // The same tests, only those whose name says the GPU has no room.
     const room_tests = b.addTest(.{ .name = "vulkan-room", .root_module = tests_module, .filters = &.{"room"} });
@@ -54,7 +55,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     // own. The driver stays loaded while any instance lives, and the other
     // tests keep one alive, which would hide a renderer that loads the
     // driver for itself.
-    const context_tests = b.addTest(.{ .name = "vulkan-context", .root_module = b.createModule(.{
+    const context_tests = b.addTest(.{ .name = "vulkan-context", .filters = filters, .root_module = b.createModule(.{
         .root_source_file = b.path("src/backend/vulkan/context_test.zig"),
         .target = target,
         .optimize = optimize,

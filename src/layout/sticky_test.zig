@@ -109,3 +109,26 @@ test "a sticky inline box is held by the block around its paragraph" {
     const page = box("port", &.{ line("lines", &.{words}), long });
     try expectDrawn(&page, ".red { display: inline; height: auto } .lines { display: block; height: 120px }", 50, 0, null);
 }
+
+/// A page that scrolls nothing around the scroll container of `children`.
+fn paged(comptime children: []const Element) Element {
+    return box("page", &.{box("port", children)});
+}
+
+const out = ".page { display: block; width: 200px; height: 400px } .out { display: block; height: 400px } ";
+
+test "a sticky element in a box out of flow stays where a scroll container that does not hold the box's containing block scrolls" {
+    const page = paged(&.{ box("space", &.{}), box("out", &.{red_box}), long });
+    inline for (.{ "absolute", "fixed" }) |position| {
+        const placed = out ++ ".out { position: " ++ position ++ " } ";
+        try expectDrawn(&page, placed, 90, 80, null);
+        // It is the containing block, and scrolls the box.
+        try expectDrawn(&page, placed ++ ".port { transform: translateX(0) }", 90, 0, null);
+    }
+    try expectDrawn(&page, out ++ ".out { position: absolute } .port { position: relative }", 90, 0, null);
+}
+
+test "a sticky element in an absolute element of a root that scrolls sticks to it" {
+    const page = box("port", &.{ box("space", &.{}), box("out", &.{red_box}), long });
+    try expectDrawn(&page, ".out { display: block; position: absolute; height: 400px }", 90, 0, null);
+}

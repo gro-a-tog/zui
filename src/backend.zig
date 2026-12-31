@@ -13,6 +13,11 @@ const style = @import("style.zig");
 const text = @import("text.zig");
 const windowing = @import("windowing.zig");
 
+/// glibc's heap, which keeps what a thread freed. A backend is a module of
+/// its own, so it asks for that memory back through here, and a program whose
+/// own threads freed much may do so too.
+pub const glibc = @import("ffi/glibc.zig");
+
 /// A Wayland display connection, as a platform hands it to a renderer.
 pub const WaylandDisplay = opaque {};
 

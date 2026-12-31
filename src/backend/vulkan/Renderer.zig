@@ -832,6 +832,16 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
 
     // The atlases are made by the first draw that uploads to them.
     const atlases: [atlas_count]Atlas = @splat(.{});
+    // The driver takes most of a second to compile the pipelines one after
+    // another. So where the cache has none, two tasks compile those of the
+    // records into it while this thread makes those of the effect groups.
+    // `createPipeline` then takes them from there.
+    const is_cold = context.pipeline_cache.isCold(io);
+    var flat = if (is_cold) io.async(warmPipeline, .{ context, target.format(), .flat }) else null;
+    defer if (flat) |*task| task.await(io);
+    var projective = if (is_cold) io.async(warmPipeline, .{ context, target.format(), .projective }) else null;
+    defer if (projective) |*task| task.await(io);
+
     const commands = try setup.begin();
     var effects: Effects = try .init(device, commands, target.format(), target.size(), effectOptions(context, sampler));
     errdefer effects.deinit(gpa, device);
@@ -839,6 +849,8 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
     try setup.finish(context, io);
     zui.trace.mark("build/setup");
 
+    if (flat) |*task| task.await(io);
+    if (projective) |*task| task.await(io);
     var pipeline = try createPipeline(context, target.format(), atlases, sampler, effects.blank);
     errdefer pipeline.deinit(device);
     zui.trace.mark("build/record-pipeline");
@@ -926,17 +938,29 @@ fn createPipeline(context: *Context, target_format: vk.Format, atlases: [atlas_c
         texture.* = .{ .view = if (atlas.image) |image| image.view else blank.view, .sampler = sampler };
     }
     for (textures[atlas_count..]) |*texture| texture.* = .{ .view = blank.view, .sampler = sampler };
-    return .init(context.device, .{
+    return .init(context.device, pipelineOptions(context, target_format, &textures));
+}
+
+/// Compiles a variant of the records' pipeline into the context's pipeline
+/// cache, for a `createPipeline` that comes after.
+fn warmPipeline(context: *Context, target_format: vk.Format, variant: vk.Pipeline.Variant) void {
+    // The driver compiles for how many textures there are, and reads none.
+    const textures: [4]vk.Pipeline.Texture = undefined;
+    vk.Pipeline.warm(context.device, pipelineOptions(context, target_format, &textures), variant);
+}
+
+fn pipelineOptions(context: *Context, target_format: vk.Format, textures: *const [4]vk.Pipeline.Texture) vk.Pipeline.Options {
+    return .{
         .vertex = &vertex_shader,
         .fragment = &fragment_shader,
         .stride = @sizeOf(scene.Record),
         .attributes = &attributes,
         .push_constant_size = @sizeOf(PushConstants),
-        .textures = &textures,
+        .textures = textures,
         .sets = frame_count,
         .target_format = target_format,
         .cache = context.pipeline_cache.cache,
-    });
+    };
 }
 
 /// What the effect groups' pipelines are made from: the renderer's shaders

@@ -3430,7 +3430,6 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
 pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
-    const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
     scratch.stickies.clearRetainingCapacity();
     for (scratch.records.items) |*record| {
@@ -3442,9 +3441,14 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         var outer: u32 = none;
         var block_outer: u32 = none;
         var is_past = false;
-        var at = parents[n];
-        while (true) : (at = parents[at]) {
+        // A clip or a sticky element between a box out of flow and its
+        // containing block moves nothing of it. The clip of the root moves
+        // all that its view paints.
+        var around: Applying = .init(scratch, tape, n);
+        while (around.next()) |outside| {
+            const at = outside.node;
             is_past = is_past or at == parent;
+            if (!outside.applies and at != 0) continue;
             if (tape.clipOf(at)) |found| {
                 if (css_anchor.isScrollContainer(tape, at)) {
                     clip = found;
@@ -3456,7 +3460,6 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
                 if (outer == none) outer = at;
                 if (is_past) block_outer = at;
             }
-            if (at == 0) break;
         }
         var bounds = inside(rects[parent], nodes.items(.layout)[parent].padding);
         if (clip != none and tape.clips.items[clip].node == parent) {
